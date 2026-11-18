@@ -182,7 +182,18 @@ Request → Classification Layer → ECCS Scheduler → Provider
 
 3. **Capacity Planner** (`capacity_planner.py`): Background loop managing VRAM ledger, sleep/wake lifecycle, demand-aware eviction. Receives `on_capacity_needed` signals from the scheduler to short-circuit the 30s planning cycle.
 
-4. **Queue Manager** (`priority_queue.py`): Per-(model_id, provider_id) priority queues with starvation prevention (priority aging: LOW→NORMAL after 10s, NORMAL→HIGH after 30s).
+4. **Queue Manager** (`priority_queue.py`): Per-(model_id, provider_id) priority queues ordered by SLO tier, then caller rank, then team priority, then FIFO. The queue has escalation methods, but no scheduler calls them, so entries never change tier while queued (see Queue Order below).
+
+### Queue Order
+
+When requests wait for capacity, each per-(model_id, provider_id) queue orders them as follows:
+
+1. **SLO tier.** The tier comes from the confirmed SLO of the workflow step whose tag the request carries in the header `X-Logos-Workflow-Tag` (also accepted: `logos-workflow-tag`). The orchestrator looks the tag up for the team of the calling key. Unconfirmed steps, unknown tags and untagged requests are BACKGROUND, and local batch jobs trail all other BACKGROUND traffic. Queue priorities: CRITICAL 10, NORMAL 5, BACKGROUND 1.
+2. **Caller rank.** Inside a tier: keys with the environment type `production` (rank 7), then type `test` (6), then keys owned by a logos admin (5), an app admin (4) and an app developer (3), then service keys and unknown roles (1), then local batch lines (-1). The environment type decides first, whatever the owner's role is; keys of type `development` or `other` rank by the owner's role. Only a key without a type falls back to its free-text environment (`production`/`prod`, `test`/`testing`).
+3. **Team priority.** Inside a tier and caller rank, the team with the higher priority (set by a Logos admin; unset counts as Default, 5) goes first.
+4. **FIFO.** Enqueue time breaks the remaining ties.
+
+Every logged request that resolved a step records the workflow tag, the workflow ID, the step ID and the request SLO (`log_entry.workflow_tag`, `workflow_id`, `workflow_step_id`, `request_slo`), so each request can be traced to its step. Team priority orders teams inside a tier after caller rank; key and policy priorities do not influence this order. There is no priority aging: a queued request keeps its tier until it is scheduled, so a BACKGROUND request can wait behind a steady stream of higher-tier requests.
 
 ## 9. Orchestrator-Level Admission Control
 

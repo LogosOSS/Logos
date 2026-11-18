@@ -18,12 +18,13 @@ from logos.dbutils.dbmodules import ThresholdLevel
 from logos.dbutils.types import Deployment, get_unique_models_from_deployments
 from logos.monitoring import prometheus_metrics as prom
 from logos.monitoring.recorder import MonitoringRecorder
-from logos.queue.models import Priority
+from logos.queue.models import DEFAULT_TEAM_PRIORITY, Priority
 from logos.timeouts import global_timeout_s
 
 from .context_resolver import ContextResolver, ExecutionContext
 from .executor import Executor
 from .prefix_affinity import affinity_keys
+from .request_slo import BACKGROUND_RESOLUTION, SloResolution, SloTier
 from .scheduler_interface import QueueTimeoutError, SchedulerInterface, SchedulingRequest
 
 logger = logging.getLogger(__name__)
@@ -57,70 +58,6 @@ def _privacy_ok(threshold: str, level: str) -> bool:
     return threshold_idx >= level_idx
 
 
-def resolve_queue_priority(
-    default_priority: Optional[int],
-    team_priority: Optional[int],
-    policy_priority: Optional[int],
-) -> int:
-    """
-    Resolve the effective queue priority for a request.
-
-    Precedence: the API key's ``default_priority`` (set per key, editable in
-    the admin UI) beats the team's admin-set ``priority``, which beats the
-    policy-level ``priority``. A key owner's explicit choice is always
-    honoured; a key without a priority set (0, the default for newly created
-    keys) falls back to the team's priority; a team without one (0, the
-    default) falls back to the policy, preserving the historical
-    policy-only behaviour for untouched teams.
-
-    All values use the same 1/5/10 scale consumed by ``Priority.from_int``
-    (1=LOW, 5=NORMAL, 10=HIGH; other values normalise to NORMAL).
-
-    Args:
-        default_priority: The requesting API key's default_priority, or 0/None
-            when the key has none set.
-        team_priority: The Logos admin's priority for the key's team, or
-            0/None when unset.
-        policy_priority: The policy's ``priority`` value (may be 0/None).
-
-    Returns:
-        The effective integer priority for the request's queue entry. When
-        nothing is set this is ``Priority.NORMAL`` (5) — not 0 — so the
-        entry's ``raw_priority`` matches the bucket ``from_int`` already
-        chooses for it. A raw 0 would still land in the NORMAL bucket but
-        rank below explicit NORMAL (5) traffic in that bucket, and the
-        role-rank tiebreak would never apply between the two.
-    """
-    if default_priority:
-        return int(default_priority)
-    if team_priority:
-        return int(team_priority)
-    if policy_priority:
-        return int(policy_priority)
-    return int(Priority.NORMAL)
-
-
-def queue_role_rank(key_type: Optional[str], user_role: Optional[str]) -> int:
-    """
-    Queue tiebreak rank of a request's caller, within equal priority.
-
-    The default intra-team ordering is application > app admin > developer:
-    application keys (``key_type == 'application'``) rank highest, keys of
-    users holding an admin platform role rank in the middle, everything else
-    (developer keys, service keys, keys without a user) ranks lowest. Higher
-    rank dequeues first; equal ranks fall back to FIFO.
-
-    Unknown inputs deliberately rank 0 — internal or benchmark traffic that
-    does not carry a caller identity must never jump ahead of interactive
-    developer traffic.
-    """
-    if key_type == "application":
-        return 2
-    if user_role in ("app_admin", "logos_admin"):
-        return 1
-    return 0
-
-
 @dataclass
 class PipelineRequest:
     """Input to the pipeline."""
@@ -142,20 +79,21 @@ class PipelineRequest:
     # Trusted internal benchmark affinity. Public callers cannot populate
     # this directly; the HTTP boundary validates a signed, active job first.
     required_provider_id: Optional[int] = None
-    # The requesting API key's default_priority (see auth.AuthContext). The key
-    # owner's queue-priority choice for their traffic. 0 means "not set": the
-    # team's, then the policy-level priority applies (see
-    # resolve_queue_priority).
-    default_priority: int = 0
-    # The Logos admin's queue priority for the key's team (see
-    # auth.AuthContext). 0 = not set.
-    team_priority: int = 0
-    # Precomputed queue tiebreak rank of the caller (see queue_role_rank):
-    # application=2, app admin/logos admin=1, everyone else=0.
-    role_rank: int = 0
+    # Resolved workflow step of the request (see request_slo.resolve_slo_tier); the tier's value is the queue priority.
+    slo_resolution: SloResolution = BACKGROUND_RESOLUTION
+    # Queue tiebreak rank of the caller within a tier (see request_slo.environment_rank): production=7, test=6,
+    # logos admin=5, app admin=4, app developer=3, service or unknown=1, local batch=-1.
+    environment_rank: int = 0
+    # The calling team's application ranking, the queue tiebreak after the environment rank (unset = Normal, 5).
+    team_priority: int = DEFAULT_TEAM_PRIORITY
     # Calling API key. Seeds the prefix-affinity hash so two keys never share
     # a stream identity, and so one key's parallel agent loops stay separate.
     api_key_id: Optional[int] = None
+
+    @property
+    def slo_tier(self) -> SloTier:
+        """Tier of the request's workflow step."""
+        return self.slo_resolution.tier
 
 
 @dataclass
@@ -235,6 +173,9 @@ class RequestPipeline:
         """
         request_id = request.request_id or str(uuid.uuid4())
 
+        # Attribute before classification so a resolved request that fails classification is still logged.
+        self._record_workflow_attribution(request_id, request.slo_resolution)
+
         # 1. Classification. PROXY mode still runs the policy + token stages
         # (so policy thresholds remain enforced) but skips Laura's heavy ML
         # ranking — the caller already named the model.
@@ -283,7 +224,8 @@ class RequestPipeline:
             timeout_s=request.payload.get("timeout_s"),
             required_provider_id=request.required_provider_id,
             affinity_keys=affinity_keys(request.api_key_id, request.payload),
-            role_rank=request.role_rank,
+            environment_rank=request.environment_rank,
+            team_priority=request.team_priority,
             api_key_id=request.api_key_id,
         )
 
@@ -702,14 +644,9 @@ class RequestPipeline:
             skip_laura=request.skip_laura,
         )
 
-        # The classifier bakes the policy's priority into every candidate, but
-        # the key owner's default_priority — then the team's admin-set
-        # priority — takes precedence: resolve the effective priority here so
-        # all downstream consumers (schedulers, queueing, monitoring, log
-        # stats) agree on it.
-        effective_priority = resolve_queue_priority(
-            request.default_priority, request.team_priority, policy.get("priority")
-        )
+        # The classifier emits a fixed NORMAL placeholder priority; the pipeline overwrites it with the request's SLO
+        # tier priority, so all downstream consumers (schedulers, queueing, monitoring, log stats) agree on it.
+        effective_priority = int(request.slo_tier)
         if candidates:
             candidates = [(model_id, weight, effective_priority) for model_id, weight, _ in candidates]
 
@@ -831,6 +768,24 @@ class RequestPipeline:
         UPDATE, keeping the row identical to the sequential-write era.
         """
         return self._monitoring.take_buffer(request_id)
+
+    def _record_workflow_attribution(self, request_id: str, resolution: SloResolution) -> None:
+        """Attribute the request's log row to its workflow step; requests without a step write nothing.
+
+        The write rides the write-behind queue and never fails the request.
+        """
+        if not resolution.attributed:
+            return
+        try:
+            self._monitoring.record_workflow_attribution(
+                request_id,
+                workflow_tag=resolution.tag,
+                workflow_id=resolution.workflow_id,
+                workflow_step_id=resolution.step_id,
+                request_slo=resolution.slo,
+            )
+        except Exception:  # noqa: BLE001 — attribution must never break a request
+            logger.warning("Failed to record workflow attribution for %s", request_id, exc_info=True)
 
     def record_rate_limit_admission(self, request_id: str, admitted: bool) -> None:
         """Persist the limiter's admission decision on the request's log row."""

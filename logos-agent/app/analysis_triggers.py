@@ -66,10 +66,15 @@ Schema for `/artifacts/analysis.json`:
       "objective_priority": ["latency" | "quality" | "price", "..."],
       "confidence": 0.0,
       "justification": "why this SLO and objective order",
-      "traffic_flags": {{"night_heavy": false}}
+      "traffic_flags": {{"night_heavy": false}},
+      "step": "<short human-readable step name>"
     }}
   ]
 }}
+
+`step` names the workflow step of the LLM call. Give every LLM call its own
+distinct, short, human-readable step name (for example "Summarise ticket"), and
+keep the same call's name the same every time the repository is analysed.
 
 `diagram_mermaid` must parse with Mermaid 11: wrap every node and edge label
 in double quotes (`A["Session title LLM (deferred)"]`, `B{{"EXERCISE mode?"}}`,

@@ -241,7 +241,8 @@ capturing.
    providers and three models (capabilities, aliases, prices); policies;
    priced `log_entry` rows (billing + statistics + My Workspace usage bars);
    one `in_progress` and one `completed` batch; agent workspaces/sessions;
-   and team budget / default rate limits for the team-detail overview. It
+   team budget / default rate limits for the team-detail overview, and an
+   example AI workflow with 3 steps (one confirmed, two pending review). It
    also creates a fourth, catalog-only model (`gpt-4o-mini`), gives it usage,
    and deletes it again — the delete trigger keeps that usage under the
    model's former name, so the statistics shot shows a trash-marked

@@ -540,6 +540,10 @@ class DBManager:
             "team_id",
             "user_id",
             "environment",
+            "workflow_tag",
+            "workflow_id",
+            "workflow_step_id",
+            "request_slo",
         }
 
         payload = {k: v for k, v in fields.items() if k in allowed_fields and v is not None}
@@ -3851,6 +3855,24 @@ class DBManager:
         ).mappings()
         return {row["custom_id"]: row["row"] for row in rows.all()}
 
+    def get_workflow_step(self, team_id: int, tag: str) -> Optional[Dict[str, Any]]:
+        """The confirmed workflow step of a team for one workflow tag.
+
+        Returns ``{"step_id", "workflow_id", "confirmed_slo"}``, or ``None`` if there is no such step or its SLO is
+        not yet confirmed.
+        """
+        row = self.session.execute(
+            text("""
+                SELECT s.id, s.workflow_id, s.confirmed_slo
+                FROM ai_workflow_steps s
+                WHERE s.team_id = :team_id AND s.tag = :tag AND s.confirmed_slo IS NOT NULL
+                """),
+            {"team_id": team_id, "tag": tag},
+        ).fetchone()
+        if not row:
+            return None
+        return {"step_id": row[0], "workflow_id": row[1], "confirmed_slo": row[2]}
+
     def get_api_key_by_id(self, api_key_id: int) -> Optional[Dict[str, Any]]:
         """One active api key by id, in the shape ``authenticate_api_key`` uses.
 
@@ -3861,7 +3883,7 @@ class DBManager:
             self.session.execute(
                 text("""
                 SELECT ak.id, ak.key_value, ak.name, ak.key_type, ak.team_id, ak.user_id,
-                       ak.environment, ak.log, ak.settings, ak.default_priority,
+                       ak.environment, ak.environment_type, ak.log, ak.settings,
                        u.role,
                        t.priority AS team_priority
                 FROM api_keys ak
@@ -5258,9 +5280,9 @@ class DBManager:
                         ak.team_id,
                         ak.user_id,
                         ak.environment,
+                        ak.environment_type,
                         ak.log,
                         ak.settings,
-                        ak.default_priority,
                         ak.is_active,
                         ak.use_custom_permissions,
                         u.role,

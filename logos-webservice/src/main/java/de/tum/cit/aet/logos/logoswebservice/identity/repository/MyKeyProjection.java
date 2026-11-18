@@ -8,6 +8,7 @@ public interface MyKeyProjection {
     String getName();
     String getKeyType();
     String getEnvironment();
+    String getEnvironmentType();
     String getLog();
     Boolean getUseCustomPermissions();
     String getSettingsText();

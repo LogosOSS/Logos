@@ -7,9 +7,9 @@ public interface ApiKeyWithBudgetProjection {
     String getKeyType();
     Integer getUserId();
     String getEnvironment();
+    String getEnvironmentType();
     String getLog();
     String getSettingsText();
-    Integer getDefaultPriority();
     Boolean getIsActive();
     Boolean getUseCustomPermissions();
     Long getUsedMicroCents();

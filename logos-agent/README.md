@@ -40,8 +40,10 @@ that already exists as a plain bridge stops the service instead of silently
 giving every session external egress.
 
 Agent model traffic goes to the orchestrator like any other caller's, with a
-Logos key. It is authenticated, policy-checked, logged, and billed. Give that
-key **LOW** priority so agent work can never outrank a user at the scheduler.
+Logos key. It is authenticated, policy-checked, logged, and billed. The
+orchestrator queue does not read the key's LOW priority setting: agent requests
+are ordered by tier and caller rank like any other request, so agent work is not
+held below users by that setting.
 
 ## Capacity, concretely
 

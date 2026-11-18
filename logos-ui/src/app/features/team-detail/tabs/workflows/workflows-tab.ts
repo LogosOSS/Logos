@@ -2,18 +2,15 @@ import {
   AfterViewChecked,
   ChangeDetectionStrategy,
   Component,
-  EventEmitter,
   Input,
   OnChanges,
-  Output,
   effect,
   inject,
   signal,
 } from '@angular/core';
-import { DecimalPipe, SlicePipe, TitleCasePipe } from '@angular/common';
+import { NgTemplateOutlet, SlicePipe, TitleCasePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
-import { DataTableComponent } from '../../../../shared/components/data-table/data-table';
 import { ModelProfileRadarComponent } from '../../../../shared/components/model-profile-radar/model-profile-radar';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import { ModelManagementService } from '../../../../core/services/model-management.service';
@@ -21,13 +18,14 @@ import { ThemeService } from '../../../../core/services/theme.service';
 import {
   AiLlmCallRecommendation,
   AiWorkflow,
+  AiWorkflowStep,
   ObjectiveKey,
   RecommendedSlo,
   TeamApiKey,
   TeamWorkflowsResponse,
 } from '../../../../shared/models/team.model';
 import { Model } from '../../../../shared/models/model.model';
-import { KeySlo, SLO_OPTIONS } from '../key-slo';
+import { KeySlo, SLO_OPTIONS, SloOption, sloLabel } from '../key-slo';
 import { quoteFlowchartLabels } from './mermaid-labels';
 
 const OBJECTIVE_KEYS: ObjectiveKey[] = ['latency', 'quality', 'price'];
@@ -66,18 +64,19 @@ function normalizePriority(raw: string[] | null | undefined, slo?: string): Obje
  * Team → Workflows.
  *
  * Latest AI-workflow analyses for linked repositories: Mermaid diagrams and
- * SLO / objective-priority recommendations that owners can accept, override,
- * or reject.
+ * SLO / objective-priority recommendations that owners confirm or change.
  */
+/** The tier of a call nobody has decided: the orchestrator serves it as background. */
+const DEFAULT_SLO: KeySlo = 'ux-background';
+
 @Component({
   selector: 'app-workflows-tab',
   standalone: true,
   imports: [
     FormsModule,
-    DecimalPipe,
+    NgTemplateOutlet,
     SlicePipe,
     TitleCasePipe,
-    DataTableComponent,
     ErrorMessageComponent,
     ModelProfileRadarComponent,
   ],
@@ -89,14 +88,13 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   @Input() teamId!: number;
   @Input() canEdit = false;
   @Input() apiKeys: TeamApiKey[] = [];
-  /** Fired when a review updates an application key's SLO priority. */
-  @Output() keysChanged = new EventEmitter<void>();
 
   private teamService = inject(TeamManagementService);
   private modelService = inject(ModelManagementService);
   private theme = inject(ThemeService);
   private diagramsDirty = false;
   private mermaidReady: Promise<typeof import('mermaid')> | null = null;
+  private renderQueue: Promise<void> = Promise.resolve();
   /** Avoid wiping diagrams on the first theme effect before load() paints them. */
   private themeWatchStarted = false;
   /** Bumped on theme toggle so Angular re-runs AfterViewChecked to re-paint Mermaid. */
@@ -122,19 +120,7 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   private modelsByName = signal<Map<string, Model>>(new Map());
 
   readonly sloOptions = SLO_OPTIONS;
-  readonly recCols = [
-    'File',
-    'Model',
-    'Recommended',
-    'Confidence',
-    'Status',
-    '',
-  ];
-  // No `auto` track: every row is its own grid, so a content-sized column
-  // would size differently per row and drift away from the header.
-  readonly recGrid =
-    'minmax(10rem, 1.6fr) minmax(12rem, 1fr) minmax(9rem, 1fr) 6.5rem 7.5rem 21rem';
-
+  readonly sloLabel = sloLabel;
   constructor() {
     // Mermaid paints node fills/text at initialize time; follow Logos theme.
     effect(() => {
@@ -157,7 +143,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   ngAfterViewChecked(): void {
     if (!this.diagramsDirty) return;
     this.diagramsDirty = false;
-    this.resetProcessedDiagrams();
     void this.renderDiagrams();
   }
 
@@ -182,6 +167,45 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
 
   workflowsForRepo(repo: TeamWorkflowsResponse['repositories'][number]): AiWorkflow[] {
     return repo.workflows ?? [];
+  }
+
+  /** The calls of one workflow, pending ones first so the owner sees what is left to review. */
+  recsForWorkflow(
+    repo: TeamWorkflowsResponse['repositories'][number],
+    wf: AiWorkflow,
+  ): AiLlmCallRecommendation[] {
+    return this.pendingFirst(repo.recommendations.filter((r) => r.workflow_id === wf.id));
+  }
+
+  /** Calls whose workflow is missing or not part of this repository's latest analysis. */
+  unassignedRecs(repo: TeamWorkflowsResponse['repositories'][number]): AiLlmCallRecommendation[] {
+    const ids = new Set(this.workflowsForRepo(repo).map((w) => w.id));
+    return this.pendingFirst(
+      repo.recommendations.filter((r) => r.workflow_id == null || !ids.has(r.workflow_id)),
+    );
+  }
+
+  private pendingFirst(recs: AiLlmCallRecommendation[]): AiLlmCallRecommendation[] {
+    const rank = (r: AiLlmCallRecommendation): number => (r.review_status === 'pending' ? 0 : 1);
+    return [...recs].sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** The step a call belongs to, when the call sits in a workflow that lists it. */
+  private stepOf(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): AiWorkflowStep | undefined {
+    return rec.step_id == null ? undefined : wf?.steps?.find((s) => s.id === rec.step_id);
+  }
+
+  stepName(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string {
+    return this.stepOf(wf, rec)?.name ?? this.fileName(rec.file_path);
+  }
+
+  stepTag(wf: AiWorkflow | null, rec: AiLlmCallRecommendation): string | null {
+    return this.stepOf(wf, rec)?.tag ?? null;
+  }
+
+  /** The file name without its directories; the full path stays in the tooltip. */
+  fileName(path: string): string {
+    return path.split('/').pop() || path;
   }
 
   pendingRecs(): AiLlmCallRecommendation[] {
@@ -215,21 +239,16 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     return ratings;
   }
 
-  /** Team keys, highest queue priority first; a production key wins a tie. */
-  keysByPriority(): TeamApiKey[] {
+  /** Team keys, production keys first, then by id. */
+  sortedKeys(): TeamApiKey[] {
     const isProd = (k: TeamApiKey) => /prod/i.test(k.environment ?? '') || /prod/i.test(k.name);
-    return [...this.apiKeys].sort(
-      (a, b) =>
-        (b.default_priority ?? 0) - (a.default_priority ?? 0) ||
-        Number(isProd(b)) - Number(isProd(a)) ||
-        a.id - b.id,
-    );
+    return [...this.apiKeys].sort((a, b) => Number(isProd(b)) - Number(isProd(a)) || a.id - b.id);
   }
 
   reviewKeyValue(): number | '' {
     const picked = this.reviewKeyPick();
     if (picked !== null) return picked;
-    return this.keysByPriority()[0]?.id ?? '';
+    return this.sortedKeys()[0]?.id ?? '';
   }
 
   setReviewKey(value: string | number): void {
@@ -342,7 +361,7 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   }
 
   async override(rec: AiLlmCallRecommendation): Promise<void> {
-    const slo = this.overrideSlo()[rec.id] ?? rec.recommended_slo;
+    const slo = this.selectedSlo(rec);
     await this.review(rec, {
       action: 'override',
       confirmed_slo: slo,
@@ -351,19 +370,44 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     });
   }
 
-  async reject(rec: AiLlmCallRecommendation): Promise<void> {
-    await this.review(rec, { action: 'reject' });
+  /** Picking an SLO saves it: the proposed one is an accept, any other one an override. */
+  async applySlo(rec: AiLlmCallRecommendation, slo: string): Promise<void> {
+    if (this.reviewingId() != null) return;
+    this.setOverrideSlo(rec.id, slo);
+    if (slo === rec.recommended_slo) await this.accept(rec);
+    else await this.override(rec);
+    // The reload shows what was saved; a pick that failed to save goes back to the saved SLO.
+    this.overrideSlo.update(({ [rec.id]: _dropped, ...rest }) => rest);
+  }
+
+  useSuggested(rec: AiLlmCallRecommendation): Promise<void> {
+    return this.applySlo(rec, rec.recommended_slo);
+  }
+
+  /** The link shows while the SLO that runs differs from the suggestion, or nobody has decided. */
+  showUseSuggested(rec: AiLlmCallRecommendation): boolean {
+    return rec.review_status === 'pending' || this.selectedSlo(rec) !== rec.recommended_slo;
+  }
+
+  /** The tiers for the SLO field; the suggestion and, until someone decides, the default are marked. */
+  sloChoices(rec: AiLlmCallRecommendation): SloOption[] {
+    return SLO_OPTIONS.map((opt) => {
+      if (opt.value === rec.recommended_slo) return { ...opt, label: `${opt.label} – suggested` };
+      if (opt.value === DEFAULT_SLO && rec.review_status === 'pending') return { ...opt, label: `${opt.label} – default` };
+      return opt;
+    });
+  }
+
+  /** The SLO that runs: the one just picked, else the confirmed one, else the default. */
+  selectedSlo(rec: AiLlmCallRecommendation): KeySlo {
+    return this.overrideSlo()[rec.id] ?? ((rec.confirmed_slo as KeySlo | null) ?? DEFAULT_SLO);
   }
 
   setOverrideSlo(recId: number, value: string): void {
     this.overrideSlo.update((m) => ({ ...m, [recId]: value as KeySlo }));
   }
 
-  /**
-   * The key part of a review. The first review pins the default: a review
-   * changes that key's priority, and recomputing "highest priority" after the
-   * key refresh could otherwise hand the next review a different key.
-   */
+  /** The key part of a review. The first review pins the default key for the following ones. */
   private keyPayload(): { api_key_id: number } | { no_api_key: true } {
     const value = this.reviewKeyValue();
     if (this.reviewKeyPick() === null) this.reviewKeyPick.set(value);
@@ -408,7 +452,7 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
   private async review(
     rec: AiLlmCallRecommendation,
     payload: {
-      action: 'accept' | 'override' | 'reject';
+      action: 'accept' | 'override';
       confirmed_slo?: RecommendedSlo;
       confirmed_objective_priority?: ObjectiveKey[];
       api_key_id?: number;
@@ -421,12 +465,6 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     try {
       await this.teamService.reviewRecommendation(this.teamId, rec.id, payload);
       await this.load();
-      if (
-        (payload.action === 'accept' || payload.action === 'override') &&
-        payload.api_key_id != null
-      ) {
-        this.keysChanged.emit();
-      }
     } catch (err: unknown) {
       const detail = (err as { error?: { detail?: string } } | null)?.error?.detail;
       this.actionError.set(
@@ -437,12 +475,31 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
     }
   }
 
-  private async renderDiagrams(): Promise<void> {
+  /**
+   * Paint the diagrams, one pass at a time. A pass that started while another was still drawing
+   * used to reset and repaint the same <pre> elements, which left a diagram as source text.
+   */
+  private renderDiagrams(): Promise<void> {
+    this.renderQueue = this.renderQueue.then(() => this.paintDiagrams());
+    return this.renderQueue;
+  }
+
+  private async paintDiagrams(): Promise<void> {
     try {
+      this.resetProcessedDiagrams();
       if (!this.mermaidReady) {
         this.mermaidReady = import('mermaid');
       }
-      const mod = await this.mermaidReady;
+      let mod: typeof import('mermaid');
+      try {
+        mod = await this.mermaidReady;
+      } catch (error) {
+        // The chunk did not load (for example the app was updated while this page stayed open).
+        // Do not keep the failed promise: the next pass loads it again.
+        this.mermaidReady = null;
+        console.warn('Mermaid did not load; the workflow diagrams stay as source.', error);
+        return;
+      }
       const mermaid = mod.default;
       // No "Syntax error" bomb in place of a diagram that does not parse.
       // `dark` keeps node text/fills readable on the app's dark theme; `neutral`
@@ -460,12 +517,29 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
         try {
           await mermaid.run({ nodes: [node] });
         } catch {
-          // left as source text
+          // A failed run leaves the node marked as processed with the source inside. Restore it
+          // and try once more, in case the failure was a layout that was not ready yet.
+          this.restoreSource(node);
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+          try {
+            await mermaid.run({ nodes: [node] });
+          } catch (error) {
+            this.restoreSource(node);
+            console.warn('A workflow diagram did not render; its source stays visible.', error);
+          }
         }
       }
     } catch {
       // Leave <pre class="mermaid"> source visible if render fails or mermaid is unavailable.
     }
+  }
+
+  private restoreSource(node: HTMLElement): void {
+    const source = node.getAttribute('data-diagram-source');
+    node.removeAttribute('data-processed');
+    // Drop Mermaid's generated id so the next run does not collide.
+    node.removeAttribute('id');
+    if (source != null) node.textContent = source;
   }
 
   /**
@@ -474,12 +548,8 @@ export class WorkflowsTabComponent implements OnChanges, AfterViewChecked {
    */
   private resetProcessedDiagrams(): void {
     document.querySelectorAll<HTMLElement>('.workflows-tab .mermaid[data-processed]').forEach((node) => {
-      const source = node.getAttribute('data-diagram-source');
-      if (source == null) return;
-      node.removeAttribute('data-processed');
-      // Drop Mermaid's generated id so the next run does not collide.
-      node.removeAttribute('id');
-      node.textContent = source;
+      if (node.getAttribute('data-diagram-source') == null) return;
+      this.restoreSource(node);
     });
   }
 }

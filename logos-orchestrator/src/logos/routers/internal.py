@@ -920,7 +920,6 @@ async def internal_model_benchmark_completion(job_id: int, path: str, request: R
         environment="model-provider-benchmark",
         log_level="FULL",
         settings={},
-        default_priority=1,
     )
     request_id = secrets.token_urlsafe(16)
     try:

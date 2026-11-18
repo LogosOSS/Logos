@@ -1235,7 +1235,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
             is_cold_at_queue=is_cold_at_queue,
             provider_affinity=request.required_provider_id,
             raw_priority=priority_int,
-            role_rank=request.role_rank,
+            environment_rank=request.environment_rank,
+            team_priority=request.team_priority,
             api_key_id=request.api_key_id,
             request_id=request.request_id,
         )

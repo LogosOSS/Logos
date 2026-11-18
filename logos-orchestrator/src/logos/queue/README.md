@@ -11,7 +11,7 @@ The Priority Queue subsystem provides multi-level priority queue management for 
 - **Three Priority Levels**: LOW=1, NORMAL=5, HIGH=10
 - **Thread-Safe**: All operations protected with RLock for concurrent access
 - **Per-Model Queues**: Independent queues for each model
-- **Escalation Support**: Methods to move tasks between priority levels
+- **Escalation Support**: Methods to move tasks between priority levels exist on the queue, but no scheduler calls them, so entries never change tier while queued
 - **Metadata Tracking**: Enqueue time, escalation count, wait time
 
 ### Ordering
@@ -23,19 +23,26 @@ Inside the queue, entries are ordered by:
    entry always dequeues before any NORMAL entry, regardless of the values
    below.
 2. **Raw priority** — the full-precision integer the request resolved to on
-   the 1..10 scale (key override > team priority > policy priority, see
-   `pipeline.resolve_queue_priority`). The raw value refines ordering *inside*
-   a bucket: a team at priority 7 dequeues before a plain 5 in NORMAL.
-3. **Role rank** — the caller's tiebreak rank from
-   `pipeline.queue_role_rank`: application keys (2) before admin keys (1),
-   before developer/service traffic (0). This is the default intra-team
-   ordering *application > app admin > developer*; unknown callers rank 0.
-4. **FIFO** — enqueue time breaks remaining ties.
+   the 1..10 scale: the value of its SLO tier (`request_slo.SloTier`).
+3. **Caller rank** — `request_slo.environment_rank`: production key (7),
+   test key (6), logos admin (5), app admin (4), app developer (3), service
+   or unknown (1). The key's environment type decides: `production` and
+   `test` rank 7 and 6 whatever their owner's role is; `development`, `other`
+   and every key of another kind rank by the owner's role. Only a key
+   without a type falls back to its free-text environment (`production`/`prod`,
+   `test`/`testing`). Local
+   batch lines carry rank -1 (`request_slo.BATCH_ENVIRONMENT_RANK`), so they
+   trail all of them.
+4. **Team priority** — the team's application ranking set by a Logos admin
+   (higher first; unset counts as Normal, 5). It orders teams inside one tier
+   and caller rank, so a production key of a low-ranked team still beats a
+   test key of a high-ranked team.
+5. **FIFO** — enqueue time breaks remaining ties.
 
 `enqueue` takes `raw_priority` (defaults to the bucket's level) and
-`role_rank` (default 0). `move_priority` keeps the entry's role rank across
-the escalated bucket. Note that log/monitoring consumers report the *bucket*
-name (low/normal/high), so a raw 7 is logged as "normal".
+`environment_rank` (default 0) and `team_priority` (default 5, Normal). `move_priority` keeps the entry's caller rank and
+team priority across the escalated bucket. Note that log/monitoring consumers report the *bucket*
+name (low/normal/high), so entries are logged by tier bucket.
 
 ### Queue Metrics Logging
 
@@ -52,7 +59,7 @@ Three priority levels: `Priority.LOW` (1), `Priority.NORMAL` (5), `Priority.HIGH
 ### QueueEntry (Data Class)
 Metadata wrapper for queued tasks with tracking of enqueue time, escalation
 count, wait time, the entry's `raw_priority` (full-precision queue value) and
-`role_rank` (caller tiebreak rank).
+`environment_rank` (environment tiebreak rank).
 
 ### QueueStatePerPriority (Data Class)
 Queue depth breakdown: `low`, `normal`, `high` counts plus `total` property.
@@ -63,7 +70,7 @@ Thread-safe queue manager providing:
 ```python
 # Core Operations
 entry_id = queue_mgr.enqueue(task, model_id, priority,
-                             raw_priority=5, role_rank=0)
+                             raw_priority=5, environment_rank=0)
 task = queue_mgr.dequeue(model_id)  # Highest priority
 task, entry = queue_mgr.dequeue_with_entry(model_id)
 
@@ -105,6 +112,6 @@ print(f"Queue: {state.low}/{state.normal}/{state.high} (total={state.total})")
 
 ## Integration
 
-**Schedulers** (`../pipeline/`): Use queue manager for request queuing and escalation
+**Schedulers** (`../pipeline/`): Use queue manager for request queuing
 **SDI Facades** (`../sdi/`): Query queue state for availability decisions
 **Pipeline** (`../pipeline/pipeline.py`): Logs queue depths to database for analysis

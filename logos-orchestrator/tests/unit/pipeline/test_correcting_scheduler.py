@@ -198,6 +198,29 @@ def _make_request(candidates, deployments, request_id="req-1"):
 
 
 @pytest.mark.asyncio
+async def test_queue_and_wait_enqueues_with_environment_rank_and_team_priority():
+    """The caller's rank and team priority reach the queue entry."""
+    scheduler = _make_scheduler()
+    seen = {}
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("stop after enqueue")
+
+    scheduler._queue_mgr.enqueue = spy
+    request = _make_request([(1, 1.0, 5)], [{"model_id": 1, "provider_id": 10, "type": "logosnode"}])
+    request.environment_rank = 4
+    request.team_priority = 10
+
+    ettft = type("E", (), {"tier": ReadinessTier.WARM})()
+    with pytest.raises(RuntimeError, match="stop after enqueue"):
+        await scheduler._queue_and_wait((1, 10, "logosnode", 0.0, 5, ettft), request)
+
+    assert seen["environment_rank"] == 4
+    assert seen["team_priority"] == 10
+
+
+@pytest.mark.asyncio
 async def test_required_provider_affinity_selects_exact_worker_for_shared_model():
     logosnode = MockLogosNodeFacade()
     for provider_id in (10, 20):

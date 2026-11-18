@@ -107,7 +107,7 @@ demand exceeds physical capacity**, requiring dynamic sleep/wake/load/stop orche
 | `capacity/capacity_planner.py` | 4,898 | Core orchestrator: planner loop, request-time prep, eviction, VRAM validation, action execution |
 | `capacity/vram_ledger.py` | 285 | Atomic VRAM reservation tracking per provider and per GPU |
 | `capacity/demand_tracker.py` | 155 | Per-model demand scoring with exponential decay and burst detection |
-| `pipeline/base_scheduler.py` | 359 | Request scheduling, queue management, priority aging, slot transfer |
+| `pipeline/base_scheduler.py` | 359 | Request scheduling, queue management, SLO-tier ordering, slot transfer |
 
 ---
 
@@ -812,12 +812,9 @@ while dispatched < available_slots:
     # ... resolve future ...
 ```
 
-### 14.3 Priority Aging (Starvation Prevention)
+### 14.3 No Priority Aging
 
-```
-LOW priority:    after 10s → promote to NORMAL
-NORMAL priority: after 30s → promote to HIGH
-```
+The queue has no priority aging: a queued request keeps its SLO tier until it is scheduled, so a BACKGROUND request can wait behind a steady stream of higher-tier requests. See "Queue Order" in [ettft-scheduling.md](ettft-scheduling.md).
 
 ---
 

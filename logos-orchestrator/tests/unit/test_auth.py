@@ -16,9 +16,9 @@ def _api_key_row(key: str = "lg-test-abc") -> dict:
         "team_id": 2,
         "user_id": 3,
         "environment": "prod",
+        "environment_type": "production",
         "log": "BILLING",
         "settings": None,
-        "default_priority": 10,
     }
 
 
@@ -57,9 +57,9 @@ def test_authenticate_api_key_returns_auth_context(monkeypatch):
     assert ctx.team_id == 2
     assert ctx.user_id == 3
     assert ctx.environment == "prod"
+    assert ctx.environment_type == "production"
     assert ctx.log_level == "BILLING"
     assert ctx.settings == {}
-    assert ctx.default_priority == 10
 
 
 def test_authenticate_api_key_invalid_key_raises_401(monkeypatch):
@@ -81,27 +81,13 @@ def test_authenticate_api_key_missing_key_raises_401(monkeypatch):
     assert exc.value.status_code == 401
 
 
-def test_authenticate_api_key_preserves_zero_default_priority(monkeypatch):
-    """A key without a configured priority stays 0 (falls back to policy in the pipeline)."""
-    row = _api_key_row("lg-test-zero")
-    row["default_priority"] = 0
+def test_authenticate_api_key_row_without_environment_type_keeps_none(monkeypatch):
+    row = _api_key_row("lg-test-notype")
+    del row["environment_type"]
 
     _patch_db(monkeypatch, row)
 
-    ctx = auth.authenticate_api_key({"logos-key": "lg-test-zero"})
-
-    assert ctx.default_priority == 0
-
-
-def test_authenticate_api_key_missing_default_priority_defaults_to_zero(monkeypatch):
-    row = _api_key_row("lg-test-noprio")
-    del row["default_priority"]
-
-    _patch_db(monkeypatch, row)
-
-    ctx = auth.authenticate_api_key({"logos-key": "lg-test-noprio"})
-
-    assert ctx.default_priority == 0
+    assert auth.authenticate_api_key({"logos-key": "lg-test-notype"}).environment_type is None
 
 
 def test_authenticate_logos_key_shim_returns_key_and_api_key_id(monkeypatch):

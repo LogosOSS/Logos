@@ -32,6 +32,7 @@ from logos.batch_api import (
     settle_batch,
     validate_and_rewrite_batch_input,
 )
+from logos.pipeline.request_slo import SloResolution
 from logos.request_content import is_batch_api_path
 
 OPENAI_PROVIDER = {
@@ -112,7 +113,6 @@ def _auth(api_key_id=11, team_id=OWN_TEAM):
         environment="test",
         log_level="BILLING",
         settings={},
-        default_priority=0,
     )
 
 
@@ -1090,7 +1090,6 @@ def test_a_team_less_key_cannot_reach_another_users_objects(monkeypatch):
         environment="test",
         log_level="BILLING",
         settings={},
-        default_priority=0,
     )
     _patch_env(monkeypatch, db, lambda request: httpx.Response(200, json={"id": "leaked"}), auth=stranger)
 
@@ -2589,14 +2588,14 @@ def test_another_teams_local_object_is_a_404(monkeypatch):
     assert client.get("/v1/batches/batch_local").status_code == 404
 
 
-def test_a_local_batch_runs_its_lines_as_low_priority_requests(monkeypatch):
+def test_a_local_batch_runs_its_lines_as_background_requests(monkeypatch):
     # Each line goes through the ordinary pipeline, so it is authorised, routed,
     # logged and metered like any other request — which is why a Logos-run batch
     # needs no settlement pass.
     executed = []
 
     async def fake_execute(path, headers, body, client_ip, auth, log_id):
-        executed.append((path, body["model"], auth.default_priority, log_id))
+        executed.append((path, body["model"], main.build_slo_fields(auth, headers), log_id))
         return {"status_code": 200, "data": {"model": body["model"], "usage": {"prompt_tokens": 5}}}
 
     stored = {}
@@ -2627,9 +2626,9 @@ def test_a_local_batch_runs_its_lines_as_low_priority_requests(monkeypatch):
                 "team_id": OWN_TEAM,
                 "user_id": 13,
                 "environment": "test",
+                "environment_type": "production",
                 "log": "BILLING",
                 "settings": {},
-                "default_priority": 10,
             }
 
         def get_local_batch_lines(self, object_id):
@@ -2674,8 +2673,9 @@ def test_a_local_batch_runs_its_lines_as_low_priority_requests(monkeypatch):
 
     assert written and written.startswith("file-")
     assert [name for _, name, _, _ in executed] == ["qwen3-32b", "qwen3-32b"]
-    # The key's own priority is 10 (HIGH); batch work runs at LOW regardless.
-    assert {priority for _, _, priority, _ in executed} == {batch_local.LOCAL_BATCH_PRIORITY}
+    # The key's own priority is 10 (HIGH); batch lines carry no workflow tag, so they are BACKGROUND, and their
+    # environment rank (-1) is below every key environment, whatever the key's own environment type is.
+    assert {slo for _, _, slo, _ in executed} == {(SloResolution(), -1)}
     # Each line opens its own usage-log row: that is what the pipeline writes
     # the response's tokens onto, so without it the work would cost money and
     # never reach the ledger.
@@ -2964,7 +2964,7 @@ def test_the_result_file_keeps_input_order_when_lines_finish_out_of_order(monkey
     assert [row["custom_id"] for row in output] == ["a", "b"]
 
 
-def _runner_key_row(default_priority=1):
+def _runner_key_row():
     return {
         "id": 11,
         "key_value": "lg-test",
@@ -2975,7 +2975,6 @@ def _runner_key_row(default_priority=1):
         "environment": "test",
         "log": "BILLING",
         "settings": {},
-        "default_priority": default_priority,
     }
 
 
@@ -3668,7 +3667,6 @@ def test_a_cancel_before_the_runner_started_still_finishes_the_batch(monkeypatch
                 "environment": "test",
                 "log": "BILLING",
                 "settings": {},
-                "default_priority": 1,
             }
 
         def get_local_batch_lines(self, object_id):

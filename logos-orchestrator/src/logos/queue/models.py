@@ -60,6 +60,10 @@ class Priority(IntEnum):
             return cls.NORMAL
 
 
+# Team priority that stands in for an unset (NULL) team ranking: a team nobody ranked queues as Normal.
+DEFAULT_TEAM_PRIORITY = int(Priority.NORMAL)
+
+
 @dataclass
 class QueueEntry:
     """
@@ -88,17 +92,23 @@ class QueueEntry:
     """Current priority (may be escalated from original)."""
 
     raw_priority: int = 0
-    """Full-precision integer priority the request resolved to (team/key/policy
-    scale, 1..10). ``current_priority`` only carries the LOW/NORMAL/HIGH bucket
-    this raw value maps to; the raw value refines ordering *inside* a bucket,
-    so e.g. a team priority of 7 dequeues before a plain 5 in NORMAL."""
+    """Full-precision integer priority the request resolved to (1..10 scale;
+    the request's SLO tier value). ``current_priority`` only carries the
+    LOW/NORMAL/HIGH bucket this raw value maps to; the raw value refines
+    ordering *inside* a bucket."""
 
-    role_rank: int = 0
-    """Queue tiebreak rank of the caller within equal priority (pipeline.
-    queue_role_rank): application keys (2) dequeue before admin keys (1),
-    which dequeue before developer/service traffic (0); equal ranks fall
-    back to FIFO. 0 is also the safe default for callers without a caller
-    identity (benchmarks, internal jobs)."""
+    environment_rank: int = 0
+    """Queue tiebreak rank of the caller within equal priority
+    (request_slo.environment_rank): production (7), test (6), logos admin (5),
+    app admin (4), app developer (3), service or unknown (1), local batch (-1);
+    higher dequeues first and equal ranks fall back to team priority, then
+    FIFO. 0 is the default for callers without a rank (benchmarks, internal
+    jobs)."""
+
+    team_priority: int = DEFAULT_TEAM_PRIORITY
+    """The calling team's application ranking (admin-set; higher dequeues
+    first). It orders teams inside one tier and environment rank; equal values
+    fall back to FIFO. An unset ranking counts as Normal (5)."""
 
     enqueue_time: datetime = field(default_factory=datetime.now)
     """When this entry was added to the queue."""

@@ -55,7 +55,6 @@ def test_get_api_key_by_value_found():
         "log": "BILLING",
         "settings": {},
         "is_active": True,
-        "default_priority": 1,
     }
     db = _db_fetchone(data)
     result = db.get_api_key_by_value("lg-test-abc")

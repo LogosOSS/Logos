@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from logos import batch_credential, refcache
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import LoggingLevel
+from logos.queue.models import DEFAULT_TEAM_PRIORITY
 
 # Per-request opt-in/out for FULL logging. Carries a LoggingLevel value
 # (FULL / BILLING) or the plain words yes/no, and when present overrides the
@@ -128,20 +129,19 @@ class AuthContext:
     environment: Optional[str]
     log_level: str
     settings: Optional[dict]
-    # Queue priority the key owner configured for this key (1/5/10 scale, see
-    # queue.models.Priority). 0 means "not set": the request falls back to the
-    # team's priority, then the policy-level one (see
-    # pipeline.resolve_queue_priority).
-    default_priority: int = 0
     # The calling user's platform role ('app_developer' | 'app_admin' |
     # 'logos_admin'), None for keys without a user (application/service keys
-    # whose owner is a team). Drives the queue role tiebreak — see
-    # pipeline.queue_role_rank.
+    # whose owner is a team).
     user_role: Optional[str] = None
-    # Queue priority the Logos admin set for the key's team (1/5/10 scale),
-    # 0 = not set. Dominates the policy-level priority; the key's own
-    # default_priority still wins over it.
-    team_priority: int = 0
+    # The team's application ranking set by a Logos admin (higher first); an unset ranking is Normal (5). The queue
+    # orders teams by it inside one tier and caller rank.
+    team_priority: int = DEFAULT_TEAM_PRIORITY
+    # The key's environment type (production | test | development | other); NULL on keys that have none. The queue
+    # ranks by it, and by the ``environment`` text only when it is None (see request_slo.environment_rank).
+    environment_type: Optional[str] = None
+    # Queue environment rank that replaces the rank of the key's environment (see request_slo.environment_rank); None
+    # keeps the key's own rank. Local batch lines set it to request_slo.BATCH_ENVIRONMENT_RANK.
+    environment_rank_override: Optional[int] = None
     cloud_rl: Optional[dict] = None
     local_rl: Optional[dict] = None
     # Request-scoped, set by auth_parse_log: the proxy-mode model resolution
@@ -191,16 +191,15 @@ def _auth_context_from_key_row(row: Dict[str, Any]) -> AuthContext:
         team_id=row["team_id"],
         user_id=row["user_id"],
         environment=row["environment"],
+        environment_type=row.get("environment_type"),
         log_level=row.get("log") or "BILLING",
         settings=row.get("settings") if row.get("settings") is not None else {},
-        # Preserve 0 (the webservice/UI "not set" sentinel) so the pipeline
-        # can fall back to the team's, then the policy-level priority.
-        default_priority=row.get("default_priority") or 0,
         # None for keys without a user row (LEFT JOIN): the role tiebreak
         # then treats the traffic as plain developer traffic.
         user_role=row.get("role"),
-        # NULL (admin never set one) or no team both read as 0 = not set.
-        team_priority=row.get("team_priority") or 0,
+        # The team's tiebreaker inside one tier and caller rank. NULL (admin
+        # never set one) or no team both read as Normal.
+        team_priority=row.get("team_priority") or DEFAULT_TEAM_PRIORITY,
         # Absent on the batch-credential row shape (get_api_key_by_id selects
         # no users join): None routes resolution to the permitted set, which
         # is exactly what the SQL fallback computes for non-admins.

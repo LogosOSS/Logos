@@ -100,25 +100,77 @@ def test_has_cold_queued_entries_clears_after_dequeue():
     assert mgr.has_cold_queued_entries(5, 1) is False
 
 
-def test_role_rank_orders_within_equal_priority():
-    """Within one priority, application keys (rank 2) dequeue before admin
-    keys (rank 1), which dequeue before developer traffic (rank 0) — the
-    default intra-team ordering application > app admin > developer."""
+def test_environment_rank_orders_within_equal_priority():
+    """Within one priority, production (7) dequeues before test (6), logos admin (5), app admin (4),
+    app developer (3) and service or unknown (1)."""
     mgr = PriorityQueueManager()
-    for tid, rank in ((1, 0), (2, 1), (3, 2)):
-        mgr.enqueue(DummyTask(tid), model_id=5, priority=Priority.NORMAL, role_rank=rank)
+    for tid, rank in ((1, 1), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)):
+        mgr.enqueue(DummyTask(tid), model_id=5, priority=Priority.NORMAL, environment_rank=rank)
 
-    assert mgr.dequeue(5).get_id() == 3
+    assert [mgr.dequeue(5).get_id() for _ in range(6)] == [6, 5, 4, 3, 2, 1]
+
+
+def test_team_priority_orders_teams_within_equal_environment_rank():
+    """Inside one tier and environment rank, the higher team priority dequeues first; equal values stay FIFO."""
+    mgr = PriorityQueueManager()
+    for tid, team_priority in ((1, 1), (2, 5), (3, 10), (4, 5)):
+        mgr.enqueue(
+            DummyTask(tid),
+            model_id=5,
+            priority=Priority.NORMAL,
+            environment_rank=7,
+            team_priority=team_priority,
+        )
+
+    assert [mgr.dequeue(5).get_id() for _ in range(4)] == [3, 2, 4, 1]
+
+
+def test_unset_team_priority_counts_as_normal():
+    """An unranked team (default) sits between a Low and a High team, level with Normal."""
+    mgr = PriorityQueueManager()
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, environment_rank=3, team_priority=1)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, environment_rank=3)
+    mgr.enqueue(DummyTask(3), model_id=5, priority=Priority.NORMAL, environment_rank=3, team_priority=5)
+    mgr.enqueue(DummyTask(4), model_id=5, priority=Priority.NORMAL, environment_rank=3, team_priority=10)
+
+    assert [mgr.dequeue(5).get_id() for _ in range(4)] == [4, 2, 3, 1]
+
+
+def test_environment_rank_outranks_team_priority():
+    """A production key of a low-ranked team still dequeues before a test key of a high-ranked team."""
+    mgr = PriorityQueueManager()
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, environment_rank=6, team_priority=10)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, environment_rank=7, team_priority=1)
+
     assert mgr.dequeue(5).get_id() == 2
     assert mgr.dequeue(5).get_id() == 1
 
 
-def test_role_rank_default_zero_waits_behind_ranked_traffic():
+def test_tier_outranks_team_priority():
+    """The SLO tier decides first: a higher tier beats any team priority in a lower tier."""
+    mgr = PriorityQueueManager()
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.LOW, raw_priority=1, environment_rank=7, team_priority=10)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.HIGH, raw_priority=10, environment_rank=1, team_priority=1)
+
+    assert mgr.dequeue(5).get_id() == 2
+    assert mgr.dequeue(5).get_id() == 1
+
+
+def test_background_batch_rank_dequeues_after_every_environment_rank():
+    """A request ranked -1 (local batch) trails production (7), test (6) and service (1) in the same priority."""
+    mgr = PriorityQueueManager()
+    for tid, rank in ((1, -1), (2, 1), (3, 6), (4, 7)):
+        mgr.enqueue(DummyTask(tid), model_id=5, priority=Priority.LOW, environment_rank=rank)
+
+    assert [mgr.dequeue(5).get_id() for _ in range(4)] == [4, 3, 2, 1]
+
+
+def test_environment_rank_default_zero_waits_behind_ranked_traffic():
     """Callers that do not set a rank (benchmarks, internal jobs) queue at
-    rank 0 and wait behind interactive traffic of the same priority."""
+    rank 0 and wait behind ranked traffic of the same priority."""
     mgr = PriorityQueueManager()
     mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL)  # no rank → 0
-    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, role_rank=1)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, environment_rank=1)
 
     assert mgr.dequeue(5).get_id() == 2
     assert mgr.dequeue(5).get_id() == 1
@@ -129,7 +181,7 @@ def test_fifo_within_equal_priority_and_rank(monkeypatch):
     monkeypatch.setattr(priority_queue_module, "datetime", _FakeDateTime)
     mgr = PriorityQueueManager()
     for tid in (1, 2, 3):
-        mgr.enqueue(DummyTask(tid), model_id=5, priority=Priority.NORMAL, role_rank=1)
+        mgr.enqueue(DummyTask(tid), model_id=5, priority=Priority.NORMAL, environment_rank=1)
 
     assert mgr.dequeue(5).get_id() == 1
     assert mgr.dequeue(5).get_id() == 2
@@ -137,72 +189,83 @@ def test_fifo_within_equal_priority_and_rank(monkeypatch):
 
 
 def test_raw_priority_refines_ordering_inside_a_bucket():
-    """Team priorities between the 1/5/10 buckets keep their exact value: a
-    team at 7 dequeues before a plain 5 inside NORMAL."""
+    """Raw priorities between the 1/5/10 buckets keep their exact value: a
+    raw 7 dequeues before a plain 5 inside NORMAL."""
     mgr = PriorityQueueManager()
-    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=5, role_rank=0)
-    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, raw_priority=7, role_rank=0)
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=5, environment_rank=0)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, raw_priority=7, environment_rank=0)
 
     assert mgr.dequeue(5).get_id() == 2
     assert mgr.dequeue(5).get_id() == 1
 
 
-def test_default_priority_ranks_with_explicit_normal_by_role_rank():
-    """Regression: a request with everything unset resolves to NORMAL's raw
-    value (5), so it sits level with explicit NORMAL (5) traffic in the same
-    bucket and the role-rank tiebreak applies between them. With the old
-    raw_priority=0 the default entry ranked *below* explicit NORMAL and a
-    higher role rank on it could never win."""
+def test_default_raw_priority_ranks_with_explicit_normal_by_environment_rank():
+    """A request with everything unset resolves to NORMAL's raw value (5), so it
+    sits level with explicit NORMAL (5) traffic in the same bucket and the
+    environment-rank tiebreak applies between them."""
     mgr = PriorityQueueManager()
-    # Default caller (application key, rank 2) resolved to NORMAL's raw 5 ...
+    # Default caller (production key, rank 2) resolved to NORMAL's raw 5 ...
     mgr.enqueue(
         DummyTask(1),
         model_id=5,
         priority=Priority.from_int(int(Priority.NORMAL)),
         raw_priority=int(Priority.NORMAL),
-        role_rank=2,
+        environment_rank=2,
     )
-    # ... next to an explicit NORMAL (raw 5) developer request (rank 0).
-    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, raw_priority=5, role_rank=0)
+    # ... next to an explicit NORMAL (raw 5) other-environment request (rank 0).
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, raw_priority=5, environment_rank=0)
 
-    # Same bucket, same raw: the higher role rank dequeues first.
+    # Same bucket, same raw: the higher environment rank dequeues first.
     assert mgr.dequeue(5).get_id() == 1
     assert mgr.dequeue(5).get_id() == 2
 
 
-def test_bucket_still_dominates_raw_priority_and_role():
+def test_bucket_still_dominates_raw_priority_and_environment_rank():
     """A HIGH entry (raw 10) dequeues before any NORMAL entry, whatever its
-    raw value or role rank; the bucket comes first."""
+    raw value or environment rank; the bucket comes first."""
     mgr = PriorityQueueManager()
-    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=7, role_rank=2)
-    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.HIGH, raw_priority=10, role_rank=0)
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=7, environment_rank=2)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.HIGH, raw_priority=10, environment_rank=0)
 
     assert mgr.dequeue(5).get_id() == 2
     assert mgr.dequeue(5).get_id() == 1
 
 
-def test_role_rank_beats_raw_priority_only_inside_the_same_bucket():
+def test_environment_rank_beats_raw_priority_only_inside_the_same_bucket():
     """Across buckets the raw priority decides; a rank-0 HIGH entry still
     beats a rank-2 NORMAL entry."""
     mgr = PriorityQueueManager()
-    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=5, role_rank=2)
-    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.HIGH, raw_priority=10, role_rank=0)
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.NORMAL, raw_priority=5, environment_rank=2)
+    mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.HIGH, raw_priority=10, environment_rank=0)
 
     assert mgr.dequeue(5).get_id() == 2
 
 
-def test_move_priority_preserves_role_rank():
-    """Escalation changes the bucket, not the caller's tiebreak rank: a rank-2
-    entry escalated to HIGH still dequeues before a rank-0 HIGH entry."""
+def test_move_priority_preserves_environment_rank():
+    """Escalation changes the bucket, not the caller's tiebreak rank: a rank-7
+    entry escalated to HIGH still dequeues before a rank-1 HIGH entry."""
     mgr = PriorityQueueManager()
-    low = mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.HIGH, role_rank=0)
-    normal_app = mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, role_rank=2)
+    low = mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.HIGH, environment_rank=1)
+    normal_prod = mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, environment_rank=7)
 
-    assert mgr.move_priority(normal_app, Priority.HIGH) is True
+    assert mgr.move_priority(normal_prod, Priority.HIGH) is True
 
-    assert mgr.dequeue(5).get_id() == 2  # escalated app key, rank preserved
+    assert mgr.dequeue(5).get_id() == 2  # escalated production entry, rank preserved
     assert mgr.dequeue(5).get_id() == 1
     assert mgr.get_entry_info(low) is None
+
+
+def test_move_priority_preserves_team_priority():
+    """An escalated entry keeps its team priority: it still beats a same-rank HIGH entry of a lower team."""
+    mgr = PriorityQueueManager()
+    mgr.enqueue(DummyTask(1), model_id=5, priority=Priority.HIGH, environment_rank=3, team_priority=1)
+    escalated = mgr.enqueue(DummyTask(2), model_id=5, priority=Priority.NORMAL, environment_rank=3, team_priority=10)
+
+    assert mgr.move_priority(escalated, Priority.HIGH) is True
+    assert mgr.get_entry_info(escalated).team_priority == 10
+
+    assert mgr.dequeue(5).get_id() == 2
+    assert mgr.dequeue(5).get_id() == 1
 
 
 def test_queued_entries_are_countable_by_caller_key():

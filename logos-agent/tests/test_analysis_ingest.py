@@ -49,6 +49,7 @@ class _Conn:
         self.analysed_commit = analysed_commit
         self._next_analysis_id = 9
         self._next_workflow_id = 100
+        self._next_step_id = 1000
         self.link_slug = link_slug
 
     async def __aenter__(self):
@@ -83,6 +84,9 @@ class _Conn:
             wid = self._next_workflow_id
             self._next_workflow_id += 1
             return _Result(wid)
+        if "INSERT INTO ai_workflow_steps" in text_sql:
+            self._next_step_id += 1
+            return _Result(self._next_step_id)
         return _Result(None)
 
     async def commit(self):
@@ -617,3 +621,528 @@ def test_matching_ten_thousand_rows_in_one_group_is_cheap():
     rows = [{"file_path": "a.py", "workflow_name": "chat", "start_line": i} for i in range(10_000)]
     previous = [{"id": i, **r} for i, r in enumerate(rows)]
     assert analysis_ingest.match_recommendations(previous, rows) == {}
+
+
+# ---------------------------------------------------------------------------
+# Workflow steps: tags, links and carry-over
+# ---------------------------------------------------------------------------
+
+
+class _StepStore:
+    """In-memory ai_workflows / ai_workflow_steps shared by the connections of one test."""
+
+    def __init__(self):
+        self.workflows: dict[int, dict] = {}
+        self.steps: list[dict] = []
+        self.next_workflow_id = 100
+        self.next_step_id = 1000
+
+    def add_workflow(self, analysis_id, name, team_id=7):
+        wid = self.next_workflow_id
+        self.next_workflow_id += 1
+        self.workflows[wid] = {"id": wid, "analysis_id": analysis_id, "name": name, "team_id": team_id}
+        return wid
+
+    def add_step(self, workflow_id, name, *, tag=None, confirmed_slo=None, team_id=7, slo="ux-high-prio"):
+        sid = self.next_step_id
+        self.next_step_id += 1
+        self.steps.append(
+            {
+                "id": sid,
+                "workflow_id": workflow_id,
+                "team_id": team_id,
+                "name": name,
+                "sort_order": len(self.steps),
+                "tag": tag,
+                "recommended_slo": slo,
+                "confirmed_slo": confirmed_slo,
+            }
+        )
+        return sid
+
+    def step(self, sid):
+        return next(s for s in self.steps if s["id"] == sid)
+
+    def of_analysis(self, analysis_id):
+        ids = {w for w, row in self.workflows.items() if row["analysis_id"] == analysis_id}
+        return [s for s in self.steps if s["workflow_id"] in ids]
+
+
+class _StepConn(_Conn):
+    """A connection that answers the step statements from a shared store."""
+
+    def __init__(
+        self, store, *, analysis_id, previous_analysis_id=None, existing_analysis_id=None, team_id=7, **kwargs
+    ):
+        super().__init__(**kwargs)
+        self.store = store
+        self.team_id = team_id
+        self._next_analysis_id = analysis_id
+        self.previous_analysis_id = previous_analysis_id
+        self.existing_analysis_id = existing_analysis_id
+
+    async def execute(self, sql, params=None):
+        text_sql = " ".join(str(sql).split())
+        params = params or {}
+        store = self.store
+        if "FROM team_repositories" in text_sql and "SELECT" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result({"team_id": self.team_id, "repo_slug": self.link_slug})
+        if "pg_advisory_xact_lock" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result(None)
+        if "SELECT tag FROM ai_workflow_steps" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result([{"tag": s["tag"]} for s in store.steps if s["team_id"] == params["team_id"] and s["tag"]])
+        if "SELECT id FROM ai_workflow_analyses" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result(self.existing_analysis_id)
+        if "DELETE FROM ai_workflows" in text_sql:
+            self.statements.append((text_sql, params))
+            gone = {w for w, row in store.workflows.items() if row["analysis_id"] == params["id"]}
+            store.steps = [s for s in store.steps if s["workflow_id"] not in gone]
+            store.workflows = {w: row for w, row in store.workflows.items() if w not in gone}
+            return _Result(None)
+        if "INSERT INTO ai_workflows" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result(store.add_workflow(params["analysis_id"], params["name"], self.team_id))
+        if "FROM ai_workflows w" in text_sql and "diagram_set_by_owner" in text_sql:
+            self.statements.append((text_sql, params))
+            rows = [
+                {"id": w["id"], "name": w["name"], "diagram_mermaid": "", "diagram_set_by_owner": False}
+                for w in store.workflows.values()
+                if w["analysis_id"] == self.previous_analysis_id
+            ]
+            return _Result(rows)
+        if "SELECT w.name AS workflow_name" in text_sql:
+            self.statements.append((text_sql, params))
+            return _Result(
+                [
+                    {
+                        "workflow_name": store.workflows[s["workflow_id"]]["name"],
+                        "name": s["name"],
+                        "tag": s["tag"],
+                        "confirmed_slo": s["confirmed_slo"],
+                    }
+                    for s in store.of_analysis(params["id"])
+                ]
+            )
+        if "FROM ai_workflow_steps s" in text_sql:
+            self.statements.append((text_sql, params))
+            rows = [dict(s) for s in store.steps if s["workflow_id"] in params["ids"]]
+            return _Result(rows)
+        if "UPDATE ai_workflow_steps SET tag = NULL" in text_sql:
+            self.statements.append((text_sql, params))
+            store.step(params["id"])["tag"] = None
+            return _Result(None)
+        if "INSERT INTO ai_workflow_steps" in text_sql:
+            self.statements.append((text_sql, params))
+            tag = params["tag"]
+            if tag is not None and any(s["team_id"] == params["team_id"] and s["tag"] == tag for s in store.steps):
+                raise AssertionError(f"unique (team_id, tag) violated for {tag!r}")
+            sid = store.add_step(
+                params["workflow_id"],
+                params["name"],
+                tag=tag,
+                confirmed_slo=params["confirmed_slo"],
+                team_id=params["team_id"],
+                slo=params["recommended_slo"],
+            )
+            store.step(sid)["sort_order"] = params["sort_order"]
+            return _Result(sid)
+        return await super().execute(sql, params)
+
+
+def _steps_payload(*recs, workflow="chat"):
+    return {
+        "commit_sha": "def456",
+        "workflows": [{"name": workflow, "diagram_mermaid": "flowchart TD\n  A", "sort_order": 0}],
+        "recommendations": [{"workflow": workflow, "file_path": "src/llm.py", **rec} for rec in recs],
+    }
+
+
+async def _ingest_steps(
+    monkeypatch, store, payload, *, analysis_id, team_repository_id=11, session_id=5, **conn_kwargs
+):
+    conn = _StepConn(store, analysis_id=analysis_id, **conn_kwargs)
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+    await analysis_ingest.upsert_analysis(session_id=session_id, team_repository_id=team_repository_id, payload=payload)
+    return conn
+
+
+def _rec_inserts(conn):
+    return [p for sql, p in conn.statements if "INSERT INTO ai_llm_call_recommendations" in sql]
+
+
+def test_normalize_workflow_tag():
+    normalize = analysis_ingest.normalize_workflow_tag
+    assert normalize("Summarise Ticket") == "summarise-ticket"
+    assert normalize("  Summarise_ticket!! (v2)  ") == "summarise-ticket-v2"
+    assert normalize("a -- b___c") == "a-b-c"
+    assert normalize("--Edge--") == "edge"
+    assert normalize("Über naïve") == "ber-nave"
+    assert normalize("'; DROP TABLE x;--") == "drop-table-x"
+    assert normalize("") is None
+    assert normalize("   ") is None
+    assert normalize("!!!") is None
+    assert normalize(None) is None
+    long = normalize("a" * 200)
+    assert long == "a" * 80
+    assert normalize("a" * 79 + " b") == "a" * 79
+
+
+def test_unique_workflow_tag_adds_numeric_suffix_and_respects_80_chars():
+    unique = analysis_ingest.unique_workflow_tag
+    taken: set[str] = {"summarise"}
+    assert unique("summarise", taken) == "summarise-2"
+    assert unique("summarise", taken) == "summarise-3"
+    assert unique("fresh", taken) == "fresh"
+    assert taken == {"summarise", "summarise-2", "summarise-3", "fresh"}
+    assert unique(None, taken) is None
+
+    base = "a" * 80
+    taken = {base}
+    second = unique(base, taken)
+    assert second == "a" * 78 + "-2" and len(second) == 80
+    third = unique(base, taken)
+    assert third == "a" * 78 + "-3" and len(third) == 80
+    assert taken == {base, second, third}
+
+    many = {f"t-{i}" for i in range(2, 12)} | {"t"}
+    assert unique("t", many) == "t-12"
+    # A base cut for the suffix never leaves a dangling hyphen.
+    dashed = "a" * 77 + "-" + "bb"
+    assert unique(dashed, {dashed}) == "a" * 77 + "-2" and len(unique(dashed, {dashed})) == 79
+    ten = {"b" * 80} | {"b" * 78 + f"-{i}" for i in range(2, 10)}
+    result = unique("b" * 80, ten)
+    assert result == "b" * 77 + "-10" and len(result) == 80
+
+
+async def test_ingest_creates_one_step_per_call_and_links_recommendations(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload(
+        {"start_line": 30, "step": "Summarise", "recommended_slo": "ux-background"},
+        {"start_line": 10, "step": "Classify", "recommended_slo": "ux-critical"},
+        {"start_line": 5, "step": " Summarise ", "recommended_slo": "ux-critical"},
+    )
+    conn = await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    steps = store.of_analysis(9)
+    # Steps follow line order; the second call of the same name is disambiguated.
+    assert [(s["name"], s["sort_order"], s["tag"]) for s in steps] == [
+        ("Summarise", 0, "summarise"),
+        ("Classify", 1, "classify"),
+        ("Summarise (2)", 2, "summarise-2"),
+    ]
+    assert [s["recommended_slo"] for s in steps] == ["ux-critical", "ux-critical", "ux-background"]
+    assert all(s["confirmed_slo"] is None and s["team_id"] == 7 for s in steps)
+    recs = _rec_inserts(conn)
+    by_line = {r["start_line"]: r["step_id"] for r in recs}
+    assert by_line[5] == steps[0]["id"]
+    assert by_line[10] == steps[1]["id"]
+    assert by_line[30] == steps[2]["id"]
+    assert len(set(by_line.values())) == 3
+    # Tags reach SQL only as bound parameters, and the team lock comes first.
+    statements = [sql for sql, _ in conn.statements]
+    lock = next(
+        i for i, sql in enumerate(statements) if "pg_advisory_xact_lock(hashtext('ai-workflow-tags'), :team_id)" in sql
+    )
+    first_insert = next(i for i, sql in enumerate(statements) if "INSERT INTO ai_workflow_steps" in sql)
+    assert lock < first_insert
+    step_sql = next(sql for sql in statements if "INSERT INTO ai_workflow_steps" in sql)
+    assert ":tag" in step_sql and "summarise" not in step_sql
+
+
+async def test_missing_step_name_falls_back_to_numbered_step(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload(
+        {"start_line": 1},
+        {"start_line": 2, "step_name": "Legacy name"},
+        {"start_line": 3, "step": "  "},
+    )
+    conn = await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    assert [s["name"] for s in store.of_analysis(9)] == ["Step 1", "Legacy name", "Step 2"]
+    assert [s["tag"] for s in store.of_analysis(9)] == ["step-1", "legacy-name", "step-2"]
+    assert [r["step_id"] for r in _rec_inserts(conn)] == [s["id"] for s in store.of_analysis(9)]
+
+
+def _previous_with_step(store, name="Summarise", *, tag="summarise", confirmed="ux-critical"):
+    wid = store.add_workflow(5, "chat")
+    return store.add_step(wid, name, tag=tag, confirmed_slo=confirmed)
+
+
+async def test_reanalysis_carries_tag_and_confirmed_slo_to_the_matching_step(monkeypatch):
+    store = _StepStore()
+    _previous_with_step(store, tag="summarise-2")
+    payload = _steps_payload({"start_line": 1, "step": "Summarise", "recommended_slo": "ux-background"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    (step,) = store.of_analysis(9)
+    assert step["tag"] == "summarise-2"
+    assert step["confirmed_slo"] == "ux-critical"
+    assert step["recommended_slo"] == "ux-background"
+
+
+async def test_carry_over_clears_the_previous_steps_tag(monkeypatch):
+    store = _StepStore()
+    old = _previous_with_step(store)
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"})
+    conn = await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    assert store.step(old)["tag"] is None
+    assert store.step(old)["confirmed_slo"] == "ux-critical"
+    statements = [sql for sql, _ in conn.statements]
+    clear = next(i for i, sql in enumerate(statements) if "UPDATE ai_workflow_steps SET tag = NULL" in sql)
+    insert = next(i for i, sql in enumerate(statements) if "INSERT INTO ai_workflow_steps" in sql)
+    assert clear < insert
+
+
+async def test_duplicate_step_name_is_not_carried(monkeypatch):
+    store = _StepStore()
+    wid = store.add_workflow(5, "chat")
+    first = store.add_step(wid, "Summarise", tag="summarise", confirmed_slo="ux-critical")
+    second = store.add_step(wid, "Summarise", tag="summarise-x", confirmed_slo="ux-critical")
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    (step,) = store.of_analysis(9)
+    assert step["confirmed_slo"] is None
+    assert step["tag"] == "summarise-2"
+    assert store.step(first)["tag"] == "summarise" and store.step(second)["tag"] == "summarise-x"
+
+
+async def test_renamed_step_gets_a_fresh_tag(monkeypatch):
+    store = _StepStore()
+    old = _previous_with_step(store)
+    payload = _steps_payload({"start_line": 1, "step": "Summarise tickets"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    (step,) = store.of_analysis(9)
+    assert step["tag"] == "summarise-tickets"
+    assert step["confirmed_slo"] is None
+    assert store.step(old)["tag"] == "summarise"
+
+
+async def test_tags_are_unique_per_team_across_repositories(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, team_repository_id=11, session_id=5)
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=10, team_repository_id=12, session_id=6)
+    other_team = await _ingest_steps(
+        monkeypatch, store, payload, analysis_id=11, team_repository_id=13, session_id=7, team_id=8
+    )
+    assert [s["tag"] for s in store.of_analysis(9)] == ["summarise"]
+    assert [s["tag"] for s in store.of_analysis(10)] == ["summarise-2"]
+    assert [s["tag"] for s in store.of_analysis(11)] == ["summarise"]
+    assert any("pg_advisory_xact_lock" in sql for sql, _ in other_team.statements)
+
+
+async def test_reingest_of_same_session_keeps_a_suffixed_tag_and_its_confirmed_slo(monkeypatch):
+    store = _StepStore()
+    # Another repository of the same team already holds `summarise`.
+    other = store.add_workflow(3, "other")
+    store.add_step(other, "Summarise", tag="summarise")
+    _previous_with_step(store, tag="summarise-3")
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    (first,) = store.of_analysis(9)
+    assert first["tag"] == "summarise-3"
+
+    # The same session ingests again: its own workflows (and steps) are replaced.
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5, existing_analysis_id=9)
+    (again,) = store.of_analysis(9)
+    assert again["id"] != first["id"]
+    assert again["tag"] == "summarise-3"
+    assert again["confirmed_slo"] == "ux-critical"
+    assert len([s for s in store.steps if s["tag"] == "summarise-3"]) == 1
+
+
+async def test_reingest_that_renames_the_step_does_not_carry_the_old_tag(monkeypatch):
+    store = _StepStore()
+    other = store.add_workflow(3, "other")
+    store.add_step(other, "Summarise", tag="summarise")
+    _previous_with_step(store, tag="summarise-3")
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+
+    renamed = _steps_payload({"start_line": 1, "step": "Condense"})
+    await _ingest_steps(monkeypatch, store, renamed, analysis_id=9, previous_analysis_id=5, existing_analysis_id=9)
+    (step,) = store.of_analysis(9)
+    assert step["name"] == "Condense"
+    assert step["tag"] == "condense"
+    assert step["confirmed_slo"] is None
+    assert not any(s["tag"] == "summarise-3" for s in store.steps)
+
+
+async def test_fallback_step_numbers_count_only_unnamed_calls_in_line_order(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload(
+        {"start_line": 30},
+        {"start_line": 20, "step": "Named"},
+        {"start_line": 10},
+    )
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    assert {s["name"] for s in store.of_analysis(9)} == {"Step 1", "Step 2", "Named"}
+    # Naming one call or reordering the output does not shift the other fallbacks.
+    store2 = _StepStore()
+    reordered = _steps_payload(
+        {"start_line": 10},
+        {"start_line": 30},
+        {"start_line": 20, "step": "Named"},
+    )
+    conn = await _ingest_steps(monkeypatch, store2, reordered, analysis_id=9)
+    by_line = {r["start_line"]: r["step_id"] for r in _rec_inserts(conn)}
+    names = {s["id"]: s["name"] for s in store2.of_analysis(9)}
+    assert names[by_line[10]] == "Step 1"
+    assert names[by_line[30]] == "Step 2"
+
+
+async def test_step_name_without_ascii_letters_still_gets_a_tag(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload(
+        {"start_line": 1, "step": "要約"},
+        {"start_line": 2, "step": "!!!"},
+    )
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    assert [(s["name"], s["tag"]) for s in store.of_analysis(9)] == [("要約", "step"), ("!!!", "step-2")]
+
+
+async def test_step_name_is_cut_to_200_characters(monkeypatch):
+    store = _StepStore()
+    long_name = "x" * 500
+    payload = _steps_payload({"start_line": 1, "step": long_name}, {"start_line": 2, "step": "x" * 300})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    first, second = store.of_analysis(9)
+    assert first["name"] == "x" * 200
+    assert second["name"] == "x" * 196 + " (2)" and len(second["name"]) == 200
+
+
+async def test_reingest_keeps_a_tag_when_a_new_step_normalizing_to_it_comes_first(monkeypatch):
+    store = _StepStore()
+    first = _steps_payload({"start_line": 1, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, first, analysis_id=9)
+    assert [s["tag"] for s in store.of_analysis(9)] == ["summarise"]
+
+    again = _steps_payload({"start_line": 1, "step": "summarise."}, {"start_line": 2, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, again, analysis_id=9, existing_analysis_id=9)
+    assert {s["name"]: s["tag"] for s in store.of_analysis(9)} == {
+        "summarise.": "summarise-2",
+        "Summarise": "summarise",
+    }
+
+
+# Steps of call sites that were already decided start confirmed.
+
+
+def _decided_payload():
+    return _steps_payload({"start_line": 10, "step": "Summarise", "recommended_slo": "ux-critical"})
+
+
+async def _ingest_decided(monkeypatch, store, previous, **kwargs):
+    conn = _StepConn(store, analysis_id=9, previous=[previous], **kwargs)
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+    await analysis_ingest.upsert_analysis(session_id=5, team_repository_id=11, payload=_decided_payload())
+    return store.of_analysis(9)
+
+
+async def test_step_is_seeded_from_an_accepted_first_call(monkeypatch):
+    (step,) = await _ingest_decided(monkeypatch, _StepStore(), _previous())
+    assert step["confirmed_slo"] == "ux-critical"
+
+
+async def test_step_is_seeded_from_an_overridden_first_call(monkeypatch):
+    previous = _previous(
+        review_status="overridden",
+        recommended_slo="ux-background",
+        confirmed_slo="ux-critical",
+        objective_priority=json.dumps(["price", "quality", "latency"]),
+    )
+    (step,) = await _ingest_decided(monkeypatch, _StepStore(), previous)
+    assert step["confirmed_slo"] == "ux-critical"
+
+
+async def test_step_of_a_rejected_first_call_stays_unconfirmed(monkeypatch):
+    previous = _previous(review_status="rejected", confirmed_slo=None, confirmed_objective_priority=None)
+    (step,) = await _ingest_decided(monkeypatch, _StepStore(), previous)
+    assert step["confirmed_slo"] is None
+
+
+async def test_step_of_a_pending_first_call_stays_unconfirmed(monkeypatch):
+    # The decision was accepted at another SLO, so the new proposal is pending.
+    previous = _previous(confirmed_slo="ux-background", confirmed_objective_priority=None, objective_priority=None)
+    (step,) = await _ingest_decided(monkeypatch, _StepStore(), previous)
+    assert step["confirmed_slo"] is None
+    previous = _previous(review_status="pending")
+    (step,) = await _ingest_decided(monkeypatch, _StepStore(), previous)
+    assert step["confirmed_slo"] is None
+
+
+async def test_step_without_any_prior_decision_stays_unconfirmed(monkeypatch):
+    store = _StepStore()
+    await _ingest_steps(monkeypatch, store, _decided_payload(), analysis_id=9)
+    (step,) = store.of_analysis(9)
+    assert step["confirmed_slo"] is None
+
+
+async def test_previous_step_carry_takes_precedence_over_the_seed(monkeypatch):
+    store = _StepStore()
+    _previous_with_step(store, tag="summarise", confirmed="ux-background")
+    (step,) = await _ingest_decided(monkeypatch, store, _previous(), previous_analysis_id=5)
+    assert step["confirmed_slo"] == "ux-background"
+
+
+async def test_own_step_carry_takes_precedence_over_the_seed(monkeypatch):
+    store = _StepStore()
+    wid = store.add_workflow(9, "chat")
+    store.add_step(wid, "Summarise", tag="summarise", confirmed_slo="ux-background")
+    (step,) = await _ingest_decided(monkeypatch, store, _previous(), existing_analysis_id=9)
+    assert step["confirmed_slo"] == "ux-background"
+
+
+async def test_each_call_of_a_shared_name_is_seeded_from_its_own_decision(monkeypatch):
+    previous = _previous(start_line=10)
+    payload = _steps_payload(
+        {"start_line": 50, "step": "Summarise", "recommended_slo": "ux-background"},
+        {"start_line": 10, "step": "Summarise", "recommended_slo": "ux-critical"},
+    )
+    store = _StepStore()
+    conn = _StepConn(store, analysis_id=9, previous=[previous])
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+    await analysis_ingest.upsert_analysis(session_id=5, team_repository_id=11, payload=payload)
+    first, second = store.of_analysis(9)
+    assert (first["name"], first["confirmed_slo"]) == ("Summarise", "ux-critical")
+    assert (second["name"], second["confirmed_slo"]) == ("Summarise (2)", None)
+
+
+async def test_duplicate_names_carry_by_the_disambiguated_name(monkeypatch):
+    store = _StepStore()
+    wid = store.add_workflow(5, "chat")
+    store.add_step(wid, "Summarise", tag="summarise", confirmed_slo="ux-critical")
+    store.add_step(wid, "Summarise (2)", tag="summarise-2", confirmed_slo="ux-background")
+    payload = _steps_payload({"start_line": 1, "step": "Summarise"}, {"start_line": 2, "step": "Summarise"})
+    await _ingest_steps(monkeypatch, store, payload, analysis_id=9, previous_analysis_id=5)
+    first, second = store.of_analysis(9)
+    assert (first["name"], first["tag"], first["confirmed_slo"]) == ("Summarise", "summarise", "ux-critical")
+    assert (second["name"], second["tag"], second["confirmed_slo"]) == ("Summarise (2)", "summarise-2", "ux-background")
+
+
+async def test_existing_unconfirmed_previous_step_is_not_seeded(monkeypatch):
+    store = _StepStore()
+    wid = store.add_workflow(5, "chat")
+    store.add_step(wid, "Summarise", tag="summarise", confirmed_slo=None)
+    conn = _StepConn(store, analysis_id=9, previous=[_previous()])
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+    await analysis_ingest.upsert_analysis(
+        session_id=5, team_repository_id=11, payload=_steps_payload({"start_line": 1, "step": "Summarise"})
+    )
+    (step,) = store.of_analysis(9)
+    assert step["confirmed_slo"] is None
+
+
+async def test_clearing_a_carried_tag_is_limited_to_the_team(monkeypatch):
+    store = _StepStore()
+    _previous_with_step(store)
+    conn = await _ingest_steps(
+        monkeypatch,
+        store,
+        _steps_payload({"start_line": 1, "step": "Summarise"}),
+        analysis_id=9,
+        previous_analysis_id=5,
+    )
+    sql, params = next((s, p) for s, p in conn.statements if "UPDATE ai_workflow_steps SET tag = NULL" in s)
+    assert "team_id = :team_id" in sql and params["team_id"] == 7

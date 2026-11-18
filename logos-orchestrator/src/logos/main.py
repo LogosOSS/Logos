@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 import grpc
 from fastapi import FastAPI, HTTPException, Request
@@ -88,7 +88,8 @@ from logos.pipeline.effort_normalization import (
 )
 from logos.pipeline.executor import ExecutionResult, Executor, StreamingExecutionStatus
 from logos.pipeline.latency_store import LatencyStore
-from logos.pipeline.pipeline import PipelineRequest, RequestPipeline, queue_role_rank
+from logos.pipeline.pipeline import PipelineRequest, RequestPipeline
+from logos.pipeline.request_slo import SloResolution, environment_rank, resolve_slo_tier
 from logos.queue.priority_queue import PriorityQueueManager
 from logos.request_content import (
     force_non_streaming_payload,
@@ -3234,7 +3235,6 @@ async def _execute_proxy_mode(
     is_async_job: bool,
     request_id: Optional[str] = None,
     request_path: Optional[str] = None,
-    priority: int = 1,
     required_provider_id: Optional[int] = None,
 ):
     """
@@ -3305,9 +3305,28 @@ async def _execute_proxy_mode(
         request_id=request_id,
         request_path=request_path,
         skip_laura=True,
-        priority=priority,
         required_provider_id=required_provider_id,
     )
+
+
+def build_slo_fields(auth: AuthContext, headers: Optional[dict]) -> Tuple[SloResolution, int]:
+    """Derive the workflow step resolution and environment rank of a request.
+
+    The resolution comes from the team's confirmed step for the request's tag (the database is only opened when a tag
+    is present; a failed lookup yields BACKGROUND). The rank comes from the key unless the auth context overrides it.
+    """
+
+    def lookup(team_id: int, tag: str) -> Optional[dict]:
+        with DBManager() as db:
+            return db.get_workflow_step(team_id, tag)
+
+    override = getattr(auth, "environment_rank_override", None)
+    rank = (
+        override
+        if override is not None
+        else environment_rank(getattr(auth, "environment_type", None), auth.environment, auth.user_role)
+    )
+    return resolve_slo_tier(headers, auth.team_id, lookup), rank
 
 
 async def _execute_resource_mode(
@@ -3321,7 +3340,6 @@ async def _execute_resource_mode(
     request_id: Optional[str] = None,
     request_path: Optional[str] = None,
     skip_laura: bool = False,
-    priority: int = 1,
     required_provider_id: Optional[int] = None,
 ):
     """
@@ -3366,6 +3384,8 @@ async def _execute_resource_mode(
     # Extract policy
     policy = _extract_policy(headers, auth.key_value, body)
 
+    slo_resolution, env_rank = build_slo_fields(auth, headers)
+
     # Create Pipeline Request
     pipeline_req = PipelineRequest(
         payload=body,
@@ -3377,11 +3397,9 @@ async def _execute_resource_mode(
         skip_laura=skip_laura,
         request_path=request_path,
         required_provider_id=required_provider_id,
-        # The key owner's queue priority; 0 falls back to the team's, then
-        # the policy-level priority inside the pipeline.
-        default_priority=auth.default_priority,
+        slo_resolution=slo_resolution,
+        environment_rank=env_rank,
         team_priority=auth.team_priority,
-        role_rank=queue_role_rank(auth.key_type, auth.user_role),
         api_key_id=auth.api_key_id,
     )
 
@@ -3587,7 +3605,6 @@ async def route_and_execute(
     log_id: Optional[int],
     is_async_job: bool = False,
     request_id: Optional[str] = None,
-    priority: int = 1,
     required_provider_id: Optional[int] = None,
 ):
     """
@@ -3670,7 +3687,6 @@ async def route_and_execute(
                 is_async_job=is_async_job,
                 request_id=request_id,
                 request_path=path,
-                priority=priority,
                 required_provider_id=required_provider_id,
             )
 
@@ -3685,7 +3701,6 @@ async def route_and_execute(
                 is_async_job=is_async_job,
                 request_id=request_id,
                 request_path=path,
-                priority=priority,
                 required_provider_id=required_provider_id,
             )
         return response
@@ -4363,8 +4378,9 @@ async def handle_sync_request(path: str, request: Request):
     """
     Handle synchronous (non-job) requests for both /v1 and /openai endpoints.
     Performs authentication, model setup, and routing/execution. Queue
-    priority is derived from the authenticated API key's default_priority
-    (falling back to the policy-level priority inside the pipeline).
+    priority is derived from the SLO tier of the request's workflow step
+    (header ``X-Logos-Workflow-Tag``), ordered within a tier by the key's
+    environment.
     """
     # Batch API operations (file uploads, batch jobs) carry no model to
     # classify or schedule, so they bypass the per-request pipeline and are

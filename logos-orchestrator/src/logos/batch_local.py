@@ -38,21 +38,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from logos.auth import AuthContext
 from logos.dbutils.dbmanager import DBManager
+from logos.pipeline.request_slo import BATCH_ENVIRONMENT_RANK
+from logos.queue.models import DEFAULT_TEAM_PRIORITY
 from logos.request_content import sanitized_payload_for_logging
 
 logger = logging.getLogger(__name__)
 
-# How many of a batch's request lines are in flight at once. They queue at the
-# lowest priority, so this is about not flooding the queue with one batch's
+# How many of a batch's request lines are in flight at once. They queue in the
+# BACKGROUND tier, so this is about not flooding the queue with one batch's
 # worth of entries rather than about capacity — the scheduler decides that.
 LOCAL_BATCH_CONCURRENCY = int(os.getenv("LOGOS_BATCH_LOCAL_CONCURRENCY", "8"))
 
 # How often the runner looks for batches waiting to be executed.
 LOCAL_BATCH_POLL_INTERVAL_S = int(os.getenv("LOGOS_BATCH_LOCAL_POLL_INTERVAL_S", "15"))
-
-# Queue priority a batch line runs at. 1 is LOW on the 1/5/10 scale the
-# scheduler uses: batch work yields to everything interactive.
-LOCAL_BATCH_PRIORITY = 1
 
 # How long the runner's right to a batch lasts before another process may take
 # it over. Refreshed with every chunk of progress, so a live runner holds its
@@ -98,12 +96,13 @@ def new_object_id(prefix: str) -> str:
 
 
 def auth_context_for_key(api_key_id: int, log_level: Optional[str] = None) -> Optional[AuthContext]:
-    """Rebuild the submitting key's auth context, at batch priority.
+    """Rebuild the submitting key's auth context.
 
     The runner acts for the key that submitted the batch, long after its
-    request is gone. ``default_priority`` is forced to LOW rather than taken
-    from the key: a batch is background work even when its owner's interactive
-    traffic is not.
+    request is gone. Batch lines carry no workflow tag, so they resolve to the
+    BACKGROUND tier and yield to tagged interactive traffic. Their
+    environment rank is BATCH_ENVIRONMENT_RANK (-1), so they also trail every
+    untagged request inside that tier, whatever the key's environment is.
 
     ``log_level``, when set, is the creating request's recorded consent and
     overrides the key's living level for every line log row of this batch.
@@ -125,14 +124,12 @@ def auth_context_for_key(api_key_id: int, log_level: Optional[str] = None) -> Op
         team_id=row["team_id"],
         user_id=row["user_id"],
         environment=row["environment"],
+        environment_type=row.get("environment_type"),
+        environment_rank_override=BATCH_ENVIRONMENT_RANK,
         log_level=log_level or row.get("log") or "BILLING",
         settings=row.get("settings") if row.get("settings") is not None else {},
-        default_priority=LOCAL_BATCH_PRIORITY,
-        # The batch keeps the key's role tiebreak (an application key's batch
-        # still beats a developer's within the LOW bucket) and team priority
-        # (which stays 0 here — the forced LOW wins the resolution anyway).
         user_role=row.get("role"),
-        team_priority=row.get("team_priority") or 0,
+        team_priority=row.get("team_priority") or DEFAULT_TEAM_PRIORITY,
     )
 
 

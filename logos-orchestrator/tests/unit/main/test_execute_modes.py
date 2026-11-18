@@ -5,6 +5,7 @@ import pytest
 import logos as main
 from logos import PipelineRequest, RequestPipeline, SchedulingResult
 from logos.logosnode_snapshot import _resolve_requested_model_name
+from logos.pipeline.request_slo import SloTier
 
 
 def _proxy_model_db(models):
@@ -95,8 +96,8 @@ async def test_execute_resource_mode_failure_records_error(monkeypatch):
     assert exc.value.status_code == 503
 
 
-async def test_execute_resource_mode_forwards_api_key_priority_to_pipeline(monkeypatch):
-    """The authenticated key's default_priority reaches the PipelineRequest."""
+async def test_execute_resource_mode_forwards_slo_fields_to_pipeline(monkeypatch):
+    """The tier and environment rank derived from the request reach the PipelineRequest."""
 
     captured = {}
 
@@ -126,12 +127,22 @@ async def test_execute_resource_mode_forwards_api_key_priority_to_pipeline(monke
             deployments=[{"model_id": 10, "provider_id": 1}],
             body={},
             headers={"h": "v"},
-            auth=MagicMock(key_value="lg-test", api_key_id=1, default_priority=10),
+            auth=MagicMock(
+                key_value="lg-test",
+                api_key_id=1,
+                team_id=7,
+                environment="staging-eu",
+                environment_type="production",
+                environment_rank_override=None,
+                team_priority=10,
+            ),
             log_id=1,
             is_async_job=False,
         )
     assert exc.value.status_code == 503
-    assert captured["request"].default_priority == 10
+    assert captured["request"].slo_tier is SloTier.BACKGROUND
+    assert captured["request"].environment_rank == 7
+    assert captured["request"].team_priority == 10
 
 
 async def test_execute_resource_mode_uses_sync_response_for_resolved_whisper_alias(monkeypatch):

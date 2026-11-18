@@ -84,9 +84,9 @@ describe('TeamManagement', () => {
 
   it('labels the priority values, with Default for unset teams', async () => {
     await createFor('logos_admin');
-    expect(component.priorityLabel(team({ priority: null }))).toBe('Default');
+    expect(component.priorityLabel(team({ priority: null }))).toBe('Default (5)');
     expect(component.priorityLabel(team({ priority: 1 }))).toBe('Low');
-    expect(component.priorityLabel(team({ priority: 5 }))).toBe('Normal');
+    expect(component.priorityLabel(team({ priority: 5 }))).toBe('5');
     expect(component.priorityLabel(team({ priority: 10 }))).toBe('High');
     expect(component.priorityLabel(team({ priority: 7 }))).toBe('7');
   });
@@ -123,7 +123,7 @@ describe('TeamManagement', () => {
     const options = Array.from(select.options);
     expect(options.map((o) => o.value)).toEqual(['', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
     expect(options[1].text).toBe('Low (1)');
-    expect(options[5].text).toBe('Normal (5)');
+    expect(options[5].text).toBe('5');
     expect(options[10].text).toBe('High (10)');
     // Non-bucket values are offered as-is.
     expect(options[7].text).toBe('7');

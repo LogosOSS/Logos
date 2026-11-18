@@ -33,6 +33,7 @@ export interface MyKey {
   key_value: string;
   key_type: string;
   environment: string;
+  environment_type?: string | null;
   log: 'BILLING' | 'FULL';
   use_custom_permissions: boolean;
   used_micro_cents: number;

@@ -131,6 +131,33 @@ class ExportImportServiceNormalizeTest {
     }
 
     @Test
+    void workflowStepsPassThroughNormalizationUnchanged() {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", 5);
+        row.put("workflow_id", 3);
+        row.put("name", "summarise");
+        row.put("tag", "summarise");
+        row.put("recommended_slo", "ux-critical");
+        List<Map<String, Object>> out = service.normalizeImportRows("ai_workflow_steps", List.of(row));
+        assertEquals(List.of(row), out);
+    }
+
+    @Test
+    void workflowStepsAreExportedBetweenWorkflowsAndRecommendations() {
+        List<String> tables = ExportImportService.TABLES;
+        int steps = tables.indexOf("ai_workflow_steps");
+        assertTrue(tables.indexOf("ai_workflows") < steps);
+        assertTrue(steps < tables.indexOf("ai_llm_call_recommendations"));
+    }
+
+    @Test
+    void importAcceptsExportWithoutWorkflowSteps() {
+        Map<String, Object> data = allTables();
+        data.remove("ai_workflow_steps");
+        ExportImportService.requireTables(data);
+    }
+
+    @Test
     void normalizeEmptyRowsReturnsEmpty() {
         assertTrue(service.normalizeImportRows("models", null).isEmpty());
         assertTrue(service.normalizeImportRows("models", List.of()).isEmpty());

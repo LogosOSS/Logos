@@ -48,7 +48,6 @@ async def test_route_and_execute_proxy_branch(monkeypatch):
         is_async_job,
         request_id=None,
         request_path=None,
-        priority=1,
         required_provider_id=None,
     ):
         called["proxy"] = True

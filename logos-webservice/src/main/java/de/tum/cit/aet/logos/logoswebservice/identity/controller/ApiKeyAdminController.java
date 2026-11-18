@@ -3,6 +3,7 @@ package de.tum.cit.aet.logos.logoswebservice.identity.controller;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.CreateAppKeyRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.UpdateApiKeyRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.service.ApiKeyAdminService;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.ApiKeyEnvironment;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +32,13 @@ public class ApiKeyAdminController {
         if (Role.APP_ADMIN.matches(auth.role()) && !service.isTeamOwner(teamId, auth.userId())) {
             return ResponseEntity.status(403).body(Map.of("detail", "Team owner access required"));
         }
-        String env = body.environment() != null ? body.environment() : "-";
+        String env = ApiKeyAdminService.normalizeEnvironmentName(body.environment());
+        if (env == null) {
+            return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_NAME_ERROR));
+        }
+        if (ApiKeyEnvironment.parse(body.environmentType()).isEmpty()) {
+            return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_TYPE_ERROR));
+        }
         if (service.duplicateAppKeyExists(teamId, env)) {
             return ResponseEntity.status(400).body(Map.of("detail",
                 "An active application key for environment '" + env + "' already exists in this team."));
@@ -86,6 +93,14 @@ public class ApiKeyAdminController {
             Integer teamId = (Integer) keyInfo.get().get("team_id");
             if (teamId == null || !service.isTeamOwner(teamId, auth.userId())) {
                 return ResponseEntity.status(403).body(Map.of("detail", "Team owner access required"));
+            }
+        }
+        if ("application".equals(String.valueOf(keyInfo.get().get("key_type")))) {
+            if (body.environment() != null && ApiKeyAdminService.normalizeEnvironmentName(body.environment()) == null) {
+                return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_NAME_ERROR));
+            }
+            if (body.environmentType() != null && ApiKeyEnvironment.parse(body.environmentType()).isEmpty()) {
+                return ResponseEntity.status(400).body(Map.of("detail", ApiKeyAdminService.ENVIRONMENT_TYPE_ERROR));
             }
         }
         return ResponseEntity.ok(service.updateKey(keyId, body));

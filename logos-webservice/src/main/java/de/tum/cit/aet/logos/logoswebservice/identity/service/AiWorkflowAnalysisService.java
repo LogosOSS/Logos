@@ -31,15 +31,16 @@ import de.tum.cit.aet.logos.logoswebservice.identity.dto.ReviewWorkflowDiagramPr
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.SetRecommendationModelRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.SetWorkflowDiagramRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.StoreDeployKeyRequestDTO;
-import de.tum.cit.aet.logos.logoswebservice.identity.dto.UpdateApiKeyRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.AiLlmCallRecommendation;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.AiWorkflow;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.AiWorkflowAnalysis;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.AiWorkflowStep;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.TeamRepoLink;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.TeamRepositoryCredential;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.AiLlmCallRecommendationRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.AiWorkflowAnalysisRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.AiWorkflowRepository;
+import de.tum.cit.aet.logos.logoswebservice.identity.repository.AiWorkflowStepRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.ApiKeyRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamMemberRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamRepoLinkRepository;
@@ -90,10 +91,15 @@ public class AiWorkflowAnalysisService {
               "objective_priority": ["latency" | "quality" | "price", "..."],
               "confidence": 0.0,
               "justification": "why this SLO and objective order",
-              "traffic_flags": {"night_heavy": false}
+              "traffic_flags": {"night_heavy": false},
+              "step": "<short human-readable step name>"
             }
           ]
         }
+
+        `step` names the workflow step of the LLM call. Give every LLM call its own
+        distinct, short, human-readable step name (for example "Summarise ticket"), and
+        keep the same call's name the same every time the repository is analysed.
 
         `diagram_mermaid` must parse with Mermaid 11: wrap every node and edge label
         in double quotes (`A["Session title LLM (deferred)"]`, `B{"EXERCISE mode?"}`,
@@ -117,9 +123,9 @@ public class AiWorkflowAnalysisService {
     private final TeamRepositoryCredentialRepository credentialRepository;
     private final AiWorkflowAnalysisRepository analysisRepository;
     private final AiWorkflowRepository workflowRepository;
+    private final AiWorkflowStepRepository stepRepository;
     private final AiLlmCallRecommendationRepository recommendationRepository;
     private final ApiKeyRepository apiKeyRepository;
-    private final ApiKeyAdminService apiKeyAdminService;
     private final RepoCredentialCrypto crypto;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
@@ -130,9 +136,9 @@ public class AiWorkflowAnalysisService {
                                      TeamRepositoryCredentialRepository credentialRepository,
                                      AiWorkflowAnalysisRepository analysisRepository,
                                      AiWorkflowRepository workflowRepository,
+                                     AiWorkflowStepRepository stepRepository,
                                      AiLlmCallRecommendationRepository recommendationRepository,
                                      ApiKeyRepository apiKeyRepository,
-                                     ApiKeyAdminService apiKeyAdminService,
                                      RepoCredentialCrypto crypto,
                                      JdbcTemplate jdbc,
                                      PlatformTransactionManager txManager) {
@@ -142,9 +148,9 @@ public class AiWorkflowAnalysisService {
         this.credentialRepository = credentialRepository;
         this.analysisRepository = analysisRepository;
         this.workflowRepository = workflowRepository;
+        this.stepRepository = stepRepository;
         this.recommendationRepository = recommendationRepository;
         this.apiKeyRepository = apiKeyRepository;
-        this.apiKeyAdminService = apiKeyAdminService;
         this.crypto = crypto;
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(txManager);
@@ -180,7 +186,12 @@ public class AiWorkflowAnalysisService {
                 repo.put("latest_analysis", analysisToMap(analysis));
                 List<AiWorkflow> workflows = workflowRepository
                     .findByAnalysisIdOrderBySortOrderAsc(analysis.getId());
-                repo.put("workflows", workflows.stream().map(this::workflowToMap).toList());
+                Map<Integer, List<Map<String, Object>>> stepsByWorkflow = stepsByWorkflow(workflows);
+                repo.put("workflows", workflows.stream().map(w -> {
+                    Map<String, Object> m = workflowToMap(w);
+                    m.put("steps", stepsByWorkflow.getOrDefault(w.getId(), List.of()));
+                    return m;
+                }).toList());
                 List<AiLlmCallRecommendation> recs = recommendationRepository
                     .findByAnalysisIdOrderByIdAsc(analysis.getId());
                 Map<Integer, Map<String, Object>> decisions = previousDecisions(recs);
@@ -345,6 +356,7 @@ public class AiWorkflowAnalysisService {
         }
         rec.setConfirmedSlo(confirmedSlo);
         rec.setConfirmedObjectivePriority(confirmedPriority);
+        setStepConfirmedSlo(rec, confirmedSlo);
 
         boolean noKey = Boolean.TRUE.equals(body.noApiKey());
         if (noKey) {
@@ -360,9 +372,6 @@ public class AiWorkflowAnalysisService {
                     "API key does not belong to this team");
             }
             rec.setApiKeyId(apiKeyId);
-            int priority = sloToPriority(confirmedSlo);
-            apiKeyAdminService.updateKey(apiKeyId, new UpdateApiKeyRequestDTO(
-                null, priority, null, null, null, null, null, null, null));
         }
 
         recommendationRepository.save(rec);
@@ -561,14 +570,6 @@ public class AiWorkflowAnalysisService {
                 "Repository link not found"));
     }
 
-    static int sloToPriority(String slo) {
-        return switch (slo) {
-            case "ux-critical" -> 10;
-            case "ux-background" -> 1;
-            default -> 5;
-        };
-    }
-
     private Map<String, Object> analysisToMap(AiWorkflowAnalysis analysis) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", analysis.getId());
@@ -581,6 +582,28 @@ public class AiWorkflowAnalysisService {
         m.put("error", analysis.getError());
         m.put("started_at", analysis.getStartedAt() != null ? analysis.getStartedAt().toString() : null);
         m.put("finished_at", analysis.getFinishedAt() != null ? analysis.getFinishedAt().toString() : null);
+        return m;
+    }
+
+    private Map<Integer, List<Map<String, Object>>> stepsByWorkflow(List<AiWorkflow> workflows) {
+        if (workflows.isEmpty()) {
+            return Map.of();
+        }
+        return stepRepository
+            .findByWorkflowIdInOrderBySortOrderAscIdAsc(workflows.stream().map(AiWorkflow::getId).toList())
+            .stream()
+            .collect(Collectors.groupingBy(AiWorkflowStep::getWorkflowId, LinkedHashMap::new,
+                Collectors.mapping(this::stepToMap, Collectors.toList())));
+    }
+
+    private Map<String, Object> stepToMap(AiWorkflowStep step) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", step.getId());
+        m.put("name", step.getName());
+        m.put("sort_order", step.getSortOrder());
+        m.put("tag", step.getTag());
+        m.put("recommended_slo", step.getRecommendedSlo());
+        m.put("confirmed_slo", step.getConfirmedSlo());
         return m;
     }
 
@@ -606,6 +629,7 @@ public class AiWorkflowAnalysisService {
         m.put("id", rec.getId());
         m.put("analysis_id", rec.getAnalysisId());
         m.put("workflow_id", rec.getWorkflowId());
+        m.put("step_id", rec.getStepId());
         m.put("team_id", rec.getTeamId());
         m.put("file_path", rec.getFilePath());
         m.put("start_line", rec.getStartLine());
@@ -630,6 +654,17 @@ public class AiWorkflowAnalysisService {
         m.put("review_carried_over", rec.isReviewCarriedOver());
         m.put("previous", previous);
         return m;
+    }
+
+    /** The reviewed call's own step takes its decision; a recommendation without a step has none to update. */
+    private void setStepConfirmedSlo(AiLlmCallRecommendation rec, String confirmedSlo) {
+        if (rec.getStepId() == null) {
+            return;
+        }
+        stepRepository.lockByIdAndTeamId(rec.getStepId(), rec.getTeamId()).ifPresent(step -> {
+            step.setConfirmedSlo(confirmedSlo);
+            stepRepository.save(step);
+        });
     }
 
     /**

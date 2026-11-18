@@ -452,6 +452,27 @@ class MonitoringRecorder:
         """
         self._buffer(request_id, rate_limit_admitted=admitted)
 
+    def record_workflow_attribution(
+        self,
+        request_id: str,
+        *,
+        workflow_tag: str,
+        workflow_id: int,
+        workflow_step_id: int,
+        request_slo: str,
+    ) -> None:
+        """Persist the workflow step a request was attributed to on its log row.
+
+        Rides the write-behind queue behind any deferred log INSERT, like the other identity UPDATEs.
+        """
+        self._write_live(
+            request_id,
+            workflow_tag=workflow_tag,
+            workflow_id=workflow_id,
+            workflow_step_id=workflow_step_id,
+            request_slo=request_slo,
+        )
+
     def record_provider_metrics(self, request_id: str, provider_metrics: Dict[str, Any]) -> None:
         """
         Update provider metrics (e.g. Azure rate limits) for a request.

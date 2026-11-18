@@ -84,6 +84,16 @@ def test_unchanged_check_formats_into_the_task():
     assert "git rev-parse HEAD" in task
 
 
+def test_analysis_task_asks_for_a_step_name_on_every_call():
+    task = ANALYSIS_TASK.format(repo_slug="acme/r", repo_url="u", paths="x")
+    assert '"step": "<short human-readable step name>"' in task
+    flat = " ".join(task.split())
+    assert "`step` names the workflow step of the LLM call" in flat
+    assert "its own distinct" in flat
+    assert "keep the same call's name the same every time" in flat
+    assert "share its name" not in flat
+
+
 class _FakeResponse:
     def __init__(self, status_code: int, text: str):
         self.status_code = status_code

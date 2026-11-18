@@ -64,7 +64,10 @@ Logos makes these members agree with the group at each login.
 
 This tab shows the application (service) keys of the team. You can create,
 rotate and revoke keys. You can also set limits and model permissions for each
-key.
+key. A key has an environment name (free text, up to 64 characters, for
+example `staging-eu`) and an environment type: Production, Test, Development
+or Other. The name labels the key and gives it its name; the type sets the
+queue order, see below. A team can have one active key per environment name.
 
 ![Team detail — Application Keys](/img/roles/team-detail-application-keys.png)
 
@@ -90,23 +93,64 @@ priority** (the order of latency, quality and price). Owners and Logos Admins
 can **edit** the Mermaid diagram of a workflow. Later analyses keep that edit.
 If the agent draws a different diagram, the tab shows an **Agent update** next
 to the edit. Then you can select **Accept** for the proposal or **Keep mine**.
-Owners can also **Accept** a recommendation, **Override** the SLO or the
-priority order, or **Reject** the recommendation.
+Each call has one **SLO** field. It shows the SLO that runs. A call that
+nobody has decided yet is marked yellow and shows `ux-background – default`.
+The agent's suggestion is marked in the list as `– suggested`, and the link
+**Use suggested SLO** takes it. Picking an SLO saves it at once: the suggested
+one is an accept, any other one an override. A reviewed call can be changed in
+the same way.
 
 The **Application key** picker above the recommendations applies to every
-Accept and Override on the tab. The default is the key of the team with the
-highest priority (usually the production key). If you select **No key**, the
-key priorities do not change. When you accept or override a recommendation,
-Logos sets the queue priority of that key from the confirmed SLO. Thus the
-orchestrator serves the traffic as the SLO requires.
+change on the tab. The default is the key of the team with the
+highest priority (usually the production key). Logos stores the key with the
+review. The key does not change the queue order: the confirmed SLO of the step
+decides the tier.
+
+A workflow has many **steps**, and every LLM call of a workflow is its own
+step. The analysis agent names the step of every LLM call (a second call with
+the same name becomes `name (2)`), and the tab lists the steps of each
+workflow with their **tags**. A tag
+is unique per team (lowercase kebab-case, at most 80 characters, for example
+`summarize` or `summarize-2`). Each step has its own recommended SLO and
+confirmed SLO. When you confirm a recommendation, Logos sets
+the confirmed SLO of that call's step. A new step starts with the confirmed SLO of its call
+site when you already accepted or overrode that call site. Only a confirmed step SLO decides the queue tier of a request. To use it, send the tag of the step as the
+HTTP header `X-Logos-Workflow-Tag` (also accepted: `logos-workflow-tag`) in
+each call of that step:
+
+```python
+client.chat.completions.create(
+    model="...",
+    messages=messages,
+    extra_headers={"X-Logos-Workflow-Tag": "summarize"},
+)
+```
+
+Logos reads the tag for the team of the key. Requests with an unconfirmed
+step, an unknown tag or no tag are BACKGROUND traffic. Local batch jobs trail
+all other BACKGROUND traffic. Inside a tier, application keys with the
+environment type Production go first, then keys of type Test, then keys of
+Logos admins, app admins and app developers (in that order; keys of type
+Development or Other, and keys of the other key types, rank by their owner's
+role), then service keys and other callers. Then the team priority that a
+Logos Admin sets decides (higher first; a team without one counts as Default, 5),
+and then the arrival time. Tiers and the attribution of
+requests to steps apply to requests that the Orchestrator schedules (local
+models). A named cloud model that the gateway answers directly is not queued
+and not attributed. The tab does not edit tags or SLOs per step. They
+come from the analysis and your review. After a new analysis, a step with
+exactly the same name in the matched workflow keeps its tag and confirmed SLO.
+A renamed step starts new, and re-ingesting the same session keeps the tags.
+Logos can reuse the tag text of a deleted step later. Then code that still
+sends the old tag may reach a different step.
 
 A new analysis **proposes** changes and does not overwrite your decisions. If
-it recommends what you already accepted, overrode or rejected for a call site,
+it recommends what you already accepted or overrode for a call site,
 Logos keeps your decision ("Kept from the previous analysis"). If it
 recommends something different, the call site is **pending** again. The tab
 then shows the earlier decision next to the new proposal ("Was accepted:
-ux-critical · latency › quality › price"). The key priorities change only
-after you review the proposal. A decision stays valid through analyses that you
+ux-critical · latency › quality › price"). A proposal takes effect only
+after you review it. A decision stays valid through analyses that you
 did not review. The tab shows the earlier decision, and Logos carries it over.
 If a newer analysis arrives while the tab is open, Logos refuses the review of
 an outdated proposal. Then reload the tab.

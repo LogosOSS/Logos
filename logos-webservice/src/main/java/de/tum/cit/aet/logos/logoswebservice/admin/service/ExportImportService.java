@@ -25,18 +25,18 @@ public class ExportImportService {
         "model_provider", "team_model_permissions", "api_key_model_permissions",
         "team_provider_permissions", "api_key_provider_permissions", "policies",
         "team_provider_budgets",
-        "ai_workflow_analyses", "ai_workflows", "ai_llm_call_recommendations",
+        "ai_workflow_analyses", "ai_workflows", "ai_workflow_steps", "ai_llm_call_recommendations",
         "log_entry", "token_types", "usage_tokens", "token_prices", "jobs"
     );
     private static final Set<String> TABLE_WHITELIST = Set.copyOf(TABLES);
 
     /** Tables added after exports already existed; an export without one restores it empty. */
-    private static final Set<String> OPTIONAL_TABLES = Set.of("team_provider_budgets");
+    private static final Set<String> OPTIONAL_TABLES = Set.of("team_provider_budgets", "ai_workflow_steps");
 
     private static final List<String> SEQUENCE_TABLES = List.of(
         "users", "teams", "team_repositories", "api_keys", "providers", "models",
         "model_provider", "policies",
-        "ai_workflow_analyses", "ai_workflows", "ai_llm_call_recommendations",
+        "ai_workflow_analyses", "ai_workflows", "ai_workflow_steps", "ai_llm_call_recommendations",
         "log_entry", "token_types", "usage_tokens", "token_prices", "jobs"
     );
 

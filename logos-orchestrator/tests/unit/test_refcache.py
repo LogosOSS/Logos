@@ -108,7 +108,6 @@ class _AuthKeyRow:
             "environment": "prod",
             "log": "BILLING",
             "settings": None,
-            "default_priority": 0,
         }
 
 

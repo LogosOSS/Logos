@@ -36,6 +36,10 @@ MAX_ANALYSIS_BYTES = 2 * 1024 * 1024
 MAX_ANCESTOR_HOPS = 50
 # Bound on the candidate pairs one (file, workflow) group may build when matching.
 MAX_MATCH_PAIRS_PER_GROUP = 10_000
+# Longest tag a workflow step can carry.
+MAX_TAG_LENGTH = 80
+# Longest step name that is stored.
+MAX_STEP_NAME_LENGTH = 200
 
 
 def objective_priority_for_slo(slo: str) -> list[str]:
@@ -276,6 +280,8 @@ async def upsert_analysis(
         if expected and current_slug and expected != current_slug:
             raise ObsoleteLinkError(f"session targeted {expected} but link now points at {current_slug}")
 
+        own_steps: dict[tuple[str, str], dict[str, Any]] = {}
+        reserved_tags: set[str] = set()
         analysis_id = (
             await conn.execute(
                 text("""
@@ -322,6 +328,8 @@ async def upsert_analysis(
                     """),
                 {"commit_sha": commit_sha, "now": now, "id": analysis_id},
             )
+            # A re-ingest replaces the steps; their tags and confirmed SLOs carry onto the new ones.
+            own_steps, reserved_tags = await _own_step_snapshot(conn, int(analysis_id))
             await conn.execute(
                 text("DELETE FROM ai_llm_call_recommendations WHERE analysis_id = :id"),
                 {"id": analysis_id},
@@ -331,11 +339,18 @@ async def upsert_analysis(
                 {"id": analysis_id},
             )
 
+        # Tags are unique per team, across repositories: allocate them only under the team lock.
+        taken_tags = await _lock_team_tags(conn, team_id)
+        # The replaced steps' tags stay reserved for their own successors: only the
+        # step that held a tag may claim it again, whatever order the steps arrive in.
+        taken_tags |= reserved_tags
         previous_recs = await _previous_recommendations(conn, team_repository_id, int(analysis_id))
         previous_workflows = await _previous_workflows(conn, team_repository_id, int(analysis_id))
         previous_for = match_workflows(previous_workflows, previous_recs, workflows, recommendations)
 
         workflow_ids: dict[str, int] = {}
+        workflow_keys: dict[int, str] = {}
+        previous_by_workflow_id: dict[int, dict[str, Any]] = {}
         for index, raw in enumerate(workflows):
             if not isinstance(raw, dict):
                 continue
@@ -367,6 +382,9 @@ async def upsert_analysis(
                 )
             ).scalar_one()
             workflow_ids[name] = int(wf_id)
+            workflow_keys[int(wf_id)] = _workflow_key(name)
+            if previous_wf is not None:
+                previous_by_workflow_id[int(wf_id)] = previous_wf
             nested = raw.get("recommendations")
             if isinstance(nested, list):
                 for nested_rec in nested:
@@ -400,6 +418,7 @@ async def upsert_analysis(
                     # point at another analysis/team. Resolve only via names created
                     # for this ingest.
                     "workflow_id": workflow_ids.get(workflow_name) if workflow_name else None,
+                    "step_name": _step_name(raw.get("step")) or _step_name(raw.get("step_name")),
                     "start_line": _int_or_none(raw.get("start_line")),
                     "end_line": _int_or_none(raw.get("end_line")),
                     "code_url": _str_or_none(raw.get("code_url")),
@@ -412,23 +431,40 @@ async def upsert_analysis(
                 }
             )
 
+        # Decisions are worked out before any row is written: a new step starts
+        # confirmed when its call site was already decided.
         predecessors = match_recommendations(previous_recs, parsed)
+        reviews = []
         for index, rec in enumerate(parsed):
             previous = predecessors.get(index)
-            review = carried_review(
-                previous.get("decision") if previous else None, slo=rec["slo"], priority=rec["priority"]
+            reviews.append(
+                carried_review(previous.get("decision") if previous else None, slo=rec["slo"], priority=rec["priority"])
             )
+        step_ids = await _insert_steps_for_workflows(
+            conn,
+            team_id=team_id,
+            parsed=parsed,
+            previous_by_workflow_id=previous_by_workflow_id,
+            taken_tags=taken_tags,
+            own_steps=own_steps,
+            workflow_keys=workflow_keys,
+            reserved_tags=reserved_tags,
+            reviews=reviews,
+        )
+        for index, rec in enumerate(parsed):
+            previous = predecessors.get(index)
+            review = reviews[index]
             owner_model = previous is not None and bool(previous["model_set_by_owner"])
             await conn.execute(
                 text("""
                     INSERT INTO ai_llm_call_recommendations
-                        (analysis_id, workflow_id, team_id, file_path, start_line, end_line,
+                        (analysis_id, workflow_id, step_id, team_id, file_path, start_line, end_line,
                          code_url, detected_model, model_set_by_owner, recommended_slo, objective_priority,
                          confidence, justification, traffic_flags, review_status, review_carried_over,
                          confirmed_slo, confirmed_objective_priority, api_key_id, reviewed_by, reviewed_at,
                          previous_recommendation_id)
                     VALUES
-                        (:analysis_id, :workflow_id, :team_id, :file_path, :start_line, :end_line,
+                        (:analysis_id, :workflow_id, :step_id, :team_id, :file_path, :start_line, :end_line,
                          :code_url, :detected_model, :model_set_by_owner, :slo, CAST(:priority AS jsonb),
                          :confidence, :justification, CAST(:flags AS jsonb), :review_status, :carried_over,
                          :confirmed_slo, CAST(:confirmed_priority AS jsonb), :api_key_id, :reviewed_by, :reviewed_at,
@@ -440,6 +476,7 @@ async def upsert_analysis(
                     "analysis_id": analysis_id,
                     "team_id": team_id,
                     "workflow_id": rec["workflow_id"],
+                    "step_id": step_ids.get(index),
                     "file_path": rec["file_path"],
                     "start_line": rec["start_line"],
                     "end_line": rec["end_line"],
@@ -464,6 +501,237 @@ async def upsert_analysis(
         len(workflow_ids),
     )
     return int(analysis_id)
+
+
+def normalize_workflow_tag(raw: object) -> str | None:
+    """Lowercase kebab-case ``[a-z0-9-]`` tag of at most 80 characters, or None when nothing is left."""
+    if raw is None:
+        return None
+    tag = re.sub(r"[\s_]+", "-", str(raw).lower())
+    tag = re.sub(r"[^a-z0-9-]", "", tag)
+    tag = re.sub(r"-{2,}", "-", tag).strip("-")
+    tag = tag[:MAX_TAG_LENGTH].rstrip("-")
+    return tag or None
+
+
+def unique_workflow_tag(tag: str | None, taken: set[str]) -> str | None:
+    """``tag``, else ``tag-2``, ``tag-3``, ... — the first not in ``taken`` — and reserve it there."""
+    if tag is None:
+        return None
+    candidate = tag
+    number = 1
+    while candidate in taken:
+        number += 1
+        suffix = f"-{number}"
+        candidate = tag[: MAX_TAG_LENGTH - len(suffix)].rstrip("-") + suffix
+    taken.add(candidate)
+    return candidate
+
+
+async def _lock_team_tags(conn: Any, team_id: int) -> set[str]:
+    """Serialize tag allocation for a team and return every tag its steps hold.
+
+    The lock lasts until the transaction ends, so two ingests of one team
+    (even for different repositories) cannot pick the same free tag.
+    """
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('ai-workflow-tags'), :team_id)"),
+        {"team_id": team_id},
+    )
+    rows = (
+        (
+            await conn.execute(
+                text("SELECT tag FROM ai_workflow_steps WHERE team_id = :team_id AND tag IS NOT NULL"),
+                {"team_id": team_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return {str(r["tag"]) for r in rows}
+
+
+async def _insert_workflow_steps(
+    conn: Any,
+    *,
+    team_id: int,
+    workflow_id: int,
+    steps: list[dict[str, Any]],
+    taken_tags: set[str],
+    reserved_tags: set[str] | None = None,
+) -> dict[str, int]:
+    """Insert the steps of one workflow; returns step name -> step id.
+
+    Each step is ``{"name", "recommended_slo", "previous", "own", "seed_slo"}``, where ``own`` is the step as this
+    analysis held it before a re-ingest and ``previous`` the same-named step of the matched previous workflow.
+    A step keeps the confirmed SLO and tag of ``own``, else of ``previous`` (whose tag is released first). A step
+    with neither takes ``seed_slo`` and a fresh tag.
+    """
+    reserved = reserved_tags if reserved_tags is not None else set()
+    ids: dict[str, int] = {}
+    for sort_order, step in enumerate(steps):
+        previous = step.get("previous")
+        own = step.get("own")
+        confirmed_slo = None
+        tag = None
+        if own is not None and own["tag"] is not None and own["tag"] in reserved:
+            confirmed_slo = own["confirmed_slo"]
+            tag = own["tag"]
+            reserved.discard(tag)
+        elif previous is not None:
+            confirmed_slo = previous.get("confirmed_slo")
+            tag = previous.get("tag")
+            if tag is not None:
+                await conn.execute(
+                    text("UPDATE ai_workflow_steps SET tag = NULL WHERE id = :id AND team_id = :team_id"),
+                    {"id": previous["id"], "team_id": team_id},
+                )
+                taken_tags.add(tag)
+        if confirmed_slo is None and own is None and previous is None:
+            confirmed_slo = step.get("seed_slo")
+        if tag is None:
+            tag = unique_workflow_tag(normalize_workflow_tag(step["name"]) or "step", taken_tags)
+        step_id = (
+            await conn.execute(
+                text("""
+                    INSERT INTO ai_workflow_steps
+                        (workflow_id, team_id, name, sort_order, tag, recommended_slo, confirmed_slo)
+                    VALUES
+                        (:workflow_id, :team_id, :name, :sort_order, :tag, :recommended_slo, :confirmed_slo)
+                    RETURNING id
+                    """),
+                {
+                    "workflow_id": workflow_id,
+                    "team_id": team_id,
+                    "name": step["name"],
+                    "sort_order": sort_order,
+                    "tag": tag,
+                    "recommended_slo": step["recommended_slo"],
+                    "confirmed_slo": confirmed_slo,
+                },
+            )
+        ).scalar_one()
+        ids[step["name"]] = int(step_id)
+    return ids
+
+
+async def _insert_steps_for_workflows(
+    conn: Any,
+    *,
+    team_id: int,
+    parsed: list[dict[str, Any]],
+    previous_by_workflow_id: dict[int, dict[str, Any]],
+    taken_tags: set[str],
+    own_steps: dict[tuple[str, str], dict[str, Any]] | None = None,
+    workflow_keys: dict[int, str] | None = None,
+    reserved_tags: set[str] | None = None,
+    reviews: list[dict[str, Any]] | None = None,
+) -> dict[int, int]:
+    """Create one step per LLM call of each workflow; returns parsed index -> step id.
+
+    A recommendation names its step in ``step`` / ``step_name``, else it is ``Step <n>`` (numbered among the
+    unnamed calls of its workflow). Duplicate names become ``name (2)``, ``name (3)``, ... Recommendations outside
+    every workflow get no step. A brand-new step starts from its call's carried review in ``reviews`` if that was
+    accepted or overridden.
+    """
+    reserved_tags = reserved_tags if reserved_tags is not None else set()
+    per_workflow: dict[int, list[int]] = {}
+    for index, rec in enumerate(parsed):
+        if rec["workflow_id"] is not None:
+            per_workflow.setdefault(rec["workflow_id"], []).append(index)
+    step_ids: dict[int, int] = {}
+    for workflow_id, indexes in per_workflow.items():
+        ordered = sorted(indexes, key=lambda i: _call_order(parsed[i]))
+        unnamed = [i for i in ordered if not parsed[i]["step_name"]]
+        fallback = {index: f"Step {position}" for position, index in enumerate(unnamed, start=1)}
+        used_names: set[str] = set()
+        names: dict[int, str] = {}
+        for index in ordered:
+            names[index] = _unique_step_name(parsed[index]["step_name"] or fallback[index], used_names)
+        previous_steps = (previous_by_workflow_id.get(workflow_id) or {}).get("steps") or {}
+        workflow_key = (workflow_keys or {}).get(workflow_id)
+        steps = [
+            {
+                "name": names[index],
+                "recommended_slo": parsed[index]["slo"],
+                "previous": previous_steps.get(names[index]),
+                "own": (own_steps or {}).pop((workflow_key, names[index]), None) if workflow_key is not None else None,
+                "seed_slo": _seed_slo(reviews[index]) if reviews is not None else None,
+            }
+            for index in ordered
+        ]
+        ids = await _insert_workflow_steps(
+            conn,
+            team_id=team_id,
+            workflow_id=workflow_id,
+            steps=steps,
+            taken_tags=taken_tags,
+            reserved_tags=reserved_tags,
+        )
+        for index, name in names.items():
+            step_ids[index] = ids[name]
+    return step_ids
+
+
+def _unique_step_name(name: str, used: set[str]) -> str:
+    """``name``, else ``name (2)``, ``name (3)``, ... — the first not in ``used`` — and reserve it there."""
+    candidate = name
+    number = 1
+    while candidate in used:
+        number += 1
+        suffix = f" ({number})"
+        candidate = name[: MAX_STEP_NAME_LENGTH - len(suffix)].rstrip() + suffix
+    used.add(candidate)
+    return candidate
+
+
+def _seed_slo(review: dict[str, Any]) -> str | None:
+    """The confirmed SLO a carried review hands to its step; a pending one hands none."""
+    return review["confirmed_slo"] if review["review_status"] in ("accepted", "overridden") else None
+
+
+def _step_name(value: Any) -> str | None:
+    """A trimmed step name cut to ``MAX_STEP_NAME_LENGTH``, or None when blank."""
+    name = _str_or_none(value)
+    return name[:MAX_STEP_NAME_LENGTH].rstrip() if name else None
+
+
+async def _own_step_snapshot(conn: Any, analysis_id: int) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str]]:
+    """Steps of an analysis about to be replaced, keyed by (workflow key, step name), and all their tags.
+
+    A step name that occurs twice in one workflow is left out of the mapping,
+    as for the previous analysis; its tag is still returned so it stays reserved.
+    """
+    rows = (
+        (
+            await conn.execute(
+                text("""
+                    SELECT w.name AS workflow_name, s.name, s.tag, s.confirmed_slo
+                      FROM ai_workflow_steps s
+                      JOIN ai_workflows w ON w.id = s.workflow_id
+                     WHERE w.analysis_id = :id
+                     ORDER BY s.sort_order, s.id
+                    """),
+                {"id": analysis_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    snapshot: dict[tuple[str, str], dict[str, Any]] = {}
+    duplicated: set[tuple[str, str]] = set()
+    for row in rows:
+        key = (_workflow_key(str(row["workflow_name"])), str(row["name"]))
+        if key in snapshot:
+            duplicated.add(key)
+        snapshot[key] = {"tag": row["tag"], "confirmed_slo": row["confirmed_slo"]}
+    tags = {str(row["tag"]) for row in rows if row["tag"] is not None}
+    return {key: value for key, value in snapshot.items() if key not in duplicated}, tags
+
+
+def _call_order(rec: dict[str, Any]) -> tuple[bool, int, str]:
+    line = rec["start_line"]
+    return (line is None, line or 0, rec["file_path"])
 
 
 def _workflow_name(raw: dict[str, Any], index: int) -> str:
@@ -594,7 +862,7 @@ async def _previous_workflows(conn: Any, team_repository_id: int, analysis_id: i
         (
             await conn.execute(
                 text("""
-                    SELECT w.name, w.diagram_mermaid, w.diagram_set_by_owner,
+                    SELECT w.id, w.name, w.diagram_mermaid, w.diagram_set_by_owner,
                            w.proposed_diagram_mermaid, w.dismissed_diagram_mermaid
                       FROM ai_workflows w
                      WHERE w.analysis_id = (
@@ -613,7 +881,38 @@ async def _previous_workflows(conn: Any, team_repository_id: int, analysis_id: i
         .mappings()
         .all()
     )
-    return [dict(r) for r in rows]
+    previous = [dict(r) for r in rows]
+    ids = [int(p["id"]) for p in previous if p.get("id") is not None]
+    steps_by_workflow: dict[int, dict[str, dict[str, Any]]] = {}
+    duplicated: dict[int, set[str]] = {}
+    if ids:
+        step_rows = (
+            (
+                await conn.execute(
+                    text("""
+                        SELECT s.id, s.workflow_id, s.name, s.tag, s.confirmed_slo
+                          FROM ai_workflow_steps s
+                         WHERE s.workflow_id = ANY(:ids)
+                         ORDER BY s.sort_order, s.id
+                        """),
+                    {"ids": ids},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in step_rows:
+            workflow_id = int(row["workflow_id"])
+            name = str(row["name"])
+            steps = steps_by_workflow.setdefault(workflow_id, {})
+            if name in steps:
+                duplicated.setdefault(workflow_id, set()).add(name)
+            steps[name] = {"id": int(row["id"]), "tag": row["tag"], "confirmed_slo": row["confirmed_slo"]}
+    for p in previous:
+        wid = int(p["id"]) if p.get("id") is not None else None
+        carried = steps_by_workflow.get(wid, {}) if wid is not None else {}
+        p["steps"] = {name: step for name, step in carried.items() if name not in duplicated.get(wid, set())}
+    return previous
 
 
 async def _previous_recommendations(conn: Any, team_repository_id: int, analysis_id: int) -> list[dict[str, Any]]:

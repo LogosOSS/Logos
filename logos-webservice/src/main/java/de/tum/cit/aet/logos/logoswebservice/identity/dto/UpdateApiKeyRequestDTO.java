@@ -2,7 +2,7 @@ package de.tum.cit.aet.logos.logoswebservice.identity.dto;
 
 public record UpdateApiKeyRequestDTO(
     String environment,
-    Integer defaultPriority,
+    String environmentType,
     String log,
     Long budgetLimitMicroCents,
     Integer cloudRpmLimit,

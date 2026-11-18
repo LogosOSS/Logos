@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from logos.dbutils.types import Deployment
+from logos.queue.models import DEFAULT_TEAM_PRIORITY
 
 
 class QueueTimeoutError(Exception):
@@ -72,10 +73,12 @@ class SchedulingRequest:
     deployments: list[Deployment]
     classified_models: Optional[List[Tuple[int, float, int]]] = None  # (model_id, weight, priority)
     timeout_s: Optional[float] = None
-    # Queue tiebreak rank of the caller (pipeline.queue_role_rank):
-    # application keys dequeue before admin keys, which dequeue before
-    # developer traffic, within equal priority. 0 = unknown/lowest.
-    role_rank: int = 0
+    # Queue tiebreak rank of the caller (request_slo.environment_rank): production 7, test 6, logos admin 5,
+    # app admin 4, app developer 3, service or unknown 1, local batch -1; higher dequeues first within equal priority.
+    environment_rank: int = 0
+    # The calling team's application ranking (admin-set; higher first), the tiebreak after the environment rank.
+    # An unset ranking is Normal (5).
+    team_priority: int = DEFAULT_TEAM_PRIORITY
     required_provider_id: Optional[int] = None
     """Trusted internal affinity. When set, scheduling and queue dispatch
     must never fall back to another provider."""

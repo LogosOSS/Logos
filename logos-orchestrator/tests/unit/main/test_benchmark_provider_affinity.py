@@ -448,7 +448,6 @@ async def test_internal_benchmark_request_is_visible_in_request_logs(monkeypatch
         }
     ]
     assert execute.await_args.kwargs["log_id"] == 99
-    assert execute.await_args.kwargs["auth"].default_priority == 1
     planner.prepare_benchmark_lane.assert_not_awaited()
 
 

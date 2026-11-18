@@ -205,8 +205,7 @@ public class TeamService {
             teamMap.put("default_cloud_tpm_limit", team.getDefaultCloudTpmLimit());
             teamMap.put("default_local_rpm_limit", team.getDefaultLocalRpmLimit());
             teamMap.put("default_local_tpm_limit", team.getDefaultLocalTpmLimit());
-            // Same field as the teams list: needed so the application-keys SLO
-            // column can show what an unset (inherited) key is actually served as.
+            // Same field as the teams list.
             teamMap.put("priority", team.getPriority());
 
             List<Map<String, Object>> members = memberRepository.findActiveById_TeamId(teamId).stream()
@@ -271,7 +270,7 @@ public class TeamService {
     /**
      * Sets (or, with null, unsets) the queue priority of a team's traffic.
      * The priority is a platform-level decision, so the endpoint is gated to
-     * logos_admin only. Null restores the policy-level priority behaviour.
+     * logos_admin only. Null unsets it; the queue then ranks the team as Normal.
      */
     @Transactional
     public Optional<TeamResponseDTO> updateTeamPriority(Integer teamId, Integer priority) {

@@ -14,10 +14,11 @@ The queue manager is a pure data structure - it does NOT implement scheduling
 policy or escalation logic. Those are the responsibility of the Scheduler.
 """
 
-from logos.queue.models import Priority, QueueEntry, QueueStatePerPriority
+from logos.queue.models import DEFAULT_TEAM_PRIORITY, Priority, QueueEntry, QueueStatePerPriority
 from logos.queue.priority_queue import PriorityQueueManager
 
 __all__ = [
+    "DEFAULT_TEAM_PRIORITY",
     "Priority",
     "QueueEntry",
     "QueueStatePerPriority",

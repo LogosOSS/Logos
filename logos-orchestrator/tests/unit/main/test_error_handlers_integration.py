@@ -58,7 +58,6 @@ def _stub_auth(monkeypatch):
         environment="-",
         log_level="BILLING",
         settings={},
-        default_priority=5,
     )
 
     def fake_authenticate(headers, client_ip=None):

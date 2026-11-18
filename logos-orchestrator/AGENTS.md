@@ -37,7 +37,7 @@ Rules:
 
 ## Authentication
 
-Single entry point `auth.py: authenticate_api_key(headers)` → `AuthContext` dataclass; looks the key up via `db.get_api_key_by_value` (joins `users` for the caller role, `teams` for queue priority), 401 if missing/inactive. Keys arrive via `logos_key` header, `logos-key` header, or `Authorization:`.
+Single entry point `auth.py: authenticate_api_key(headers)` → `AuthContext` dataclass; looks the key up via `db.get_api_key_by_value` (joins `users` for the caller role, `teams` for the stored team priority; the queue tier comes from the request's workflow step tag, not from the key or team priority; the caller rank is the key's `environment_type` (production 7, test 6; development and other rank by the owner's role), with the free-text `environment` as fallback only for keys without a type, else the owner's role, and the team priority (unset = Normal) only orders teams inside one tier and caller rank), 401 if missing/inactive. Keys arrive via `logos_key` header, `logos-key` header, or `Authorization:`.
 
 Role-based authorization is separate (`role_auth.py`, on `users.role`):
 

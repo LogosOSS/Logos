@@ -106,7 +106,7 @@
   background: rgb(var(--nav-item-text) / var(--opacity-faint));
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
 }
 
 .analysis-meta {
@@ -130,7 +130,7 @@
   background: rgb(var(--nav-item-text) / var(--opacity-faint));
   color: rgb(var(--color-typography-500));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
 }
 
 .status-badge {
@@ -207,6 +207,17 @@
   line-height: 1.4;
 }
 
+.step-tag {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgb(var(--nav-item-text) / var(--opacity-faint));
+  color: rgb(var(--color-typography-500));
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 .diagram-editor {
   display: flex;
   flex-direction: column;
@@ -229,7 +240,7 @@
   background: rgb(var(--input-fill) / var(--input-fill-opacity));
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
   line-height: 1.45;
   resize: vertical;
 }
@@ -271,7 +282,7 @@
   background: rgb(var(--input-fill) / var(--input-fill-opacity));
   border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
   font-size: var(--font-size-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-family-mono);
   color: rgb(var(--color-typography-0));
   white-space: pre-wrap;
   word-break: break-word;
@@ -293,20 +304,14 @@
   }
 }
 
-.recs-section {
-  margin-top: 16px;
+.workflow-calls {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
 }
 
-// Below 769px the shared table turns into cards and needs no minimum width.
-.recs-scroll {
-  overflow-x: auto;
-
-  @media (min-width: 769px) {
-    app-data-table {
-      display: block;
-      min-width: 66rem;
-    }
-  }
+.workflow-card--other {
+  border-style: dashed;
 }
 
 .recs-title {
@@ -316,26 +321,6 @@
   color: rgb(var(--color-typography-0));
   text-transform: uppercase;
   letter-spacing: var(--letter-spacing-wide);
-}
-
-.cell-file {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  font-size: var(--font-size-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  // Break at "/" or "-" first; only a segment too long for the cell is split.
-  overflow-wrap: anywhere;
-
-  a {
-    color: rgb(var(--color-text-accent));
-    text-decoration: none;
-
-    &:hover {
-      text-decoration: underline;
-    }
-  }
 }
 
 .rec-justification {
@@ -362,6 +347,12 @@
     color: rgb(var(--color-typography-500));
     font-weight: var(--font-weight-regular);
   }
+
+  // The proposal an owner replaced: struck through and faded, so it is not read as the active SLO.
+  &--replaced {
+    text-decoration: line-through;
+    opacity: 0.6;
+  }
 }
 
 .flag-badge {
@@ -375,14 +366,6 @@
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   font-family: inherit;
-}
-
-.cell-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
 }
 
 .field-select {
@@ -415,28 +398,6 @@
   gap: 6px;
 }
 
-.btn-danger:hover:not(:disabled) {
-  background: rgb(var(--color-error) / var(--opacity-soft));
-  color: rgb(var(--color-error));
-}
-
-.cell-model {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-
-  .field-select {
-    width: 100%;
-    max-width: 100%;
-  }
-}
-
-.cell-confidence {
-  font-variant-numeric: tabular-nums;
-}
-
 .key-picker {
   display: flex;
   flex-wrap: wrap;
@@ -460,20 +421,13 @@
   color: rgb(var(--nav-item-text));
 }
 
-.cell-recommended {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
 .priority-list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 4px;
   width: 100%;
 }
@@ -508,17 +462,6 @@
   font-size: 0.65rem;
 }
 
-.table-row--pending {
-  background: rgb(var(--color-primary-400) / 0.04);
-}
-
-@media (max-width: 767px) {
-  .cell-actions {
-    justify-content: flex-start;
-    width: 100%;
-  }
-}
-
 .previous-decision {
   margin: 4px 0 0;
   font-size: var(--font-size-2xs);
@@ -528,4 +471,157 @@
 .workflow-card .mermaid {
   display: flex;
   justify-content: center;
+}
+
+// One call = one row. On a wide screen the rows are a table under one header, so every column
+// lines up from row to row; below 1000px each row is a card and its cells stack.
+.call-list {
+  --call-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 1.7fr);
+  display: flex;
+  flex-direction: column;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
+  background: rgb(var(--color-surface-0));
+  overflow: hidden;
+}
+
+.call-head {
+  display: none;
+  padding: 8px 14px;
+  background: rgb(var(--nav-item-text) / var(--opacity-faint));
+  color: rgb(var(--color-typography-500));
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-wide);
+}
+
+.call {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+
+  & + & {
+    border-top: 1px solid rgb(var(--nav-item-text) / var(--opacity-faint));
+  }
+
+  // Nobody has decided this call yet: a soft yellow row with an edge.
+  &--pending {
+    background: rgb(var(--color-warning) / 0.1);
+    box-shadow: inset 3px 0 0 rgb(var(--color-warning));
+  }
+}
+
+.c-call,
+.c-model,
+.c-priority,
+.c-slo {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.c-model {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.call-title,
+.call-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.call-step {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-0));
+}
+
+.call-where {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-text-accent));
+  text-decoration: none;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+.call-proposal {
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-typography-500));
+}
+
+.c-model .field-select,
+.c-slo .field-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.field-select--undecided {
+  background-color: rgb(var(--color-warning) / var(--opacity-soft));
+  border-color: rgb(var(--color-warning));
+}
+
+.use-suggested {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-text-accent));
+  cursor: pointer;
+  text-align: left;
+
+  &:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+// Stacked cards: the cells that have a heading in the table get a small label.
+@media (max-width: 999px) {
+  .c-model::before,
+  .c-priority::before,
+  .c-slo::before {
+    content: attr(data-label);
+    width: 100%;
+    font-size: var(--font-size-2xs);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--letter-spacing-wider);
+    text-transform: uppercase;
+    color: rgb(var(--color-typography-700));
+  }
+}
+
+@media (min-width: 1000px) {
+  .call-head,
+  .call {
+    display: grid;
+    grid-template-columns: var(--call-columns);
+    column-gap: 20px;
+    align-items: start;
+  }
+
+  .c-model {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }

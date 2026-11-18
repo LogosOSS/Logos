@@ -73,15 +73,9 @@ describe('WorkflowsTabComponent review actions', () => {
     pending_recommendations: [pending],
   };
 
-  const key = (
-    id: number,
-    name: string,
-    default_priority: number,
-    environment?: string,
-  ): TeamApiKey => ({
+  const key = (id: number, name: string, environment?: string): TeamApiKey => ({
     id,
     name,
-    default_priority,
     environment,
     monthly_budget_micro_cents: null,
     cloud_rpm_limit: null,
@@ -90,8 +84,8 @@ describe('WorkflowsTabComponent review actions', () => {
     local_tpm_limit: null,
   });
   const apiKeys: TeamApiKey[] = [
-    key(3, 'staging', 5, 'staging'),
-    key(12, 'prod-chat', 10, 'production'),
+    key(3, 'staging', 'staging'),
+    key(12, 'prod-chat', 'production'),
   ];
 
   beforeEach(() => {
@@ -153,7 +147,7 @@ describe('WorkflowsTabComponent review actions', () => {
     expect(component.pendingRecs()).toEqual([pending]);
   });
 
-  it('accepts with the highest-priority key and the objective priority by default', async () => {
+  it('accepts with the production key and the objective priority by default', async () => {
     const component = setup();
     await component.load();
     await component.accept(pending);
@@ -184,7 +178,7 @@ describe('WorkflowsTabComponent review actions', () => {
     });
   });
 
-  it('keeps the default key once a review has used it, even when priorities change', async () => {
+  it('keeps the default key once a review has used it, even when the key list changes', async () => {
     const component = setup();
     await component.load();
     await component.accept(pending);
@@ -194,9 +188,8 @@ describe('WorkflowsTabComponent review actions', () => {
       expect.objectContaining({ api_key_id: 12 }),
     );
 
-    // The review dropped prod-chat's priority below staging; the key refresh
-    // must not move the next review to staging.
-    component.apiKeys = [key(3, 'staging', 5, 'staging'), key(12, 'prod-chat', 1, 'production')];
+    // A key added after the first review must not move the next review off the pinned key.
+    component.apiKeys = [key(2, 'prod-eu', 'production'), key(3, 'staging', 'staging'), key(12, 'prod-chat', 'production')];
     expect(component.reviewKeyValue()).toBe(12);
     await component.accept(pending);
     expect(reviewRecommendation).toHaveBeenLastCalledWith(
@@ -206,9 +199,9 @@ describe('WorkflowsTabComponent review actions', () => {
     );
   });
 
-  it('prefers a production key when priorities tie', () => {
+  it('prefers a production key', () => {
     const component = setup();
-    component.apiKeys = [key(4, 'dev', 10, 'development'), key(9, 'live', 10, 'production')];
+    component.apiKeys = [key(4, 'dev', 'development'), key(9, 'live', 'production')];
     expect(component.reviewKeyValue()).toBe(9);
     component.apiKeys = [];
     expect(component.reviewKeyValue()).toBe('');
@@ -257,11 +250,71 @@ describe('WorkflowsTabComponent review actions', () => {
     });
   });
 
-  it('rejects a recommendation', async () => {
+  it('changes the SLO of a reviewed call, starting from the confirmed one', async () => {
     const component = setup();
     await component.load();
-    await component.reject(pending);
-    expect(reviewRecommendation).toHaveBeenCalledWith(7, 55, { action: 'reject' });
+    const accepted: AiLlmCallRecommendation = {
+      ...pending,
+      review_status: 'accepted',
+      confirmed_slo: 'ux-critical',
+    };
+    expect(component.selectedSlo(accepted)).toBe('ux-critical');
+    component.setOverrideSlo(55, 'ux-high-prio');
+    expect(component.selectedSlo(accepted)).toBe('ux-high-prio');
+    await component.override(accepted);
+    expect(reviewRecommendation).toHaveBeenCalledWith(
+      7,
+      55,
+      expect.objectContaining({ action: 'override', confirmed_slo: 'ux-high-prio' }),
+    );
+  });
+
+  it('groups the calls under their workflow, pending first, and keeps the rest apart', async () => {
+    const component = setup();
+    await component.load();
+    const repo = component.data()!.repositories[0];
+    const reviewed = { ...pending, id: 56, review_status: 'accepted' as const, workflow_id: 1 };
+    const waiting = { ...pending, id: 57, workflow_id: 1 };
+    const loose = { ...pending, id: 58, workflow_id: null };
+    const elsewhere = { ...pending, id: 59, workflow_id: 99 };
+    repo.recommendations = [reviewed, waiting, loose, elsewhere];
+    const chat = repo.workflows[0];
+    expect(component.recsForWorkflow(repo, chat).map((r) => r.id)).toEqual([57, 56]);
+    expect(component.unassignedRecs(repo).map((r) => r.id)).toEqual([58, 59]);
+  });
+
+  it('saves a picked SLO: the proposed one as an accept, any other as an override', async () => {
+    const component = setup();
+    await component.load();
+    await component.applySlo(pending, pending.recommended_slo);
+    expect(reviewRecommendation).toHaveBeenLastCalledWith(7, 55, expect.objectContaining({ action: 'accept' }));
+    await component.applySlo(pending, 'ux-background');
+    expect(reviewRecommendation).toHaveBeenLastCalledWith(
+      7,
+      55,
+      expect.objectContaining({ action: 'override', confirmed_slo: 'ux-background' }),
+    );
+  });
+
+  it('shows ux-background as the default of a call nobody has decided, and marks the suggestion', async () => {
+    const component = setup();
+    await component.load();
+    expect(component.selectedSlo(pending)).toBe('ux-background');
+    const labels = component.sloChoices(pending).map((o) => o.label);
+    expect(labels).toContain(`${pending.recommended_slo} – suggested`);
+    expect(labels).toContain('ux-background – default');
+    expect(component.showUseSuggested(pending)).toBe(true);
+    // Once decided, background is a choice and no longer the default.
+    const decided = { ...pending, review_status: 'overridden' as const, confirmed_slo: 'ux-background' as const };
+    expect(component.sloChoices(decided).map((o) => o.label)).not.toContain('ux-background – default');
+  });
+
+  it('offers the suggestion only while the SLO that runs differs from it', async () => {
+    const component = setup();
+    await component.load();
+    const same = { ...pending, review_status: 'accepted' as const, confirmed_slo: pending.recommended_slo };
+    expect(component.showUseSuggested(same)).toBe(false);
+    expect(component.showUseSuggested({ ...same, confirmed_slo: 'ux-background' })).toBe(true);
   });
 
   it('saves an edited diagram and reviews an agent proposal', async () => {
@@ -344,5 +397,65 @@ describe('WorkflowsTabComponent review actions', () => {
     expect(mermaid.initialize).toHaveBeenCalledWith(
       expect.objectContaining({ theme: 'neutral' }),
     );
+  });
+
+  describe('workflow steps', () => {
+    // The call sits in workflow 1 and, when steps are given, belongs to step 1.
+    async function render(steps: unknown, rec: Partial<AiLlmCallRecommendation> = {}): Promise<HTMLElement> {
+      const withSteps = structuredClone(payload);
+      const repo = withSteps.repositories[0];
+      const wf = repo.workflows[0] as unknown as Record<string, unknown>;
+      if (steps !== undefined) wf['steps'] = steps;
+      repo.recommendations[0] = {
+        ...repo.recommendations[0],
+        workflow_id: 1,
+        step_id: Array.isArray(steps) && steps.length > 0 ? 1 : null,
+        ...rec,
+      };
+      getTeamWorkflows.mockImplementation(async () => structuredClone(withSteps));
+      const fixture = TestBed.createComponent(WorkflowsTabComponent);
+      fixture.componentInstance.teamId = 7;
+      fixture.componentInstance.apiKeys = apiKeys;
+      await fixture.componentInstance.load();
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    it('shows_the_step_name_and_tag_on_its_call', async () => {
+      const el = await render([
+        { id: 1, name: 'Classify', sort_order: 0, tag: 'chat.classify', recommended_slo: 'ux-critical', confirmed_slo: null },
+      ]);
+      const call = el.querySelector('.workflow-card .call');
+      expect(call?.querySelector('.call-step')?.textContent).toContain('Classify');
+      expect(call?.querySelector('code.step-tag')?.textContent?.trim()).toBe('chat.classify');
+      // The step is not listed a second time above the calls.
+      expect(el.querySelector('.workflow-steps')).toBeNull();
+    });
+
+    it('shows_the_confirmed_slo_on_a_reviewed_call', async () => {
+      const el = await render(
+        [{ id: 1, name: 'Classify', sort_order: 0, tag: 'chat.classify', recommended_slo: 'ux-critical', confirmed_slo: 'ux-high-prio' }],
+        { review_status: 'accepted', confirmed_slo: 'ux-high-prio' },
+      );
+      expect(el.querySelector('.call .c-slo .slo-badge')?.textContent).toContain('ux-high-prio');
+    });
+
+    it('renders_no_tag_element_for_a_step_without_a_tag', async () => {
+      const el = await render([
+        { id: 1, name: 'Classify', sort_order: 0, tag: null, recommended_slo: 'ux-critical', confirmed_slo: null },
+      ]);
+      const call = el.querySelector('.workflow-card .call');
+      expect(call?.querySelector('.call-step')?.textContent).toContain('Classify');
+      expect(call?.querySelector('code.step-tag')).toBeNull();
+    });
+
+    it('renders_when_a_workflow_has_no_steps', async () => {
+      for (const steps of [undefined, []]) {
+        const el = await render(steps);
+        expect(el.querySelector('.workflow-name')?.textContent).toContain('chat');
+        // Without a step the call is named after its file.
+        expect(el.querySelector('.workflow-card .call-step')?.textContent).toContain('llm.py');
+      }
+    });
   });
 });

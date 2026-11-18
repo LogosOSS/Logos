@@ -19,28 +19,30 @@ from datetime import datetime
 from threading import RLock
 from typing import Dict, List, Optional, Tuple, Union
 
-from logos.queue.models import Priority, QueueEntry, QueueStatePerPriority
+from logos.queue.models import DEFAULT_TEAM_PRIORITY, Priority, QueueEntry, QueueStatePerPriority
 
 
 class PriorityQueueManager:
     """Thread-safe priority queue manager keyed by ``model_id``.
 
     Maintains separate priority heaps per model:
-        queues[model_id][Priority.HIGH] = [(-raw_priority, -role_rank, ts, entry_id, QueueEntry), ...]
+        queues[model_id][Priority.HIGH] = [
+            (-raw_priority, -environment_rank, -team_priority, ts, entry_id, QueueEntry), ...
+        ]
         queues[model_id][Priority.NORMAL] = [...]
         queues[model_id][Priority.LOW] = [...]
 
     Ordering inside the queue:
     1. ``-raw_priority``: the full-precision priority the request resolved to
-       (team > key > policy scale, 1..10). Bucket choice (LOW/NORMAL/HIGH)
-       still comes from ``Priority.from_int(raw_priority)``; the raw value
-       refines ordering *within* a bucket, so a team priority of 7 dequeues
-       before a plain 5 in NORMAL.
-    2. ``-role_rank``: the caller's queue tiebreak rank (application keys
-       before admin keys before developer traffic, see
-       pipeline.queue_role_rank) — the default intra-team ordering
-       application > app admin > developer.
-    3. ``ts``: FIFO for equal priority and rank.
+       (the request's SLO tier value, 1..10 scale). Bucket choice
+       (LOW/NORMAL/HIGH) still comes from ``Priority.from_int(raw_priority)``;
+       the raw value refines ordering *within* a bucket.
+    2. ``-environment_rank``: the caller's rank (production, test, logos admin,
+       app admin, app developer, service or unknown, local batch; see
+       request_slo.environment_rank).
+    3. ``-team_priority``: the team's application ranking (admin-set, higher
+       first; an unset ranking is Normal, 5), so teams are ordered inside one rank.
+    4. ``ts``: FIFO for equal priority, rank and team ranking.
 
     Design principles:
     - Pure queue operations — no scheduling policy.
@@ -56,8 +58,8 @@ class PriorityQueueManager:
 
     def __init__(self):
         # queues[model_id][priority] = heap of
-        # (-raw_priority, -role_rank, ts, entry_id, QueueEntry)
-        self._queues: Dict[int, Dict[Priority, List[Tuple[int, int, float, str, QueueEntry]]]] = defaultdict(
+        # (-raw_priority, -environment_rank, -team_priority, ts, entry_id, QueueEntry)
+        self._queues: Dict[int, Dict[Priority, List[Tuple[int, int, int, float, str, QueueEntry]]]] = defaultdict(
             lambda: {
                 Priority.LOW: [],
                 Priority.NORMAL: [],
@@ -82,7 +84,8 @@ class PriorityQueueManager:
         is_cold_at_queue: bool = False,
         provider_affinity: int | None = None,
         raw_priority: int | None = None,
-        role_rank: int = 0,
+        environment_rank: int = 0,
+        team_priority: int = DEFAULT_TEAM_PRIORITY,
         api_key_id: int | None = None,
         request_id: str | None = None,
     ) -> str:
@@ -95,9 +98,12 @@ class PriorityQueueManager:
         ``raw_priority`` is the full-precision priority the request resolved
         to (1..10 scale); it refines the ordering inside the bucket that
         ``priority`` (``Priority.from_int(raw_priority)``) selects. Defaults
-        to ``int(priority)``. ``role_rank`` is the caller's tiebreak rank
-        within equal priority (see pipeline.queue_role_rank); 0 = unknown
-        caller, which waits behind interactive traffic.
+        to ``int(priority)``. ``environment_rank`` is the caller's tiebreak
+        rank within equal priority (see request_slo.environment_rank): production
+        7, test 6, logos admin 5, app admin 4, app developer 3, service or
+        unknown 1, local batch -1. ``team_priority`` is the calling team's
+        application ranking (higher dequeues first inside one rank; unset is
+        Normal, 5).
 
         ``api_key_id`` is who enqueued the entry, when known — exposed on the
         scheduler-state payload so a runner can discount its own backlog.
@@ -113,7 +119,8 @@ class PriorityQueueManager:
                 original_priority=priority,
                 current_priority=priority,
                 raw_priority=int(raw_priority if raw_priority is not None else priority),
-                role_rank=role_rank,
+                environment_rank=environment_rank,
+                team_priority=team_priority,
                 enqueue_time=datetime.now(),
                 is_cold_at_queue=is_cold_at_queue,
                 provider_affinity=provider_affinity,
@@ -123,7 +130,8 @@ class PriorityQueueManager:
 
             heap_entry = (
                 -entry.raw_priority,
-                -entry.role_rank,
+                -entry.environment_rank,
+                -entry.team_priority,
                 datetime.now().timestamp(),
                 entry_id,
                 entry,
@@ -192,9 +200,9 @@ class PriorityQueueManager:
                 index
                 for index, (*_ordering, candidate) in sorted(
                     # Order by the heap's leading keys:
-                    # (-raw_priority, -role_rank, ts, entry_id).
+                    # (-raw_priority, -environment_rank, -team_priority, ts, entry_id).
                     enumerate(queue),
-                    key=lambda item: item[1][:4],
+                    key=lambda item: item[1][:5],
                 )
                 if (provider_id is None or candidate.provider_affinity in (None, provider_id))
                 and (required_api_key_id is None or candidate.api_key_id == required_api_key_id)
@@ -204,7 +212,7 @@ class PriorityQueueManager:
         if eligible_index is None:
             return None, None
 
-        _, _, _, entry_id, entry = queue[eligible_index]
+        _, _, _, _, entry_id, entry = queue[eligible_index]
         if eligible_index == 0:
             heapq.heappop(queue)
         else:
@@ -231,7 +239,7 @@ class PriorityQueueManager:
             for priority in [Priority.HIGH, Priority.NORMAL, Priority.LOW]:
                 queue = self._queues[model_id][priority]
                 if queue:
-                    _, _, _, _, entry = queue[0]
+                    _, _, _, _, _, entry = queue[0]
                     return entry.task, priority
             return None
 
@@ -248,7 +256,7 @@ class PriorityQueueManager:
 
             current_queue = self._queues[model_id][current_priority]
             entry_to_move = None
-            for i, (_, _, _, eid, entry) in enumerate(current_queue):
+            for i, (_, _, _, _, eid, entry) in enumerate(current_queue):
                 if eid == entry_id:
                     entry_to_move = entry
                     del current_queue[i]
@@ -262,13 +270,14 @@ class PriorityQueueManager:
 
             entry_to_move.escalate(new_priority)
             # Escalation changes the bucket, not the caller: keep the entry's
-            # raw priority and role rank so its position inside the new
-            # bucket matches where it would have sat.
+            # environment rank so its position inside the new bucket matches
+            # where it would have sat.
             entry_to_move.raw_priority = int(new_priority)
 
             heap_entry = (
                 -entry_to_move.raw_priority,
-                -entry_to_move.role_rank,
+                -entry_to_move.environment_rank,
+                -entry_to_move.team_priority,
                 datetime.now().timestamp(),
                 entry_id,
                 entry_to_move,
@@ -374,7 +383,7 @@ class PriorityQueueManager:
                 return False
             model_id, priority = self._entry_lookup[entry_id]
             queue = self._queues[model_id][priority]
-            for i, (_, _, _, eid, _) in enumerate(queue):
+            for i, (_, _, _, _, eid, _) in enumerate(queue):
                 if eid == entry_id:
                     del queue[i]
                     heapq.heapify(queue)

@@ -58,7 +58,7 @@ Response, logging, completion recording, and scheduler.release()
     *   The scheduler creates an `asyncio.Future`.
     *   It enqueues the future into `PriorityQueueManager` (HIGH/NORMAL/LOW).
     *   It `await`s the future, pausing the request execution.
-2.  **Waiting**: The request remains suspended until a slot opens up. Queues use strict HIGH, then NORMAL, then LOW priority ordering; priorities are not automatically promoted.
+2.  **Waiting**: The request remains suspended until a slot opens up. Queues use strict HIGH, then NORMAL, then LOW ordering; inside a tier the order is caller rank (production, test, logos admin, app admin, app developer, service or unknown, local batch), team priority (higher first; unset counts as Normal), then arrival. Entries are not automatically promoted.
 3.  **Wake Up**: When another request finishes:
     *   `scheduler.release()` calls `queue_mgr.dequeue_with_entry()`.
     *   It finds the highest priority waiting future.
@@ -75,14 +75,14 @@ When a request names a model, `main.py` first verifies access and limits deploym
 
 ### Queue priority resolution
 
-The priority a request is queued with is resolved by `resolve_queue_priority()` in `pipeline.py` before scheduling:
+The priority a request is queued with is the SLO tier of its workflow step (`request_slo.py`), computed in `main.py` (`build_slo_fields`) before scheduling:
 
-- **The API key's `default_priority` wins** when set (non-zero). It is configured per key in the admin UI ("Queue Priority"), so a key owner's explicit choice determines where that key's traffic sits in the queue, regardless of the policy.
-- **The team's admin-set `priority` is next** when the key has none set (`0`, the default for newly created keys).
-- **The policy-level `priority` is the fallback** when neither key nor team has one set.
-- **The default level is `NORMAL` (5)** when none of the above applies. The resolver returns NORMAL's raw value — not `0` — so the entry's `raw_priority` matches the bucket `Priority.from_int` already chooses for it. A raw `0` would land in the NORMAL bucket but rank below explicit NORMAL (5) traffic in that bucket and skip the role-rank tiebreak between the two.
+- A request may carry the header `X-Logos-Workflow-Tag`. The tier is the confirmed SLO of that step for the calling key's team: `ux-critical` is CRITICAL (10), `ux-high-prio` is NORMAL (5), `ux-background` is BACKGROUND (1).
+- **No tag, an unknown tag, an unconfirmed step, a key without a team, or a failed lookup resolve to BACKGROUND.** Local batch jobs are BACKGROUND.
+- The team's `priority` is the application ranking: it orders teams inside one tier and caller rank; an unset priority counts as Normal (5). The policy's `priority` does not influence the queue.
+- Inside a tier, the caller ranks requests: keys of environment type `production` = 7, `test` = 6 (a key without a type falls back to its `environment` text: `production`/`prod`, `test`/`testing`), otherwise (types `development` and `other`) the key owner's role (`logos_admin` = 5, `app_admin` = 4, `app_developer` = 3), service keys or unknown = 1, local batch lines = -1. Then the team priority (higher first), then FIFO.
 
-All values use the same 1/5/10 scale (LOW/NORMAL/HIGH, see `queue/models.py`); non-canonical values are normalized by `Priority.from_int`. The resolved value is applied to every classified candidate, so the schedulers, the priority queues, the monitoring events, and the logged classification stats all agree on it.
+The tier value (1/5/10, see `queue/models.py`) is applied to every classified candidate, so the schedulers, the priority queues, the monitoring events, and the logged classification stats all agree on it.
 
 ## Pipeline Components
 

@@ -11,6 +11,7 @@ from logos.classification.classify_ai import AIClassifier
 from logos.classification.classify_policy import PolicyClassifier
 from logos.classification.classify_token import TokenClassifier
 from logos.classification.laura_embedding_classifier import LauraEmbeddingClassifier
+from logos.queue.models import Priority
 
 
 def singleton(cls):
@@ -125,7 +126,7 @@ class ClassificationManager:
                 (
                     i["id"],
                     i["classification_weight"].get_weight(),
-                    adjusted_policy["priority"],
+                    int(Priority.NORMAL),
                 )
                 for i in filtered
             ],
