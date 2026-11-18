@@ -208,12 +208,15 @@ services:
 
   keycloak:
     profiles: [ui]
-    image: quay.io/keycloak/keycloak:26.8
+    image: quay.io/keycloak/keycloak:26.8.2-2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HOSTNAME: "http://localhost:${E2E_KEYCLOAK_PORT:-18095}"
+      # Disable the JVM's AVX-512 Base64 decoder intrinsic (CVE-2026-114938)
+      # until the Keycloak image ships a JRE with the fix.
+      JAVA_OPTS_APPEND: "-XX:-UseBASE64Intrinsics"
     volumes:
       - ../../../keycloak:/opt/keycloak/data/import:ro
     ports:
@@ -277,6 +280,12 @@ services:
       - "traefik.http.routers.ws-identity.service=ws-svc"
       - "traefik.http.routers.ws-identity.middlewares=strip-api"
       - "traefik.http.routers.ws-identity.priority=200"
+      # Unauthenticated aggregates; priority 200 beats the orchestrator /api catch-all.
+      - "traefik.http.routers.ws-public-stats.rule=Path(`/api/public/stats`)"
+      - "traefik.http.routers.ws-public-stats.entrypoints=web8080"
+      - "traefik.http.routers.ws-public-stats.service=ws-svc"
+      - "traefik.http.routers.ws-public-stats.middlewares=strip-api"
+      - "traefik.http.routers.ws-public-stats.priority=200"
       - "traefik.http.routers.ws-config.rule=PathPrefix(`/api/logosdb`)"
       - "traefik.http.routers.ws-config.entrypoints=web8080"
       - "traefik.http.routers.ws-config.service=ws-svc"

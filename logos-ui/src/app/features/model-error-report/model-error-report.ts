@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { NgClass } from '@angular/common';
 import { NightlyBenchmarks } from './nightly-benchmarks';
-import { BenchmarkRunFailure } from './benchmark-run-failure';
+import { BenchmarkRunFailure, isBenchmarkWindowStop } from './benchmark-run-failure';
 import { BenchmarkResults } from './benchmark-results';
 import { DeployedConfiguration } from './deployed-configuration';
 import { benchmarkDatasetLabel } from './benchmark-configuration';
@@ -43,6 +43,7 @@ import type { RequestLatencyScope } from '../statistics/services/request-latency
 import { TimeRangeBarComponent } from '../../shared/components/time-range-bar/time-range-bar';
 import { TimePreset, calendarRange } from '../../shared/utils/time-range';
 
+import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
 import { ModelAccess } from '../model-access/model-access';
@@ -691,6 +692,7 @@ const GENERIC_CALIBRATION_ERROR_DETAIL_MAX_LINES = 80;
     NightlyBenchmarks,
 
     ModalConfirmComponent,
+    ModalFormComponent,
     ScrollingModule,
     ErrorMessageComponent,
     ModelAccess,
@@ -777,12 +779,20 @@ export class ModelErrorReport implements OnInit, OnDestroy {
   private performanceRequestVersion = 0;
   readonly performanceError = signal(false);
   readonly deployedPairs = computed(() => this.benchmarkPairs().filter(pair => pair.provider_type === 'logosnode'));
-  readonly performanceView = signal<'results' | 'run' | 'measurements'>('results');
+  readonly performanceViews = [
+    { id: 'results', label: 'Overview', icon: 'pi-chart-line', description: 'Active configuration and recorded benchmark results' },
+    { id: 'run', label: 'Benchmarks', icon: 'pi-play', description: 'Configure a manual run or manage nightly benchmarks' },
+    { id: 'measurements', label: 'Request measurements', icon: 'pi-clock', description: 'Response times from production requests' },
+    { id: 'analysis', label: 'Analysis', icon: 'pi-sliders-h', description: 'Compare runs, inspect configurations and look up metrics' },
+  ] as const;
+  readonly performanceView = signal<'results' | 'run' | 'measurements' | 'analysis'>('results');
+  readonly performanceDescription = computed(() => this.performanceViews.find(view => view.id === this.performanceView())!.description);
   readonly linkedBenchmarkId = signal<number | null>(null);
   private navigation?: Subscription;
   readonly benchmarkStartingPairId = signal<number | null>(null);
   readonly benchmarkCancellingJobId = signal<number | null>(null);
   readonly benchmarkStartError = signal<string | null>(null);
+  readonly benchmarkSettingsOpen = signal(false);
   readonly benchmarkSampleSize = signal(COMPARISON_SAMPLE_SIZE);
   readonly benchmarkSettings = signal<BenchmarkSettings>({ ...DEFAULT_BENCHMARK_SETTINGS, serving_overrides: {} });
   readonly benchmarkSettingsValid = signal(true);
@@ -1201,6 +1211,10 @@ export class ModelErrorReport implements OnInit, OnDestroy {
       const id = Number(params.get('id'));
       const requestedTab = query.get('tab');
       const tab = (requestedTab === 'delays' || requestedTab === 'improvement' ? 'performance' : requestedTab) as ModelErrorTab | null;
+      if (this.modelId() !== id) {
+        this.performanceView.set('results');
+        this.benchmarkSettingsOpen.set(false);
+      }
       if (requestedTab === 'delays') this.performanceView.set('measurements');
       const benchmark = Number(query.get('benchmark'));
       const linked = Number.isSafeInteger(benchmark) && benchmark > 0 ? benchmark : null;
@@ -1460,7 +1474,10 @@ export class ModelErrorReport implements OnInit, OnDestroy {
     return `${run.result.completed_runs ?? 0}/${total} runs completed${this.isBenchmarkActive(run) && run.result.run_index ? ' · current run ' + run.result.run_index : ''}`;
   }
 
+  readonly isBenchmarkWindowStop = isBenchmarkWindowStop;
+
   benchmarkStatusLabel(run: ModelBenchmarkRun): string {
+    if (isBenchmarkWindowStop(run)) return `Stopped · nightly window ended ${this.formatBenchmarkTimestamp(run.updated_at)}`;
     if (run.status === 'pending') return 'Queued';
     if (run.status === 'running') {
       if (run.result.stage === 'preparing_worker') return 'Preparing worker';

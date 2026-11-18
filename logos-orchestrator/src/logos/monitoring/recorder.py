@@ -161,6 +161,7 @@ class MonitoringRecorder:
         priority_when_scheduled: Optional[str],
         queue_depth_at_schedule: Optional[int],
         provider_metrics: Dict[str, Any] = None,
+        routing_candidates: Optional[list[dict]] = None,
     ) -> None:
         """
         Record when a request is scheduled.
@@ -191,6 +192,8 @@ class MonitoringRecorder:
             "queue_depth_at_schedule": queue_depth_at_schedule,
             "scheduled_ts": scheduled_ts,
         }
+        if routing_candidates is not None:
+            payload["routing_decision"] = {"candidates": routing_candidates}
 
         # Flatten provider metrics for DB columns
         if provider_metrics:
@@ -210,6 +213,7 @@ class MonitoringRecorder:
             model_id=model_id,
             provider_id=provider_id,
             scheduled_ts=scheduled_ts,
+            routing_decision=payload.get("routing_decision"),
         )
 
     def _settle(
@@ -437,6 +441,16 @@ class MonitoringRecorder:
         """
         if effort:
             self._buffer(request_id, reasoning_effort=effort)
+
+    def record_answer_reuse_miss(self, request_id: str) -> None:
+        """Persist that the answer cache was checked and had no reusable answer.
+
+        Buffered like the other lifecycle fields, so it lands with the
+        request's terminal write. A hit settles its own row instead
+        (``finalize_cache_hit_row``); requests that never reached a lookup
+        keep the column NULL.
+        """
+        self._buffer(request_id, cache_hit=False)
 
     def record_rate_limit_admission(self, request_id: str, admitted: bool) -> None:
         """Persist whether this key's rate limiter admitted the request.

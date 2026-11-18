@@ -17,8 +17,8 @@ where every GPU-compatibility decision is actually read from.
 
 ```bash
 cd e2e
-uv venv .venv && uv pip install --python .venv/bin/python -e .
-uv pip install --python .venv/bin/python -r ../logos-workernode/requirements.txt
+uv venv .venv && uv pip install --python .venv/bin/python --no-deps --require-hashes -r requirements.lock
+uv pip install --python .venv/bin/python --no-deps --no-build-isolation -e .
 
 # Tier 1 — no Docker
 .venv/bin/python -m pytest tests/gpu -v
@@ -30,13 +30,20 @@ uv pip install --python .venv/bin/python -r ../logos-workernode/requirements.txt
 
 # Tier 4 — adds Keycloak, the webservice and the UI
 .venv/bin/python -m harness.stack.compose up --ui
-cd ../logos-ui && npm ci && npx playwright install chromium && npm run e2e
+cd ../logos-ui && npm ci && npm run e2e:install && npm run e2e
 ```
 
 The stack is started separately on purpose. A suite that owns the lifecycle
 rebuilds images on every run and tears down the evidence at the moment a failure
 needs inspecting. With the stack down, the Tier 2/3 tests skip with the command
 to start it.
+
+The browser CI job uses Ubuntu 24.04 and the Node.js version from
+`logos-ui/.nvmrc`. This keeps its system packages on one runner release and
+matches the Node.js version used by the UI unit tests. The job downloads the
+Playwright-pinned Chromium and verifies its system libraries with a browser
+launch before starting the stack. It uses the runner's existing browser
+libraries instead of reinstalling them from Ubuntu package mirrors.
 
 The `--ui` profile roughly triples startup time (a Keycloak boot and an Angular
 production build), which is why the inter-node and SDK tiers run without it.

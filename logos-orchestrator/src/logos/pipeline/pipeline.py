@@ -330,6 +330,7 @@ class RequestPipeline:
             priority_when_scheduled=scheduling_result.priority_when_scheduled,
             queue_depth_at_schedule=scheduling_result.queue_depth_at_schedule,
             provider_metrics=scheduling_result.provider_metrics,
+            routing_candidates=scheduling_result.routing_candidates,
         )
 
         # Record demand for capacity planner
@@ -528,6 +529,7 @@ class RequestPipeline:
                         priority_when_scheduled=rerouted.priority_when_scheduled,
                         queue_depth_at_schedule=rerouted.queue_depth_at_schedule,
                         provider_metrics=rerouted.provider_metrics,
+                        routing_candidates=rerouted.routing_candidates,
                     )
                     scheduling_result = rerouted
                     if pipeline_request is not None:
@@ -786,6 +788,10 @@ class RequestPipeline:
             )
         except Exception:  # noqa: BLE001 — attribution must never break a request
             logger.warning("Failed to record workflow attribution for %s", request_id, exc_info=True)
+
+    def record_answer_reuse_miss(self, request_id: str) -> None:
+        """Persist that the answer cache had no reusable answer for the request."""
+        self._monitoring.record_answer_reuse_miss(request_id)
 
     def record_rate_limit_admission(self, request_id: str, admitted: bool) -> None:
         """Persist the limiter's admission decision on the request's log row."""

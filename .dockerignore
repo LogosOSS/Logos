@@ -20,16 +20,32 @@
 # Agent runner: the service package and the session-image entrypoints.
 # Deliberately not the whole directory — no README, no tests in the image.
 !logos-agent/pyproject.toml
+!logos-agent/uv.lock
 !logos-agent/app
 !logos-agent/workspace/run_session.py
+!logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
+# Compile caches are resolved at image build time for offline session checks.
+!logos-webservice/pom.xml
+!logos-webservice/src
+!logos-ui/package.json
+!logos-ui/package-lock.json
+!logos-ui/src
+!logos-ui/public
+!logos-ui/angular.json
+!logos-ui/tsconfig.json
+!logos-ui/tsconfig.app.json
+!logos-ui/tsconfig.spec.json
+!logos-ui/postcss.config.mjs
+!logos-ui/vitest-base.config.mts
 # The E2E node simulator image: the real worker package plus the harness.
-!logos-workernode/requirements.txt
+!logos-workernode/requirements-standalone.lock
 !logos-workernode/logos_worker_node
 !e2e/harness
 # The session image installs the repository's own hook environments at build
 # time, because a session has no network to install them with.
 !.pre-commit-config.yaml
+!tools/pre-commit/requirements.lock
 # The model gateway's nginx configuration, shipped in its image rather than
 # bind-mounted: a deployment copies only the compose file to its VM.
 !agent-gateway/nginx.conf

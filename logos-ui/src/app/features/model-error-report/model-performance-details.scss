@@ -258,6 +258,7 @@
 .run-status--running,
 .run-status--pending { color: rgb(var(--color-primary-500)) !important; }
 .run-status--success { color: rgb(var(--color-success)) !important; }
+.run-status--stopped { color: rgb(var(--color-typography-500)) !important; }
 .run-status--failed { color: rgb(var(--color-error)) !important; }
 
 .benchmark-run-button {
@@ -393,8 +394,8 @@
 
 .performance-workspace {
   --model-detail-font-family: var(--font-family-base);
-  --model-detail-font-size: var(--font-size-md);
-  --model-detail-heading-size: var(--font-size-lg);
+  --model-detail-font-size: 1rem;
+  --model-detail-heading-size: 1.25rem;
   font-family: var(--model-detail-font-family);
   font-size: var(--model-detail-font-size);
   line-height: 1.5;

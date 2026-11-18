@@ -12,6 +12,11 @@ that is configured in `KEYCLOAK_ROLES_LOGOS_ADMIN` (see the
 
 The UI shows the role badge "Logos Admin" in the header menu.
 
+## Account settings
+
+Open the user menu and select **Account settings** to manage your personal passkeys.
+Follow the shared [account settings procedure](app-developer.md#account-settings).
+
 ## Statistics
 
 This page shows the usage of the complete platform: the request volume, the
@@ -75,6 +80,30 @@ now, and these can be benchmark settings. Check the model on the worker first.
 The audit log records every release.
 
 The box updates together with the rest of the page.
+
+### Release a Node Deployment Lease
+
+**Node deployment** shows the worker, deployment ID, lease age and time until expiry without renewal.
+Node deployments use a separate lease. Only 1 node can hold this lease at a time.
+By default, a deployment can hold it for at most 2 hours, even with renewals.
+
+![Node deployment lease in Maintenance](/img/roles/logos-admin-node-maintenance.png)
+
+CAUTION: Stop the deployment on the node before you release its lease.
+The node can receive requests again after the release.
+
+1. Open **Statistics → Local Providers**.
+2. Find the worker and deployment ID in **Maintenance**.
+3. Click **Release node lease**.
+4. Check the worker in the confirmation dialog.
+5. Click **Release node lease** to confirm.
+
+![Confirmation for a node lease release](/img/roles/logos-admin-node-maintenance-release.png)
+
+The lease disappears from **Maintenance**, and a success message confirms the release.
+Another node can then deploy. The released deployment cannot renew or acquire its lease again.
+If the deployment ID changes before confirmation, Logos refuses the release. Refresh the page and check the current deployment.
+The audit log records the release from the web application.
 
 ### Idle Lanes and Lane Locks
 
@@ -184,22 +213,34 @@ The status card separates the provider, request progress and completed runs.
 Select **Stop benchmark** to cancel the active batch.
 
 ![Running benchmark status and progress](../static/img/roles/logos-admin-benchmark-status.png)
+
+**Stopped · nightly window ended** means the schedule stopped a test before half of its requests completed.
+The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
+Expand **View stop details & configuration** to read the technical reason.
+This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
+
+![Benchmark stopped at the end of the nightly window](../static/img/roles/logos-admin-benchmark-window-ended.png)
+
 The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirmation dialog, single-run charts, batches and failed-model retries.
 
-The **Performance** tab shows **Currently deployed** and **Timeline**.
+The **Performance → Overview** section shows **Currently deployed** and **Timeline**.
+Select **Benchmarks** for manual runs and nightly settings, **Request measurements** for request times, or **Analysis** for comparisons.
 Expand **Benchmark runs** to read saved runs grouped by dataset.
 Without a nightly series, **Highest recorded throughput** shows the best result within each provider's latest captured workload.
 Older workloads are not ranked against it. Unknown controls do not establish a comparison.
 Manual benchmarks do not apply these parameters automatically. Nightly runs with saved request datasets can apply verified improvements.
 
-To benchmark saved requests manually, open **Run benchmark → Dataset and settings**.
+Select **Run benchmark** to start a manual run. The page shows the provider, sample size and current test setup.
+Select **Customize** to change advanced controls. Select **Done** to keep the settings and return to the start button.
+
+To benchmark saved requests manually, open **Run benchmark → Customize**.
 Select the saved dataset under **Input dataset**. Logos fixes the sample size to its request count.
 The run preserves each source request's output limit. Set the profile and concurrency for the comparison.
 **Repeat or compare settings** uses the same saved requests for every configuration.
 
 ![Manual benchmark with a saved request dataset](../static/img/roles/logos-admin-benchmark-saved-requests.png)
 
-Open **Repeat or compare settings** and select **Run a batch** to compare parameter values.
+Select **Customize**, open **Repeat or compare settings**, and select **Run a batch** to compare parameter values.
 Open **View run plan & fixed settings** to check each combination and the saved request count.
 The frozen dataset keeps its source inference and output settings for all runs.
 A response that reaches the caller's explicit token limit completes the requested output budget.
@@ -207,21 +248,24 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-The **Timeline** starts with the first comparable baseline for the dataset.
-The vertical axis shows output tokens per second. Each subsequent point is a new throughput record.
-Slower runs do not add points. Each point keeps its actual measurement date and configuration.
-The chart separates datasets, providers and captured test settings. Worker releases can share a record history.
+The **Timeline** shows absolute throughput in output tokens per second (tok/s).
+The solid line includes complete slower runs and repeated baselines.
+The dashed line shows the freshly measured production baseline of each round.
+Expand **How to read this chart** for the legend and explanations of automatic selection checks.
+Each point is one complete benchmark run. A filled point does not confirm production deployment.
+Each point keeps its actual measurement date and configuration.
+The percentage change compares each measurement with its captured baseline from the same round.
+The chart separates datasets, providers and captured test settings. Worker releases can share a measurement history.
 Select a point to open its benchmark result.
-Expand **Record configurations** to read the dates and parameters.
-Saved-request variants must pass the response and latency checks before they enter the timeline.
-For example, 40 → 42 → 44 tok/s gives 10% total improvement and 4.8% improvement from the previous point.
-The chart does not show automatic parameter adoption or statistical significance.
+Expand **Measured configurations** to read the dates and parameters.
+Outlined points fail automatic selection checks and remain visible to show measurement variation.
+The chart does not establish automatic parameter adoption or statistical significance.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
 
-![Performance overview with current configuration and record timeline](../static/img/roles/logos-admin-nightly-results.png)
+![Performance overview with current configuration and absolute throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
 
 Read **Currently deployed** at the top of **Performance**.
 The summary shows throughput, baseline, change and the main batching parameters.
@@ -237,13 +281,12 @@ A fresh comparison must verify a historical candidate before automatic adoption.
 
 ![Current worker configuration and its measured result](../static/img/roles/logos-admin-deployed-configuration.png)
 
-The configuration and measurement sections start closed.
-The desktop overview places **Currently deployed** and **Timeline** side by side.
-On small screens, these cards appear below each other.
-Select **Run benchmark** to open **Benchmark setup & nightly automation**.
-Expand **More analysis & details** for the comparison charts, saved configurations and glossary.
+The overview shows **Currently deployed** above **Timeline** on desktop and mobile.
+Configuration details and benchmark history start closed.
+Select **Benchmarks** or **Run benchmark** for manual runs and nightly settings.
+Select **Analysis** for the comparison charts, saved configurations and glossary.
 The large analysis sections open one at a time.
-Expand **Charts and comparison**. Select the **Reference run**, **Parameter** and **Metric**.
+**Charts and comparison** opens first. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes.
 Only matching workloads and other captured settings enter the comparison.
 A single parameter value shows an explanation instead of an empty comparison chart.
@@ -273,7 +316,7 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 1. Open a model from **Models**.
 2. Select **Performance**.
 3. Select **Run benchmark** and find **Nightly benchmarks** for the intended worker.
-4. Expand **Schedule and test plan**.
+4. Select **Manage**, then expand **Schedule and test plan**.
 5. Select **Enable nightly runs…**.
 6. Read the dialog and select **Enable nightly runs**.
 
@@ -285,10 +328,10 @@ The confirmation dialog shows the time window and the effect on production traff
 The card then shows **Enabled · in nightly rotation**.
 The schedule stays active after a page reload.
 Each night, Logos selects up to 2 eligible pairs, with new or older attempts first.
-The card shows possible parameter values for this pair, not a guaranteed place for tonight.
+Select **Manage** to inspect the parameter values for this pair. The plan does not guarantee a place for tonight.
 
 The example uses illustrative measurements and an active nightly schedule.
-Use **Manual benchmark** to configure a run during the day.
+Use **Run a benchmark** to configure a run during the day.
 These controls do not change the nightly workload.
 Use **Request workload** to select a saved dataset for the nightly schedule.
 Select **Create a fixed dataset from FULL request logs** to copy 1–100 successful requests from the database.
@@ -315,20 +358,25 @@ If the measurement is deleted, then the page identifies the unavailable benchmar
 ![Selected benchmark with its result and changed parameters](../static/img/roles/logos-admin-benchmark-linked-result.png)
 
 
-![Manual benchmark controls and active nightly test plan](../static/img/roles/logos-admin-nightly-benchmarks.png)
+![Run a benchmark and compact nightly status](../static/img/roles/logos-admin-nightly-benchmarks.png)
+
+Select **Manage** beside a worker to inspect its workload and schedule.
+The **Schedule and test plan** section explains the rounds and the maintenance window.
+
+![Nightly management with the schedule and test plan](../static/img/roles/logos-admin-nightly-plan.png)
 
 Some deployments select a user instead of a fixed dataset.
-The card then shows **Latest 50 successful FULL requests**, the username and the cutoff.
+The management dialog shows **Latest 50 successful FULL requests**, the username and the cutoff.
 All configurations use the same selection for that night.
 The dataset controls are unavailable because the deployment setting controls this source.
-If fewer than 50 requests qualify, then the card shows the selection error.
+If fewer than 50 requests qualify, then the management dialog shows the selection error.
 See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
 ![Nightly selection of recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
 To remove the pair from the nightly rotation:
 
-1. Select **Disable nightly runs…**.
+1. Select **Manage → Disable nightly runs…**.
 2. Read the dialog and select **Disable nightly runs**.
 3. Check that the card shows **Disabled · not scheduled**.
 
@@ -345,6 +393,14 @@ provider, the page shows the status and the connected models. It also shows the
 worker control actions (calibrate, sleep, wake, lane management).
 
 ![Providers page](/img/roles/logos-admin-providers.png)
+
+Expand a provider to see its connected models. Next to the endpoint, each model
+shows whether its batches can use the provider's Batch API: **Batch**, **No
+batch**, **Batch unchecked**, or **Batch in Logos** for worker nodes. The tooltip
+names the batch deployment or the reason for a refusal. See
+[Batch status of a model](../batch-processing.md#batch-status-of-a-model).
+
+![Providers page — connected models with their batch status](/img/roles/logos-admin-provider-connections.png)
 
 ## Policies
 
@@ -376,6 +432,9 @@ members from Keycloak has a lock badge. The badge shows the name of the linked
 group.
 
 ![Teams page](/img/roles/logos-admin-team-management.png)
+
+Select the **View permission history** action beside a team to open its permission audit log.
+The log starts with that team's ID as a filter.
 
 ### Keycloak Group Links
 
@@ -418,6 +477,31 @@ Logos Admins also get a **Providers** tab. This tab shows which cloud
 providers and worker providers the team can use.
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
+
+## Permission Audit
+
+Only Logos Admins can open **Permission Audit** in the sidebar.
+The page shows model and provider permission changes for teams and API keys.
+Each entry shows the action, time, recorded names, IDs, actor and cause.
+
+1. Open **Permission Audit** to see changes across all teams.
+2. Enter a team, API key, model or provider ID to limit the results.
+3. Enter a local time range if necessary.
+4. Select **Apply filters**.
+5. Select **Older** or **Newer** to move through the results.
+
+Select a name in the results to filter by its ID.
+Select **Clear filters** to see all changes again.
+The end of a time range excludes changes at that time.
+The URL keeps the filters when you share or bookmark the page.
+
+![Permission audit log](/img/roles/logos-admin-permission-audit.png)
+
+If you delete a team or API key, its history remains available from **Permission Audit**.
+The entries keep the names and IDs from the time of each change.
+Deletion also records the removal of its permission grants.
+History starts when permission auditing is enabled.
+The page does not change permissions.
 
 ## Agent Sessions
 
