@@ -753,6 +753,41 @@ UPDATE ai_llm_call_recommendations cur
    AND cur.recommended_slo = prev.confirmed_slo
    AND cur.objective_priority = prev.confirmed_objective_priority;
 
+-- One step per LLM call of the current analysis, linked to its recommendation. The step of the
+-- carried-over review keeps the confirmed SLO, so the Workflows tab shows one confirmed step (its
+-- tag resolves requests to a queue tier) and two pending ones. The steps go away with their workflow.
+INSERT INTO ai_workflow_steps (workflow_id, team_id, name, sort_order, tag, recommended_slo)
+SELECT w.id, a.team_id, s.name, s.sort_order, s.tag, s.slo
+FROM ai_workflow_analyses a
+JOIN ai_workflows w ON w.analysis_id = a.id
+JOIN (VALUES
+    ('Agent helper work', 0, 'docs-agent-helper-work', 'ux-high-prio'),
+    ('Team detail load', 1, 'docs-team-detail-load', 'ux-critical'),
+    ('Seed documentation', 2, 'docs-seed-documentation', 'ux-background')
+) AS s(name, sort_order, tag, slo) ON true
+WHERE a.commit_sha = 'abc123docsrolescreenshots'
+  AND NOT EXISTS (
+      SELECT 1 FROM ai_workflow_steps x WHERE x.workflow_id = w.id AND x.name = s.name
+  );
+
+UPDATE ai_llm_call_recommendations rec
+   SET step_id = st.id
+  FROM ai_workflow_steps st
+  JOIN (VALUES
+    ('logos-agent/app/sessions.py', 'Agent helper work'),
+    ('logos-ui/src/app/features/team-detail/team-detail.ts', 'Team detail load'),
+    ('docs/seed/role-screenshots.sql', 'Seed documentation')
+  ) AS m(file_path, step_name) ON m.step_name = st.name
+ WHERE rec.workflow_id = st.workflow_id
+   AND rec.file_path = m.file_path
+   AND rec.analysis_id = (SELECT id FROM ai_workflow_analyses WHERE commit_sha = 'abc123docsrolescreenshots');
+
+UPDATE ai_workflow_steps st
+   SET confirmed_slo = rec.confirmed_slo
+  FROM ai_llm_call_recommendations rec
+ WHERE rec.step_id = st.id
+   AND rec.confirmed_slo IS NOT NULL;
+
 -- Illustrative measurements for the isolated documentation database, not GPU results.
 INSERT INTO nightly_benchmarks(model_provider_id, enabled, status, last_run_date, report)
 SELECT mp.id, true, CASE WHEN m.name = 'llama-3.1-8b-instruct' THEN 'completed' ELSE 'scheduled' END,
