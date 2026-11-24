@@ -5,10 +5,7 @@ title: Logos Admin
 # Logos Admin
 
 The Logos Admin role (`logos_admin`) has full access to the platform. This
-includes every page in the UI, also the pages for operators. On the identity
-provider, an account becomes a Logos Admin if the account has the OIDC role
-that is configured in `KEYCLOAK_ROLES_LOGOS_ADMIN` (see the
-[installation guide](../admin/installation.md)).
+includes the operator pages. Logos Admins assign global roles in **Users**. An operator bootstraps the first admin during [installation](../admin/installation.md#first-logos-admin).
 
 The UI shows the role badge "Logos Admin" in the header menu.
 
@@ -158,7 +155,7 @@ first lane has started.
 
 ## Models
 
-This page shows the model catalogue of the deployment. It shows tags, aliases,
+The **Active models** tab shows the model catalogue of the deployment. It shows tags, aliases,
 capabilities and scheduling weights for each model. It also shows the Likert
 **profile ratings** (latency / quality / price) as a spider chart. Click a
 model to open its **Model Details** view. This view shows the request history,
@@ -174,6 +171,27 @@ Point to a status for the worker and date. Select it to open **Performance**.
 The preview depends on current worker availability. It does not reserve a worker.
 
 ![Models page](/img/roles/logos-admin-models.png)
+
+### Model requests
+
+Select **Model requests** to see which models users request and how many votes each model has.
+To vote for a model, select your team and enter its Hugging Face repository name.
+Select **Vote for this model**.
+
+![Model requests, vote counts and license agreement status](/img/roles/model-requests.png)
+
+Select the icon under **License agreement status** to open the agreement.
+Read the license and the use policy if the repository provides one.
+If you accept the terms, select the checkbox and then **Save**.
+
+![License agreement and use policy for a requested model](/img/roles/model-request-license.png)
+
+A warning icon next to the model name identifies a gated repository.
+Select it to open **Gated model**. Select **Go to Hugging Face** to request access from the repository owner.
+
+![Gated model access dialog](/img/roles/model-request-gated.png)
+
+### Model details
 
 Open **Model Details → Performance → Request measurements** to inspect request times.
 This view uses timing metadata. It does not use prompt or response content.
@@ -248,18 +266,14 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-The **Timeline** shows absolute throughput in output tokens per second (tok/s).
-The solid line includes complete slower runs and repeated baselines.
-The dashed line shows the freshly measured production baseline of each round.
-Expand **How to read this chart** for the legend and explanations of automatic selection checks.
-Each point is one complete benchmark run. A filled point does not confirm production deployment.
-Each point keeps its actual measurement date and configuration.
-The percentage change compares each measurement with its captured baseline from the same round.
-The chart separates datasets, providers and captured test settings. Worker releases can share a measurement history.
-Select a point to open its benchmark result.
-Expand **Measured configurations** to read the dates and parameters.
-Outlined points fail automatic selection checks and remain visible to show measurement variation.
-The chart does not establish automatic parameter adoption or statistical significance.
+The **Timeline** shows the latest six complete runs for the selected workload.
+Read the runs from left to right in completion order.
+Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
+Each trial shows its change from the baseline of its round, if available.
+Select a run to see its settings and any reason for exclusion.
+Select **Show all** to see older runs.
+Read **When settings change** for the nightly adoption rule.
+Expand **What does Logos check?** for the limits on output length and request latency.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
@@ -274,7 +288,7 @@ The view identifies measurements with matching settings and the same measurement
 Measurements from another environment appear with a historical label. They do not verify current performance.
 The measurement includes its benchmark number, baseline throughput, result throughput and percentage change.
 Temporary benchmark settings and recovery states do not establish the production configuration.
-An offline worker shows an unavailable state. A historical winner alone does not verify a deployment.
+The status distinguishes an offline worker, a sleeping model and a model waiting to start. A sleeping model can still show its configured settings. Active replicas with different settings are identified separately.
 Manual measurements can show their change from the first comparable dataset baseline. The summary labels this baseline as **Starting baseline**.
 The details also show the last confirmed adoption and reasons that exclude faster runs.
 A fresh comparison must verify a historical candidate before automatic adoption.
@@ -316,26 +330,21 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 1. Open a model from **Models**.
 2. Select **Performance**.
 3. Select **Run benchmark** and find **Nightly benchmarks** for the intended worker.
-4. Select **Manage**, then expand **Schedule and test plan**.
-5. Select **Enable nightly runs…**.
-6. Read the dialog and select **Enable nightly runs**.
+4. Select **Manage** and check the time window and request workload.
+5. Select **Enable nightly runs**. If the button is unavailable, the dialog shows what needs attention.
 
-Select **Cancel** to keep the current schedule state.
-The confirmation dialog shows the time window and the effect on production traffic.
-
-![Confirmation dialog to enable nightly benchmarks](../static/img/roles/logos-admin-nightly-enable.png)
+![Nightly schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
 
 The card then shows **Enabled · in nightly rotation**.
 The schedule stays active after a page reload.
-Each night, Logos selects up to 2 eligible pairs, with new or older attempts first.
+Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 Select **Manage** to inspect the parameter values for this pair. The plan does not guarantee a place for tonight.
 
 The example uses illustrative measurements and an active nightly schedule.
 Use **Run a benchmark** to configure a run during the day.
 These controls do not change the nightly workload.
 Use **Request workload** to select a saved dataset for the nightly schedule.
-Select **Create a fixed dataset from FULL request logs** to copy 1–100 successful requests from the database.
-Enter the request IDs, name and provenance. Select **Create dataset**, then **Apply dataset**.
+Choose **Recent FULL request logs**, keep **Latest 100 requests** and click **Create and apply dataset**. On production, this saves up to 100 replayable requests for the model from the production log. You can also select a time window. Each dataset has a 5 MB limit. For a hand-picked dataset, open **Select individual request IDs**.
 ![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
 
 The dataset keeps its inputs when source logs are deleted.
@@ -387,12 +396,51 @@ Deactivation stops an active benchmark and restores the worker configuration bef
 
 ## Providers
 
-This page shows each provider that the deployment knows. These are cloud
-providers (Azure, OpenAI and others) and connected worker nodes. For each
-provider, the page shows the status and the connected models. It also shows the
-worker control actions (calibrate, sleep, wake, lane management).
+This page shows each provider that the deployment knows, in two lists.
+**Cloud Providers** lists the cloud providers (Azure, OpenAI, Anthropic and
+others) with their vendor. **Local Providers** lists the connected worker
+nodes. For each provider, the page shows the privacy level and the base URL.
+Expand a provider for its connected models, or for the worker control actions
+(calibrate, sleep, wake, lane management).
 
 ![Providers page](/img/roles/logos-admin-providers.png)
+
+### Add a Provider
+
+Select **Add Provider**. The dialog asks for the classification first:
+
+1. Select the **Provider Type**: `cloud` for a vendor API, `logosnode` for a
+   worker node.
+2. For a cloud provider, select the **Cloud Provider** (the vendor). The vendor
+   decides how Logos authenticates and which protocol headers it sends, and
+   the model sync discovers the models only with the correct vendor. Select
+   **other (OpenAI-compatible)** for an endpoint of no listed vendor.
+3. Select the **Privacy Level**: where the provider processes the data, for
+   example **Cloud in the EU, US provider**.
+4. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
+   proposes the public endpoint of the vendor. Replace it for a proxy or a
+   regional endpoint. A URL that you typed stays when you change the vendor.
+5. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
+   empty to use the vendor default that the placeholders show.
+
+![Add Provider dialog with Anthropic selected](/img/roles/logos-admin-add-provider.png)
+
+Open **Edit Provider** to see the masked key. The key can show up to its last 3 characters.
+For an existing cloud provider, open **Providers → Edit Provider**. Verify the processing commitment for its actual base URL, every connected deployment and any fallback with the provider. Select the applicable EU privacy level, set the regional **Base URL**, check **I verified EU processing for all deployments on this endpoint, including routing and fallback**, then save. Editing the base URL clears the confirmation. An unconfirmed provider remains unavailable to EU-scoped teams. Configure separate providers for endpoints with different regional guarantees. Provider-native batch has a separate processing path and is available to worldwide teams. EU-scoped teams can use the Logos-managed batch path.
+
+![Edit Provider with the masked key and Rotate button](/img/roles/logos-admin-edit-cloud-key.png)
+
+To replace the key, select **Rotate**. Enter the key from the cloud provider in **New API key**.
+Select **Rotate** to apply it, or **Cancel** to keep the current key.
+Use the same steps in **Edit Connection** for a key specific to one model.
+
+![Cloud rotation dialog with an empty New API key field](/img/roles/logos-admin-rotate-cloud-key.png)
+
+Select **Remove** to remove a stored key. Confirm with **Remove**.
+After you remove a connection key, the connection uses the provider key, if available.
+After you remove a provider key, connections without their own key send requests without an API key.
+
+![Confirmation before removal of a cloud provider key](/img/roles/logos-admin-remove-cloud-key.png)
 
 Expand a provider to see its connected models. Next to the endpoint, each model
 shows whether its batches can use the provider's Batch API: **Batch**, **No
@@ -402,13 +450,281 @@ names the batch deployment or the reason for a refusal. See
 
 ![Providers page — connected models with their batch status](/img/roles/logos-admin-provider-connections.png)
 
-## Policies
+### Provision a worker key
 
-Policies are the rules that decide which models a team or an API key can use.
-You assign policies to each team. The orchestrator evaluates them for every
-request.
+1. Open **Edit Provider** for the worker node.
+2. Select **Rotate** next to the masked key.
+3. Confirm with **Rotate**. The previous key immediately stops working for new authentication requests.
 
-![Policies page](/img/roles/logos-admin-policies.png)
+![Worker key rotation confirmation](/img/roles/logos-admin-rotate-worker-key.png)
+
+4. Select **Copy** in **Worker key rotated** before you close the dialog.
+5. Set the deployment secret `LOGOS_API_KEY` for this worker to the new value.
+6. Recreate the worker with the updated environment. Recreate its node manager if the worker uses one.
+7. Check that the worker connects to Logos.
+
+![One-time worker key dialog with a synthetic example](/img/roles/logos-admin-worker-key-created.png)
+
+If you lose the new value, rotate the key again.
+The management export omits provider and model connection keys. Provision them again after you restore an export.
+
+### Node models
+
+Expand a worker node to see the **Node models** list. The list shows each model
+that the worker can serve. Cloud providers keep the **Connected Models** list.
+
+![Node models of a worker node](/img/roles/logos-admin-node-models.png)
+
+Each row shows two statuses:
+
+- **Calibration**: **Calibrated**, **Not calibrated**, **Outdated** or **Unsupported**.
+  Logos measures the memory use of a model during a calibration.
+- **Placement**: **Set** if the model has a placement (GPUs, KV cache and
+  context length). The row then shows these values. If the model has a calibration but no
+  placement, the status is **Automatic**, and the worker chooses the placement itself.
+  If the model has no calibration, the status is **Not loadable**. The worker loads a model only
+  with a calibration.
+
+The chip at the top shows **Worker online** or **Worker offline**. Select a row
+to open the page of the model.
+
+### Model page
+
+The model page shows the configuration of one model on one worker node.
+
+![Model page of a configured model](/img/roles/logos-admin-node-model-view.png)
+
+The page has these parts:
+
+- **Configuration**: the tile of the tensor parallel size (TP), the KV cache memory for each GPU
+  and the maximum context length. Each slider shows the measured range. A grey band marks what the
+  calibration measured. Hatching marks what it did not measure.
+- **Figures**: the GPU memory in use, the context capacity, the load times and, if a benchmark ran
+  this placement, its throughput and latencies.
+- **Advanced settings**: the settings of the model that are not part of the placement.
+  Select **N set** to open or close the list.
+- **Best benchmark**: the best result of the nightly benchmarks for this model.
+  Select **Open all benchmarks** to see them all. The part is not shown if the model has no benchmark.
+
+If a comparable benchmark found better values, then the page shows the purple banner
+**Recommendation not in use**. It names the placement, the number of parallel requests and the batch size,
+and how much faster the run was. The page compares the run with the stored configuration of the model.
+The nightly benchmark changes only the running lane and never the stored configuration.
+Select **Edit configuration** and then **Use recommendation** to store the values.
+The button sets the placement and **Max. parallel requests**.
+It also writes `--max-num-seqs` and `--max-num-batched-tokens` as the last lines of **Extra arguments**.
+A flag in **Extra arguments** decides over the field and over the global arguments of the node.
+A change of these batch values makes the calibration outdated.
+If the worker is offline, the page shows a banner and you cannot edit the model.
+
+### Edit the configuration of a model
+
+You can edit a model that has a calibration. The worker must be online.
+
+1. Open the model page.
+2. Select **Edit configuration**. For a model without a placement, select **Set placement**.
+3. Select the number of GPUs. Only sizes that the calibration measured are available.
+4. Set the KV cache memory. Use whole GB inside the measured range.
+5. Set the maximum context length. The limit follows the chosen KV cache size.
+6. Change the fields in **Advanced settings** if necessary.
+7. Select **Save**.
+
+![Editor of a model configuration](/img/roles/logos-admin-node-model-edit.png)
+
+The **Current configuration** card shows the stored values. It changes only after you save.
+A choice of the size, the KV cache memory or the context length does not make the calibration
+outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
+The figures below the sliders follow your changes.
+
+If a comparable benchmark found a better placement, then the purple banner
+**Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
+KV cache memory and the context length. You can change them afterwards.
+
+**Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
+**Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
+In **Memory and precision**, the field **Base residency** replaces the memory that the calibration
+measured for the weights. Use it only if the calibration cannot measure the model.
+A new value marks the calibration as outdated.
+Type in **Filter settings** to find a setting by name or key. A dot marks a setting that has a value.
+Select **Use default** to remove the value of a setting. In **GPU devices**, select the GPUs that
+the model may use. If all GPUs are selected, then the model may use all of them.
+
+The save bar lists your changes. The worker checks all settings before Logos stores them.
+This takes a few seconds. The worker uses the new settings when it starts the lane the next time.
+
+If a value is not valid, then Logos shows the message at the field. Nothing is saved.
+If another admin saved the node at the same time, then Logos shows **Configuration changed**.
+Select **Reload** to load the new state. Your changes are lost.
+
+A change of the KV cache size or the context length inside the measured range does
+not start a new calibration. A change of a setting that the calibration depends on
+does start one. Examples are the tensor parallel size, the quantization and the
+extra arguments.
+
+Use **Custom settings** for a vLLM setting that has no field. The worker rejects a name that it
+does not know. If the name looks like a known one, then Logos suggests the correct name.
+
+### Calibrate a model
+
+A model without a calibration has no placement. The page shows its running settings and calibration settings.
+
+![Model page of a model that is not calibrated](/img/roles/logos-admin-node-model-calibrate.png)
+
+Select **Edit settings** to adjust the engine settings before calibration.
+Select **Save** to apply your changes.
+
+![Editing the settings of a model before calibration](/img/roles/logos-admin-node-model-edit-settings.png)
+
+1. Open the model page.
+2. Select **Calibrate model**.
+3. Wait. The calibration takes several minutes.
+
+The button shows **Calibrating…** while the worker measures the model.
+Before it starts, the page asks you to confirm. The page shows the result when the calibration is done.
+You can calibrate a model if its calibration is outdated in the same way.
+Select **Stop calibration** and confirm to end the calibration of the node. The model in progress stays uncalibrated.
+
+If the page shows **Calibration not supported**, the worker cannot load the model.
+Select **Open the error report** to see the **Error report** for that model.
+
+![Unsupported calibration with the link to the model error report](/img/roles/logos-admin-node-model-unsupported.png)
+
+### Connect a model
+
+1. Expand the worker node.
+2. Select **Connect model**.
+3. Select a model of the Logos catalog.
+4. Select **Connect**.
+
+![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+
+The model is in the list as **Not calibrated** with the placement **Not loadable**.
+The dialog shows only models that the node does not list yet.
+
+### Node settings
+
+The settings of the whole node are on one page. Select **Node settings** in the
+expanded worker node.
+
+![Node settings page](/img/roles/logos-admin-node-settings.png)
+
+| Card | Setting | Meaning |
+|---|---|---|
+| **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
+| **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
+| **Node care** | `auto_reboot_on_stuck_gpu` | Restarts the host if all lanes failed and a GPU holds unused memory. The worker uses a new value after the next start. |
+| **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). |
+
+An empty field keeps the value of the `config.yml` file of the worker.
+If you change the global arguments, then every model of the node is measured again
+in the next calibration window. The worker uses a new GPU poll interval after the next start.
+You can save the settings if the worker is offline. The worker applies them when it connects.
+
+## Deployments
+
+The page **Deployments** deploys Logos from Logos. It is for Logos admins only. A
+deployer on each host takes the orders. A Logos deploys only itself: use the page
+of Prod to deploy Prod, the page of Dev to deploy Dev, and the page of Test to
+deploy Test. See [Deployments from Logos](../deployment.md#deployments-from-logos)
+to install the deployers.
+
+If no deployer is set up, the page says so, and the button **Deploy** is off.
+
+![Deployments page](/img/roles/logos-admin-deployments.png)
+
+The page has these parts:
+
+* **Current deployment.** The deployment that runs now, with one row for each
+  node. Each row shows how far the node is: Pull, Drain, Swap and Verify. A node
+  is *Waiting for the core*, *Waiting for the deployer*, *Running*,
+  *Succeeded*, *Unchanged*, *Rolled back*, *Failed* or *Not started*. Click
+  **View details** to open the page of the deployment. Click **Abandon deployment**
+  to stop the next steps of a deployment that this Logos started. Without a
+  running deployment, the part shows the last one.
+* **New deployment.** Enter an image tag and click **Deploy**.
+  Prod shows a red banner. When you click **Deploy** on Prod, a dialog asks you
+  to confirm: click **Deploy** in the dialog to start, or **Cancel** to not
+  start. Dev and Test start at once. The button is off, with a reason, when the
+  core deployer is not online or a deployment runs.
+* **History.** The latest 50 deployments, each with its number, the person who
+  started it and the time. Filter them by status. Click a row to open its page.
+* **Page of a deployment.** Click a row of the history, or **View details**, to open
+  it. The page shows the status, the events of each node and, for a
+  failed part, the end of the container log. A running deployment updates itself.
+* **Deployers.** The deployers of this Logos, when each was seen, and its
+  version. A worker appears in this list when its node manager asks Logos for
+  orders for the first time. It uses its worker key. Click **Add a core
+  deployer** to make the core deployer. Logos shows its key once.
+
+### Start a deployment
+
+1. Enter an image tag in **Image tag**. The list suggests `latest` and the tags
+   of the last deployments.
+2. Click **Deploy**.
+3. On a protected Logos, a dialog asks you to confirm. Click **Deploy** in the
+   dialog to start. Click **Cancel** to not start.
+4. Logos opens the page of the new deployment.
+
+![Confirmation dialog of a protected Logos](/img/roles/logos-admin-deployments-confirm.png)
+
+A protected Logos shows the red banner **Deployments on this Logos affect live
+users**. It accepts only `latest` and release versions such as `1.0.2`. Prod is
+protected. Dev and Test are not, so they start at once.
+
+### Follow a deployment
+
+The core goes first. If the core succeeded, all GPU workers start. The
+orchestrator keeps only one worker out of service at a time. The bar of a node
+has four parts: **Pull**, **Drain**, **Swap** and **Verify**. The bar shows how
+far the node is.
+
+![Current deployment with a worker that drains](/img/roles/logos-admin-deployments-running.png)
+
+In the figure, the core succeeded. The worker waits in the part **Drain** until
+the requests of its node end. The page updates itself.
+
+Click **Abandon deployment** to stop the steps that did not start. A host that
+got its order finishes it. A node that runs the new image keeps it.
+
+### Read the result
+
+Click a row of the history, or **View details**, to open the page of a
+deployment. The page shows the events of each node in the order that they
+happened.
+
+![Page of a deployment that succeeded](/img/roles/logos-admin-deployment-detail.png)
+
+If the node takes its compose file from the image of the tag, the first event
+names the file. The next events show the pull, the drain, the swap and the
+check. For a worker, the events also show how long the node waited for its
+requests.
+
+If the new container of a worker does not come up, the node manager starts the
+previous version again. The node then has the status **Rolled back**. The page
+shows the reason and the end of the container log of the new container.
+
+![Page of a deployment that was rolled back](/img/roles/logos-admin-deployment-rolled-back.png)
+
+If the core fails, the workers do not start. They have the status **Not
+started**. A core deployment has no automatic rollback. Fix the cause and deploy
+again.
+
+### Add a core deployer
+
+1. In the part **Deployers**, click **Add a core deployer**.
+2. Enter the name of the core host.
+3. Click **Make the deployer**.
+4. Copy the key. Logos shows the key one time.
+5. Click **I have copied the key**.
+
+![Dialog with the key of a new core deployer](/img/roles/logos-admin-deployer-key.png)
+
+Store the key as the secret `LOGOS_DEPLOYER_KEY` of the core host. If you lose a
+key, click **New key** for the deployer. The old key stops at once. A worker
+needs no key. It appears in the list when its node manager asks Logos for
+orders.
+
+
 
 ## Billing
 
@@ -419,57 +735,35 @@ the costs from the usage logs and from the configured catalogue prices.
 
 ## Users
 
-This page shows all users of the deployment, with their role, teams and
-status. Logos Admins can create users and roles, and can assign users to other
-roles. An App Admin can manage only App Developers.
+Use the role selector in **Users** to promote or demote an account, including accounts that sign in with Keycloak. The next management request uses the saved Logos role. To demote a team owner to App Developer, assign another eligible owner and remove the original ownership first. Keycloak continues to supply identity details and account availability.
 
 ![Users page](/img/roles/logos-admin-user-management.png)
 
 ## Teams
 
-This page shows the teams, their owners and their members. A team that gets its
-members from Keycloak has a lock badge. The badge shows the name of the linked
-group.
+The team list shows each team’s privacy setting, owners and members.
 
 ![Teams page](/img/roles/logos-admin-team-management.png)
 
 Select the **View permission history** action beside a team to open its permission audit log.
 The log starts with that team's ID as a filter.
 
-### Keycloak Group Links
+### Team privacy
 
-A team can get its members from a Keycloak group or a realm role. Then you do
-not add the members by hand. Only a Logos Admin sees this field, because a team
-owner controls the members, not the identity provider.
+In **New Team**, enter a name and choose where requests can be processed. Each team must have a privacy setting.
+Type part of a name or username in **Search owners**. Select each owner. Your selections stay when you change the search.
 
-To make the link, type the name of the group in the **New Team** dialog, or
-later in the **Settings** tab of the team. To remove the link, make the field
-empty.
+![New Team with EU processing and one owner selected after a name search](/img/roles/logos-admin-new-team.png)
 
-![New Team dialog with a Keycloak group](/img/roles/logos-admin-new-team.png)
+| Team privacy | Eligible deployments |
+| --- | --- |
+| Local models only | Logos workers classified as local |
+| Local models and cloud processing in the EU | Local workers and cloud endpoints with verified EU processing |
+| Local models and cloud processing worldwide | Local and international providers, subject to the key’s grants and the request’s privacy profile |
 
-A link has these effects:
+Change the setting under **Teams → Settings → Team privacy**. It applies to every key, including custom permissions and keys issued before the change. A model served at multiple providers stays available through its eligible deployments. Historical EU labels need the same endpoint confirmation when a request selects a geographically restricted profile. Existing optional routing profiles continue to restrict requests that select them, including profiles requiring an EU-based provider. Use **Team Management** for queue priority and the team’s **Settings** for budgets and limits. Operators manage optional profiles through the management API (`POST /logosdb/get_policies`, `/logosdb/add_policy`, `/logosdb/update_policy` and `/logosdb/delete_policy`). A client selects a stored profile with the `policy` header. Within the team’s privacy limit, the profile can set thresholds for latency, accuracy, cost and quality, plus priority and topic.
 
-- Each member of the group joins the team at the next login of that person, and
-  at the nightly directory sync.
-- Logos removes a person from the team at the first login after that person
-  leaves the group.
-- You cannot add or remove these members in the **Members** tab.
-- One group gives its members to one team only. You cannot link the platform
-  admin roles (`KEYCLOAK_ROLES_LOGOS_ADMIN` and `KEYCLOAK_ROLES_APP_ADMIN`),
-  because these roles give a role and not a team.
-- You cannot rename or delete the team while the link is in place. Remove the
-  link first. This also removes the members that Keycloak added.
-
-If the deployment can read the realm (`logos.auth.sync.enabled=true`), then the
-field shows the groups and the realm roles of the realm. It also shows how many
-of them you can select. If the deployment cannot read the realm, then type the
-name exactly as the login claim contains it. This is a group path without the
-first `/`.
-
-The **Settings** tab of the team shows the same field. For a linked team, this
-tab shows a note in place of the Danger Zone, because you cannot rename or
-delete the team.
+Logos keeps grants that the current privacy setting hides. Saving the visible permissions leaves those hidden grants in place. They become available again when the team and provider settings permit them.
 
 When you open a team, you see the same detail tabs as an owning App Admin sees.
 For the tabs Overview to Settings, see [App Admin → Teams](app-admin.md#teams).
@@ -511,15 +805,88 @@ For each session, it shows the work, the state and the pull request. Every
 Logos Admin can open the page. The **Agents** entry in the sidebar shows only
 if the deployment runs the optional agent stack.
 
+![Agent Sessions page](/img/roles/logos-admin-agents.png)
+
+The page has these parts, from top to bottom:
+
+- **Status tiles.** **Runner** shows the mode of the runner. **Sessions** shows
+  the running sessions and the limit, and the sessions that wait. **Memory**
+  shows the memory that the sessions reserve and the memory budget of the
+  host. **Platform capacity** shows if a new session can start, and the reason.
+- **Runner controls.** In **Mode**, select **Run**, **Stop new sessions** or
+  **Pause everything**. **Stop new sessions** lets the running sessions
+  finish. **Pause everything** pauses the running sessions and gives the
+  capacity back to the platform. **Reason** is an optional note for the
+  change.
+- **Memory per session (MiB)** sets the memory limit of each new session. A
+  running session keeps its memory limit.
+- **Sessions at once** sets the maximum number of sessions that run at the
+  same time. The maximum is the number of sessions that the memory budget
+  holds. You can only set a lower value. The value 0 starts no new session.
+- **Session lists.** **Active**, **Queue** and **Finished** show the
+  sessions. Select a session to show its details and messages. Use the
+  arrows of a queued session to change its position in the queue.
+  **RAM now** shows the latest total for the session containers, including helpers and file cache.
+  The runner samples about every 2 seconds. A short peak between samples can be higher.
+  **Observed peak** keeps the highest sample after the session ends or the runner restarts.
+  **Unavailable** means there is no measurement. **Limit** shows the limit per container at the start of the session.
+  A **2x** badge means the parent used one distinct Claude Code subagent. A second child makes it **3x**.
+  The count includes children that already finished. Older sessions without recorded identities have no badge.
+  **Agent estimate** shows the parent’s latest self-reported percentage and when it reported.
+  After about ten active minutes, the next completed tool call reminds the parent to estimate again.
+  Long tool calls can delay a report. At 40% after 20 active minutes, the forecast is about 30 more active minutes.
+  Pausing freezes the countdown. An elapsed forecast or 20 active minutes without a new report displays
+  **Awaiting updated estimate**. Session status records the actual outcome.
+- **Automatic work**, **Workspaces** and **What every session is told** are
+  at the bottom of the page.
+
+Select a session to read **Agent messages** as the agent works. **Agent** identifies
+the parent. **Subagent** and a short identifier distinguish child messages.
+Each message keeps its paragraphs, lists and code. Open **Diagnostic log** to
+see tool activity and runner output, including the logs of older sessions.
+The message view keeps up to 64 recent messages and marks shortened text.
+
+![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
+
 Repository analyses of the linked repositories of the teams also run here.
 Each night, they run again for repositories that have new commits. **Analyze
-all repositories** immediately queues an analysis for every linked repository,
-also if there are no new commits. Use it, for example, after an improvement of
-the analysis. It does not change repositories that already have an analysis
-that is queued or that runs. The results go to the teams as proposals on their
-**Workflows** tab ([Team detail](app-admin.md#workflows)).
+enabled repositories** in **Automatic work** immediately queues an analysis for
+every repository with **Automatic workflow analysis** enabled, even if there are no new commits. Use it, for
+example, after an improvement of the analysis. It does not change repositories
+that already have an analysis that is queued or that runs. The results go to
+the teams as proposals on their **Workflows** tab
+([Team detail](app-admin.md#workflows)).
 
-![Agent Sessions page](/img/roles/logos-admin-agents.png)
+### Start a Session
+
+To queue a manual session, do these steps:
+
+1. Select **New session**. The **Start a session** form opens.
+2. In **Repository**, select the repository that the agent changes:
+   - **LogosOSS/Logos (platform repository)** is the default.
+   - Each linked team repository with the coding agent enabled shows as
+     `owner/name (branch)`.
+3. In **Workspace**, select a workspace. One workspace runs one session at a time.
+4. In **Task**, write the change that you want.
+5. Select **Queue session**.
+
+![Start a session form with the linked repository docs-example/sample-app selected](/img/roles/logos-admin-agents-new-session.png)
+
+The example shows the linked repository `docs-example/sample-app` with the
+branch `develop`. For a linked repository, the session works on that
+repository and its branch. The form disables **Deploy to the dev environment
+afterwards** and **Screenshot paths**, because these options are available
+only for the platform repository. A note below the check boxes gives this
+reason.
+
+The session list and the session details show the repository of a session on
+a linked repository. In the session list, the repository shows below the task,
+next to the workspace. For example, see `docs-example/sample-app` in the
+**Finished** section of the **Agent Sessions** page image.
+
+A Logos Admin also sets the network access and the comment permission of each
+linked repository. Edit the repository link on the **Repositories** tab of the
+team ([Agent Sandbox Permissions](app-admin.md#agent-sandbox-permissions)).
 
 ## My Workspace
 
@@ -541,3 +908,81 @@ The page does not change with the role. For the step-by-step procedure, see
 
 This is the same Batch UI as for the App Admin. Upload a `.jsonl` file, look at
 the progress and download the results. See [App Admin → Batches](app-admin.md#batches).
+
+## Security incidents
+
+Open **Agents**, then select **Security incidents**. Only Logos Admins can open
+this page or use its API. The examples below are illustrative. They do not show
+the security state of a production system.
+
+The dashboard shows important vulnerabilities and a separate status for each
+repository. The totals count repository assessments. Select **All statuses** to
+include **Not affected** and **Resolved** results.
+
+![Security incidents with a separate status for each repository](/img/roles/logos-admin-security-incidents.png)
+
+The automatic sources are GitHub critical advisories and the CISA list of known
+exploited vulnerabilities. Each source shows its last successful update. A source
+error remains visible. Low and medium findings do not enter this workflow.
+
+### Register a repository
+
+Expand **Monitored repositories**. Enter `owner/repository`, its base branch, and a **Build and test command**.
+The command runs from the repository root before a fix PR opens. It uses installed tools without credentials or network access.
+Select **Register repository**. This gives LogosOSSAgent permission to analyze
+the repository and propose fix PRs. The bot account must have repository access.
+Team repository links do not automatically grant this permission.
+
+![Repository registration for security assessments](/img/roles/logos-admin-security-repositories.png)
+
+### Report an incident
+
+Expand **Report an important incident**. Enter the advisory ID, severity, title,
+source URL and advisory details. Explain the material impact in **Why this is
+important**. Mark exploitation only when a source confirms it. Optional upstream
+GitHub repositories let the agent check for new releases.
+
+![Manual incident report with source and impact fields](/img/roles/logos-admin-security-intake.png)
+
+Select **Record incident**. The runner creates an assessment for each registered
+repository within 5 minutes. It checks dependencies, images and configuration.
+This includes servers that an application image contains, such as an nginx server
+behind another proxy. Repository files do not prove the current deployment state.
+
+### Read the evidence and next action
+
+Select **Evidence & history** on a repository result. Review the checked commit,
+file evidence, reason and status history. **Not affected** requires an explanation
+of why the vulnerable dependency, version or code path does not apply.
+
+![Repository evidence and security status history](/img/roles/logos-admin-security-evidence.png)
+
+| Status | Meaning and next action |
+|---|---|
+| Queued / Analyzing | Wait for capacity and the analysis result. |
+| Not affected | Read the evidence. The agent checks again each day. |
+| Awaiting upstream | No suitable patch is available. Review the temporary mitigation. The agent checks again after 6 hours. |
+| Fix available / Preparing fix | The agent prepares a change from the verified patch information. |
+| PR open | Review the PR and its checks. The agent does not merge it. |
+| Action required | Review missing evidence or the recommended containment action. |
+| Awaiting deployment | The PR is merged. Confirm that the affected systems received the fix. |
+| Analysis failed | Inspect the linked session. Correct the problem, then select Recheck. |
+| Resolved | An admin recorded completed remediation and its evidence. |
+
+An incident without a patch stays open. A recommendation can include a partial
+shutdown or a complete shutdown. The operator must decide and perform that
+change. The recommendation states the affected service and recovery conditions.
+
+### Confirm remediation
+
+After deployment or mitigation, select **Confirm resolved**. Enter the actual
+remediation evidence, then select **Confirm**. A merged PR alone does not prove
+that the running service is fixed. **Recheck** requests another assessment and
+also requires a reason. New advisory evidence reopens a completed assessment.
+
+![Confirmation with deployment or mitigation evidence](/img/roles/logos-admin-security-confirm.png)
+
+Image scanners can send critical Trivy findings through the admin API. The import
+retains the image digest, scan time and findings without a fix. See the
+[agent service guide](https://github.com/LogosOSS/Logos/tree/main/logos-agent#scanner-evidence)
+for the request format and other source options.

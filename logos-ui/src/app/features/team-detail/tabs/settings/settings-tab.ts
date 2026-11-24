@@ -13,7 +13,8 @@ import { FormsModule } from '@angular/forms';
 import { ModalConfirmComponent } from '../../../../shared/components/modal/modal-confirm/modal-confirm';
 import { TeamManagementService } from '../../../../core/services/team-management.service';
 import {
-  KeycloakGroupOption,
+  TEAM_PRIVACY_OPTIONS,
+  TeamPrivacy,
   ProviderItem,
   TeamDetail,
   TeamLimitsPayload,
@@ -64,10 +65,10 @@ export class SettingsTabComponent implements OnChanges {
   @Input() team!: TeamDetail;
   @Input() teamId!: number;
   @Input() canEdit = false;
-  /** Logos admins only: the Keycloak link decides who ends up in the team. */
-  @Input() canLinkKeycloak = false;
+  @Input() canManagePrivacy = false;
   @Output() refresh = new EventEmitter<void>();
   @Output() teamDeleted = new EventEmitter<void>();
+  @Output() publicStatsSaved = new EventEmitter<Pick<TeamDetail, 'show_on_public_stats' | 'public_category'>>();
 
   private teamService = inject(TeamManagementService);
 
@@ -82,6 +83,13 @@ export class SettingsTabComponent implements OnChanges {
   /** Categories other teams already use, so the same label is spelled the same way. */
   publicCategoryOptions = signal<string[]>([]);
   private publicCategoriesRequested = false;
+  publicCategoriesLoading = signal(false);
+  publicCategoriesError = signal('');
+  newPublicCategory = signal('');
+  publicStatsLoading = signal(false);
+  publicStatsError = signal('');
+  publicStatsSuccess = signal(false);
+  private savedPublicStats = { show: false, category: '' };
 
   providerBudgets = signal<TeamProviderBudget[]>([]);
   cloudProviders = signal<ProviderItem[]>([]);
@@ -98,113 +106,124 @@ export class SettingsTabComponent implements OnChanges {
   deleteLoading = signal(false);
   deleteError = signal(false);
 
-  // ── Keycloak link ─────────────────────────────────────────────────────────
-  keycloakGroup = signal('');
-  /** Realm groups and roles to suggest; empty when the deployment has no
-   *  Keycloak directory access, in which case the field stays free text. */
-  keycloakGroupOptions = signal<KeycloakGroupOption[]>([]);
-  /** The deployment can read the realm; false means the field is free text only. */
-  keycloakDirectoryAvailable = signal(false);
-  /** The directory was asked once; it stays the same while the tab is open. */
-  private keycloakGroupsRequested = false;
-  linkLoading = signal(false);
-  linkError = signal('');
-  linkSuccess = signal(false);
-
-  /** Suggestions minus the groups another team already holds — the link is unique. */
-  availableKeycloakGroups(): KeycloakGroupOption[] {
-    return this.keycloakGroupOptions()
-      .filter((g) => g.linked_team_id === null || g.linked_team_id === this.teamId);
-  }
-
-  /**
-   * Whether the field offers suggestions — a datalist gives no affordance of
-   * its own, so the admin would otherwise not know the realm can be browsed.
-   */
-  groupPickerHint(): string {
-    if (!this.keycloakDirectoryAvailable()) {
-      return 'Type the name exactly as a login claim carries it (a group path without its leading /).';
-    }
-    const free = this.availableKeycloakGroups().length;
-    return `Pick one of the ${free} selectable groups and roles in the realm, or type another.`;
-  }
-
-  /** Nothing to save while the field still shows what the team is linked to. */
-  linkChanged(): boolean {
-    return this.keycloakGroup().trim() !== (this.team?.keycloak_group ?? '');
-  }
-
-  /** Clearing the field only removes something when a link is actually stored. */
-  linkButtonLabel(): string {
-    return !this.keycloakGroup().trim() && this.team?.keycloak_group ? 'Remove Link' : 'Save Link';
-  }
+  readonly privacyOptions = TEAM_PRIVACY_OPTIONS;
+  privacy = signal<TeamPrivacy>('LOCAL');
+  privacySaving = signal(false);
+  privacyError = signal('');
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (this.team) this.resetForm();
+    if (this.team) this.resetForm(changes['team']?.previousValue);
     if (this.teamId && changes['teamId']) void this.loadProviderBudgets();
     if (this.canEdit && !this.publicCategoriesRequested) {
       this.publicCategoriesRequested = true;
       void this.fetchPublicCategories();
     }
-    if (this.canLinkKeycloak && !this.keycloakGroupsRequested) {
-      this.keycloakGroupsRequested = true;
-      void this.fetchKeycloakGroups();
+  }
+
+  private resetForm(previous?: TeamDetail): void {
+    if (previous?.id !== this.team.id) previous = undefined;
+    if (!previous || previous.team_monthly_budget_micro_cents !== this.team.team_monthly_budget_micro_cents) {
+      this.teamBudget.set(mcToDollars(this.team.team_monthly_budget_micro_cents));
     }
+    if (!previous || previous.default_monthly_budget_micro_cents !== this.team.default_monthly_budget_micro_cents) {
+      this.defaultBudget.set(mcToDollars(this.team.default_monthly_budget_micro_cents));
+    }
+    if (!previous || previous.default_cloud_rpm_limit !== this.team.default_cloud_rpm_limit) {
+      this.cloudRpm.set(this.team.default_cloud_rpm_limit?.toString() ?? '');
+    }
+    if (!previous || previous.default_cloud_tpm_limit !== this.team.default_cloud_tpm_limit) {
+      this.cloudTpm.set(this.team.default_cloud_tpm_limit?.toString() ?? '');
+    }
+    if (!previous || previous.default_local_rpm_limit !== this.team.default_local_rpm_limit) {
+      this.localRpm.set(this.team.default_local_rpm_limit?.toString() ?? '');
+    }
+    if (!previous || previous.default_local_tpm_limit !== this.team.default_local_tpm_limit) {
+      this.localTpm.set(this.team.default_local_tpm_limit?.toString() ?? '');
+    }
+    if (!previous || previous.privacy_scope !== this.team.privacy_scope) {
+      this.privacy.set(this.team.privacy_scope);
+    }
+    if (!previous || previous.show_on_public_stats !== this.team.show_on_public_stats) {
+      this.showOnPublicStats.set(!!this.team.show_on_public_stats);
+    }
+    if (!previous || previous.public_category !== this.team.public_category) {
+      this.publicCategory.set(this.team.public_category ?? '');
+    }
+    this.savedPublicStats = { show: !!this.team.show_on_public_stats, category: this.team.public_category ?? '' };
   }
 
-  private resetForm(): void {
-    this.teamBudget.set(mcToDollars(this.team.team_monthly_budget_micro_cents));
-    this.defaultBudget.set(mcToDollars(this.team.default_monthly_budget_micro_cents));
-    this.cloudRpm.set(this.team.default_cloud_rpm_limit?.toString() ?? '');
-    this.cloudTpm.set(this.team.default_cloud_tpm_limit?.toString() ?? '');
-    this.localRpm.set(this.team.default_local_rpm_limit?.toString() ?? '');
-    this.localTpm.set(this.team.default_local_tpm_limit?.toString() ?? '');
-    this.keycloakGroup.set(this.team.keycloak_group ?? '');
-    this.showOnPublicStats.set(!!this.team.show_on_public_stats);
-    this.publicCategory.set(this.team.public_category ?? '');
-  }
-
-  /** Category suggestions; the field stays free text when they cannot be loaded. */
-  private async fetchPublicCategories(): Promise<void> {
+  /** Load the full catalog before offering category selection or creation. */
+  async fetchPublicCategories(): Promise<void> {
+    this.publicCategoriesLoading.set(true);
+    this.publicCategoriesError.set('');
     try {
       this.publicCategoryOptions.set(await this.teamService.getPublicCategories());
     } catch {
-      this.publicCategoryOptions.set([]);
-    }
-  }
-
-  /** Group suggestions for the link field; silently stays free text on failure. */
-  private async fetchKeycloakGroups(): Promise<void> {
-    try {
-      const directory = await this.teamService.getKeycloakGroups();
-      this.keycloakDirectoryAvailable.set(directory.available);
-      this.keycloakGroupOptions.set(directory.available ? directory.groups : []);
-    } catch {
-      this.keycloakDirectoryAvailable.set(false);
-      this.keycloakGroupOptions.set([]);
-    }
-  }
-
-  /**
-   * Saves the Keycloak link; a blank field removes it. Removing or repointing
-   * it also drops the memberships the old group produced, so the whole team has
-   * to be reloaded afterwards.
-   */
-  async saveKeycloakLink(): Promise<void> {
-    if (this.linkLoading() || !this.linkChanged()) return;
-    this.linkLoading.set(true);
-    this.linkError.set('');
-    this.linkSuccess.set(false);
-    const group = this.keycloakGroup().trim();
-    try {
-      await this.teamService.updateTeamKeycloakGroup(this.teamId, group || null);
-      this.linkSuccess.set(true);
-      this.refresh.emit();
-      setTimeout(() => this.linkSuccess.set(false), 3000);
-    } catch (err) {
-      this.linkError.set(errorDetail(err) ?? 'Failed to save the Keycloak link, please try again.');
+      this.publicCategoriesError.set('Failed to load categories. Please retry.');
     } finally {
-      this.linkLoading.set(false);
+      this.publicCategoriesLoading.set(false);
+    }
+  }
+
+  selectablePublicCategories(): string[] {
+    return [...new Set([...this.publicCategoryOptions(), this.publicCategory()].filter(Boolean))]
+      .sort((left, right) => left.localeCompare(right));
+  }
+
+  canCreatePublicCategory(): boolean {
+    const category = this.newPublicCategory().trim();
+    return this.canEdit && !this.publicStatsLoading() && !this.publicCategoriesLoading()
+      && !this.publicCategoriesError() && category.length > 0 && category.length <= 64
+      && !this.selectablePublicCategories().some((existing) => existing.toLowerCase() === category.toLowerCase());
+  }
+
+  createPublicCategory(): void {
+    if (!this.canCreatePublicCategory()) return;
+    const category = this.newPublicCategory().trim();
+    this.publicCategoryOptions.update((options) => [...options, category]);
+    this.publicCategory.set(category);
+    this.newPublicCategory.set('');
+    this.publicStatsSuccess.set(false);
+  }
+
+  publicStatsChanged(): boolean {
+    return this.showOnPublicStats() !== this.savedPublicStats.show
+      || this.publicCategory() !== this.savedPublicStats.category;
+  }
+
+  async savePublicStats(): Promise<void> {
+    if (!this.canEdit || this.publicStatsLoading() || !this.publicStatsChanged()) return;
+    const payload = {
+      show_on_public_stats: this.showOnPublicStats(),
+      public_category: this.publicCategory(),
+    };
+    this.publicStatsLoading.set(true);
+    this.publicStatsError.set('');
+    this.publicStatsSuccess.set(false);
+    try {
+      await this.teamService.updateTeamLimits(this.teamId, payload);
+      this.savedPublicStats = { show: payload.show_on_public_stats, category: payload.public_category };
+      this.publicStatsSuccess.set(true);
+      // Update the parent model without unmounting the tab or clearing budget drafts.
+      this.publicStatsSaved.emit({ ...payload, public_category: payload.public_category || null });
+    } catch (err) {
+      this.publicStatsError.set(errorDetail(err) ?? 'Failed to save public stats settings. Please try again.');
+    } finally {
+      this.publicStatsLoading.set(false);
+    }
+  }
+
+  async savePrivacy(): Promise<void> {
+    if (!this.canManagePrivacy || this.privacySaving() || this.privacy() === this.team.privacy_scope) return;
+    this.privacySaving.set(true);
+    this.privacyError.set('');
+    try {
+      await this.teamService.updateTeamPrivacy(this.teamId, this.privacy());
+      this.refresh.emit();
+    } catch (err) {
+      this.privacyError.set(errorDetail(err) ?? 'Could not save team privacy.');
+    } finally {
+      this.privacySaving.set(false);
     }
   }
 
@@ -286,8 +305,6 @@ export class SettingsTabComponent implements OnChanges {
       default_cloud_tpm_limit: strToIntOrNull(this.cloudTpm()),
       default_local_rpm_limit: strToIntOrNull(this.localRpm()),
       default_local_tpm_limit: strToIntOrNull(this.localTpm()),
-      show_on_public_stats: this.showOnPublicStats(),
-      public_category: this.publicCategory().trim(),
     };
 
     try {

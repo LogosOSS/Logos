@@ -1,3 +1,12 @@
+export const TEAM_PRIVACY = {
+  LOCAL: 'Local models only',
+  EU: 'Local models and cloud processing in the EU',
+  WORLDWIDE: 'Local models and cloud processing worldwide',
+} as const;
+
+export type TeamPrivacy = keyof typeof TEAM_PRIVACY;
+export const TEAM_PRIVACY_OPTIONS = Object.entries(TEAM_PRIVACY);
+
 export interface Team {
   id: number;
   name: string;
@@ -11,9 +20,10 @@ export interface Team {
   /** Queue priority of the team's traffic (1..10); null = not set. */
   priority: number | null;
   is_caller_owner: boolean;
-  /** True when the team is linked to a Keycloak group; name and existence are Keycloak-owned. */
+  privacy_scope: TeamPrivacy;
+  /** Compatibility field for older clients. */
   managed: boolean;
-  /** The linked Keycloak group (or realm role); null when the team is Logos-owned. */
+  /** Compatibility field for older clients. */
   keycloak_group: string | null;
 }
 
@@ -28,6 +38,7 @@ export interface TeamDetail {
   id: number;
   name: string;
   is_caller_owner: boolean;
+  privacy_scope: TeamPrivacy;
   team_monthly_budget_micro_cents: number | null;
   budget_used_micro_cents: number | null;
   default_monthly_budget_micro_cents: number | null;
@@ -37,28 +48,14 @@ export interface TeamDetail {
   default_local_tpm_limit: number | null;
   /** Queue priority of the team's traffic (1..10); null = not set. */
   priority: number | null;
-  /** True when the team is linked to a Keycloak group; name and existence are Keycloak-owned. */
+  /** Compatibility field for older clients. */
   managed: boolean;
-  /** The linked Keycloak group (or realm role); null when the team is Logos-owned. */
+  /** Compatibility field for older clients. */
   keycloak_group: string | null;
   /** When true, this team's name and traffic appear on the public stats page. */
   show_on_public_stats: boolean;
   /** Free-text group the public stats page sorts this team into; null = uncategorized. */
   public_category: string | null;
-}
-
-/** A Keycloak claim name a team can be linked to, as offered by the group picker. */
-export interface KeycloakGroupOption {
-  name: string;
-  source: 'group' | 'role';
-  linked_team_id: number | null;
-  linked_team_name: string | null;
-}
-
-export interface KeycloakGroupDirectory {
-  /** False when the deployment has no Keycloak directory access — type the group instead. */
-  available: boolean;
-  groups: KeycloakGroupOption[];
 }
 
 export interface TeamMember {
@@ -69,7 +66,7 @@ export interface TeamMember {
   email: string;
   is_owner: boolean;
   developer_monthly_budget_micro_cents: number | null;
-  /** True when the membership comes from a Keycloak group; it is re-added on sync and cannot be removed here. */
+  /** Compatibility field for older clients. */
   managed: boolean;
 }
 
@@ -165,7 +162,20 @@ export interface TeamProviderBudget {
 }
 
 /** GitHub repository linked to a team for later AI-workflow / SLO analysis. */
-export interface TeamRepository {
+export interface RepositoryAgentSettings {
+  automatic_workflow_analysis?: boolean;
+  agent_enabled?: boolean;
+  agent_instructions?: string | null;
+  verification_command?: string | null;
+  /** HTTPS hosts agent sessions may reach; empty means no internet. Logos admins only. */
+  agent_egress_hosts?: string[];
+  /** Whether agent sessions may reach any public HTTPS host instead of only the listed ones. Logos admins only. */
+  agent_egress_unrestricted?: boolean;
+  /** Whether the agent may comment on issues and pull requests during a session. Logos admins only. */
+  agent_may_comment?: boolean;
+}
+
+export interface TeamRepository extends RepositoryAgentSettings {
   id: number;
   team_id: number;
   repo_url: string;
@@ -180,7 +190,7 @@ export interface TeamRepository {
   latest_analysis?: WorkflowAnalysisSummary | null;
 }
 
-export interface TeamRepositoryPayload {
+export interface TeamRepositoryPayload extends RepositoryAgentSettings {
   repo_url: string;
   branch?: string;
   paths?: string[] | null;
@@ -304,6 +314,7 @@ export interface MyTeam {
   id: number;
   name: string;
   is_caller_owner: boolean;
+  privacy_scope: TeamPrivacy;
   team_monthly_budget_micro_cents: number | null;
   budget_used_micro_cents: number;
   member_count: number;

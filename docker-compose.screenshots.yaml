@@ -29,12 +29,12 @@ services:
       timeout: 5s
       retries: 10
     volumes:
-      - doks_pg:/var/lib/postgresql/data
+      - doks_pg:/var/lib/postgresql
     networks:
       - doks-internal
 
   logos-doks-keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0
+    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     container_name: doks-keycloak
     restart: unless-stopped
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
@@ -42,9 +42,6 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HOSTNAME: "http://localhost:18085"
-      # Disable the JVM's AVX-512 Base64 decoder intrinsic (CVE-2026-114938)
-      # until the Keycloak image ships a JRE with the fix.
-      JAVA_OPTS_APPEND: "-XX:-UseBASE64Intrinsics"
     volumes:
       - ./keycloak:/opt/keycloak/data/import:ro
     ports:
@@ -128,6 +125,7 @@ services:
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "172.16.0.0/12"
       JDK_JAVA_OPTIONS: "-XX:MaxRAMPercentage=80.0"
       KEYCLOAK_ISSUER_URI: "http://localhost:18085/realms/tum"
+      SPRING_LIQUIBASE_CONTEXTS: dev-identities
       KEYCLOAK_JWKS_URI: "http://logos-doks-keycloak:8080/realms/tum/protocol/openid-connect/certs"
       KEYCLOAK_ADMIN_BASE_URL: "http://logos-doks-keycloak:8080"
       KEYCLOAK_REALM: "tum"
@@ -135,10 +133,6 @@ services:
       KEYCLOAK_PASSKEY_RP_ID: ""
       KEYCLOAK_PASSKEY_RP_NAME: "Logos"
       KEYCLOAK_AUDIENCE: ""
-      KEYCLOAK_ROLES_LOGOS_ADMIN: "itg-admin"
-      KEYCLOAK_ROLES_APP_ADMIN: "chair-member"
-      KEYCLOAK_AUTO_PROVISION_TEAMS: "false"
-      KEYCLOAK_TEAM_ROLE_SUFFIXES: "-dev,-team,-group"
       # On, so the docs stack can reproduce the realm-backed group picker on the
       # team dialogs. The seeded realm ships this service-account client.
       KEYCLOAK_SYNC_ENABLED: "true"

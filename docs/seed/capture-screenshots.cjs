@@ -12,10 +12,14 @@
  *   NODE_PATH=../logos-ui/node_modules node seed/capture-screenshots.cjs
  *   NODE_PATH=../logos-ui/node_modules node seed/capture-screenshots.cjs roles/batches.png roles/team-detail-overview.png
  *
+ * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
+ * seed/deployments-running.sql for that one shot and removes the deployment again.
+ *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
  * create their example state, and the committed PNG stays in place.
  * OUT_DIR writes the PNGs to another folder instead of overwriting static/img/.
+ * CHROMIUM_PATH names a browser to use when Playwright does not find its own build.
  * LOGOS_SCREENSHOT_WIDTH overrides the viewport width for mobile PR screenshots.
  * The nightly shots change the schedule of llama-3.1-8b-instruct on Docs Local
  * Worker. Use only the isolated documentation stack.
@@ -31,6 +35,10 @@ const IMG = path.join(__dirname, "..", "static", "img");
 const OUT = process.env.OUT_DIR || IMG;
 const ONLY = process.argv.slice(2);
 const WIDTH = Number(process.env.LOGOS_SCREENSHOT_WIDTH || 1440);
+
+// The screenshots stack does not run the agent runner; /api/agent must reach one
+// that reads the documentation database.
+const AGENT_API = "the agent runner API on /api/agent";
 
 const ADMIN = "tobias.wasner";
 const APP_ADMIN = "alexandra.szuminska";
@@ -50,6 +58,7 @@ function lookupIds() {
   );
   return {
     team: sql("SELECT id FROM teams WHERE name = 'Logos'"),
+    worker: sql("SELECT id FROM providers WHERE name = 'Docs Local Worker'"),
     model,
     // The second nightly night: its variant is the linked result in the guide.
     linkedBenchmark: sql(
@@ -76,7 +85,7 @@ async function login(browser, user, dark = false) {
   await page.fill("#password", "password");
   await page.click("#kc-login");
   await page.waitForURL((u) => u.toString().startsWith(BASE), { timeout: 30000 });
-  await page.waitForTimeout(3000);
+  await page.locator(".shell-layout").waitFor();
   return { ctx, page };
 }
 
@@ -94,6 +103,7 @@ async function markNotificationsRead(page) {
 
 // Waits for fonts, for skeletons and spinners to disappear, then for paint.
 async function settle(page, extra = 1500) {
+  await page.locator(".shell-layout").waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page
     .waitForFunction(
@@ -130,6 +140,20 @@ async function details(page, text, open = true) {
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+// The Providers page with the documentation worker expanded to its node models.
+async function expandWorker(page) {
+  await page.goto(BASE + "/providers");
+  await settle(page);
+  await page.getByRole("button", { name: "Expand Docs Local Worker" }).first().click();
+  await page.locator("app-node-models .table-row").first().waitFor();
+}
+
+// The page of one model of the documentation worker (view mode).
+async function nodeModel(page, ids, model) {
+  await page.goto(`${BASE}/providers/${ids.worker}/models?model=${encodeURIComponent(model)}`);
+  await page.locator("h1.page-title").waitFor();
+}
+
 // The shell scrolls inside .main-content; unlock it for a full-page shot and
 // stretch fixed full-viewport layers (dialog backdrops) over the whole page.
 async function unlock(page) {
@@ -155,6 +179,13 @@ async function unlock(page) {
   });
   await page.evaluate(() => {
     for (const dialog of document.querySelectorAll(".tumaet-ui-dialog")) {
+      const preview = dialog.querySelector(".import-preview-scroll");
+      if (preview) {
+        preview.style.setProperty("max-height", "none", "important");
+        dialog.style.setProperty("height", "auto", "important");
+        dialog.style.setProperty("overflow", "visible", "important");
+        dialog.closest(".cdk-overlay-pane")?.style.setProperty("max-height", "none", "important");
+      }
       if (!dialog.getClientRects().length) continue;
       dialog.style.setProperty("max-height", "none", "important");
       const content = dialog.querySelector(".tumaet-ui-dialog-content");
@@ -197,7 +228,7 @@ async function manageNightly(page) {
   await page.locator(".nightly-management").waitFor({ state: "visible" });
 }
 
-// Sets the schedule through management and confirmation, then returns to the page.
+// Sets the schedule through the management dialog, then returns to the page.
 async function setNightly(page, enabled) {
   const customization = page.getByRole("dialog", { name: "Customize benchmark", exact: true });
   if (await customization.isVisible()) {
@@ -209,15 +240,16 @@ async function setNightly(page, enabled) {
     null, { timeout: 30000 },
   );
   await manageNightly(page);
-  const toggle = page.getByRole("button", { name: /nightly runs…$/ }).first();
+  const toggle = page.getByRole("dialog", { name: /^Nightly benchmarks ·/ }).getByRole("button", { name: /nightly runs…?$/ });
   const label = (await toggle.textContent()).trim();
   if (label.startsWith("Disable") === enabled) {
-    await button(page, "Done").evaluate(b => b.click());
+    await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: /^Nightly benchmarks ·/ }).waitFor({ state: "hidden" });
     return;
   }
+  await toggle.and(page.locator("button:enabled")).waitFor();
   await toggle.evaluate(b => b.click());
-  await button(page, enabled ? "Enable nightly runs" : "Disable nightly runs").evaluate(b => b.click());
+  if (!enabled) await button(page, "Disable nightly runs").evaluate(b => b.click());
   await page.waitForFunction((enabled) => {
     const status = document.querySelector(".nightly__status");
     return status?.textContent.includes(enabled ? "Enabled" : "Disabled");
@@ -239,7 +271,7 @@ async function runView(page, ids, { nightly, open = [] }) {
   if (open.includes("Dataset and settings") || open.includes("Repeat or compare settings")) await button(page, "Customize").click();
   else if (open.some(text => ["Request workload", "Schedule and test plan", "Latest round results"].includes(text))) await manageNightly(page);
   for (const text of open) {
-    if (text !== "Dataset and settings") await details(page, text);
+    if (!["Dataset and settings", "Request workload"].includes(text)) await details(page, text);
   }
   await page.waitForTimeout(600);
 }
@@ -297,6 +329,36 @@ async function aiTools(page, target, model) {
   await settle(page, 600);
 }
 
+// The Deployments page. seed/deployments.sql makes two deployers and the finished deployments #139 to #142.
+// Logos counts a deployer as online for 90 s after its last request, so every shot marks the example deployers as
+// seen first. The running deployment (#143) exists for one shot only: it switches the button Deploy off.
+const RUNNING_DEPLOYMENT = fs.readFileSync(path.join(__dirname, "deployments-running.sql"), "utf8");
+
+function psql(input) {
+  execFileSync("docker", ["exec", "-i", DB_CONTAINER, "psql", "-U", "postgres", "-d", "logosdb", "-q", "-v", "ON_ERROR_STOP=1"], { input }); // NOSONAR - developer tool: uses the docker CLI from the developer's PATH
+}
+
+function prepareDeployments() {
+  sql("DELETE FROM deployment_plans WHERE number = 143");
+  sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
+  sql("UPDATE deployers SET last_seen_at = now() WHERE name IN ('Docs core host', 'Docs Local Worker')");
+}
+
+async function deploymentsPage(page) {
+  prepareDeployments();
+  await page.goto(BASE + "/deployments");
+  await page.locator("table.deployers").waitFor();
+  await page.locator("table.deployers .lg-dot--succeeded").nth(1).waitFor();
+}
+
+// The page of one finished deployment, by its number on this Logos.
+async function deploymentPage(page, number) {
+  prepareDeployments();
+  const id = sql(`SELECT id FROM deployment_plans WHERE number = ${number}`);
+  await page.goto(`${BASE}/deployments/${id}`);
+  await page.locator("ol.timeline").first().waitFor();
+}
+
 // ---------------------------------------------------------------- shot list
 // file: path relative to static/img/; full: full-page shot (else 1440×900).
 
@@ -326,6 +388,35 @@ const SHOTS = [
     },
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
+  {
+    file: "roles/model-requests.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/models?tab=requests");
+      await p.getByRole("button", { name: /^License agreement for logos-docs\/example-chat/ }).waitFor();
+    },
+  },
+  {
+    file: "roles/model-request-license.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models?tab=requests");
+      await p.getByRole("button", { name: /^License agreement for logos-docs\/example-chat/ }).click();
+      await p.getByText("Example use policy for the documentation model.", { exact: true }).waitFor();
+    },
+    after: (p) => button(p, "Cancel").click(),
+  },
+  {
+    file: "roles/model-request-gated.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models?tab=requests");
+      await p.getByRole("button", { name: /example-chat repository is gated/ }).click();
+      await button(p, "Go to Hugging Face").waitFor();
+    },
+    after: (p) => button(p, "Cancel").click(),
+  },
   { file: "roles/logos-admin-providers.png", user: ADMIN, go: (p) => p.goto(BASE + "/providers") },
   {
     file: "roles/logos-admin-provider-connections.png",
@@ -337,26 +428,242 @@ const SHOTS = [
       await p.locator('[data-testid="batch-support"]').first().waitFor();
     },
   },
-  { file: "roles/logos-admin-policies.png", user: ADMIN, go: (p) => p.goto(BASE + "/policies") },
+  {
+    file: "roles/logos-admin-edit-cloud-key.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/providers");
+      await settle(p);
+      await button(p, "Edit provider Docs Cloud (EU)").click();
+      await p.getByText(/I verified EU processing/).waitFor();
+    },
+    after: (p) => p.keyboard.press("Escape"),
+  },
+  {
+    file: "roles/logos-admin-add-provider.png",
+    full: true,
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/providers");
+      await settle(p);
+      await button(p, "Add Provider").click();
+      await p.locator("select#add-cloud-type").selectOption("anthropic");
+      await p.locator("#add-name").fill("Anthropic");
+    },
+    after: (p) => p.keyboard.press("Escape"),
+  },
+  {
+    file: "roles/logos-admin-node-models.png",
+    user: ADMIN,
+    go: expandWorker,
+  },
+  {
+    file: "roles/logos-admin-node-model-view.png",
+    user: ADMIN,
+    full: true,
+    go: (p, ids) => nodeModel(p, ids, "llama-3.1-8b-instruct"),
+  },
+  {
+    file: "roles/logos-admin-node-model-edit.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "llama-3.1-8b-instruct");
+      await button(p, "Edit configuration").click();
+      await p.locator(".savebar").waitFor();
+      // The save bar sticks to the window; in a full-page shot it belongs at the end.
+      await p.addStyleTag({ content: ".savebar { position: static !important; }" });
+    },
+  },
+  {
+    file: "roles/logos-admin-node-model-calibrate.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "mistral-small-3.2-24b");
+      await p.getByRole("button", { name: "Calibrate model" }).waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-node-model-edit-settings.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "mistral-small-3.2-24b");
+      await button(p, "Edit settings").click();
+      await p.locator(".grid--single .stack").first().waitFor();
+      await p.addStyleTag({ content: ".savebar { position: static !important; }" });
+    },
+  },
+  {
+    file: "roles/logos-admin-node-model-unsupported.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      const model = "mistral-small-3.2-24b";
+      // The documentation worker has no failed calibration. Show the reported failure for this catalog model.
+      await p.route("**/api/logosdb/node_config/insights", async (route) => {
+        const response = await route.fetch();
+        const insights = await response.json();
+        const entry = insights.models.find((m) => m.model_name === model);
+        entry.calibration = {
+          ...entry.calibration,
+          status: "unsupported",
+          reason: "The model does not fit in the available GPU memory.",
+        };
+        await route.fulfill({ response, json: insights });
+      });
+      await nodeModel(p, ids, model);
+      await p.getByRole("link", { name: "Open the error report" }).waitFor();
+    },
+    after: (p) => p.unroute("**/api/logosdb/node_config/insights"),
+  },
+  {
+    file: "roles/logos-admin-node-connect-model.png",
+    user: ADMIN,
+    go: async (p, ids) => {
+      // The documentation catalog lists only the three models the worker already has.
+      // Add a fourth to the catalog answer, so the dialog shows a choice.
+      await p.route("**/api/logosdb/get_models", async (route) => {
+        const response = await route.fetch();
+        const models = await response.json();
+        await route.fulfill({ response, json: [...models, { ...models[0], id: 9999, name: "gemma-3-27b-it" }] });
+      });
+      await expandWorker(p);
+      await button(p, "Connect model").click();
+      await p.getByText("Add a model from the Logos catalog to this node.").waitFor();
+      await p.getByRole("option", { name: "Select model…" }).waitFor({ state: "attached" });
+    },
+    after: async (p) => {
+      await button(p, "Cancel").evaluate((b) => b.click());
+      await p.unroute("**/api/logosdb/get_models");
+    },
+  },
+  {
+    file: "roles/logos-admin-node-settings.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await p.goto(`${BASE}/providers/${ids.worker}/node-settings`);
+      await p.locator(".seg").waitFor();
+      await p.addStyleTag({ content: ".savebar { position: static !important; }" });
+    },
+  },
+  {
+    file: "roles/logos-admin-deployments.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await p.fill("#deploy-tag", "1.0.3");
+    },
+  },
+  {
+    file: "roles/logos-admin-deployments-running.png",
+    user: ADMIN,
+    go: async (p) => {
+      prepareDeployments();
+      psql(RUNNING_DEPLOYMENT);
+      await p.goto(BASE + "/deployments");
+      await p.locator(".node").nth(1).waitFor();
+    },
+    after: () => sql("DELETE FROM deployment_plans WHERE number = 143"),
+  },
+  {
+    file: "roles/logos-admin-deployments-confirm.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await p.fill("#deploy-tag", "1.0.3");
+      await button(p, "Deploy").click();
+      await p.getByText("Deploy 1.0.3?").waitFor();
+    },
+    // Never confirm: the dialog would start a deployment.
+    after: (p) => button(p, "Cancel").evaluate((b) => b.click()),
+  },
+  { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
+  { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
+  {
+    file: "roles/logos-admin-deployer-key.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await button(p, "Add a core deployer").click();
+      await p.fill("#deployer-name", "Docs standby host");
+      await button(p, "Make the deployer").click();
+      await p.locator('[data-testid="deployer-key"]').waitFor();
+    },
+    // The key is made up for the shot: the deployer goes away again.
+    after: async (p) => {
+      await button(p, "I have copied the key").evaluate((b) => b.click());
+      sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
+    },
+  },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
-  { file: "roles/logos-admin-user-management.png", user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
-  { file: "roles/logos-admin-team-management.png", user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
+  { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
+  { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
   { file: "roles/logos-admin-permission-audit.png", user: ADMIN, full: true, go: (p, ids) => p.goto(`${BASE}/permission-audit-log?team_id=${ids.team}`) },
   {
     file: "roles/logos-admin-new-team.png",
+    full: true,
     user: ADMIN,
     go: async (p) => {
       await p.goto(BASE + "/team-management");
       await settle(p);
       await p.getByRole("button", { name: /New Team/ }).click();
       await p.fill("#team-name", "MAISS");
-      await p.fill("#team-keycloak-group", "maiss-dev");
-      await p.locator("#team-keycloak-group").blur();
+      await p.locator("#team-privacy").selectOption("EU");
+      await p.getByRole("textbox", { name: "Search owners…" }).fill("szum");
+      await p.getByRole("checkbox", { name: "Alexandra Szuminska" }).check();
+    },
+  },
+  {
+    file: "roles/logos-admin-agents.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      await p.getByText("Add input validation to the signup form").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-agents-messages.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
+      await session.locator(".session__head").click();
+      await session.locator(".agent-message code").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-agents-new-session.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      await settle(p);
+      await button(p, "New session").click();
+      await p.getByRole("combobox", { name: "Repository", exact: true }).selectOption({ label: "docs-example/sample-app (develop)" });
+      await p.getByRole("combobox", { name: "Workspace", exact: true }).selectOption({ label: "sample-app" });
+      await p.locator(".form-card textarea").first().fill("Fix the date format in the export of the order list");
+      await p.locator(".form-card textarea").first().blur();
+      await p.getByText("Deploy to dev and screenshots are available only for the platform repository.").waitFor();
     },
   },
   { file: "roles/logos-admin-my-workspace.png", user: ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
-  { file: "roles/team-detail-providers.png", user: ADMIN, go: (p, ids) => teamTab(p, ids, "Providers") },
-  { file: "roles/team-detail-repositories.png", user: ADMIN, go: (p, ids) => teamTab(p, ids, "Repositories") },
+  { file: "roles/team-detail-providers.png", full: true, user: ADMIN, go: (p, ids) => teamTab(p, ids, "Providers") },
+  { file: "roles/team-detail-repositories.png", user: ADMIN, full: true, go: (p, ids) => teamTab(p, ids, "Repositories") },
+  { file: "roles/team-detail-repository-agent.png", user: ADMIN, full: true, go: async (p, ids) => {
+    await teamTab(p, ids, "Repositories");
+    await p.locator('.table-row').filter({ hasText: 'docs-example/sample-app' }).getByRole('button', { name: 'Edit repository link' }).click();
+    await p.locator('.tumaet-ui-dialog-title').filter({ hasText: 'Edit repository link' }).waitFor();
+  } },
   { file: "roles/team-detail-settings.png", user: ADMIN, full: true, go: (p, ids) => teamTab(p, ids, "Settings") },
   {
     file: "roles/team-detail-workflows.png",
@@ -433,21 +740,14 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await runView(p, ids, { nightly: false, open: ["Request workload"] });
-      await details(p, "Create a fixed dataset from FULL request logs");
+      await p.getByRole("combobox", { name: "Request workload", exact: true }).selectOption("recent");
     },
   },
   {
     file: "roles/logos-admin-nightly-enable.png",
     user: ADMIN,
     full: true,
-    go: async (p, ids) => {
-      await runView(p, ids, {
-        nightly: false,
-        open: ["Schedule and test plan"],
-      });
-      await p.getByRole("button", { name: "Enable nightly runs…" }).click();
-      await p.waitForTimeout(800);
-    },
+    go: (p, ids) => runView(p, ids, { nightly: false, open: ["Request workload"] }),
   },
   {
     file: "roles/logos-admin-nightly-disable.png",
@@ -557,19 +857,42 @@ const SHOTS = [
 
   // App Admin
   { file: "roles/app-admin-models.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/models") },
-  { file: "roles/app-admin-user-management.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/user-management") },
-  { file: "roles/app-admin-team-management.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/team-management") },
+  { file: "roles/app-admin-user-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/user-management") },
+  { file: "roles/app-admin-team-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/team-management") },
   { file: "roles/app-admin-my-workspace.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
   { file: "roles/batches.png", user: APP_ADMIN, full: true, go: (p) => p.goto(BASE + "/batches") },
   { file: "roles/team-detail-overview.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Overview") },
-  { file: "roles/team-detail-members.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Members") },
+  {
+    file: "roles/team-members-csv.png",
+    user: APP_ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await teamTab(p, ids, "Members");
+      await p.getByRole("link", { name: /Import CSV/i }).click();
+      const [chooser] = await Promise.all([
+        p.waitForEvent("filechooser"),
+        button(p, "Choose File").click(),
+      ]);
+      await chooser.setFiles({
+        name: "members.csv", mimeType: "text/csv",
+        buffer: Buffer.from("prename,name,email\nAlex,River,alex.river@example.org\nHenriette,Huhn,henriette.huhn@test.de"),
+      });
+      await p.getByText("alex.river@example.org", { exact: true }).waitFor();
+    },
+  },
+  { file: "roles/team-detail-members.png", full: true, user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Members") },
   {
     file: "roles/team-detail-application-keys.png",
     user: APP_ADMIN,
     go: (p, ids) => teamTab(p, ids, "Application Keys"),
   },
   { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
-  { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: (p, ids) => teamTab(p, ids, "Activity") },
+  { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
+    await teamTab(p, ids, "Activity");
+    await p.getByRole("button", { name: /^Filter by requester/ }).click();
+    await p.getByRole("searchbox", { name: "Search requesters" }).fill("wasn");
+    await p.getByRole("button", { name: /Tobias Wasner/i }).click();
+  } },
   {
     file: "roles/team-detail-cloud-usage.png",
     user: APP_ADMIN,
@@ -610,7 +933,7 @@ const SHOTS = [
   // they run only when named on the command line.
   const selected = SHOTS.filter((s) => (ONLY.length ? ONLY.includes(s.file) : !s.needs));
   for (const s of SHOTS) if (!ONLY.length && s.needs) console.log("not selected", s.file, "- needs", s.needs);
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   let session = null;
   const failed = [];
   for (const shot of selected) {

@@ -6,10 +6,9 @@ name: Logos - Gateway Concurrency Benchmark
 # requests it holds open concurrently, added latency vs. a direct call to a
 # fake upstream, behaviour at the concurrency limit, and (2 replicas) whether
 # killing one is visible to clients under real load, and admission latency
-# for a key with a budget and a month of history. Posts a PR comment. Only
-# the budget-admission leg is asserted (the time a request spends in Logos,
-# below); the other legs have no baseline yet to set a blocking threshold
-# against.
+# for a key with a budget and a month of history. Posts a PR comment.
+# Admission latency and recovery of new requests after a replica kill are
+# asserted. Interrupted streams remain visible in the report.
 on:
   pull_request:
     branches:
@@ -23,6 +22,7 @@ on:
     paths:
       - "logos-webservice/**"
       - "docker-compose.dev.yaml"
+      - "docker-compose.yaml"
       - "benchmarks/gateway_concurrency/**"
       - ".github/workflows/logos_benchmark-gateway-concurrency.yml"
 
@@ -38,7 +38,8 @@ jobs:
   benchmark:
     name: Benchmark
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A cold Maven image build can take 22 minutes before the 10-minute benchmark starts.
+    timeout-minutes: 45
     env:
       LOGOS_BENCH_GW_DB_STORAGE: tmpfs-ci-ephemeral
       LOGOS_BENCH_GW_URL: http://localhost:18081
@@ -52,6 +53,8 @@ jobs:
       LOGOS_BENCH_GW_BUDGET_LOGOS_P50_MAX_MS: "5"
       LOGOS_BENCH_GW_BUDGET_LOGOS_P99_MAX_MS: "50"
       LOGOS_BENCH_GW_BUDGET_FAIL_ON_THRESHOLD: "1"
+      LOGOS_BENCH_GW_FAILOVER_REQUIRE_RECOVERY: "1"
+      LOGOS_BENCH_GW_FAILOVER_RECOVERY_S: "5"
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,7 +147,7 @@ jobs:
 
       - name: Verify ephemeral database storage
         run: |
-          test "$(docker inspect logos-db --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}}')" = tmpfs
+          test "$(docker inspect logos-db --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Type}}{{end}}{{end}}')" = tmpfs
           docker exec logos-db psql -U postgres -d logosdb -c 'SHOW fsync;' -c 'SHOW synchronous_commit;'
 
       - name: Seed benchmark data
@@ -160,7 +163,7 @@ jobs:
 
       - name: Record database fixture size
         run: |
-          docker exec logos-db df -h /var/lib/postgresql/data
+          docker exec logos-db df -h /var/lib/postgresql
           docker exec logos-db psql -U postgres -d logosdb -v ON_ERROR_STOP=1 -c "SELECT pg_size_pretty(pg_database_size('logosdb'));"
 
       - name: Set up Python
@@ -169,10 +172,10 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.6).
-          version: "0.13.6"
+          # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
+          version: "0.13.9"
 
       - name: Install dependencies
         run: |

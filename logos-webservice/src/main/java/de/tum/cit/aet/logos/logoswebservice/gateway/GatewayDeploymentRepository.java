@@ -37,18 +37,21 @@ public class GatewayDeploymentRepository {
                    ak.use_custom_permissions AS custom,
                    ak.settings::text AS settings_text,
                    ak.default_priority,
-                   ak.log::text AS log_level
+                   ak.log::text AS log_level,
+                   t.default_cloud_rpm_limit AS team_cloud_rpm_limit,
+                   t.default_cloud_tpm_limit AS team_cloud_tpm_limit
             FROM api_keys ak
+            LEFT JOIN teams t ON t.id = ak.team_id
             WHERE ak.key_value = :key_value
-              AND ak.is_active = true
+              AND ak.is_active = true AND ak.internal_service IS NULL
         ),
         effective_providers AS (
             SELECT akpp.provider_id
-            FROM api_key_provider_permissions akpp, key_info ki
+            FROM allowed_key_provider_grants akpp, key_info ki
             WHERE akpp.api_key_id = ki.aki AND ki.custom = true
             UNION
             SELECT tpp.provider_id
-            FROM team_provider_permissions tpp, key_info ki
+            FROM allowed_team_provider_grants tpp, key_info ki
             WHERE tpp.team_id = ki.tid AND ki.custom = false
         ),
         effective_models AS (
@@ -73,12 +76,13 @@ public class GatewayDeploymentRepository {
                    mp.endpoint AS endpoint,
                    p.auth_name AS auth_name,
                    p.auth_format AS auth_format,
-                   p.privacy_level::text AS privacy_level,
+                   region.privacy_level AS privacy_level,
                    COALESCE(NULLIF(mp.api_key, ''), p.api_key, '') AS provider_api_key
             FROM effective_models em
                  JOIN models m ON m.id = em.model_id
                  JOIN model_provider mp ON m.id = mp.model_id
                  JOIN providers p ON mp.provider_id = p.id
+                 JOIN provider_processing_privacy region ON region.provider_id = p.id
                  JOIN effective_providers ep ON p.id = ep.provider_id
         )
         SELECT ki.aki AS api_key_id,
@@ -92,6 +96,8 @@ public class GatewayDeploymentRepository {
                ki.settings_text,
                ki.default_priority,
                ki.log_level,
+               ki.team_cloud_rpm_limit,
+               ki.team_cloud_tpm_limit,
                d.model_id,
                d.model_name,
                d.aliases_csv,
@@ -121,10 +127,13 @@ public class GatewayDeploymentRepository {
                ak.use_custom_permissions,
                ak.settings::text AS settings_text,
                ak.default_priority,
-               ak.log::text AS log_level
+               ak.log::text AS log_level,
+               t.default_cloud_rpm_limit AS team_cloud_rpm_limit,
+               t.default_cloud_tpm_limit AS team_cloud_tpm_limit
         FROM api_keys ak
+        LEFT JOIN teams t ON t.id = ak.team_id
         WHERE ak.key_value = :key_value
-          AND ak.is_active = true
+          AND ak.is_active = true AND ak.internal_service IS NULL
         """;
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -182,15 +191,15 @@ public class GatewayDeploymentRepository {
                        ak.use_custom_permissions AS custom
                 FROM api_keys ak
                 WHERE ak.id = :api_key_id
-                  AND ak.is_active = true
+                  AND ak.is_active = true AND ak.internal_service IS NULL
             ),
             effective_providers AS (
                 SELECT akpp.provider_id
-                FROM api_key_provider_permissions akpp, key_info ki
+                FROM allowed_key_provider_grants akpp, key_info ki
                 WHERE akpp.api_key_id = ki.aki AND ki.custom = true
                 UNION
                 SELECT tpp.provider_id
-                FROM team_provider_permissions tpp, key_info ki
+                FROM allowed_team_provider_grants tpp, key_info ki
                 WHERE tpp.team_id = ki.tid AND ki.custom = false
             ),
             effective_models AS (
@@ -214,12 +223,13 @@ public class GatewayDeploymentRepository {
                    mp.endpoint AS endpoint,
                    p.auth_name AS auth_name,
                    p.auth_format AS auth_format,
-                   p.privacy_level::text AS privacy_level,
+                   region.privacy_level AS privacy_level,
                    COALESCE(NULLIF(mp.api_key, ''), p.api_key, '') AS provider_api_key
             FROM models m
                  JOIN effective_models em ON m.id = em.model_id
                  JOIN model_provider mp ON m.id = mp.model_id
                  JOIN providers p ON mp.provider_id = p.id
+                 JOIN provider_processing_privacy region ON region.provider_id = p.id
                  JOIN effective_providers ep ON p.id = ep.provider_id
             ORDER BY p.id
             """, params, (rs, rowNum) -> mapDeployment(
@@ -285,7 +295,10 @@ public class GatewayDeploymentRepository {
             rs.getBoolean("use_custom_permissions"),
             rs.getString("settings_text"),
             rs.getInt("default_priority"),
-            rs.getString("log_level")
+            rs.getString("log_level"),
+            new GatewayKey.TeamCloudLimits(
+                (Integer) rs.getObject("team_cloud_rpm_limit"),
+                (Integer) rs.getObject("team_cloud_tpm_limit"))
         );
     }
 

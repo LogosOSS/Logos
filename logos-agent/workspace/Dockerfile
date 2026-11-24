@@ -7,7 +7,10 @@
 # Resolve the same Maven toolchain and project dependencies as the application
 # image while build-time network access is available. Running test-compile
 # warms compiler/plugin dependencies that dependency:go-offline can miss.
-FROM maven:3.10-eclipse-temurin-25 AS java-verification
+FROM maven:3.10-eclipse-temurin-25@sha256:4ed0327629de542aefd6ea9fd5da0c52e80143bf8405e5dc32ac2bde55d70d88 AS java-verification
+COPY logos-webservice/install-temurin.sh /tmp/install-temurin.sh
+RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
+ENV JAVA_VERSION=jdk-25.0.5.1+2
 WORKDIR /build/logos-webservice
 COPY logos-webservice/pom.xml ./pom.xml
 COPY logos-webservice/src ./src
@@ -20,7 +23,7 @@ RUN --network=none rm -rf target \
 # Keep the content-addressed npm cache so npm ci can validate each session's
 # actual lockfile offline; changed dependency versions fail instead of using
 # node_modules from a different revision.
-FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS ui-verification
+FROM node:22-bookworm-slim@sha256:66cb8ef75184df13dc0dcf866330488996b485d404db60555756865300ced4a5 AS ui-verification
 WORKDIR /build/logos-ui
 COPY logos-ui/package.json logos-ui/package-lock.json ./
 RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
@@ -33,7 +36,7 @@ RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \
   && node node_modules/@angular/cli/bin/ng.js test --watch=false
 
-FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee
+FROM node:22-bookworm-slim@sha256:66cb8ef75184df13dc0dcf866330488996b485d404db60555756865300ced4a5
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -85,13 +88,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Maven distribution and offline repository come from the build stage below.
 ARG JDK_VERSION=25
 # The exact package version from Adoptium's repository (it keeps old releases).
-ARG JDK_PACKAGE_VERSION=25.0.5.0.0+8-1
+ARG JDK_PACKAGE_VERSION=25.0.5.1.0+2-0
 RUN curl --proto =https -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
       | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg \
   && echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
       > /etc/apt/sources.list.d/adoptium.list \
   && apt-get update \
   && apt-get install -y --no-install-recommends "temurin-${JDK_VERSION}-jdk=${JDK_PACKAGE_VERSION}" \
+  && java -version 2>&1 | grep -F 'build 25.0.5.1+2' \
   && rm -rf /var/lib/apt/lists/*
 
 # GitHub CLI, the release package of an exact version verified against its
@@ -116,7 +120,7 @@ RUN arch="$(dpkg --print-architecture)" \
   && gh --version | grep -q "gh version ${GH_VERSION} "
 
 # uv, matching the pin used by the other Logos images.
-COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 
 # Logos targets Python 3.13; Debian bookworm ships 3.11. Install the interpreter
 # at build time into a shared location, so a session runs `uv venv --python
@@ -181,13 +185,22 @@ RUN chmod -R a+rX /usr/share/maven /opt/logos-verification
 
 # Unprivileged user. The runner starts the container as `agent`; nothing in a
 # session ever runs as root.
+# /cache is the mount point of a linked repository's workspace cache. Docker
+# fills an empty named volume from the image directory it is mounted over,
+# ownership included, so a fresh cache volume belongs to the session user.
 RUN useradd --create-home --shell /bin/bash --uid 10001 agent \
-  && mkdir -p /workspace /artifacts \
-  && chown -R agent:agent /workspace /artifacts /home/agent
+  && mkdir -p /workspace /artifacts /cache \
+  && chown -R agent:agent /workspace /artifacts /cache /home/agent
 
+COPY logos-agent/workspace/session_activity.py /usr/local/lib/session_activity.py
 COPY --chown=agent:agent logos-agent/workspace/run_session.py /usr/local/lib/run_session.py
 COPY --chown=agent:agent logos-agent/workspace/verify_checkout.py /usr/local/lib/verify_checkout.py
 COPY --chown=agent:agent logos-agent/workspace/screenshot.js /usr/local/lib/screenshot.js
+# `logos-github`: how a session of a linked repository asks the runner to
+# read or comment on GitHub, since the session holds no credential.
+COPY logos-agent/workspace/logos_github.py /usr/local/lib/logos_github.py
+RUN printf '#!/bin/sh\nexec python3 /usr/local/lib/logos_github.py "$@"\n' > /usr/local/bin/logos-github \
+  && chmod 0755 /usr/local/bin/logos-github && chmod 0644 /usr/local/lib/logos_github.py
 
 USER agent
 WORKDIR /workspace

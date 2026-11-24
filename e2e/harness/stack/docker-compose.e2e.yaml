@@ -30,7 +30,7 @@ services:
     # tmpfs, not a named volume: every run starts from an empty database, and
     # nothing survives to be cleaned up between runs.
     tmpfs:
-      - /var/lib/postgresql/data
+      - /var/lib/postgresql
     # Optional host publish for isolated projects (seed scripts / psql). Default
     # 0 = no host bind so concurrent logos-e2e projects do not collide on 5432.
     ports:
@@ -49,7 +49,9 @@ services:
 
   # One-shot: bring the schema up to the same revision the webservice would.
   migrate:
-    image: liquibase/liquibase:4.33
+    build:
+      context: ../../../logos-webservice
+      target: e2e-migrate
     depends_on:
       logos-db:
         condition: service_healthy
@@ -66,7 +68,7 @@ services:
 
   # One-shot: the admin and developer keys the tests authenticate with.
   seed:
-    image: postgres:17
+    image: postgres:18.6-trixie
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -81,6 +83,7 @@ services:
     build:
       context: ../../../
       dockerfile: ./logos-orchestrator/Dockerfile
+      target: e2e
     depends_on:
       seed:
         condition: service_completed_successfully
@@ -191,7 +194,7 @@ services:
 
   traefik:
     profiles: [ui]
-    image: traefik:v3.7.16
+    image: traefik:v3.7.19
     command:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
@@ -208,15 +211,12 @@ services:
 
   keycloak:
     profiles: [ui]
-    image: quay.io/keycloak/keycloak:26.8.2-2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0
+    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_HOSTNAME: "http://localhost:${E2E_KEYCLOAK_PORT:-18095}"
-      # Disable the JVM's AVX-512 Base64 decoder intrinsic (CVE-2026-114938)
-      # until the Keycloak image ships a JRE with the fix.
-      JAVA_OPTS_APPEND: "-XX:-UseBASE64Intrinsics"
     volumes:
       - ../../../keycloak:/opt/keycloak/data/import:ro
     ports:
