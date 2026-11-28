@@ -217,8 +217,9 @@ each as the median (p50) and as the 95th percentile (p95):
   budget check and the scheduling.
 - **Provider**: the time from the call to the provider until the end of the
   response.
-- **TTFT**: the time from arrival at Logos to the first response chunk that Logos records.
-  For a non-streaming request, Logos records the complete response, not the first token from the engine.
+- **TTFT**: the time from arrival at Logos to the first response event that Logos records.
+  For a local request, Logos records the first stream chunk or the complete non-streaming response.
+  The cloud gateway records the first content event when available, or the first body byte for a non-streaming response.
   **TTFT N** counts the requests with this timestamp. If the count is less than **Requests**,
   the cell shows both counts (for example, "5 of 60").
 

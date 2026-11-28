@@ -73,7 +73,7 @@ export class RequestLatencyPanel {
       },
       {
         label: 'Time to first token',
-        description: 'From arrival at Logos to the first response chunk Logos records. For non-streaming requests, Logos records the complete response instead.',
+        description: 'From arrival at Logos to the first recorded response event. Local: first stream chunk or the complete non-streaming response. Cloud gateway: first content event when available, or first body byte for non-streaming responses.',
         p50: row.ttftP50Ms, p95: row.ttftP95Ms,
       },
     ];
