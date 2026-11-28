@@ -51,6 +51,13 @@
 .latency-chart { padding: 1rem 0; border-bottom: 1px solid rgb(var(--color-outline-200)); }
 .latency-chart h3 { color: rgb(var(--color-typography-100)); font-size: 1rem; }
 .timing-metric { margin-top: 1rem; }
+.timing-metric-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .65rem;
+}
+.timing-metric-heading strong { color: rgb(var(--color-typography-100)); }
 .timing-row { display: grid; grid-template-columns: 2rem minmax(0, 1fr) 5rem; gap: .75rem; align-items: center; margin-top: .4rem; }
 .timing-row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .bar-track { background: rgb(var(--color-outline-200)); border-radius: .25rem; height: .6rem; }

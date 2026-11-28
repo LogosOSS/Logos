@@ -61,9 +61,21 @@ export class RequestLatencyPanel {
   readonly failed = signal(false);
   readonly charts = computed(() => this.rows().map(row => {
     const metrics = [
-      { label: 'Logos wait', p50: row.queueP50Ms, p95: row.queueP95Ms },
-      { label: 'Provider time', p50: row.upstreamP50Ms, p95: row.upstreamP95Ms },
-      { label: 'Time to first token', p50: row.ttftP50Ms, p95: row.ttftP95Ms },
+      {
+        label: 'Logos wait',
+        description: 'From arrival at Logos to the provider call, including routing and queueing.',
+        p50: row.queueP50Ms, p95: row.queueP95Ms,
+      },
+      {
+        label: 'Provider time',
+        description: 'From the provider call until Logos receives the complete response.',
+        p50: row.upstreamP50Ms, p95: row.upstreamP95Ms,
+      },
+      {
+        label: 'Time to first token',
+        description: 'From arrival at Logos to the first response chunk Logos records. For non-streaming requests, Logos records the complete response instead.',
+        p50: row.ttftP50Ms, p95: row.ttftP95Ms,
+      },
     ];
     const valid = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0;
     const maximum = Math.max(1, ...metrics.flatMap(metric => [metric.p50, metric.p95]).filter(valid) as number[]);

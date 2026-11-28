@@ -99,6 +99,11 @@ describe('RequestLatencyPanel', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelectorAll('.latency-chart')).toHaveLength(2);
+    const timings = fixture.nativeElement.querySelectorAll('.latency-chart:first-of-type .timing-metric-heading');
+    expect(timings[0].textContent).toContain('arrival at Logos to the provider call');
+    expect(timings[1].textContent).toContain('until Logos receives the complete response');
+    expect(timings[2].textContent).toContain('first response chunk Logos records');
+    expect(timings[2].textContent).toContain('For non-streaming requests');
     expect(fixture.componentInstance.charts()[0].metrics[2].p95Width).toBe(100);
     expect(fixture.nativeElement.querySelector('.latency-charts').textContent).toContain('must not be added');
     const rows = fixture.nativeElement.querySelectorAll('.table-row');

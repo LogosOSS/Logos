@@ -8,7 +8,10 @@
         <p>{{ chart.row.requestCount }} requests · {{ chart.row.ttftSamples }} first-token measurements</p>
         @for (metric of chart.metrics; track metric.label) {
           <div class="timing-metric">
-            <strong>{{ metric.label }}</strong>
+            <div class="timing-metric-heading">
+              <strong>{{ metric.label }}</strong>
+              <span>{{ metric.description }}</span>
+            </div>
             <div class="timing-row"><span>p50</span><div class="bar-track"><div class="bar p50" [style.width.%]="metric.p50Width"></div></div><span>{{ formatDelay(metric.p50) }}</span></div>
             <div class="timing-row"><span>p95</span><div class="bar-track"><div class="bar p95" [style.width.%]="metric.p95Width"></div></div><span>{{ formatDelay(metric.p95) }}</span></div>
           </div>
