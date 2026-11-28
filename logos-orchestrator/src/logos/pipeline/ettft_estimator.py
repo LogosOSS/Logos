@@ -90,6 +90,10 @@ class EttftEstimate:
     #   1+x  = serving requests, with x requests queued for the model
     # None for cloud providers, where lane warmth has no meaning.
     warmth_state: Optional[int] = None
+    # Diagnostic inputs for ready, local same-model non-streaming peers only.
+    peer_service_s: Optional[float] = None
+    peer_ready_lanes: int = 0
+    peer_active_requests: int = 0
 
     @property
     def ettft_ms(self) -> float:

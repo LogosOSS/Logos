@@ -1,0 +1,107 @@
+"""Routing replay of one large-cache worker and two smaller Mellum peers."""
+
+import random
+from collections import Counter
+from dataclasses import replace
+
+import pytest
+
+from logos.pipeline.scheduler_interface import SchedulingRequest
+from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
+
+OMA, MAMA, PAPA = 22, 15, 16
+MODEL = 207
+
+
+class ReplayNodes(MockLogosNodeFacade):
+    def __init__(self):
+        super().__init__()
+        self.active = Counter()
+        self.reserve_calls = []
+
+    def get_active_count(self, _model_id, provider_id):
+        return self.active[provider_id]
+
+    def try_reserve_capacity(self, model_id, provider_id, request_id):
+        self.reserve_calls.append(provider_id)
+        if not super().try_reserve_capacity(model_id, provider_id, request_id):
+            return False
+        self.active[provider_id] += 1
+        return True
+
+
+def replay_fixture(order=(OMA, MAMA, PAPA), *, comparable=False):
+    nodes = ReplayNodes()
+    # Deliberately hold the worker telemetry at the initial idle observation:
+    # a burst can arrive entirely between two status updates.
+    for pid, lanes, full_context, service in ((OMA, 2, 21, 31.4), (MAMA, 1, 2, 19.9), (PAPA, 2, 2, 18.2)):
+        view = _make_view(model_id=MODEL, provider_id=pid)
+        lane = view.lanes[0]
+        view.aggregate_active_requests = 0
+        view.warmest_e2e_latency_p50_seconds = 20 if comparable else service
+        view.lanes = [
+            replace(lane, lane_id=f"{pid}-{i}", active_requests=0, requests_running=0, num_parallel=full_context)
+            for i in range(lanes)
+        ]
+        nodes.set_view(MODEL, pid, view)
+    nodes.set_gpu_performance_score(OMA, 200)
+    deployments = [{"model_id": MODEL, "provider_id": p, "type": "logosnode"} for p in order]
+    return nodes, _make_scheduler(logosnode=nodes), deployments
+
+
+async def choose(scheduler, deployments, request_id, **options):
+    result = await scheduler.schedule(
+        SchedulingRequest(
+            request_id=request_id,
+            payload={"model": "example", "messages": [{"role": "user", "content": "one two three"}]},
+            classified_models=[(MODEL, 1.0, 5)],
+            deployments=deployments,
+            **options,
+        )
+    )
+    assert result is not None and not result.was_queued
+    return result.provider_id
+
+
+@pytest.mark.asyncio
+async def test_bursts_spread_without_a_fixed_worker_share():
+    rng = random.Random(314)
+    providers = [OMA, MAMA, PAPA]
+    for iteration in range(8):
+        rng.shuffle(providers)
+        nodes, scheduler, deployments = replay_fixture(providers)
+        assigned = []
+        for i in range(20):
+            # Occasionally finish one request between submissions; tie outcomes
+            # and the traffic mix need not be identical from wave to wave.
+            if i > 6 and rng.random() < 0.45:
+                nodes.active[rng.choice([p for p in providers if nodes.active[p] > 0])] -= 1
+            assigned.append(await choose(scheduler, deployments, f"{iteration}-{i}"))
+        assert set(assigned[:5]) == set(providers)  # warm idle nodes take work in the first wave
+        counts = Counter(assigned)
+        assert len(counts) == 3
+        assert counts[PAPA] > counts[OMA]  # more completions where the learned service time is lower
+        assert counts[OMA] > 0  # a slower worker still contributes when it has slack
+
+
+@pytest.mark.asyncio
+async def test_equal_completion_forecasts_rotate_and_affinity_stays_pinned():
+    nodes, scheduler, deployments = replay_fixture(comparable=True)
+    seeds = []
+    for i in range(9):
+        nodes.active.clear()  # every request finishes before the next
+        seeds.append(await choose(scheduler, deployments, f"tie-{i}"))
+    assert all(len(set(seeds[i : i + 3])) == 3 for i in (0, 3, 6))
+
+    assert await choose(scheduler, deployments, "pinned", required_provider_id=OMA) == OMA
+
+
+@pytest.mark.asyncio
+async def test_busy_node_with_free_kv_is_not_preferred_over_idle_peers_and_admission_still_wins():
+    nodes, scheduler, deployments = replay_fixture()
+    nodes.active[OMA] = 8  # well below its KV-backed limit
+    # A gap outside the near-tie band exercises fallback from the faster peer.
+    nodes.get_model_scheduler_view(MODEL, MAMA).warmest_e2e_latency_p50_seconds = 24
+    nodes.set_reserve(MODEL, PAPA, False)  # expected fastest idle candidate cannot admit
+    assert await choose(scheduler, deployments, "refusal") == MAMA
+    assert nodes.reserve_calls[:2] == [PAPA, MAMA]

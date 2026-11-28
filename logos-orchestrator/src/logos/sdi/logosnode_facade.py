@@ -170,6 +170,10 @@ class LogosNodeSchedulingDataFacade:
             raise KeyError(f"Provider '{provider_id}' not found")
         return self._providers[int(provider_id)].get_capacity_info()
 
+    def get_active_count(self, model_id: int, provider_id: int) -> int:
+        """Read the exact local reservation ledger without scanning tracked requests."""
+        return self._get_provider_for_model(model_id, provider_id).get_active_count(model_id)
+
     def get_parallel_capacity(self, model_id: int, provider_id: int) -> tuple[int, str]:
         """Get a worker's local ledger ceiling, separate from live admission."""
         provider = self._get_provider_for_model(model_id, provider_id)
