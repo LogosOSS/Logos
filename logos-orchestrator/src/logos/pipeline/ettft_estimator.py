@@ -93,6 +93,7 @@ class EttftEstimate:
     # Diagnostic inputs for ready, local same-model non-streaming peers only.
     peer_service_s: Optional[float] = None
     peer_ready_lanes: int = 0
+    peer_idle_lanes: int = 0
     peer_active_requests: int = 0
 
     @property

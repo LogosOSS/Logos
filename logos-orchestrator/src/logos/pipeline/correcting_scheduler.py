@@ -991,18 +991,20 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     if lane.runtime_state in {"loaded", "running"} and lane.sleep_state != "sleeping"
                 ]
                 if ready:
-                    active = sum(
+                    occupied = [
                         max(
                             lane.active_requests,
-                            int(lane.requests_running) if math.isfinite(lane.requests_running) else 0,
+                            (int(lane.requests_running) if math.isfinite(lane.requests_running) else 0)
+                            + (int(lane.queue_waiting) if math.isfinite(lane.queue_waiting) else 0),
                         )
                         for lane in ready
-                    )
+                    ]
                     estimate = dataclasses.replace(
                         estimate,
                         peer_service_s=observed_e2e_p50_s,
                         peer_ready_lanes=len(ready),
-                        peer_active_requests=active,
+                        peer_idle_lanes=occupied.count(0),
+                        peer_active_requests=sum(occupied),
                     )
             return estimate
 
@@ -1192,11 +1194,15 @@ class ClassificationCorrectingScheduler(BaseScheduler):
             except KeyError:
                 return None
             active = max(estimate.peer_active_requests, reserved)
+            # A busy replica must not hide an idle sibling. Assume each
+            # reservation absent from telemetry could occupy one idle lane.
+            unreported = max(0, reserved - estimate.peer_active_requests)
+            has_idle = estimate.peer_idle_lanes > unreported
             # Existing ETTFT prices actual waiting. The service component
             # estimates decode contention on this replica, not KV capacity.
             load = active / estimate.peer_ready_lanes
             finish = estimate.expected_wait_s + estimate.peer_service_s * (1 + load)
-            peers.append((active >= estimate.peer_ready_lanes, finish, item))
+            peers.append((not has_idle, finish, item))
 
         if len(peers) < 2:
             return None

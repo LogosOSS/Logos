@@ -5,9 +5,9 @@ from collections import Counter
 from dataclasses import replace
 
 import pytest
+from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
 from logos.pipeline.scheduler_interface import SchedulingRequest
-from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
 OMA, MAMA, PAPA = 22, 15, 16
 MODEL = 207
@@ -105,3 +105,19 @@ async def test_busy_node_with_free_kv_is_not_preferred_over_idle_peers_and_admis
     nodes.set_reserve(MODEL, PAPA, False)  # expected fastest idle candidate cannot admit
     assert await choose(scheduler, deployments, "refusal") == MAMA
     assert nodes.reserve_calls[:2] == [PAPA, MAMA]
+
+
+@pytest.mark.asyncio
+async def test_idle_sibling_survives_uneven_occupancy_but_unreported_reservation_can_fill_it():
+    nodes, scheduler, deployments = replay_fixture((OMA, MAMA), comparable=True)
+    oma = nodes.get_model_scheduler_view(MODEL, OMA)
+    mama = nodes.get_model_scheduler_view(MODEL, MAMA)
+    oma.lanes[0] = replace(oma.lanes[0], active_requests=4, requests_running=4)
+    oma.aggregate_active_requests = 4
+    mama.lanes[0] = replace(mama.lanes[0], active_requests=1, requests_running=1)
+    mama.aggregate_active_requests = 1
+    nodes.active.update({OMA: 4, MAMA: 1})
+    # It is worth using the idle sibling instead of co-scheduling on Mama.
+    assert await choose(scheduler, deployments, "has-idle-sibling") == OMA
+    # The booking now fills that idle lane, even though telemetry is identical.
+    assert await choose(scheduler, deployments, "booking-fills-sibling") == MAMA
