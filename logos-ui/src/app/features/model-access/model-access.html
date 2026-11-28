@@ -46,20 +46,9 @@
         Team access <span class="section-count">{{ a.teams.length }}</span>
       </h2>
       <p class="section-hint">
-        Effective access needs a hosting-provider grant plus a manual model grant or automatic Azure access.
-        The Model column shows manual grants only.
-        <span class="hint-flag hint-flag--orphaned">Orphaned</span> = model grant without any
-        host provider (can never route); <span class="hint-flag hint-flag--provider-only">provider only</span>
-        = host provider grant without the model grant. Toggle a provider grant directly in
-        the matrix — each change is one atomic grant or revocation, and the team's other
-        provider grants are kept.
+        All local providers includes current and future institution-operated Logos workers, not third-party hardware.
+        Grant this model separately. Cloud providers are selected individually; Azure auto retains its existing rules.
       </p>
-      @if (toggleError()) {
-        <div class="notice notice--error">
-          <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
-          <span>{{ toggleError() }}</span>
-        </div>
-      }
       <app-data-table
         [columns]="teamColumns()"
         [gridCols]="teamGridCols()"
@@ -75,31 +64,43 @@
             <div role="cell" data-label="Team">
               <a class="cell-link" [routerLink]="['/teams', t.team_id]">{{ t.team_name }}</a>
             </div>
-            <div role="cell" data-label="Model">
-              <i
-                class="pi {{ t.model_grant ? 'pi-check' : 'pi-times' }}"
-                [class.check--yes]="t.model_grant"
-                [class.check--no]="!t.model_grant"
-                [attr.aria-label]="'Manual model grant: ' + (t.model_grant ? 'yes' : 'no')"
-              ></i>
+            <div class="provider-cell" role="cell" data-label="All local">
+              <input type="checkbox" class="grant-checkbox" [checked]="t.all_local_providers"
+                [disabled]="toggling()" [attr.aria-label]="'All local providers for ' + t.team_name"
+                (change)="toggleAllLocal(t, $event)" />
+            </div>
+            <div class="provider-cell" role="cell" data-label="Model">
+              <input type="checkbox" class="grant-checkbox" [checked]="t.model_grant"
+                [disabled]="toggling() || !canToggleModel(t)" [attr.aria-label]="'Model grant for ' + t.team_name"
+                (change)="toggleModel(t, $event)" />
             </div>
             @for (g of t.provider_grants; track g.provider_id; let gi = $index) {
               <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
-                <input
-                  type="checkbox"
-                  class="grant-checkbox"
-                  [checked]="g.granted"
-                  [disabled]="toggling()"
-                  [title]="(g.granted ? 'Revoke ' : 'Grant ') + (a.providers[gi]?.name ?? 'provider') + ' for ' + t.team_name"
-                  [attr.aria-label]="(g.granted ? 'Revoke ' : 'Grant ') + (a.providers[gi]?.name ?? 'provider') + ' for ' + t.team_name"
-                  (change)="toggleProviderGrant(t.team_id, g.provider_id, g.granted)"
-                />
+                @if (!g.eligible) {
+                  <span class="grant-note" [attr.title]="'Excluded by ' + privacyLabel(t.privacy_scope)">
+                    <i class="pi pi-lock" aria-hidden="true"></i> {{ privacyLabel(t.privacy_scope) }}
+                    @if (a.providers[gi]?.privacy_level === 'THIRD_PARTY_HARDWARE') {
+                      <small>Third-party hardware</small>
+                    }
+                  </span>
+                } @else {
+                  <input type="checkbox" class="grant-checkbox" [checked]="g.granted"
+                    [disabled]="toggling() || g.inherited_local"
+                    [attr.aria-label]="(a.providers[gi]?.name ?? 'Provider') + ' for ' + t.team_name"
+                    (change)="toggleProviderGrant(t, g, $event)" />
+                  @if (g.inherited_local) {
+                    <span class="grant-note">All local</span>
+                  }
+                }
                 @if (t.automatic_provider_ids.includes(g.provider_id)) {
                   <span class="status-badge status-badge--ok">Azure auto</span>
                 }
               </div>
             }
             <div class="col-status" role="cell" data-label="Status">
+              @if (rowError()?.row === 'team-' + t.team_id) {
+                <span class="grant-error" role="alert">{{ rowError()?.message }}</span>
+              }
               @if (t.effective_access) {
                 <span class="status-badge status-badge--ok">effective</span>
               } @else if (isOrphaned(t)) {
@@ -122,15 +123,19 @@
       </h2>
       <p class="section-hint">
         API keys with custom permissions ignore team grants, so they are listed on their own.
-        Only keys with a model or host-provider grant for this model show up here.
+        Edit the model and provider grants directly. The team privacy policy still applies.
       </p>
+      @if (a.api_keys.length) {
+        <input type="search" class="key-search" placeholder="Find a key or team" aria-label="Find a key or team"
+          [value]="keySearch()" (input)="keySearch.set($any($event.target).value)" />
+      }
       <app-data-table
         [columns]="keyColumns()"
         [gridCols]="keyGridCols()"
-        [empty]="a.api_keys.length === 0"
-        emptyMessage="No custom-permission key grants access to this model."
+        [empty]="visibleKeys().length === 0"
+        emptyMessage="No matching custom-permission keys."
       >
-        @for (k of a.api_keys; track k.key_id) {
+        @for (k of visibleKeys(); track k.key_id) {
           <div
             class="table-row"
             [class.table-row--orphaned]="isOrphaned(k)"
@@ -157,25 +162,32 @@
                 [attr.aria-label]="'Active: ' + (k.is_active ? 'yes' : 'no')"
               ></i>
             </div>
-            <div role="cell" data-label="Model">
-              <i
-                class="pi {{ k.model_grant ? 'pi-check' : 'pi-times' }}"
-                [class.check--yes]="k.model_grant"
-                [class.check--no]="!k.model_grant"
-                [attr.aria-label]="'Model grant: ' + (k.model_grant ? 'yes' : 'no')"
-              ></i>
+            <div class="provider-cell" role="cell" data-label="Model">
+              <input type="checkbox" class="grant-checkbox" [checked]="k.model_grant"
+                [disabled]="toggling() || !canToggleModel(k)" [attr.aria-label]="'Model grant for ' + k.key_name"
+                (change)="toggleModel(k, $event)" />
             </div>
             @for (g of k.provider_grants; track g.provider_id; let gi = $index) {
-              <div role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
-                <i
-                  class="pi {{ g.granted ? 'pi-check' : 'pi-times' }}"
-                  [class.check--yes]="g.granted"
-                  [class.check--no]="!g.granted"
-                  [attr.aria-label]="'Provider grant: ' + (g.granted ? 'yes' : 'no')"
-                ></i>
+              <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
+                @if (!g.eligible) {
+                  <span class="grant-note">
+                    <i class="pi pi-lock" aria-hidden="true"></i> {{ privacyLabel(k.privacy_scope) }}
+                    @if (a.providers[gi]?.privacy_level === 'THIRD_PARTY_HARDWARE') {
+                      <small>Third-party hardware</small>
+                    }
+                  </span>
+                } @else {
+                  <input type="checkbox" class="grant-checkbox" [checked]="g.granted"
+                    [disabled]="toggling() || !k.is_active"
+                    [attr.aria-label]="(a.providers[gi]?.name ?? 'Provider') + ' for ' + k.key_name"
+                    (change)="toggleKeyProvider(k, g, $event)" />
+                }
               </div>
             }
             <div class="col-status" role="cell" data-label="Status">
+              @if (rowError()?.row === 'key-' + k.key_id) {
+                <span class="grant-error" role="alert">{{ rowError()?.message }}</span>
+              }
               @if (k.effective_access) {
                 <span class="status-badge status-badge--ok">effective</span>
               } @else if (isOrphaned(k)) {

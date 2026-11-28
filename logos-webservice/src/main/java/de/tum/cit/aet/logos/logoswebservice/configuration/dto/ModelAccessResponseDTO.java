@@ -39,6 +39,8 @@ public record ModelAccessResponseDTO(
     public record TeamAccessDTO(
             Integer teamId,
             String teamName,
+            String privacyScope,
+            boolean allLocalProviders,
             boolean modelGrant,
             List<ProviderGrantDTO> providerGrants,
             List<Integer> automaticProviderIds,
@@ -50,10 +52,11 @@ public record ModelAccessResponseDTO(
             Boolean isActive,
             Integer teamId,
             String teamName,
+            String privacyScope,
             boolean modelGrant,
             List<ProviderGrantDTO> providerGrants,
             boolean effectiveAccess) {}
 
     /** Grant state of one key/team for a single hosting provider of the model. */
-    public record ProviderGrantDTO(Integer providerId, boolean granted) {}
+    public record ProviderGrantDTO(Integer providerId, boolean granted, boolean eligible, boolean inheritedLocal) {}
 }

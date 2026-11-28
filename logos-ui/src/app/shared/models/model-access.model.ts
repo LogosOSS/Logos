@@ -27,11 +27,15 @@ export interface HostingProvider {
 export interface ProviderGrant {
   provider_id: number;
   granted: boolean;
+  eligible: boolean;
+  inherited_local: boolean;
 }
 
 export interface TeamAccess {
   team_id: number;
   team_name: string;
+  privacy_scope: string;
+  all_local_providers: boolean;
   model_grant: boolean;
   provider_grants: ProviderGrant[];
   automatic_provider_ids: number[];
@@ -44,6 +48,7 @@ export interface KeyAccess {
   is_active: boolean;
   team_id: number | null;
   team_name: string | null;
+  privacy_scope: string | null;
   model_grant: boolean;
   provider_grants: ProviderGrant[];
   effective_access: boolean;

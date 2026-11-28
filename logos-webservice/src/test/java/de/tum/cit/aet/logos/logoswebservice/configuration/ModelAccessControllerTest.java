@@ -295,4 +295,77 @@ class ModelAccessControllerTest {
            .andExpect(jsonPath("$.api_keys[0].provider_grants[0].granted").value(true))
            .andExpect(jsonPath("$.api_keys[0].effective_access").value(false));
     }
+
+    @Test
+    void allLocalIsDynamicPrivacySafeAndKeepsModelSelectionSeparate() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        addHost(6002, "first-local", "LOCAL");
+        addHost(6003, "third-party", "THIRD_PARTY_HARDWARE");
+        String matrix = "/admin/models/5001/access";
+        String team = "$.teams[?(@.team_id==2001)]";
+        String localMode = "/admin/teams/2001/all-local-providers";
+        String effective = "/admin/api-keys/3001/effective-model-deployments";
+
+        grantTeamProvider(2001, "[6002]"); // The inherited provider must not double the explicit grant.
+        setGrant(localMode, true);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".privacy_scope").value("LOCAL"))
+            .andExpect(jsonPath(team + ".all_local_providers").value(true))
+            .andExpect(jsonPath(team + ".effective_access").value(false));
+        setGrant("/admin/teams/2001/model-permissions/5001", true);
+        addHost(6004, "later-local", "LOCAL");
+
+        mvc.perform(get(effective).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".provider_grants[?(@.provider_id==6003)].eligible").value(false))
+            .andExpect(jsonPath(team + ".provider_grants[?(@.provider_id==6004)].inherited_local").value(true));
+
+        setGrant(localMode, false);
+        mvc.perform(get(effective).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].provider_id").value(6002));
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".model_grant").value(true));
+    }
+
+    @Test
+    void customKeysCanBeConfiguredFromEmptyWithoutChangingTeamDefaults() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        addHost(6002, "local-worker", "LOCAL");
+        addHost(6003, "third-party", "THIRD_PARTY_HARDWARE");
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        String matrix = "/admin/models/5001/access";
+        String key = "$.api_keys[?(@.key_id==3001)]";
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".model_grant").value(false))
+            .andExpect(jsonPath(key + ".provider_grants[?(@.provider_id==6003)].eligible").value(false));
+
+        String grants = "/admin/api-keys/3001/provider-permissions/";
+        mvc.perform(put(grants + "6003").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":true}")).andExpect(status().isForbidden());
+        setGrant(grants + "6002", true);
+        setGrant("/admin/api-keys/3001/model-permissions/5001", true);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".effective_access").value(true))
+            .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(false));
+        setGrant(grants + "6002", false);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".effective_access").value(false));
+    }
+
+    private void addHost(int id, String name, String privacy) {
+        jdbc.update("""
+            INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (?, ?, 'logosnode', CAST(? AS threshold_enum), 'Authorization', 'Bearer {}')
+            """, id, name, privacy);
+        jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (?, 5001)", id);
+    }
+
+    private void setGrant(String path, boolean enabled) throws Exception {
+        mvc.perform(put(path).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":" + enabled + "}"))
+            .andExpect(status().isNoContent());
+    }
+
 }

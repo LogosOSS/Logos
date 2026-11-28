@@ -110,6 +110,7 @@ class User(Base):
 
 class Team(Base):
     __tablename__ = "teams"
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
     privacy_scope = Column(String, nullable=False, default="LOCAL")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)

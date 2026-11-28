@@ -199,9 +199,12 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
 The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
-Use a provider checkbox to grant or revoke access to that provider for the team.
+Select **Model** to grant the model separately from its providers.
+Use a provider checkbox to grant or revoke that provider.
+A lock in a provider cell identifies the team privacy rule that prevents the grant.
+Use the same controls for keys with custom permissions. An error appears in the row that you change.
 
-![Model Details Access tab with separate automatic Azure and manual model grants](/img/roles/logos-admin-model-details-access.png)
+![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
 #### Performance
 
@@ -838,6 +841,11 @@ When you open a team, you see the same detail tabs as an owning App Admin sees.
 For the tabs Overview to Settings, see [App Admin → Teams](app-admin.md#teams).
 Logos Admins also get a **Providers** tab. This tab shows which cloud
 providers and worker providers the team can use.
+
+Select **All local providers** to include current and future local Logos workers.
+Third-party workers and cloud providers are not included. Select them separately if the team privacy rule permits them.
+Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
+Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
 
 For an assigned Azure provider, select **Auto-allow synced Azure models** to give default team keys access to its synced deployments.
 The option is off by default. It applies only to this team and provider.

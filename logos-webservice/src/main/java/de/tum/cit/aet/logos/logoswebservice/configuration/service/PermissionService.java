@@ -152,6 +152,67 @@ public class PermissionService {
             p -> p.getId().getModelId(), id -> new ApiKeyModelPermission(keyId, id)));
     }
 
+    /** Edits one custom grant without replacing another administrator's grants. */
+    @Transactional
+    public void setSingleKeyGrant(int keyId, int resourceId, boolean model, boolean granted) {
+        apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
+        if (!apiKeyRepository.isEditableCustomKey(keyId)) {
+            throw new NotFoundException("Custom-permission key not found.");
+        }
+        if (granted) {
+            checkScope(teamForKey(keyId), model, List.of(resourceId));
+        }
+        audit.withCause("direct", () -> {
+            if (model) {
+                var grant = new ApiKeyModelPermission(keyId, resourceId);
+                changeGrant(apiKeyModelRepo, grant, grant.getId(), granted);
+            } else {
+                var grant = new ApiKeyProviderPermission(keyId, resourceId);
+                changeGrant(apiKeyProviderRepo, grant, grant.getId(), granted);
+            }
+        });
+        if (!model && !granted) {
+            apiKeyProviderRepo.flush();
+            audit.withCause("cascade", () -> apiKeyModelRepo.deleteCascadeForApiKey(keyId));
+        }
+    }
+
+    @Transactional
+    public void setSingleTeamModelGrant(int teamId, int modelId, boolean granted) {
+        teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));
+        if (granted) {
+            checkScope(teamId, true, List.of(modelId));
+        }
+        var grant = new TeamModelPermission(teamId, modelId);
+        audit.withCause("direct", () -> changeGrant(teamModelRepo, grant, grant.getId(), granted));
+    }
+
+    public boolean getTeamAllLocalProviders(int teamId) {
+        return teamProviderRepo.findAllLocalProviders(teamId)
+            .orElseThrow(() -> new NotFoundException("Team not found."));
+    }
+
+    @Transactional
+    public void setTeamAllLocalProviders(int teamId, boolean enabled) {
+        teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));
+        boolean before = getTeamAllLocalProviders(teamId);
+        if (before != enabled && teamProviderRepo.setAllLocalProviders(teamId, enabled) > 0) {
+            settingsAudit.record("team.all_local_providers_changed", "team", teamId, teamId,
+                Map.of("all_local_providers", before), Map.of("all_local_providers", enabled));
+        }
+        // This toggles automatic provider coverage, not the selected models.
+    }
+
+    private static <T, ID> void changeGrant(JpaRepository<T, ID> repository, T grant, ID id, boolean enabled) {
+        boolean exists = repository.existsById(id);
+        if (enabled && !exists) {
+            repository.saveAndFlush(grant);
+        } else if (!enabled && exists) {
+            repository.deleteById(id);
+            repository.flush();
+        }
+    }
+
     public List<Integer> getApiKeyProviderPermissions(int keyId) {
         Set<Integer> allowed = eligibleIds(teamForKey(keyId), false);
         return apiKeyProviderRepo.findById_ApiKeyId(keyId).stream()
@@ -186,6 +247,10 @@ public class PermissionService {
         audit.withCause("direct", () -> replaceGrants(
             teamModelRepo, teamModelRepo.findById_TeamId(teamId), modelIds, eligible,
             p -> p.getId().getModelId(), id -> new TeamModelPermission(teamId, id)));
+    }
+
+    public List<Integer> getEffectiveTeamProviders(int teamId) {
+        return teamProviderRepo.findEffectiveProviderIds(teamId);
     }
 
     public List<Integer> getTeamProviderPermissions(int teamId) {
