@@ -19,6 +19,7 @@ export interface CalibrationPair {
   kv_mb: number | null;
   max_model_len: number | null;
   measured: boolean;
+  parallelity?: number | null;
 }
 
 /** One calibrated tensor-parallel size of a model; today a model has one. */
@@ -77,6 +78,8 @@ export interface NodeModelInsight {
   source: 'ui' | 'yaml_import' | null;
   /** The row places the model: TP, KV cache and context are set. */
   configured: boolean;
+  configured_kv?: string | number | null;
+  configured_context?: number | null;
   /** TP, KV cache and context of that placement; null while the worker places the model itself. */
   placement?: Record<string, unknown> | null;
   /** What a lane of the model runs with now; for a model without a placement, what the worker chose. */

@@ -281,6 +281,33 @@
               <i class="pi pi-times" aria-hidden="true"></i>
             </button>
           </div>
+          @if (selectedModel()) {
+            @if (laneKvOptions().length) {
+              <label class="lane-load__kv">
+                <span>KV cache per GPU</span>
+                <select class="lane-load__select" [value]="laneKv() ?? ''" (change)="selectLaneKv($event)">
+                  <option value="">Auto (worker default)</option>
+                  @for (choice of laneKvOptions(); track choice.mib) {
+                    <option [value]="choice.mib">
+                      {{ choice.mib / 1024 | number: '1.0-2' }} GiB · {{ choice.context | number }} tokens
+                      @if (choice.parallelity !== null) {
+                        · {{ choice.parallelity | number: '1.1-2' }}×
+                      }
+                    </option>
+                  }
+                </select>
+              </label>
+              <span class="lane-load__hint">
+                × is the calibrated estimate for parallel requests at the shown context length. Live capacity varies.
+              </span>
+            } @else if (laneKvLoading()) {
+              <span class="lane-load__hint">Checking calibrated KV cache options…</span>
+            } @else if (laneKvInsight()?.configured_kv; as pinned) {
+              <span class="lane-load__hint">This model uses the worker’s fixed KV cache ({{ pinned }}).</span>
+            } @else if (laneKvReadFailed()) {
+              <span class="lane-load__hint">KV cache options could not be loaded. Auto is still available.</span>
+            }
+          }
           @if (addError()) {
             <div class="action-error">{{ addError() }}</div>
           }

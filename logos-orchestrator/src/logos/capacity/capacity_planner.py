@@ -8227,18 +8227,40 @@ class CapacityPlanner:
                 )
         return None
 
-    async def load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    def manual_kv_context(self, provider_id: int, model_name: str, kv_cache_mib: int) -> Optional[int]:
+        """Use a real calibrated point, never interpolate a deployment setting."""
+        profile = self._safe_get_profiles(provider_id).get(model_name)
+        if (
+            profile is None
+            or profile.engine != "vllm"
+            or profile.residency_source != "calibrated"
+            or profile.calibration_stale
+            or profile.calibration_unsupported
+        ):
+            return None
+        floor = self._min_context_tokens(profile)
+        return max(
+            (ctx for kv, ctx in self._parse_kv_max_model_len_pairs(profile) if kv == kv_cache_mib and ctx >= floor),
+            default=None,
+        )
+
+    async def load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """The endpoint-facing wrapper: releases the admission marker when the
         attempt settles, whatever its outcome, so a retry is admitted again.
         The marker is what a second click for the same model meets while this
         runs (see manual_load_admission_rejection).
         """
         try:
-            return await self._load_lane_manually(provider_id, model_name)
+            options = {} if kv_cache_mib is None else {"kv_cache_mib": kv_cache_mib}
+            return await self._load_lane_manually(provider_id, model_name, **options)
         finally:
             self._release_manual_load_admission(provider_id, model_name)
 
-    async def _load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    async def _load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """Operator-initiated load ("Load lane" in the statistics UI).
 
         Runs on the planner's own execution path rather than dispatching
@@ -8416,14 +8438,31 @@ class CapacityPlanner:
                         return False
 
                     profile = self._safe_get_profiles(provider_id).get(model_name)
+                    params = self._build_load_params(model_name, lane_id, profile, capacity, provider_id)
+                    if kv_cache_mib is not None:
+                        context = self.manual_kv_context(provider_id, model_name, kv_cache_mib)
+                        if context is None or "vllm_config" not in params:
+                            self.record_manual_load_outcome(
+                                provider_id,
+                                model_name,
+                                "failed",
+                                lane_id=lane_id,
+                                reason="The selected KV cache is no longer calibrated for this worker.",
+                            )
+                            return False
+                        params["vllm_config"].update(
+                            kv_cache_memory_bytes=self._format_bytes_human(kv_cache_mib * 1024**2),
+                            max_model_len=context,
+                        )
                     action = CapacityPlanAction(
                         action="load",
                         provider_id=provider_id,
                         lane_id=lane_id,
                         model_name=model_name,
-                        params=self._build_load_params(model_name, lane_id, profile, capacity, provider_id),
+                        params=params,
                         reason="Manual load requested by an operator",
                         operator_initiated=True,
+                        manual_kv_cache_mib=kv_cache_mib,
                     )
                     self.clear_lane_action_failure(provider_id, lane_id)
                     self.record_manual_load_outcome(provider_id, model_name, "running", lane_id=lane_id)
@@ -9320,6 +9359,13 @@ class CapacityPlanner:
                 # min(base, observed) so wake/load costs reflect what the lane
                 # actually occupies. TP overhead is baked into both measurements.
                 loaded_vram = self._estimate_model_loaded_vram(profile)
+                if action.manual_kv_cache_mib is not None:
+                    tp = self._profile_tp(profile)
+                    # Never subtract an assumed KV size from a measured footprint.
+                    # Legacy profiles without an allocation record stay conservative.
+                    measured_kv = profile.calibrated_kv_mb or 0.0
+                    non_kv = max(0.0, base_residency - measured_kv * tp)
+                    loaded_vram = non_kv + action.manual_kv_cache_mib * tp
             else:
                 # Uncalibrated: base_residency is weights only — add KV estimate
                 # and apply ESTIMATION_SLACK_RATIO for disk → memory spread.

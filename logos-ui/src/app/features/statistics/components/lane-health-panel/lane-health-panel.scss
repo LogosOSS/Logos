@@ -324,6 +324,19 @@
   gap: 8px;
 }
 
+.lane-load__kv {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(--font-size-sm);
+
+  .lane-load__select {
+    flex: 1 1 12rem;
+    max-width: 100%;
+  }
+}
+
 .lane-load__hint {
   display: inline-flex;
   align-items: center;
