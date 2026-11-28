@@ -21,6 +21,7 @@ from logos.asyncio_tasks import cancel_and_wait
 from logos.background_refresh import BackgroundRefreshedValue
 from logos.benchmarks.nightly import NIGHTLY_CONTEXT
 from logos.benchmarks.reservations import benchmark_reservations
+from logos.calibrated_context import minimum_context_tokens, parse_kv_context_pairs
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeRuntimeRegistry
 from logos.monitoring import prometheus_metrics as prom
 from logos.pipeline.latency_store import LatencyStore
@@ -8954,72 +8955,17 @@ class CapacityPlanner:
         return self._format_bytes_human(int(kv_mb * 1024 * 1024))
 
     @staticmethod
-    def _native_context_length(profile: Optional[ModelProfile]) -> int:
-        """The model's own context length, 0 when the profile does not say.
-
-        ``max_context_length`` when calibration recorded it, otherwise the
-        widest window any calibrated KV point reached — which is the best
-        available proxy for "all the context this model has".
-        """
+    def _min_context_tokens(profile: Optional[ModelProfile]) -> int:
+        """Narrowest window a lane may offer; 0 if the worker sets no floor."""
         if profile is None:
             return 0
-        native = 0
-        try:
-            if profile.max_context_length:
-                native = int(profile.max_context_length)
-        except (TypeError, ValueError):
-            native = 0
-        for _kv_mb, max_model_len in CapacityPlanner._parse_kv_max_model_len_pairs(profile):
-            native = max(native, max_model_len)
-        return native if native > 0 else 0
-
-    @classmethod
-    def _min_context_tokens(cls, profile: Optional[ModelProfile]) -> int:
-        """Narrowest window a lane for this model may be placed with.
-
-        The share comes from ``min_context_fraction`` on the profile, which the
-        operator sets per model under ``logos.capabilities_models`` in the
-        worker's config.yml — the worker's hardware decides which windows are
-        reachable, so that is where the floor belongs.
-
-        0 means "no floor": either the worker sets none, or the profile does not
-        report a context length to take a share of. A model whose context length
-        is unknown is never blocked by this gate — the floor exists to stop the
-        planner from *choosing* a narrow window, not to stop uncalibrated models
-        from loading.
-        """
-        if profile is None:
-            return 0
-        try:
-            fraction = float(profile.min_context_fraction or 0.0)
-        except (TypeError, ValueError):
-            return 0
-        fraction = max(0.0, min(1.0, fraction))
-        if fraction <= 0:
-            return 0
-        native = cls._native_context_length(profile)
-        if native <= 0:
-            return 0
-        return int(native * fraction)
+        return minimum_context_tokens(
+            profile.min_context_fraction, profile.max_context_length, profile.kv_cache_to_max_model_len_pairs
+        )
 
     @staticmethod
     def _parse_kv_max_model_len_pairs(profile: ModelProfile) -> List[tuple[float, int]]:
-        """Parse and normalize ``kv_cache_to_max_model_len_pairs`` from profile."""
-        raw_pairs = profile.kv_cache_to_max_model_len_pairs or []
-        parsed: List[tuple[float, int]] = []
-        for item in raw_pairs:
-            if not isinstance(item, dict):
-                continue
-            try:
-                kv_mb = float(item.get("kv_mb"))
-                max_model_len = int(item.get("max_model_len"))
-            except (TypeError, ValueError):
-                continue
-            if kv_mb <= 0 or max_model_len <= 0:
-                continue
-            parsed.append((kv_mb, max_model_len))
-        parsed.sort(key=lambda pair: pair[0])
-        return parsed
+        return parse_kv_context_pairs(profile.kv_cache_to_max_model_len_pairs)
 
     # Minimum achievable concurrency (parallelity factor = kv_cache_tokens /
     # max_model_len) we try to give a lane when GPU memory allows. Serving a

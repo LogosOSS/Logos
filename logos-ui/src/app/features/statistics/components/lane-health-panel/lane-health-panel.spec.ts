@@ -13,6 +13,7 @@ import {
   WORKER_LOCK_LANE_ID,
 } from './lane-health-panel';
 import { LaneSignalData } from '../../statistics.models';
+import { NodeModelInsight } from '../../../../shared/models/node-config.model';
 import { ProviderModel, StatisticsService } from '../../services/statistics.service';
 
 /**
@@ -408,6 +409,17 @@ describe('LaneHealthPanel pending-note baseline', () => {
     (panel as unknown as { pickerProviderId: number | null }).pickerProviderId = 1;
     panel.selectedModel.set('foo');
     fixture.detectChanges();
+  });
+
+  it('excludes calibrated cache points below the effective context floor', () => {
+    panel.laneKvInsight.set({
+      min_context_tokens: 98304,
+      calibration: { status: 'calibrated', results: [{ active: true, pairs: [
+        { kv_mb: 4096, max_model_len: 65536, measured: true },
+        { kv_mb: 8192, max_model_len: 131072, measured: true, parallelity: 4.09 },
+      ] }] },
+    } as NodeModelInsight);
+    expect(panel.laneKvOptions()).toEqual([{ mib: 8192, context: 131072, parallelity: 4.09 }]);
   });
 
   it('shows measured VRAM progress and keeps unsampled operations indeterminate', () => {

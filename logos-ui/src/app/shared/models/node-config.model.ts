@@ -79,7 +79,8 @@ export interface NodeModelInsight {
   /** The row places the model: TP, KV cache and context are set. */
   configured: boolean;
   configured_kv?: string | number | null;
-  configured_context?: number | null;
+  configured_context?: number | string | null;
+  min_context_tokens?: number;
   /** TP, KV cache and context of that placement; null while the worker places the model itself. */
   placement?: Record<string, unknown> | null;
   /** What a lane of the model runs with now; for a model without a placement, what the worker chose. */

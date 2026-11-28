@@ -323,7 +323,8 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
       }
     }
     return [...choices.values()]
-      .filter((choice) => !insight.configured_context || choice.context === insight.configured_context)
+      .filter((choice) => choice.context >= (insight.min_context_tokens ?? 0)
+        && (!insight.configured_context || choice.context === Number(insight.configured_context)))
       .sort((first, second) => first.mib - second.mib);
   });
   addingLane = signal(false);

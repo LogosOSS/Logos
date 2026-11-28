@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from logos.calibrated_context import minimum_context_tokens
+
 REQUIRED_PLACEMENT = ("tensor_parallel_size", "kv_cache_memory_bytes", "max_model_len")
 
 
@@ -284,8 +286,15 @@ def build_insights(
     }
     names += sorted((reported | holds_calibration) - set(names))
     models = []
+    live_profiles = ((snapshot or {}).get("runtime") or {}).get("model_profiles") or {}
     for name in names:
         entry = entries.get(name)
+        profile = (profiles.get(name) or {}) | (live_profiles.get(name) or {})
+        floor = minimum_context_tokens(
+            profile.get("min_context_fraction"),
+            profile.get("max_context_length"),
+            profile.get("kv_cache_to_max_model_len_pairs"),
+        )
         models.append(
             {
                 "model_name": name,
@@ -297,6 +306,7 @@ def build_insights(
                 "placement": placement_of(entry),
                 "configured_kv": configured_engine_value(entry, "kv_cache_memory_bytes"),
                 "configured_context": configured_engine_value(entry, "max_model_len"),
+                "min_context_tokens": floor,
                 "running": running_placement(snapshot, name),
                 "expected": None if is_configured(entry) else expected_placement(profiles.get(name)),
                 "running_settings": running_settings(snapshot, name),
