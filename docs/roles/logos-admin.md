@@ -217,10 +217,10 @@ each as the median (p50) and as the 95th percentile (p95):
   budget check and the scheduling.
 - **Provider**: the time from the call to the provider until the end of the
   response.
-- **TTFT**: the time from the arrival of the request until the first token.
-  **TTFT N** shows how many requests these values come from: only requests
-  that sent a first token count. If this number is less than **Requests**,
-  the cell also shows the number of requests (for example, "5 of 60").
+- **TTFT**: the time from arrival at Logos to the first response chunk that Logos records.
+  For a non-streaming request, Logos records the complete response, not the first token from the engine.
+  **TTFT N** counts the requests with this timestamp. If the count is less than **Requests**,
+  the cell shows both counts (for example, "5 of 60").
 
 The **Effort** column shows the reasoning effort that Logos sent to the
 provider. Some local models accept only some effort levels. For these models,
