@@ -6,19 +6,21 @@ import { ProvidersTabComponent } from './providers-tab';
 
 async function createFixture(enabled: number[] = []) {
   const service = {
-    getTeamPermissionCatalog: vi.fn().mockResolvedValue([{ id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }]),
+    getTeamPermissionCatalog: vi.fn().mockResolvedValue([{ id: 4 }, { id: 5 }, { id: 6 }, { id: 7 }, { id: 8 }, { id: 9 }]),
     getAllProviders: vi.fn().mockResolvedValue([
       { id: 4, name: 'Azure Example', provider_type: 'cloud', cloud_provider_type: 'azure' },
       { id: 5, name: 'Other Cloud', provider_type: 'cloud', cloud_provider_type: 'openai' },
       { id: 6, name: 'Unassigned Azure', provider_type: 'cloud', cloud_provider_type: 'azure' },
       { id: 7, name: 'Campus worker', provider_type: 'logosnode', privacy_level: 'LOCAL' },
       { id: 8, name: 'Partner worker', provider_type: 'logosnode', privacy_level: 'THIRD_PARTY_HARDWARE' },
+      { id: 9, name: 'Reserved worker', provider_type: 'logosnode', privacy_level: 'LOCAL', reserved: true },
     ]),
     getTeamProviderPermissions: vi.fn().mockResolvedValue([4, 5]),
     getTeamAllLocalProviders: vi.fn().mockResolvedValue({ enabled: false }),
     getTeamAzureAutoAccess: vi.fn().mockResolvedValue(enabled),
     setTeamAllLocalProviders: vi.fn().mockResolvedValue(undefined),
     setTeamAzureAutoAccess: vi.fn().mockResolvedValue(undefined),
+    setTeamProviderPermissions: vi.fn().mockResolvedValue(undefined),
   };
   await TestBed.configureTestingModule({
     imports: [ProvidersTabComponent],
@@ -79,4 +81,10 @@ it('includes only local workers without modifying explicit provider selections',
   expect(service.setTeamAllLocalProviders).toHaveBeenCalledExactlyOnceWith(7, true);
   expect(comp.assigned.map((p) => p.id)).toEqual([4, 5, 7]);
   expect([...comp.assignedIds()]).toEqual([4, 5]);
+  expect(comp.available.map((p) => p.id)).toContain(9);
+  comp.toggleStage(9);
+  await comp.confirmAdd();
+  expect(service.setTeamProviderPermissions).toHaveBeenCalledExactlyOnceWith(7, [4, 5, 9]);
+  expect(comp.assigned.map((p) => p.id)).toEqual([4, 5, 7, 9]);
+  expect(comp.inheritsLocal(comp.assigned.find((p) => p.id === 9)!)).toBe(false);
 });

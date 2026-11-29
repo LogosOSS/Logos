@@ -131,14 +131,14 @@ export class ModelAccess implements OnInit {
 
   toggleKeyProvider(key: KeyAccess, grant: ProviderGrant, event: Event): void {
     this.resetCheckbox(event, grant.granted);
-    if (!grant.eligible || !key.is_active) return;
+    if (!grant.eligible || grant.reserved_blocked || !key.is_active) return;
     void this.save(`key-${key.key_id}`,
       () => this.teamService.setSingleKeyGrant(key.key_id, 'provider', grant.provider_id, !grant.granted));
   }
 
   canToggleModel(entry: TeamAccess | KeyAccess): boolean {
     return (!('key_id' in entry) || entry.is_active)
-      && (entry.model_grant || entry.provider_grants.some((grant) => grant.eligible));
+      && (entry.model_grant || entry.provider_grants.some((grant) => grant.eligible && !grant.reserved_blocked));
   }
 
   privacyLabel(privacy: string | null): string {

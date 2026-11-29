@@ -50,7 +50,7 @@ public class PermissionController {
             @PathVariable Integer keyId,
             @RequestAttribute("authContext") AuthContext auth) {
         enforceKeyAccess(keyId, auth);
-        return ResponseEntity.ok(permissionService.getPermissionCatalog(permissionService.teamForKey(keyId)));
+        return ResponseEntity.ok(permissionService.getPermissionCatalog(permissionService.teamForKey(keyId), true));
     }
 
     @GetMapping("/api-keys/{keyId}/effective-model-deployments")
@@ -106,7 +106,7 @@ public class PermissionController {
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public ResponseEntity<?> getTeamCatalog(@PathVariable Integer teamId, @RequestAttribute("authContext") AuthContext auth) {
         enforceTeamAccess(teamId, auth);
-        return ResponseEntity.ok(permissionService.getPermissionCatalog(teamId));
+        return ResponseEntity.ok(permissionService.getPermissionCatalog(teamId, false));
     }
 
     @GetMapping("/teams/{teamId}/model-permissions")

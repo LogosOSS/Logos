@@ -149,6 +149,7 @@ describe('Model access matrix mutations', () => {
     component.toggleModel(inactive, event);
     component.toggleKeyProvider(inactive, eligible, event);
     component.toggleKeyProvider(key, { ...eligible, eligible: false }, event);
+    component.toggleKeyProvider(key, { ...eligible, reserved_blocked: true }, event);
     component.toggleModel({ ...team, provider_grants: [] }, event);
     component.access.set(null);
     component.toggleModel(team, event);

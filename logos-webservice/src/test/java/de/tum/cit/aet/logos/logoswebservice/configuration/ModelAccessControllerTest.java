@@ -6,6 +6,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -18,6 +19,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayDeployment;
+import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayDeploymentRepository;
 
 /**
  * Seed layout: model 5001 'gpt-4' is hosted by provider 6001
@@ -327,6 +330,70 @@ class ModelAccessControllerTest {
             .andExpect(jsonPath("$[0].provider_id").value(6002));
         mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
             .andExpect(jsonPath(team + ".model_grant").value(true));
+    }
+
+    @Test
+    void reservedWorkerRequiresTeamOptInEvenWithCustomKeyGrants() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        // The team's privacy rule excludes the unrelated cloud provider.
+        addHost(6002, "shared-worker", "LOCAL");
+        addHost(6003, "reserved-worker", "LOCAL");
+        jdbc.update("UPDATE providers SET reserved = true WHERE id = 6003");
+        var gateway = new GatewayDeploymentRepository(new NamedParameterJdbcTemplate(jdbc));
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        setGrant("/admin/teams/2001/all-local-providers", true);
+        setGrant("/admin/teams/2001/model-permissions/5001", true);
+        setGrant("/admin/api-keys/3001/model-permissions/5001", true);
+
+        String modelAccess = "/admin/models/5001/access";
+        String teamGrant = "$.teams[?(@.team_id==2001)].provider_grants[?(@.provider_id==6003)]";
+        String customGrant = "$.api_keys[?(@.key_id==3001)].provider_grants[?(@.provider_id==6003)]";
+        String key = "/admin/api-keys/3001";
+        String deployments = key + "/effective-model-deployments";
+        mvc.perform(get(modelAccess).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(teamGrant + ".eligible").value(true))
+            .andExpect(jsonPath(teamGrant + ".inherited_local").value(false))
+            .andExpect(jsonPath(teamGrant + ".granted").value(false))
+            .andExpect(jsonPath(customGrant + ".reserved_blocked").value(true));
+        mvc.perform(get(key + "/permission-catalog").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.id==6003)]").isEmpty());
+        mvc.perform(put(key + "/provider-permissions/6003").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":true}")).andExpect(status().isForbidden());
+        mvc.perform(put(key + "/provider-permissions").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"provider_ids\":[6003]}")).andExpect(status().isForbidden());
+
+        // A stale/custom grant by itself is inert at request-time, even if
+        // written directly before the provider was reserved.
+        jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3001, 6003)");
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin())).andExpect(jsonPath("$").isEmpty());
+        org.assertj.core.api.Assertions.assertThat(gateway.findPermittedDeploymentsForModel(3001, "gpt-4")).isEmpty();
+        mvc.perform(get("/admin/teams/2001/provider-permissions?effective=true").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0]").value(6002));
+
+        // A standalone key cannot use the opt-in of somebody else's team.
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3002");
+        jdbc.update("INSERT INTO api_key_model_permissions (api_key_id, model_id) VALUES (3002, 5001)");
+        jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3002, 6003)");
+        grantTeamProvider(2001, "[6003]");
+        mvc.perform(get("/admin/api-keys/3002/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$").isEmpty());
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].provider_id").value(6003));
+        org.assertj.core.api.Assertions.assertThat(gateway.findPermittedDeploymentsForModel(3001, "gpt-4"))
+            .extracting(GatewayDeployment::providerId).containsExactly(6003);
+        mvc.perform(get(modelAccess).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(teamGrant + ".granted").value(true))
+            .andExpect(jsonPath(teamGrant + ".inherited_local").value(false))
+            .andExpect(jsonPath(customGrant + ".reserved_blocked").value(false));
+        mvc.perform(get("/admin/api-keys/3003/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.provider_id==6003)].provider_id").value(6003));
+
+        grantTeamProvider(2001, "[]");
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin())).andExpect(jsonPath("$").isEmpty());
+        mvc.perform(get("/admin/api-keys/3003/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.provider_id==6003)]").isEmpty());
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+            "SELECT count(*) FROM api_key_provider_permissions WHERE api_key_id = 3001 AND provider_id = 6003", Integer.class));
     }
 
     @Test

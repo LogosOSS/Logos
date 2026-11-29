@@ -33,6 +33,7 @@ public record ModelAccessResponseDTO(
             String name,
             String providerType,
             String privacyLevel,
+            boolean reserved,
             Long requestCount,
             Instant lastRequestAt) {}
 
@@ -58,5 +59,6 @@ public record ModelAccessResponseDTO(
             boolean effectiveAccess) {}
 
     /** Grant state of one key/team for a single hosting provider of the model. */
-    public record ProviderGrantDTO(Integer providerId, boolean granted, boolean eligible, boolean inheritedLocal) {}
+    public record ProviderGrantDTO(Integer providerId, boolean granted, boolean eligible, boolean inheritedLocal,
+                                   boolean reservedBlocked) {}
 }

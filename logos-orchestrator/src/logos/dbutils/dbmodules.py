@@ -164,6 +164,7 @@ class Model(Base):
 class Provider(Base):
     __tablename__ = "providers"
     eu_processing_verified = Column(Boolean, nullable=False, default=False)
+    reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     base_url = Column(Text, nullable=True)

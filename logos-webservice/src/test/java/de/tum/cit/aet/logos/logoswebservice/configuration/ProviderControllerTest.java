@@ -264,6 +264,35 @@ class ProviderControllerTest {
     }
 
     @Test
+    void reservedWorkerCanBeCreatedAndDoesNotLoseReservationOnUnrelatedEdits() throws Exception {
+        mvc.perform(post("/logosdb/add_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"provider_name":"reserved-worker","provider_type":"logosnode","privacy_level":"LOCAL","reserved":true}
+                    """)).andExpect(status().isOk());
+        Integer id = jdbc.queryForObject("SELECT id FROM providers WHERE name = 'reserved-worker'", Integer.class);
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":" + id + ",\"provider_name\":\"renamed-worker\"}"))
+            .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.name=='renamed-worker')].reserved").value(true));
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":" + id + ",\"reserved\":false}"))
+            .andExpect(status().isOk());
+        assertEquals(false, jdbc.queryForObject("SELECT reserved FROM providers WHERE id = ?", Boolean.class, id));
+    }
+
+    @Test
+    void cloudProviderRejectsReservedSetting() throws Exception {
+        mvc.perform(post("/logosdb/add_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"provider_name":"reserved-cloud","provider_type":"cloud","privacy_level":"CLOUD_NOT_IN_EU_BY_US_PROVIDER","reserved":true}
+                    """)).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(containsString("Only local worker providers")));
+    }
+
+    @Test
     void addProvider_logosnodeKeepsExplicitlyProvidedKeyPrivate() throws Exception {
         mvc.perform(post("/logosdb/add_provider")
                 .with(TestJwt.logosAdmin())

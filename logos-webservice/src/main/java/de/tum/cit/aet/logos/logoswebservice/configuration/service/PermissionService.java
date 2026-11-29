@@ -112,13 +112,23 @@ public class PermissionService {
         return eligible;
     }
 
-    public List<Map<String, Object>> getPermissionCatalog(Integer teamId) {
+    private Set<Integer> checkKeyProviderScope(Integer teamId, List<Integer> providerIds) {
+        checkScope(teamId, false, providerIds);
+        Set<Integer> eligible = providerRepo.keyEligibleProviders(teamId);
+        if (!eligible.containsAll(providerIds)) {
+            throw new ForbiddenException("A reserved provider requires an explicit provider grant for the key's team.");
+        }
+        return eligible;
+    }
+
+    public List<Map<String, Object>> getPermissionCatalog(Integer teamId, boolean keyScoped) {
         Map<Integer, Map<String, Object>> providers = new LinkedHashMap<>();
-        for (PermissionCatalogProjection row : providerRepo.findPermissionCatalog(teamId)) {
+        for (PermissionCatalogProjection row : providerRepo.findPermissionCatalog(teamId, keyScoped)) {
             Map<String, Object> provider = providers.computeIfAbsent(row.getProviderId(), id -> {
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("id", id);
                 p.put("name", row.getProviderName());
+                p.put("reserved", row.getReserved());
                 p.put("models", new ArrayList<Map<String, Object>>());
                 return p;
             });
@@ -160,7 +170,12 @@ public class PermissionService {
             throw new NotFoundException("Custom-permission key not found.");
         }
         if (granted) {
-            checkScope(teamForKey(keyId), model, List.of(resourceId));
+            Integer teamId = teamForKey(keyId);
+            if (model) {
+                checkScope(teamId, true, List.of(resourceId));
+            } else {
+                checkKeyProviderScope(teamId, List.of(resourceId));
+            }
         }
         audit.withCause("direct", () -> {
             if (model) {
@@ -214,7 +229,7 @@ public class PermissionService {
     }
 
     public List<Integer> getApiKeyProviderPermissions(int keyId) {
-        Set<Integer> allowed = eligibleIds(teamForKey(keyId), false);
+        Set<Integer> allowed = providerRepo.keyEligibleProviders(teamForKey(keyId));
         return apiKeyProviderRepo.findById_ApiKeyId(keyId).stream()
             .map(p -> p.getId().getProviderId()).filter(allowed::contains).toList();
     }
@@ -227,7 +242,7 @@ public class PermissionService {
     @Transactional
     public void setApiKeyProviderPermissions(int keyId, List<Integer> providerIds) {
         apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
-        Set<Integer> eligible = checkScope(teamForKey(keyId), false, providerIds);
+        Set<Integer> eligible = checkKeyProviderScope(teamForKey(keyId), providerIds);
         audit.withCause("direct", () -> replaceGrants(
             apiKeyProviderRepo, apiKeyProviderRepo.findById_ApiKeyId(keyId), providerIds, eligible,
             p -> p.getId().getProviderId(), id -> new ApiKeyProviderPermission(keyId, id)));

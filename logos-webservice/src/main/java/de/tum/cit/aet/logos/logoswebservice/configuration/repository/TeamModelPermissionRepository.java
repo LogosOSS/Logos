@@ -50,7 +50,7 @@ public interface TeamModelPermissionRepository
                t.all_local_providers AS allLocalProviders,
                (eligible.provider_id IS NOT NULL) AS providerEligible,
                (t.all_local_providers AND p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL'
-                AND eligible.provider_id IS NOT NULL) AS inheritedLocal,
+                AND NOT p.reserved AND eligible.provider_id IS NOT NULL) AS inheritedLocal,
                (tmp.model_id IS NOT NULL) AS modelGrant,
                mp.provider_id AS providerId,
                (tpp.provider_id IS NOT NULL) AS providerGrant,

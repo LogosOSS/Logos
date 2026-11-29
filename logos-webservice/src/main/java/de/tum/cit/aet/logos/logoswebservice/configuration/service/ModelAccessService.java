@@ -64,7 +64,7 @@ public class ModelAccessService {
         List<HostingProviderDTO> providers = modelProviderRepository
             .findHostingProvidersWithUsage(modelId).stream()
             .map(p -> new HostingProviderDTO(
-                p.getProviderId(), p.getName(), p.getProviderType(), p.getPrivacyLevel(),
+                p.getProviderId(), p.getName(), p.getProviderType(), p.getPrivacyLevel(), p.getReserved(),
                 p.getRequestCount(), p.getLastRequestAt()))
             .toList();
 
@@ -104,7 +104,7 @@ public class ModelAccessService {
                     .put(row.getProviderId(), new ProviderGrantDTO(row.getProviderId(),
                          Boolean.TRUE.equals(row.getProviderGrant()),
                          Boolean.TRUE.equals(row.getProviderEligible()),
-                         Boolean.TRUE.equals(row.getInheritedLocal())));
+                         Boolean.TRUE.equals(row.getInheritedLocal()), false));
                 if (Boolean.TRUE.equals(row.getDeploymentAccess())) {
                     deploymentAccess.computeIfAbsent(row.getTeamId(), k -> new HashSet<>()).add(row.getProviderId());
                 }
@@ -145,7 +145,7 @@ public class ModelAccessService {
             .collect(Collectors.groupingBy(KeyProviderGrantProjection::getApiKeyId,
                 Collectors.toMap(KeyProviderGrantProjection::getProviderId, grant -> new ProviderGrantDTO(
                     grant.getProviderId(), Boolean.TRUE.equals(grant.getGranted()),
-                    Boolean.TRUE.equals(grant.getEligible()), false))));
+                    Boolean.TRUE.equals(grant.getEligible()), false, Boolean.TRUE.equals(grant.getReservedBlocked())))));
 
         Set<Integer> effectiveKeyIds = Set.copyOf(apiKeyRepository.findEffectiveKeyIdsForModel(keyIds, modelId));
         return keys.stream().map(key -> {
@@ -169,7 +169,7 @@ public class ModelAccessService {
     private List<ProviderGrantDTO> providerGrantsFor(
             List<HostingProviderDTO> providers, Map<Integer, ProviderGrantDTO> grants) {
         return providers.stream()
-            .map(p -> grants.getOrDefault(p.providerId(), new ProviderGrantDTO(p.providerId(), false, false, false)))
+            .map(p -> grants.getOrDefault(p.providerId(), new ProviderGrantDTO(p.providerId(), false, false, false, false)))
             .toList();
     }
 

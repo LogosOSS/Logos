@@ -20,6 +20,7 @@ export interface HostingProvider {
   name: string;
   provider_type: string;
   privacy_level: string;
+  reserved?: boolean;
   request_count: number;
   last_request_at: string | null;
 }
@@ -29,6 +30,7 @@ export interface ProviderGrant {
   granted: boolean;
   eligible: boolean;
   inherited_local: boolean;
+  reserved_blocked?: boolean;
 }
 
 export interface TeamAccess {

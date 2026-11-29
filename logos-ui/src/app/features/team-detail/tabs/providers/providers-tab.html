@@ -21,7 +21,7 @@
         (change)="toggleAllLocal($event)" />
       All local providers
     </label>
-    <p>Includes current and future local Logos workers. Select models separately in Team Models.</p>
+    <p>Includes current and future shared local Logos workers. Grant reserved workers individually and select models in Team Models.</p>
     @if (localAccessError()) {
       <app-error-message [message]="localAccessError()" />
     }
@@ -43,6 +43,9 @@
               <div class="provider-name">{{ p.name }}</div>
               @if (p.base_url) {
                 <div class="provider-url">{{ p.base_url }}</div>
+              }
+              @if (p.reserved) {
+                <div class="provider-url">Reserved · explicit team access</div>
               }
               @if (inheritsLocal(p)) {
                 <div class="provider-url">Included by All local providers</div>
@@ -127,6 +130,9 @@
             </span>
             <span class="pick-info">
               <span class="pick-name">{{ p.name }}</span>
+              @if (p.reserved) {
+                <span class="pick-url">Reserved · explicit team access</span>
+              }
               @if (p.base_url) {
                 <span class="pick-url">{{ p.base_url }}</span>
               }

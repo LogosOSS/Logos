@@ -113,6 +113,7 @@
 
     <div class="col-type" role="cell" [attr.data-label]="provider.provider_type === 'cloud' ? 'Vendor' : 'Type'">
       <span class="type-badge">{{ typeLabel(provider) }}</span>
+      @if (provider.reserved) { <span class="type-badge">Reserved</span> }
     </div>
 
     <div class="col-privacy" role="cell" data-label="Privacy">
@@ -283,6 +284,19 @@
         </label>
       }
     </div>
+    @if (addProviderType() === 'logosnode') {
+      <div class="form-field">
+        <label class="field-label" for="add-worker-access">Worker Access</label>
+        <app-select
+          [id]="'add-worker-access'"
+          [options]="workerAccessOptions"
+          [value]="addReserved() ? 'reserved' : 'shared'"
+          [disabled]="addLoading()"
+          (valueChange)="addReserved.set($event === 'reserved')"
+        />
+        <p class="field-hint">Reserved workers are available only to teams granted access explicitly, even when All local providers is on.</p>
+      </div>
+    }
     <p class="form-section-label form-section-label--mt">Basic</p>
     <div class="form-field">
       <label class="field-label" for="add-name">Name <span class="required">*</span></label>
@@ -520,6 +534,19 @@
         </label>
       }
     </div>
+    @if (editProviderType() === 'logosnode') {
+      <div class="form-field">
+        <label class="field-label" for="edit-worker-access">Worker Access</label>
+        <app-select
+          [id]="'edit-worker-access'"
+          [options]="workerAccessOptions"
+          [value]="editReserved() ? 'reserved' : 'shared'"
+          [disabled]="editLoading()"
+          (valueChange)="editReserved.set($event === 'reserved')"
+        />
+        <p class="field-hint">Reserved workers are available only to teams granted access explicitly, even when All local providers is on.</p>
+      </div>
+    }
     <p class="form-section-label form-section-label--mt">Basic</p>
     <div class="form-field">
       <label class="field-label" for="edit-name">Name</label>

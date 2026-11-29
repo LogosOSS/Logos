@@ -31,6 +31,7 @@ public interface ModelProviderRepository extends JpaRepository<ModelProvider, In
                p.name,
                p.provider_type::text AS providerType,
                p.privacy_level::text AS privacyLevel,
+               p.reserved,
                (SELECT COUNT(*) FROM log_entry le
                 WHERE le.model_id = mp.model_id AND le.provider_id = p.id
                ) AS requestCount,

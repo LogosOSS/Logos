@@ -263,9 +263,14 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     @Query(value = """
         SELECT ak.id AS api_key_id, mp.provider_id,
                (ak.team_id IS NULL OR eligible.provider_id IS NOT NULL) AS eligible,
-               (g.provider_id IS NOT NULL) AS granted
+               (g.provider_id IS NOT NULL) AS granted,
+               (p.reserved AND NOT EXISTS (
+                   SELECT 1 FROM team_provider_permissions explicit
+                   WHERE explicit.team_id = ak.team_id AND explicit.provider_id = mp.provider_id
+               )) AS reserved_blocked
         FROM api_keys ak
         CROSS JOIN model_provider mp
+        JOIN providers p ON p.id = mp.provider_id
         LEFT JOIN team_privacy_providers eligible ON eligible.team_id = ak.team_id
              AND eligible.provider_id = mp.provider_id
         LEFT JOIN allowed_key_provider_grants g ON g.api_key_id = ak.id AND g.provider_id = mp.provider_id

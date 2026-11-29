@@ -202,7 +202,7 @@ The **Model** column shows manual grants. **Azure auto** marks the hosting provi
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
-Use the same controls for keys with custom permissions. An error appears in the row that you change.
+Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
 
 ![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
@@ -426,7 +426,7 @@ Deactivation stops an active benchmark and restores the worker configuration bef
 This page shows each provider that the deployment knows, in two lists.
 **Cloud Providers** lists the cloud providers (Azure, OpenAI, Anthropic and
 others) with their vendor. **Local Providers** lists the connected worker
-nodes. For each provider, the page shows the privacy level and the base URL.
+nodes, with **Reserved** marked next to the provider type. For each provider, the page shows the privacy level and the base URL.
 Expand a provider for its connected models, or for the worker control actions
 (calibrate, sleep, wake, lane management).
 
@@ -476,13 +476,20 @@ Select **Add Provider**. The dialog asks for the classification first:
    **other (OpenAI-compatible)** for an endpoint of no listed vendor.
 3. Select the **Privacy Level**: where the provider processes the data, for
    example **Cloud in the EU, US provider**.
-4. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
+4. For a worker, choose **Worker Access**. **Shared** is the default.
+   **Reserved (team opt-in)** requires an explicit provider grant for each team,
+   including teams using **All local providers**.
+5. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
    proposes the public endpoint of the vendor. Replace it for a proxy or a
    regional endpoint. A URL that you typed stays when you change the vendor.
-5. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
+6. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
    empty to use the vendor default that the placeholders show.
 
 ![Add Provider dialog with Anthropic selected](/img/roles/logos-admin-add-provider.png)
+
+![Add Provider dialog for a reserved worker](/img/roles/logos-admin-add-reserved-worker.png)
+
+You can change **Worker Access** under **Edit Provider**. Switching an existing worker to **Reserved** stops inherited coverage; any explicit team provider grants stay in place. Team privacy and model grants still apply. A reserved worker is not a hardware or queue capacity guarantee.
 
 Open **Edit Provider** to see the masked key. The key can show up to its last 3 characters.
 For an existing cloud provider, open **Providers → Edit Provider**. Verify the processing commitment for its actual base URL, every connected deployment and any fallback with the provider. Select the applicable EU privacy level, set the regional **Base URL**, check **I verified EU processing for all deployments on this endpoint, including routing and fallback**, then save. Editing the base URL clears the confirmation. An unconfirmed provider remains unavailable to EU-scoped teams. Configure separate providers for endpoints with different regional guarantees. Provider-native batch has a separate processing path and is available to worldwide teams. EU-scoped teams can use the Logos-managed batch path.
@@ -842,8 +849,8 @@ For the tabs Overview to Settings, see [App Admin → Teams](app-admin.md#teams)
 Logos Admins also get a **Providers** tab. This tab shows which cloud
 providers and worker providers the team can use.
 
-Select **All local providers** to include current and future local Logos workers.
-Third-party workers and cloud providers are not included. Select them separately if the team privacy rule permits them.
+Select **All local providers** to include current and future shared local Logos workers.
+Reserved workers, third-party workers and cloud providers are not included. Select them separately if the team privacy rule permits them.
 Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
 Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
 

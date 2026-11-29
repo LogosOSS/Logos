@@ -160,6 +160,32 @@ describe('Providers', () => {
     expect(component.rotatedKey()).toBeNull();
   });
 
+  it('creates only worker providers with the selected opt-in access mode', async () => {
+    component.openAddDialog();
+    component.onAddProviderTypeChange('logosnode');
+    expect(component.addReserved()).toBe(false);
+    component.addReserved.set(true);
+    component.addName.set('Reserved Worker');
+    await component.submitAdd();
+    expect(addProvider).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Reserved Worker', provider_type: 'logosnode', reserved: true,
+    }));
+    component.openAddDialog();
+    expect(component.addReserved()).toBe(false);
+    component.addName.set('Cloud');
+    await component.submitAdd();
+    expect(addProvider).toHaveBeenLastCalledWith(expect.objectContaining({
+      provider_type: 'cloud', reserved: undefined,
+    }));
+  });
+
+  it('preserves a reserved worker’s access mode on edit', async () => {
+    component.openEditDialog(makeProvider({ provider_type: 'logosnode', privacy_level: 'LOCAL', reserved: true }));
+    expect(component.editReserved()).toBe(true);
+    await component.submitEdit();
+    expect(updateProvider).toHaveBeenCalledWith(expect.objectContaining({ reserved: true }));
+  });
+
   describe('the cloud provider type field', () => {
     it('offers an untyped option for a vendor that is not on the list', () => {
       component.onAddProviderTypeChange('cloud');

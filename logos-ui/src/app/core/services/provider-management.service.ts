@@ -48,6 +48,7 @@ export class ProviderManagementService {
       provider_type:      payload.provider_type,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,
+      reserved:           payload.reserved,
       privacy_level:      payload.privacy_level,
     }));
   }
@@ -63,6 +64,7 @@ export class ProviderManagementService {
       provider_type:      payload.provider_type ?? null,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,
+      reserved:           payload.reserved,
       privacy_level:      payload.privacy_level ?? null,
     }));
   }

@@ -30,7 +30,10 @@
       >
         @for (p of a.providers; track p.provider_id) {
           <div class="table-row">
-            <div class="cell-strong" role="cell" data-label="Provider">{{ p.name }}</div>
+            <div class="cell-strong" role="cell" data-label="Provider">
+              {{ p.name }}
+              @if (p.reserved) { <span class="grant-note">Reserved</span> }
+            </div>
             <div role="cell" data-label="Type">{{ p.provider_type }}</div>
             <div role="cell" data-label="Privacy">{{ p.privacy_level }}</div>
             <div role="cell" data-label="Requests">{{ p.request_count.toLocaleString() }}</div>
@@ -46,7 +49,7 @@
         Team access <span class="section-count">{{ a.teams.length }}</span>
       </h2>
       <p class="section-hint">
-        All local providers includes current and future institution-operated Logos workers, not third-party hardware.
+        All local providers covers shared institution-operated workers. Grant reserved workers individually; third-party hardware is not included.
         Grant this model separately. Cloud providers are selected individually; Azure auto retains its existing rules.
       </p>
       <app-data-table
@@ -122,8 +125,8 @@
         Custom-permission keys <span class="section-count">{{ a.api_keys.length }}</span>
       </h2>
       <p class="section-hint">
-        API keys with custom permissions ignore team grants, so they are listed on their own.
-        Edit the model and provider grants directly. The team privacy policy still applies.
+        Edit custom key grants directly. Team privacy still applies, and a key can only use a reserved
+        worker if its team has an explicit grant for that worker.
       </p>
       @if (a.api_keys.length) {
         <input type="search" class="key-search" placeholder="Find a key or team" aria-label="Find a key or team"
@@ -175,6 +178,10 @@
                     @if (a.providers[gi]?.privacy_level === 'THIRD_PARTY_HARDWARE') {
                       <small>Third-party hardware</small>
                     }
+                  </span>
+                } @else if (g.reserved_blocked) {
+                  <span class="grant-note">
+                    <i class="pi pi-lock" aria-hidden="true"></i> Team access required
                   </span>
                 } @else {
                   <input type="checkbox" class="grant-checkbox" [checked]="g.granted"

@@ -111,4 +111,5 @@
     <include file="liquibase/changelog/108_log_entry_benchmark_source.xml"/>
     <include file="liquibase/changelog/110_provider_monthly_spend_cap.xml"/>
     <include file="liquibase/changelog/120_team_local_provider_access.xml"/>
+    <include file="liquibase/changelog/121_reserved_local_providers.xml"/>
 </databaseChangeLog>

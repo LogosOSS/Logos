@@ -74,7 +74,7 @@ _EFFECTIVE_PERMISSIONS_CTE = """
         SELECT mp.model_id, mp.provider_id
         FROM model_provider mp
         JOIN providers p ON p.id = mp.provider_id, key_info ki
-        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode'
+        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode' AND NOT p.reserved
     )
 """
 

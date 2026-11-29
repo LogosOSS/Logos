@@ -42,6 +42,7 @@ export interface Provider {
   cloud_provider_type: CloudProviderType | null;
   privacy_level: PrivacyLevel;
   eu_processing_verified?: boolean;
+  reserved?: boolean;
 }
 
 /**
@@ -208,6 +209,7 @@ export interface AddProviderPayload {
   cloud_provider_type?: CloudProviderType;
   privacy_level: PrivacyLevel;
   eu_processing_verified?: boolean;
+  reserved?: boolean;
 }
 
 export interface UpdateProviderPayload {
@@ -221,6 +223,7 @@ export interface UpdateProviderPayload {
   cloud_provider_type?: CloudProviderType | null;
   privacy_level?: PrivacyLevel;
   eu_processing_verified?: boolean;
+  reserved?: boolean;
 }
 
 export interface ProviderSpendPolicy {

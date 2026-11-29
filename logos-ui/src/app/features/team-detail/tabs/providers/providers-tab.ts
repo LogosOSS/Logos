@@ -47,7 +47,7 @@ export class ProvidersTabComponent implements OnInit {
   localAccessError = signal('');
 
   inheritsLocal(p: ProviderItem): boolean {
-    return this.allLocal() && p.provider_type === 'logosnode' && p.privacy_level === 'LOCAL';
+    return this.allLocal() && p.provider_type === 'logosnode' && p.privacy_level === 'LOCAL' && !p.reserved;
   }
 
   async toggleAllLocal(event: Event): Promise<void> {
