@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ModelManagementService } from '../../core/services/model-management.service';
 import { TeamManagementService } from '../../core/services/team-management.service';
+import { KeyAccess, ModelAccessResponse, ProviderGrant, TeamAccess } from '../../shared/models/model-access.model';
 import { ModelAccess } from './model-access';
 
 describe('ModelAccess', () => {
@@ -72,5 +73,96 @@ describe('Editing model access', () => {
     expect(checkbox.checked).toBe(false);
     expect(keyTable.querySelector('[role="alert"]')?.textContent).toContain('Could not confirm');
     expect(team.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe('Model access matrix mutations', () => {
+  const eligible: ProviderGrant = { provider_id: 7, eligible: true, granted: false, inherited_local: false };
+  const team: TeamAccess = {
+    team_id: 3, team_name: 'Example', privacy_scope: 'LOCAL', all_local_providers: false, model_grant: false,
+    provider_grants: [eligible], automatic_provider_ids: [], effective_access: false,
+  };
+  const key: KeyAccess = {
+    key_id: 4, key_name: 'Custom', team_id: 3, team_name: 'Example', privacy_scope: 'LOCAL', is_active: true,
+    model_grant: true, provider_grants: [eligible], effective_access: false,
+  };
+  const response: ModelAccessResponse = {
+    model: { id: 12, name: 'Model', description: null, tags: null, aliases: [], input_usd_per_million: null,
+      output_usd_per_million: null, max_input_tokens: null, last_used_at: null },
+    providers: [], teams: [team], api_keys: [key],
+  };
+
+  function setup() {
+    const getModelAccess = vi.fn().mockResolvedValue(response);
+    const service = {
+      addTeamProviderPermission: vi.fn().mockResolvedValue(undefined),
+      removeTeamProviderPermission: vi.fn().mockResolvedValue(undefined),
+      setTeamAllLocalProviders: vi.fn().mockResolvedValue(undefined),
+      setTeamModelGrant: vi.fn().mockResolvedValue(undefined),
+      setSingleKeyGrant: vi.fn().mockResolvedValue(undefined),
+    };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: '12' }) } } },
+        { provide: ModelManagementService, useValue: { getModelAccess } },
+        { provide: TeamManagementService, useValue: service },
+      ],
+    });
+    const component = TestBed.runInInjectionContext(() => new ModelAccess());
+    component.access.set(response);
+    const event = { target: document.createElement('input') } as unknown as Event;
+    return { component, service, getModelAccess, event };
+  }
+
+  it('adds and removes a single eligible provider without touching inherited or blocked grants', async () => {
+    const { component, service, getModelAccess, event } = setup();
+    component.toggleProviderGrant(team, { ...eligible, eligible: false }, event);
+    component.toggleProviderGrant(team, { ...eligible, granted: true, inherited_local: true }, event);
+    expect(getModelAccess).not.toHaveBeenCalled();
+    component.toggleProviderGrant(team, eligible, event);
+    await vi.waitFor(() => expect(component.toggling()).toBe(false));
+    component.toggleProviderGrant(team, { ...eligible, granted: true }, event);
+    await vi.waitFor(() => expect(component.toggling()).toBe(false));
+    expect(service.addTeamProviderPermission).toHaveBeenCalledExactlyOnceWith(3, 7);
+    expect(service.removeTeamProviderPermission).toHaveBeenCalledExactlyOnceWith(3, 7);
+    expect(getModelAccess.mock.calls).toEqual([[12], [12]]);
+  });
+
+  it('keeps the local provider switch, team model grant and custom key model grant separate', async () => {
+    const { component, service, event } = setup();
+    component.toggleAllLocal(team, event);
+    component.toggleModel(team, event);
+    expect(service.setTeamModelGrant).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(component.toggling()).toBe(false));
+    component.toggleModel(team, event);
+    await vi.waitFor(() => expect(component.toggling()).toBe(false));
+    component.toggleModel(key, event);
+    await vi.waitFor(() => expect(component.toggling()).toBe(false));
+    expect(service.setTeamAllLocalProviders).toHaveBeenCalledExactlyOnceWith(3, true);
+    expect(service.setTeamModelGrant).toHaveBeenCalledExactlyOnceWith(3, 12, true);
+    expect(service.setSingleKeyGrant).toHaveBeenCalledExactlyOnceWith(4, 'model', 12, false);
+  });
+
+  it('does not change an inactive key or grant a model with no eligible provider', () => {
+    const { component, service, event } = setup();
+    const inactive = { ...key, is_active: false };
+    component.toggleModel(inactive, event);
+    component.toggleKeyProvider(inactive, eligible, event);
+    component.toggleKeyProvider(key, { ...eligible, eligible: false }, event);
+    component.toggleModel({ ...team, provider_grants: [] }, event);
+    component.access.set(null);
+    component.toggleModel(team, event);
+    expect(service.setSingleKeyGrant).not.toHaveBeenCalled();
+    expect(service.setTeamModelGrant).not.toHaveBeenCalled();
+  });
+
+  it('finds custom keys by owning team or key name', () => {
+    const { component } = setup();
+    const standalone = { ...key, key_id: 5, key_name: 'Standalone', team_name: null };
+    component.access.set({ ...response, api_keys: [key, standalone] });
+    component.keySearch.set(' EXAMPLE ');
+    expect(component.visibleKeys()).toEqual([key]);
+    component.keySearch.set('standalone');
+    expect(component.visibleKeys()).toEqual([standalone]);
   });
 });
