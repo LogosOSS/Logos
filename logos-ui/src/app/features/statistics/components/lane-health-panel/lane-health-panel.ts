@@ -1011,6 +1011,11 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
       this.addError.set(`${model} is already being loaded.`);
       return;
     }
+    const kv = this.laneKv();
+    if (kv !== undefined && !this.laneKvOptions().some((choice) => choice.mib === kv)) {
+      this.addError.set('The selected KV cache is no longer available. Choose a calibrated point again.');
+      return;
+    }
     this.addingLane.set(true);
     this.addError.set(null);
     // The orchestrator starts the background load before it answers 202, so a
@@ -1023,13 +1028,9 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     const name = this.providerName;
     const preRequestLaneIds = new Set(Object.keys(name ? (this.lanesByProvider[name] ?? {}) : {}));
     try {
-      const kv = this.laneKv();
       if (kv === undefined) {
         await this.statisticsService.addLane(pid, model);
       } else {
-        if (!this.laneKvOptions().some((choice) => choice.mib === kv)) {
-          throw new Error('The selected KV cache is no longer available. Choose a calibrated point again.');
-        }
         await this.statisticsService.addLane(pid, model, kv);
       }
       this.addingLane.set(false);
