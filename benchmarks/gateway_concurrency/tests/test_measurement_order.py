@@ -71,8 +71,13 @@ class BudgetWarmupTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
+        def assert_phase(recorded_calls, phase, duration):
+            self.assertEqual([(name, delay) for name, delay, _ in recorded_calls], [(phase, 0), (phase, 0.6)])
+            for _, _, elapsed in recorded_calls:
+                self.assertAlmostEqual(elapsed, duration)
+
         def clock():
-            self.assertEqual(calls, [("warmup", 0, 15), ("warmup", 0.6, 15)])
+            assert_phase(calls, "warmup", 15)
             return "2026-01-01T00:00:00Z"
 
         with ExitStack() as stack:
@@ -108,7 +113,7 @@ class BudgetWarmupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["worker_start_interval_ms"], 600)
         self.assertEqual(result["load"]["max_ms"], 2)
         self.assertTrue(result["threshold"]["exceeded"])
-        self.assertEqual(calls[2:], [("measured", 0, 40), ("measured", 0.6, 40)])
+        assert_phase(calls[2:], "measured", 40)
 
 
 if __name__ == "__main__":
