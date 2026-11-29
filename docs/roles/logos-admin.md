@@ -686,7 +686,7 @@ to install the deployers.
 
 If no deployer is set up, the page says so, and the button **Deploy** is off.
 
-![Deployments page](/img/roles/logos-admin-deployments.png)
+![Deployments page](../static/img/roles/logos-admin-deployments.png)
 
 The page has these parts:
 
@@ -727,9 +727,9 @@ The page has these parts:
    only if the check of the tag has a warning.
 4. Logos opens the page of the new deployment.
 
-![List of builds in a new deployment](/img/roles/logos-admin-deployments-picker.png)
+![List of builds in a new deployment](../static/img/roles/logos-admin-deployments-picker.png)
 
-![Confirmation dialog of a protected Logos](/img/roles/logos-admin-deployments-confirm.png)
+![Confirmation dialog of a protected Logos](../static/img/roles/logos-admin-deployments-confirm.png)
 
 A protected Logos shows the red banner **Deployments on this Logos affect live
 users**. It accepts only builds of `main` and release versions such as `1.0.2`.
@@ -739,7 +739,7 @@ A protected Logos refuses a build that lacks a database change of the version
 that runs, and the page says why. Dev and Test warn instead. See
 [Builds that lack a database change](../deployment.md#builds-that-lack-a-database-change).
 
-![A protected Logos refuses an older build](/img/roles/logos-admin-deployments-refused.png)
+![A protected Logos refuses an older build](../static/img/roles/logos-admin-deployments-refused.png)
 
 ### Follow a deployment
 
@@ -748,7 +748,20 @@ orchestrator keeps only one worker out of service at a time. The bar of a node
 has four parts: **Pull**, **Drain**, **Swap** and **Verify**. The bar shows how
 far the node is.
 
-![Current deployment with a worker that drains](/img/roles/logos-admin-deployments-running.png)
+A worker downloads its new image while it waits for the core. The part **Pull**
+and the second line of the status show this download:
+
+| State of the download | Part **Pull** | Second line of the status |
+|---|---|---|
+| The download runs | Flashes slowly | *downloading the image* |
+| The image is on the host | Full | *image downloaded* |
+| The download failed | Empty | *early download failed* |
+
+If the download failed, the node also shows a warning with the reason. A failed
+download does not stop the deployment. The worker downloads the image again when
+its own part of the deployment starts.
+
+![Current deployment with a worker that drains](../static/img/roles/logos-admin-deployments-running.png)
 
 In the figure, the core succeeded. The worker waits in the part **Drain** until
 the requests of its node end. The page updates itself.
@@ -762,7 +775,7 @@ Click a row of the history, or **View details**, to open the page of a
 deployment. The page shows the events of each node in the order that they
 happened.
 
-![Page of a deployment that succeeded](/img/roles/logos-admin-deployment-detail.png)
+![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
 
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
@@ -773,7 +786,7 @@ If the new container of a worker does not come up, the node manager starts the
 previous version again. The node then has the status **Rolled back**. The page
 shows the reason and the end of the container log of the new container.
 
-![Page of a deployment that was rolled back](/img/roles/logos-admin-deployment-rolled-back.png)
+![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
 started**. A core deployment has no automatic rollback. Fix the cause and deploy
@@ -787,7 +800,7 @@ again.
 4. Copy the key. Logos shows the key one time.
 5. Click **I have copied the key**.
 
-![Dialog with the key of a new core deployer](/img/roles/logos-admin-deployer-key.png)
+![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
 Store the key as the secret `LOGOS_DEPLOYER_KEY` of the core host. If you lose a
 key, click **New key** for the deployer. The old key stops at once. A worker
