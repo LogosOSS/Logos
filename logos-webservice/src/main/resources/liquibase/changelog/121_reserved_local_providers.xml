@@ -31,13 +31,18 @@
                 SELECT 1 FROM team_provider_permissions explicit
                 WHERE explicit.team_id = eligible.team_id AND explicit.provider_id = eligible.provider_id);
 
+            -- Keep the privacy gate separate from the two point lookups.
+            -- Expanding the management catalog view here adds provider joins
+            -- to the forwarding query plan even for team-default keys.
             CREATE OR REPLACE VIEW allowed_key_provider_grants AS
             SELECT g.* FROM api_key_provider_permissions g
             JOIN api_keys k ON k.id = g.api_key_id
-            JOIN providers p ON p.id = g.provider_id
-            WHERE (k.team_id IS NULL AND k.internal_service IS NULL AND NOT p.reserved)
-               OR EXISTS (SELECT 1 FROM team_key_eligible_providers eligible
-                           WHERE eligible.team_id = k.team_id AND eligible.provider_id = g.provider_id);
+            WHERE ((k.team_id IS NULL AND k.internal_service IS NULL)
+                   OR EXISTS (SELECT 1 FROM team_privacy_providers eligible
+                              WHERE eligible.team_id = k.team_id AND eligible.provider_id = g.provider_id))
+              AND (NOT EXISTS (SELECT 1 FROM providers p WHERE p.id = g.provider_id AND p.reserved)
+                   OR EXISTS (SELECT 1 FROM team_provider_permissions explicit
+                              WHERE explicit.team_id = k.team_id AND explicit.provider_id = g.provider_id));
         ]]></sql>
         <rollback>
             <sql>
