@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from logos.calibrated_context import native_context_length
 from logos.capacity.capacity_planner import CapacityPlanner
 from logos.sdi.models import ModelProfile
 
@@ -37,7 +38,7 @@ def _profile(
 
 class TestNativeContextLength:
     def test_prefers_the_reported_context_length(self):
-        assert CapacityPlanner._native_context_length(_profile(native=262144)) == 262144
+        assert native_context_length(262144, None) == 262144
 
     def test_falls_back_to_the_widest_calibrated_point(self):
         """Calibration is the only source when the model's own limit is absent.
@@ -52,11 +53,11 @@ class TestNativeContextLength:
                 {"kv_mb": 8192, "max_model_len": 131072},
             ],
         )
-        assert CapacityPlanner._native_context_length(profile) == 131072
+        assert native_context_length(profile.max_context_length, profile.kv_cache_to_max_model_len_pairs) == 131072
 
     def test_zero_when_nothing_is_known(self):
-        assert CapacityPlanner._native_context_length(_profile()) == 0
-        assert CapacityPlanner._native_context_length(None) == 0
+        assert native_context_length(None, None) == 0
+        assert native_context_length(None, []) == 0
 
 
 class TestMinContextTokens:
@@ -208,5 +209,5 @@ class TestPairSelectionRespectsTheFloor:
 
 class TestNativeContextLengthEdgeCases:
     def test_zero_when_nothing_is_known(self):
-        assert CapacityPlanner._native_context_length(_profile()) == 0
-        assert CapacityPlanner._native_context_length(None) == 0
+        assert native_context_length(None, None) == 0
+        assert native_context_length(None, []) == 0

@@ -18,6 +18,15 @@ def parse_kv_context_pairs(raw):
     return sorted(pairs)
 
 
+def native_context_length(reported_context, raw_pairs) -> int:
+    """Largest known context from model metadata or observed calibration."""
+    try:
+        reported = int(reported_context or 0)
+    except (TypeError, ValueError, OverflowError):
+        reported = 0
+    return max(0, reported, max((length for _, length in parse_kv_context_pairs(raw_pairs)), default=0))
+
+
 def minimum_context_tokens(fraction, reported_context, raw_pairs) -> int:
     try:
         share = float(fraction or 0)
@@ -25,9 +34,4 @@ def minimum_context_tokens(fraction, reported_context, raw_pairs) -> int:
         return 0
     if not math.isfinite(share) or share <= 0:
         return 0
-    try:
-        native = int(reported_context or 0)
-    except (TypeError, ValueError, OverflowError):
-        native = 0
-    native = max(0, native, max((length for _, length in parse_kv_context_pairs(raw_pairs)), default=0))
-    return int(native * min(1.0, share))
+    return int(native_context_length(reported_context, raw_pairs) * min(1.0, share))
