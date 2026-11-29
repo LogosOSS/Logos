@@ -45,7 +45,7 @@
         @if (currentPlan(); as plan) {
           <div class="titleline">
             <span class="titleline__text">Deployment #{{ plan.number }}</span>
-            <span class="lg-tag">{{ plan.tag }}</span>
+            <span class="lg-tag" [title]="plan.tag">{{ shortTag(plan.tag) }}</span>
             <app-status-pill [tone]="planTone(plan.status)" [label]="planLabel[plan.status]" />
           </div>
           <p class="started">
@@ -90,7 +90,7 @@
                 <div class="lg-label">Last deployment</div>
                 <div class="last__id">
                   <span class="last__number">#{{ last.number }}</span>
-                  <span class="lg-tag">{{ last.tag }}</span>
+                  <span class="lg-tag" [title]="last.tag">{{ shortTag(last.tag) }}</span>
                 </div>
               </div>
               <app-status-pill [tone]="planTone(last.status)" [label]="planLabel[last.status]" />
@@ -106,35 +106,28 @@
     </section>
 
     <!-- ── New deployment ───────────────────────────────────────────────────── -->
-    <section class="lg-panel" aria-label="New deployment">
+    <section class="lg-panel lg-panel--open" aria-label="New deployment">
       <div class="lg-panel__header">
         <div>
           <div class="lg-panel__title">New deployment</div>
           <div class="lg-panel__sub">
-            Enter an image tag. It goes to the core node and every GPU worker.
+            Choose a build, or enter an image tag. It goes to the core node and every GPU worker.
           </div>
         </div>
       </div>
       <div class="lg-panel__body">
         <div class="new">
-          <div class="new__tag">
-            <label class="lg-label" for="deploy-tag">Image tag</label>
-            <input
-              id="deploy-tag"
-              class="lg-input lg-input--mono"
-              type="text"
-              list="tag-suggestions"
-              autocomplete="off"
-              spellcheck="false"
-              [ngModel]="tag()"
-              (ngModelChange)="tag.set($event)"
+          <div class="new__build">
+            <label class="lg-label" for="deploy-tag">Build or image tag</label>
+            <app-build-picker
+              inputId="deploy-tag"
+              [builds]="builds()"
+              [value]="tag()"
+              [loading]="buildsLoading()"
               [disabled]="!ov.can_start"
+              (valueChange)="chooseTag($event)"
+              (refresh)="loadBuilds(true)"
             />
-            <datalist id="tag-suggestions">
-              @for (suggestion of ov.suggested_tags; track suggestion) {
-                <option [value]="suggestion"></option>
-              }
-            </datalist>
           </div>
           <button
             type="button"
@@ -149,6 +142,23 @@
           </button>
         </div>
         <div class="hints">
+          @if (selectedBuild(); as build) {
+            <p class="lg-hint">
+              <i class="pi pi-check-circle" aria-hidden="true"></i>
+              <span>
+                {{ build.title }} · {{ dateTime(build.committed_at) }}
+                @if (build.pull_request) {
+                  · PR {{ build.pull_request }}
+                }
+              </span>
+            </p>
+          }
+          @if (buildsError()) {
+            <p class="lg-hint lg-hint--warn" role="status">
+              <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+              <span>The list of builds may be old or empty. {{ buildsError() }}</span>
+            </p>
+          }
           @if (!ov.can_start && ov.blocked_reason) {
             <p class="lg-hint lg-hint--warn">
               <i class="pi pi-info-circle" aria-hidden="true"></i>
@@ -214,7 +224,9 @@
               [attr.aria-label]="'Open deployment #' + plan.number"
             >
               <div class="cell cell--id" data-label="Deployment">#{{ plan.number }}</div>
-              <div class="cell cell--tag" data-label="Image tag">{{ plan.tag }}</div>
+              <div class="cell cell--tag" data-label="Image tag" [title]="plan.tag">
+                {{ shortTag(plan.tag) }}
+              </div>
               <div class="cell cell--who" data-label="Started by">
                 <span class="who__name">{{ plan.initiator }}</span>
               </div>
@@ -337,17 +349,33 @@
   }
 </div>
 
-<!-- ── Start: a protected Logos asks first ──────────────────────────────────── -->
+<!-- ── Start: a protected Logos asks first, the others only about warnings ──── -->
 <app-modal-confirm
   [visible]="confirmOpen()"
   (visibleChange)="$event || closeConfirm()"
-  [title]="'Deploy ' + tag().trim() + '?'"
-  [message]="liveWarning"
+  [title]="'Deploy ' + shortTag(pending()?.tag ?? '') + '?'"
+  [message]="confirmMessage()"
   confirmLabel="Deploy"
   icon="pi-exclamation-triangle"
   [loading]="starting()"
   (confirmed)="start()"
-/>
+>
+  <div modal-details>
+    @if (pendingBuild(); as build) {
+      <p class="confirm-build">{{ build.title }}</p>
+    }
+    @if (pending()?.warnings?.length) {
+      <div class="confirm-warnings">
+        @for (warning of pending()!.warnings; track $index) {
+          <div class="lg-alert lg-alert--warning" role="status">
+            <i class="pi pi-exclamation-triangle lg-alert__icon" aria-hidden="true"></i>
+            <div class="lg-alert__body">{{ warning }}</div>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</app-modal-confirm>
 
 <!-- ── Abandon ──────────────────────────────────────────────────────────────── -->
 <app-modal-confirm

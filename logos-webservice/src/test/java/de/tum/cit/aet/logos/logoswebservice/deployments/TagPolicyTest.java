@@ -12,22 +12,25 @@ import de.tum.cit.aet.logos.logoswebservice.deployments.service.TagPolicy;
 class TagPolicyTest {
 
     /** Prod. */
-    private final TagPolicy protectedLogos = new TagPolicy(new DeploymentProperties(true, null, null, null, null));
+    private final TagPolicy protectedLogos =
+        new TagPolicy(new DeploymentProperties(true, null, null, null, null, null));
     /** Dev and Test. */
-    private final TagPolicy open = new TagPolicy(new DeploymentProperties(false, null, null, null, null));
+    private final TagPolicy open = new TagPolicy(new DeploymentProperties(false, null, null, null, null, null));
 
     @ParameterizedTest
-    @ValueSource(strings = {"latest", "1.0.2", "2026.10.4", "1.2.3-rc1", "1.2.3-rc.1"})
-    void aProtectedLogosAcceptsLatestAndReleaseVersions(String tag) {
+    @ValueSource(strings = {
+        "b15c83c4bfde4bc9188e32afdb1b706e56f526e0", "1.0.2", "2026.10.4", "1.2.3-rc1", "1.2.3-rc.1"})
+    void aProtectedLogosAcceptsBuildsOfMainAndReleaseVersions(String tag) {
         assertThatCode(() -> protectedLogos.check(tag)).doesNotThrowAnyException();
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"pr-93", "main", "abc1234", "1.2", "latest2"})
+    @ValueSource(strings = {
+        "latest", "pr-93", "pr-93-b15c83c4bfde4bc9188e32afdb1b706e56f526e0", "main", "b15c83c", "1.2", "latest2"})
     void aProtectedLogosRefusesTheOthers(String tag) {
         assertThatThrownBy(() -> protectedLogos.check(tag))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("This Logos accepts only 'latest' and release versions like '1.0.2'");
+            .hasMessageContaining("This Logos accepts only builds of main (the full commit hash) and release versions");
     }
 
     /** The release workflow tags the image of the release v1.0.2 with 1.0.2, so no image has the tag v1.0.2. */
@@ -35,7 +38,8 @@ class TagPolicyTest {
     void theGitTagOfAReleaseIsRefused() {
         assertThatThrownBy(() -> protectedLogos.check("v1.0.2"))
             .isInstanceOf(IllegalArgumentException.class)
-            .hasMessage("This Logos accepts only 'latest' and release versions like '1.0.2', not 'v1.0.2'.");
+            .hasMessage("This Logos accepts only builds of main (the full commit hash) and release versions like "
+                + "'1.0.2', not 'v1.0.2'.");
     }
 
     @ParameterizedTest
@@ -72,7 +76,7 @@ class TagPolicyTest {
 
     @Test
     void theRestrictedPatternCanBeSet() {
-        TagPolicy custom = new TagPolicy(new DeploymentProperties(true, "stable-[0-9]+", null, null, null));
+        TagPolicy custom = new TagPolicy(new DeploymentProperties(true, "stable-[0-9]+", null, null, null, null));
 
         assertThatCode(() -> custom.check("stable-4")).doesNotThrowAnyException();
         assertThatThrownBy(() -> custom.check("latest")).isInstanceOf(IllegalArgumentException.class);

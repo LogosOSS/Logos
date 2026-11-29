@@ -397,8 +397,8 @@ once. Give every worker of a workflow `drain: true`, or put the workers without 
 wait for a node that still drains. The next run prints how the last deployment of the host ended.
 
 The image of the service is `${REGISTRY}/logos-node-manager`. The default registry is `ghcr.io/logososs`, the public GHCR
-namespace of Logos. It carries the images of `main` (tag `latest`), of pull requests (tag `pr-<number>`) and of releases
-(a version such as `1.0.2`). The deploy workflows write `REGISTRY` and `IMAGE_TAG` to the `.env` of the worker. On a
+namespace of Logos. It carries the images of `main` (tags `latest` and the full commit hash), of pull requests (tags
+`pr-<number>` and `pr-<number>-<commit hash>`) and of releases (a version such as `1.0.2`). The deploy workflows write `REGISTRY` and `IMAGE_TAG` to the `.env` of the worker. On a
 host without them, set `IMAGE_TAG` there to pull a tag other than `latest`.
 
 The service needs two things from the host:
@@ -534,7 +534,7 @@ for the worker. The risk is accepted for these reasons:
   against strict patterns before it accepts a request. The free text of `--requested-by` is only stored in the record.
   An order from Logos goes through the same checks, and the manager takes nothing else from it that reaches a command.
   A Logos can therefore order any tag that exists in the registry for its own hosts, and nothing more. Prod accepts
-  only `latest` and release versions such as `1.0.2`, which Logos checks before it makes the order. A host obeys its
+  only builds of `main` and release versions such as `1.0.2`, which Logos checks before it makes the order. A host obeys its
   own Logos only, so no other Logos can order anything on it.
 * The key that a Logos made for a host fetches the orders of that host and reports for that host only. It cannot place
   an order or read anything else. Logos stores only a hash of the key.
@@ -545,8 +545,8 @@ for the worker. The risk is accepted for these reasons:
   Compose treats a compose file as trusted input: it can ask for privileged containers and for any host mount. Whoever
   can push an image to the tag of the registry then decides what runs as root on that host. This is already true of the
   image of the manager itself, which holds the socket, but that image changes only when a person updates it. Keep push
-  access to the registry limited, and let Prod take only `latest` and release versions such as `1.0.2` (Logos checks
-  that before it makes the order). The manager checks the file with `docker compose config -q` and does not judge what
+  access to the registry limited, and let Prod take only builds of `main` and release versions such as `1.0.2` (Logos
+  checks that before it makes the order). The manager checks the file with `docker compose config -q` and does not judge what
   it asks for.
 * A self-update starts a second container, the helper, which also holds the socket. It has no more than the manager has:
   the volumes of the manager with the same modes (`--volumes-from`), the same hardening and no network. It gets the

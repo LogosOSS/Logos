@@ -697,11 +697,12 @@ The page has these parts:
   **View details** to open the page of the deployment. Click **Abandon deployment**
   to stop the next steps of a deployment that this Logos started. Without a
   running deployment, the part shows the last one.
-* **New deployment.** Enter an image tag and click **Deploy**.
-  Prod shows a red banner. When you click **Deploy** on Prod, a dialog asks you
-  to confirm: click **Deploy** in the dialog to start, or **Cancel** to not
-  start. Dev and Test start at once. The button is off, with a reason, when the
-  core deployer is not online or a deployment runs.
+* **New deployment.** Choose a build, or enter an image tag, and click
+  **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
+  dialog asks you to confirm: click **Deploy** in the dialog to start, or
+  **Cancel** to not start. Dev and Test start at once, unless the check of the tag
+  has a warning. The button is off, with a reason, when the core deployer is not
+  online or a deployment runs.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
@@ -714,18 +715,31 @@ The page has these parts:
 
 ### Start a deployment
 
-1. Enter an image tag in **Image tag**. The list suggests `latest` and the tags
-   of the last deployments.
+1. Choose a build in **Build or image tag**, or enter another tag, such as
+   `1.0.2`. The field starts with the newest build of `main`. The list shows the
+   title, the time and the short commit hash of each build. Dev and Test also list
+   the builds of open pull requests, with their numbers. To search, type a part of
+   the title, the commit hash or the number. To read the list again, click the
+   refresh button.
 2. Click **Deploy**.
 3. On a protected Logos, a dialog asks you to confirm. Click **Deploy** in the
-   dialog to start. Click **Cancel** to not start.
+   dialog to start. Click **Cancel** to not start. Dev and Test show the dialog
+   only if the check of the tag has a warning.
 4. Logos opens the page of the new deployment.
+
+![List of builds in a new deployment](/img/roles/logos-admin-deployments-picker.png)
 
 ![Confirmation dialog of a protected Logos](/img/roles/logos-admin-deployments-confirm.png)
 
 A protected Logos shows the red banner **Deployments on this Logos affect live
-users**. It accepts only `latest` and release versions such as `1.0.2`. Prod is
-protected. Dev and Test are not, so they start at once.
+users**. It accepts only builds of `main` and release versions such as `1.0.2`.
+Prod is protected. Dev and Test are not.
+
+A protected Logos refuses a build that lacks a database change of the version
+that runs, and the page says why. Dev and Test warn instead. See
+[Builds that lack a database change](../deployment.md#builds-that-lack-a-database-change).
+
+![A protected Logos refuses an older build](/img/roles/logos-admin-deployments-refused.png)
 
 ### Follow a deployment
 
