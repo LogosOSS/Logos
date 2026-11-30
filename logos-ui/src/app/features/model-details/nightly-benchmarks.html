@@ -84,23 +84,39 @@
   <app-modal-form [visible]="editing()" (visibleChange)="!saving() && editing.set($event)" [dismissible]="!saving()"
     title="Edit schedule" size="sm">
     <div class="nightly-editor">
-      <p>Daily window for {{ providerName }} and this model · {{ window?.timezone }}</p>
-      <div class="nightly-editor__times">
-        <label>Start time <input type="time" [(ngModel)]="windowStart" [disabled]="saving()" /></label>
-        <label>End time <input type="time" [(ngModel)]="windowEnd" [disabled]="saving()" /></label>
+      @let invalid = windowChanged && windowInvalid;
+      @let description = 'nightly-timezone-' + pairId + (invalid ? ' nightly-window-validation-' + pairId : '');
+      <div class="nightly-editor__context">
+        <p class="nightly-editor__provider">{{ providerName }}</p>
+        <p [id]="'nightly-timezone-' + pairId">Daily window · {{ window?.timezone }}</p>
       </div>
-      @if (windowChanged && windowInvalid) {
-        <p role="alert">End time must be more than 10 minutes after the start on the same day.</p>
+      <div class="nightly-editor__times">
+        <label>
+          Start time
+          <input type="time" [(ngModel)]="windowStart" [disabled]="saving()"
+            [attr.aria-invalid]="invalid || null" [attr.aria-describedby]="description" />
+        </label>
+        <label>
+          End time
+          <input type="time" [(ngModel)]="windowEnd" [disabled]="saving()"
+            [attr.aria-invalid]="invalid || null" [attr.aria-describedby]="description" />
+        </label>
+      </div>
+      @if (invalid) {
+        <p role="alert" [id]="'nightly-window-validation-' + pairId">End time must be more than 10 minutes after the start on the same day.</p>
       }
       @if (windowError()) { <p role="alert">{{ windowError() }}</p> }
-      @if (state()?.enabled) {
-        <button type="button" (click)="disableFromEditor()" [disabled]="saving()" aria-haspopup="dialog">Disable automatic benchmarks</button>
-      }
     </div>
     <div modal-footer class="nightly-editor__footer">
-      <button type="button" (click)="editing.set(false)" [disabled]="saving()">Cancel</button>
-      <button type="button" class="nightly-editor__save" (click)="saveWindow()"
-        [disabled]="saving() || !windowChanged || windowInvalid">{{ saving() ? 'Saving…' : 'Save window' }}</button>
+      @if (state()?.enabled) {
+        <button type="button" class="btn-secondary nightly-editor__disable" (click)="disableFromEditor()"
+          [disabled]="saving()" aria-haspopup="dialog">Disable automatic benchmarks</button>
+      }
+      <div class="nightly-editor__actions">
+        <button type="button" class="btn-secondary" (click)="editing.set(false)" [disabled]="saving()">Cancel</button>
+        <button type="button" class="btn-primary" (click)="saveWindow()"
+          [disabled]="saving() || !windowChanged || windowInvalid">{{ saving() ? 'Saving…' : 'Save window' }}</button>
+      </div>
     </div>
   </app-modal-form>
   <app-modal-confirm [visible]="confirming()" (visibleChange)="!saving() && confirming.set($event)"
