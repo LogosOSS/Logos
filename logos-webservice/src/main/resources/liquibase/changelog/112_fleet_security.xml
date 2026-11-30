@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="112-fleet-security" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE security_fleet_sources (
+                source TEXT PRIMARY KEY,
+                last_observed_at TIMESTAMPTZ,
+                last_complete_at TIMESTAMPTZ
+            );
+            CREATE TABLE security_fleet_hosts (
+                key TEXT PRIMARY KEY,
+                source TEXT NOT NULL REFERENCES security_fleet_sources(source),
+                kind TEXT NOT NULL CHECK (kind IN ('vm', 'physical')),
+                display_name TEXT NOT NULL,
+                groups JSONB NOT NULL DEFAULT '[]',
+                inventory_ref TEXT,
+                coverage TEXT NOT NULL DEFAULT 'not_covered'
+                    CHECK (coverage IN ('ok', 'stale', 'failed', 'not_covered')),
+                coverage_reason TEXT,
+                facts JSONB NOT NULL DEFAULT '{}',
+                observed_at TIMESTAMPTZ,
+                removed_at TIMESTAMPTZ,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE INDEX idx_security_fleet_hosts_source ON security_fleet_hosts(source);
+            CREATE TABLE security_fleet_containers (
+                host_key TEXT NOT NULL REFERENCES security_fleet_hosts(key) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                image_id TEXT NOT NULL,
+                image_ref TEXT,
+                repo_digests JSONB NOT NULL DEFAULT '[]',
+                compose_project TEXT,
+                compose_service TEXT,
+                PRIMARY KEY (host_key, name)
+            );
+            CREATE INDEX idx_security_fleet_containers_image ON security_fleet_containers(image_id);
+            CREATE TABLE security_fleet_images (
+                image_id TEXT PRIMARY KEY,
+                repositories JSONB NOT NULL DEFAULT '[]',
+                scan TEXT NOT NULL DEFAULT 'gap' CHECK (scan IN ('scanned', 'gap')),
+                gap_reason TEXT,
+                scanned_at TIMESTAMPTZ,
+                findings_scanned_at TIMESTAMPTZ,
+                repository_id BIGINT REFERENCES security_repositories(id) ON DELETE SET NULL
+            );
+            CREATE TABLE security_fleet_advisories (
+                advisory_id TEXT PRIMARY KEY,
+                title TEXT,
+                description TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE TABLE security_fleet_findings (
+                id BIGSERIAL PRIMARY KEY,
+                subject_kind TEXT NOT NULL CHECK (subject_kind IN ('image', 'host')),
+                subject_key TEXT NOT NULL,
+                advisory_id TEXT NOT NULL,
+                package TEXT NOT NULL,
+                installed_version TEXT NOT NULL,
+                fixed_version TEXT,
+                severity TEXT NOT NULL CHECK (severity IN ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+                target TEXT NOT NULL DEFAULT '',
+                scanned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (subject_kind, subject_key, advisory_id, package, installed_version, target)
+            );
+            CREATE INDEX idx_security_fleet_findings_advisory
+                ON security_fleet_findings(advisory_id, package, installed_version);
+            CREATE INDEX idx_security_fleet_findings_subject ON security_fleet_findings(subject_kind, subject_key);
+            CREATE TABLE security_fleet_assessments (
+                id BIGSERIAL PRIMARY KEY,
+                advisory_id TEXT NOT NULL,
+                package TEXT NOT NULL,
+                installed_version TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'analyzing', 'rated', 'failed')),
+                rating TEXT CHECK (rating IN ('urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant')),
+                report JSONB NOT NULL DEFAULT '{}',
+                answers JSONB NOT NULL DEFAULT '[]',
+                override JSONB,
+                evidence_fingerprint TEXT,
+                rated_fingerprint TEXT,
+                session_id BIGINT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+                error TEXT,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (advisory_id, package, installed_version)
+            );
+            CREATE TABLE security_fleet_assessment_events (
+                id BIGSERIAL PRIMARY KEY,
+                assessment_id BIGINT NOT NULL REFERENCES security_fleet_assessments(id) ON DELETE CASCADE,
+                status TEXT NOT NULL,
+                detail JSONB NOT NULL DEFAULT '{}',
+                created_by TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        ]]></sql>
+        <rollback>
+            <dropTable tableName="security_fleet_assessment_events"/>
+            <dropTable tableName="security_fleet_assessments"/>
+            <dropTable tableName="security_fleet_findings"/>
+            <dropTable tableName="security_fleet_advisories"/>
+            <dropTable tableName="security_fleet_images"/>
+            <dropTable tableName="security_fleet_containers"/>
+            <dropTable tableName="security_fleet_hosts"/>
+            <dropTable tableName="security_fleet_sources"/>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
