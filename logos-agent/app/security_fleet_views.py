@@ -49,14 +49,27 @@ CONTAINER_COLUMNS = """c.host_key, c.name, c.image_id, c.image_ref, c.repo_diges
     c.compose_service, i.scan, i.gap_reason, i.repositories, i.scanned_at, i.findings_scanned_at, i.repository_id"""
 
 
+def current_rating(row) -> str | None:
+    """The model rating, but only while it describes the current evidence.
+
+    A rating of superseded evidence (another host now runs the image, an answer arrived) stays
+    in `report` for reference. Until the pair is rated again it counts as unrated, so it falls back
+    to the conservative default instead of keeping a host clean on an outdated verdict.
+    """
+    if row["rating"] and row["rated_fingerprint"] == row["evidence_fingerprint"]:
+        return row["rating"]
+    return None
+
+
 def _pair(row) -> dict[str, Any]:
     severity = SEVERITIES[row["rank"] - 1]
-    rated = bool(row["rating"] or row["override"])
+    rating = current_rating(row)
+    rated = bool(rating or row["override"])
     report = row["report"] or {}
     return {
         "severity": severity,
         "known_exploited": row["known_exploited"],
-        "effective_rating": effective_rating(row["rating"], row["override"], severity, row["known_exploited"]),
+        "effective_rating": effective_rating(rating, row["override"], severity, row["known_exploited"]),
         "rated": rated,
         "pending": row["assessed"] and not rated,
         "assessment_id": row["id"],

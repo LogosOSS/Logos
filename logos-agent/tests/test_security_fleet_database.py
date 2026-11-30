@@ -696,6 +696,39 @@ async def test_summary_counts_and_rated_flag(database):
     assert findings["CVE-2026-0009"]["severity"] == "MEDIUM"
 
 
+async def test_rating_of_superseded_evidence_is_not_effective(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "not_relevant")
+    await rate(database, "CVE-2026-0002", "low")
+    summary = await security_fleet_views.summary()
+    assert summary["hosts"]["clean"] == 1 and summary["armed"] == []
+
+    later = snapshot([ok("a.example.org", IMG), ok("b.example.org", IMG)], at=T0 + timedelta(hours=1))
+    await security_fleet.ingest_inventory(later, "t")
+    await security_fleet.sync_assessments()
+
+    summary = await security_fleet_views.summary()
+    assert summary["hosts"]["critical"] == 2 and summary["hosts"]["clean"] == 0
+    assert [(a["advisory_id"], a["rating"], a["rated"]) for a in summary["armed"]] == [
+        ("CVE-2026-0001", "unconfirmed", False)
+    ]
+    assert summary["pending"] == 2
+    findings = {f["advisory_id"]: f for f in (await security_fleet_views.host_detail("b.example.org"))["findings"]}
+    assert findings["CVE-2026-0001"]["effective_rating"] == "unconfirmed"
+    assert findings["CVE-2026-0002"]["effective_rating"] is None and findings["CVE-2026-0002"]["pending"] is True
+
+    override = {"rating": "not_relevant", "reason": "r" * 20, "by": "admin", "at": T0.isoformat()}
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET override = CAST(:o AS jsonb) WHERE advisory_id = :id"),
+            {"o": json.dumps(override), "id": "CVE-2026-0001"},
+        )
+    summary = await security_fleet_views.summary()
+    assert summary["armed"] == [] and summary["hosts"]["clean"] == 2
+
+
 async def test_armed_truncation_keeps_rated_urgent_pairs(database):
     await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
     defaults = [vuln(f"CVE-2026-{n:05d}", "CRITICAL") for n in range(1002)]

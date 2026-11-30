@@ -380,7 +380,7 @@ TRACKED_CTE = """
                COALESCE(i.known_exploited, false) AS known_exploited,
                (COALESCE(i.known_exploited, false) OR p.rank = ANY(:assess_ranks)) AS assessed,
                a.id, a.status, a.rating, a.override, a.report, a.answers, a.session_id, a.created_at,
-               a.updated_at
+               a.updated_at, a.rated_fingerprint, a.evidence_fingerprint
         FROM pairs p
         LEFT JOIN security_incidents i ON i.advisory_id = p.advisory_id
         LEFT JOIN security_fleet_assessments a ON a.advisory_id = p.advisory_id AND a.package = p.package

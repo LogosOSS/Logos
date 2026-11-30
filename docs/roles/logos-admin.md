@@ -1184,6 +1184,10 @@ An **Unconfirmed** finding stays armed until an answer or an override removes th
 fact that can remove the risk, and the hosts that it applies to. For example: "Is `http2` enabled in any
 nginx `listen` directive?" The model rates the finding again when the evidence changes.
 
+A rating applies only to the evidence that the model saw. If the evidence changes, for example if one more host
+runs the image, the old rating stops counting. Until the model rates the finding again, the finding has no
+rating, as described above. An override from an admin stays in effect until the evidence changes.
+
 ### Read a host
 
 Select a host. The page shows the operating system, the kernel, the containers with their images, and the
