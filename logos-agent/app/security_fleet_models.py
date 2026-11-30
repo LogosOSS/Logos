@@ -49,6 +49,14 @@ class FleetContainer(Strict):
         return value
 
 
+def normalise_host_key(value: str) -> str:
+    """Canonical host key shared by inventory and scan intake."""
+    value = value.strip().lower()
+    if not HOSTNAME.match(value):
+        raise ValueError("Host key must be a hostname")
+    return value
+
+
 class FleetHost(Strict):
     key: str
     kind: Literal["vm", "physical"]
@@ -66,10 +74,7 @@ class FleetHost(Strict):
     @field_validator("key")
     @classmethod
     def host_key(cls, value: str) -> str:
-        value = value.strip().lower()
-        if not HOSTNAME.match(value):
-            raise ValueError("Host key must be a hostname")
-        return value
+        return normalise_host_key(value)
 
     @field_validator("groups")
     @classmethod

@@ -222,12 +222,14 @@ async def store_findings(
     results: list[dict],
     by: str,
     repository_id: int | None = None,
+    stale_ok: bool = False,
 ) -> dict:
     """Replace the subject's finding set with a full report.
 
     `results` are Trivy `Results` dicts keyed by their Trivy names. The staleness marker is
     `security_fleet_images.findings_scanned_at` for images and `security_fleet_host_scans` for
-    hosts, so an empty report is still recorded. `by` is the authorised caller.
+    hosts, so an empty report is still recorded. `by` is the authorised caller. With `stale_ok`
+    an older report is skipped as unchanged instead of raising.
     """
     rows: dict[tuple, dict[str, Any]] = {}
     advisories: dict[str, tuple[str, str]] = {}
@@ -277,6 +279,8 @@ async def store_findings(
             ).scalar_one()
         if last is not None and scanned_at < last:
             await conn.rollback()
+            if stale_ok:
+                return {"stored": 0, "unchanged": True}
             raise StaleSnapshot("Scan is older than the last accepted one")
         if last is not None and scanned_at == last:
             if subject_kind == "image" and repository_id is not None:

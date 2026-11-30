@@ -356,3 +356,44 @@ async def test_advisory_text_is_upserted_and_blank_text_keeps_the_old(database):
     async with database.connect() as conn:
         row = (await conn.execute(text("SELECT title, description FROM security_fleet_advisories"))).one()
     assert (row.title, row.description) == ("Second", "")
+
+
+async def test_fleet_scan_over_100_criticals_is_stored_without_incidents(database):
+    body = scan([vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"p{i}") for i in range(101)])
+    result = await security_scans.ingest_scan(body, "key:1")
+    assert result["stored"] == 101 and result["accepted"] == 0
+    assert await count(database, "security_incidents") == 0
+
+
+async def test_stale_repository_scan_runs_legacy_path_and_keeps_fleet_rows(database):
+    from app import security_store
+    from app.security_models import RepositoryInput
+
+    repo = await security_store.enroll(RepositoryInput(repo_slug="example/app", verification_command="make"), "admin")
+    later = T0 + timedelta(hours=1)
+    first = await security_scans.ingest_scan(
+        scan([vuln("CVE-2026-0002", "CRITICAL")], at=later, repository_id=repo["id"]), "admin"
+    )
+    assert first["accepted"] == 1
+    older = await security_scans.ingest_scan(
+        scan([vuln("CVE-2026-0002", "CRITICAL", installed="0.9")], repository_id=repo["id"]), "admin"
+    )
+    assert older["unchanged"] is True and older["stored"] == 0
+    assert [r.advisory_id for r in await finding_rows(database)] == ["CVE-2026-0002"]
+    async with database.connect() as conn:
+        seen = (await conn.execute(text("SELECT scanned_at FROM security_scan_observations"))).scalars().all()
+    assert seen == [later]
+
+
+async def test_scan_host_is_normalised_like_inventory_keys(database):
+    body = security_scans.ScanInput.model_validate(
+        {
+            "host": " App01.Example.org ",
+            "scanned_at": T0,
+            "report": {"Results": [{"Target": "p", "Vulnerabilities": [vuln()]}]},
+        }
+    )
+    await security_scans.ingest_scan(body, "t")
+    assert len(await finding_rows(database, "host", "app01.example.org")) == 1
+    with pytest.raises(ValueError):
+        security_scans.ScanInput.model_validate({"host": "not a host", "scanned_at": T0, "report": {}})

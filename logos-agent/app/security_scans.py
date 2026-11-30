@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 
 from . import db, security_fleet, security_store
+from .security_fleet_models import normalise_host_key
 from .security_models import IncidentInput
 
 
@@ -49,6 +50,11 @@ class ScanInput(BaseModel):
     host: str | None = Field(default=None, min_length=1, max_length=253)
     scanned_at: datetime
     report: TrivyReport
+
+    @field_validator("host")
+    @classmethod
+    def host_key(cls, value: str | None) -> str | None:
+        return None if value is None else normalise_host_key(value)
 
     @model_validator(mode="after")
     def one_target(self) -> "ScanInput":
@@ -95,8 +101,9 @@ def important_findings(body: ScanInput) -> dict[str, list[dict]]:
 
 async def ingest_scan(body: ScanInput, by: str) -> dict:
     """Store the full report as fleet findings, then run the repository path when a repository is given."""
-    findings = important_findings(body)
+    findings: dict[str, list[dict]] = {}
     if body.repository_id is not None:
+        findings = important_findings(body)
         async with db.sessionmaker()() as conn:
             exists = (
                 await conn.execute(
@@ -112,6 +119,7 @@ async def ingest_scan(body: ScanInput, by: str) -> dict:
         [r.model_dump(by_alias=True) for r in body.report.results],
         by,
         body.repository_id,
+        stale_ok=body.repository_id is not None,
     )
     if body.repository_id is None:
         return {"incident_ids": [], "accepted": 0, **stored}
