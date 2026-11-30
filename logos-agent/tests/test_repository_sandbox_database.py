@@ -14,12 +14,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
 from app import analysis_triggers, controls, db, inference_settings, main, model_policy, repository_context, triggers
 from app.auth import Principal
 from app.schemas import SessionStatus
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 # Taken before the shared fixture stubs it for the tests without a database.
 REAL_SESSION_MEMORY_MB = db.session_memory_mb
