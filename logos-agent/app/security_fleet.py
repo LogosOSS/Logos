@@ -863,8 +863,12 @@ async def cleanup(now: datetime) -> dict:
     async with db.sessionmaker()() as conn:
         gone = (
             (
+                # Locked until commit: an inventory snapshot that restores one of these hosts
+                # meanwhile either waits for the deletion or, having committed first, makes the
+                # re-checked condition false so the host is skipped.
                 await conn.execute(
-                    text("SELECT key FROM security_fleet_hosts WHERE removed_at < :cutoff"), {"cutoff": cutoff}
+                    text("SELECT key FROM security_fleet_hosts WHERE removed_at < :cutoff ORDER BY key FOR UPDATE"),
+                    {"cutoff": cutoff},
                 )
             )
             .scalars()

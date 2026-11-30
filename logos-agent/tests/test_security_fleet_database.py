@@ -3,6 +3,7 @@
 Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 """
 
+import asyncio
 import json
 import os
 
@@ -796,6 +797,26 @@ async def test_overview_sort_is_deterministic(database):
     ]
     assert view["hosts"][0]["counts"]["unconfirmed"] == 2
     assert (await security_fleet_views.overview())["hosts"] == view["hosts"]
+
+
+async def test_cleanup_keeps_a_host_that_inventory_restores_meanwhile(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE security_fleet_hosts SET removed_at = :at"), {"at": T0 - timedelta(days=40)})
+
+    restore = await database.connect()
+    transaction = await restore.begin()
+    await restore.execute(text("UPDATE security_fleet_hosts SET removed_at = NULL WHERE key = 'a.example.org'"))
+    cleanup = asyncio.create_task(security_fleet.cleanup(T0))
+    await asyncio.sleep(0.5)
+    assert not cleanup.done()
+    await transaction.commit()
+    await restore.close()
+
+    result = await cleanup
+    assert result["hosts"] == 0
+    assert list(await host_rows(database)) == ["a.example.org"]
+    assert await count(database, "security_fleet_containers") == 1
 
 
 async def test_cleanup_respects_30_and_90_days(database):
