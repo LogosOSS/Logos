@@ -132,6 +132,18 @@ The **Sleep** action on a locked lane still puts the lane to sleep. Use it only
 if you must make memory free at once. The planner then wakes the locked lane
 again.
 
+### Load a lane with a calibrated KV cache
+
+1. Open **Statistics → Local Providers**.
+2. Click **Load lane** and select the model.
+3. Select **Auto**, or select a calibrated size under **KV cache per GPU**.
+4. Click **Load**.
+
+Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
+The estimate does not show live capacity. A fixed worker KV cache takes priority over this choice.
+
+![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
+
 ### Worker Locks
 
 To keep all lanes of a worker as they are, lock the worker. Above the lane list
@@ -734,6 +746,19 @@ orchestrator keeps only one worker out of service at a time. The bar of a node
 has four parts: **Pull**, **Drain**, **Swap** and **Verify**. The bar shows how
 far the node is.
 
+A worker downloads its new image while it waits for the core. The part **Pull**
+and the second line of the status show this download:
+
+| State of the download | Part **Pull** | Second line of the status |
+|---|---|---|
+| The download runs | Flashes slowly | *downloading the image* |
+| The image is on the host | Full | *image downloaded* |
+| The download failed | Empty | *early download failed* |
+
+If the download failed, the node also shows a warning with the reason. A failed
+download does not stop the deployment. The worker downloads the image again when
+its own part of the deployment starts.
+
 ![Current deployment with a worker that drains](/img/roles/logos-admin-deployments-running.png)
 
 In the figure, the core succeeded. The worker waits in the part **Drain** until
@@ -873,7 +898,9 @@ The page has these parts, from top to bottom:
 - **Status tiles.** **Runner** shows the mode of the runner. **Sessions** shows
   the running sessions and the limit, and the sessions that wait. **Memory**
   shows the memory that the sessions reserve and the memory budget of the
-  host. **Platform capacity** shows if a new session can start, and the reason.
+  host. **Platform capacity** shows local GPU load and if a local session can start.
+  **Cloud admission** shows if a cloud session can start, and the reason.
+  The cloud decision does not use local GPU load or slots. Both tiles appear when the queues contain both types of session.
 - **Runner controls.** In **Mode**, select **Run**, **Stop new sessions** or
   **Pause everything**. **Stop new sessions** lets the running sessions
   finish. **Pause everything** pauses the running sessions and gives the
@@ -884,9 +911,11 @@ The page has these parts, from top to bottom:
 - **Sessions at once** sets the maximum number of sessions that run at the
   same time. The maximum is the number of sessions that the memory budget
   holds. You can only set a lower value. The value 0 starts no new session.
+- **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
   updates during a pause, and stays visible when the session resumes or finishes. **Run** excludes recorded
   pause time. Older sessions may lack some pause records.
@@ -923,6 +952,41 @@ example, after an improvement of the analysis. It does not change repositories
 that already have an analysis that is queued or that runs. The results go to
 the teams as proposals on their **Workflows** tab
 ([Team detail](app-admin.md#workflows)).
+
+### Choose a model for new sessions
+
+1. Open **Agents** and go to **Runner controls**.
+2. In **Model inference**, select **Local** or **Cloud**.
+3. For **Local**, select the **Inference model**. For **Cloud**, select the **Cloud provider and model**.
+4. Select **Save inference settings**.
+
+For **Local**, select a model served by Logos. The selector does not pin a worker.
+Select **Runner default (per-session model)** to keep the model picker in **New session**.
+If you set a model in **Runner controls**, the new session shows this model instead of a picker.
+
+For **Cloud**, choose a registered Logos provider that serves the Messages API and has a connected model.
+If the list is empty, open [**Providers**](#providers).
+Set **Provider Type** to `cloud` and **Cloud Provider** to `logos`.
+Enter the destination's HTTPS **Base URL** and **API Key**.
+Use the HTTPS origin or its `/v1` path.
+Then connect the model.
+Other provider types do not appear in the Agent selector.
+The agent sends inference through this environment's Logos gateway to the selected provider and model.
+The **Model inference** section does not display or accept a provider URL or an API key.
+
+Use a destination API key that permits only the necessary models.
+Make sure the repository data can go to the destination.
+The team's privacy setting still applies to its linked repositories.
+The destination Logos environment meters calls against the destination API key.
+
+If the provider's base URL changes, review the new destination in **Providers**.
+Then return to **Agents** and save the target again for new sessions.
+Existing sessions keep their original target and do not use the new URL.
+
+Changes apply to new sessions only. A session keeps the environment where it starts, such as Dev or Test.
+Selecting cloud inference does not move the session or its work to another Logos environment.
+
+![Cloud admission with a registered Logos provider and model selected](/img/roles/logos-admin-agent-inference.png)
 
 ### Start a Session
 
@@ -1063,3 +1127,223 @@ Image scanners can send critical Trivy findings through the admin API. The impor
 retains the image digest, scan time and findings without a fix. See the
 [agent service guide](https://github.com/LogosOSS/Logos/tree/main/logos-agent#scanner-evidence)
 for the request format and other source options.
+
+## Fleet security
+
+Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+examples below are illustrative. They use `example.org` names and do not show a real fleet.
+
+The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
+list of hosts and the Trivy findings of all severities. The model rates each important finding for this
+fleet. A Trivy severity alone does not show if a finding matters on your hosts.
+
+![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+
+### Host classes
+
+On this page, a finding is one advisory in one package at one installed version. Logos counts a finding one
+time, also if many hosts or images have it. An armed finding has the rating **Urgent** or **Unconfirmed**.
+Armed findings make a host critical.
+
+The first four totals at the top count hosts. **Pending** counts findings. Each host is in exactly one class.
+
+| Class | Meaning |
+|---|---|
+| Critical | The host has an armed finding. This includes a critical finding that has no rating yet. |
+| Relevant | The host has no armed finding. It has a finding that the model rated **Relevant**. |
+| Clean | The coverage is `ok`, and Logos scanned every image and package set that the orchestrator reported for the host. Logos found no armed and no relevant finding. |
+| Unknown | The coverage is not `ok`, or Logos did not scan an image or the package set of the host. |
+| Pending | A finding that the model must rate has no rating yet. This includes a critical finding without a rating, which is also armed. |
+
+Clean does not tell that Logos examined the host itself. A host with coverage `ok`, no containers and no
+packages in the inventory is clean. An unknown host is never shown as clean. A host with an armed finding stays
+critical, also if its coverage is not `ok`. Critical hosts come first. They are sorted by the number of armed
+findings, and **critical findings** on a host counts findings in the same way.
+The lists **Image coverage gaps** and **Removed in the last 30 days** show images that Logos did not scan and
+hosts that left the inventory.
+
+Use **Rating**, **Severity** and the search field to filter the page. Use **Group** to group the hosts
+by kind or by a group of the inventory, for example `cluster`. The page refreshes every 15 seconds.
+
+### How ratings work
+
+The model always rates each finding that has the severity `CRITICAL`, and each known exploited vulnerability.
+By default, it also rates `HIGH` findings. Other findings show their Trivy severity only. A rating applies to
+one advisory, one package and one installed version on all hosts that have it.
+
+| Rating | Meaning |
+|---|---|
+| Urgent | The host is affected as deployed. Act now. |
+| Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
+| Relevant | The host is affected. The impact as deployed is lower. |
+| Low | The host is affected. The impact as deployed is small. |
+| Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
+rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
+**Default** in the table. A high finding without a rating shows **Pending**.
+
+An **Unconfirmed** finding stays armed until an answer or an override removes the risk. A question names one
+fact that can remove the risk, and the hosts that it applies to. For example: "Is `http2` enabled in any
+nginx `listen` directive?" The model rates the finding again when the evidence changes.
+
+A rating applies only to the evidence that the model saw. If the evidence changes, for example if one more host
+runs the image, the old rating stops counting. Until the model rates the finding again, the finding has no
+rating, as described above. An override from an admin stays in effect until the evidence changes.
+
+### Read a host
+
+Select a host. The page shows the operating system, the kernel, the containers with their images, and the
+findings of all severities.
+
+![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+
+Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
+the recommended action. They also show open questions, earlier answers, the override and the event history.
+If an agent session rated the finding, a link opens that session on the **Agents** page.
+
+### Answer a question
+
+1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+2. Read the question and the hosts it applies to.
+3. Check the fact on the hosts. Do not guess.
+4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
+5. Select **Submit answer**.
+
+![An open question with an answer and the override form](/img/roles/logos-admin-fleet-question.png)
+
+Logos stores the answer with your name and the time. The answer is evidence. The model rates the finding
+again, and the new rating can remove the risk. You can answer only a question that the current rating asks.
+
+### Override a rating
+
+Use an override when you know the right rating for your hosts. Do not use an override when an answer to a
+question is enough.
+
+1. Open the finding.
+2. In **Override the rating**, select a rating.
+3. Enter the reason. Use at least 20 characters. Select **Set override**.
+
+The override replaces the model rating on the page and in the summary. It holds until the evidence of the
+finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
+the override and records an event. Select **Remove override** to clear it earlier.
+
+### Set up the intake
+
+The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
+account.
+
+1. Create a team in Logos. Make an admin the owner of the team.
+2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
+3. Create one API key for the team. Give this key to the orchestrator.
+4. In the GitHub repository, open **Settings → Environments** and select the deployment environment.
+5. Add the variable `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` with the ID of the team. If it is not set, key intake is off.
+6. Deploy again. The deploy workflow writes the environment variables to the `.env` file on the VM.
+
+Set the other settings in the table below the same way. A deployment without the GitHub workflows sets them
+in the `.env` file next to `docker-compose.yaml`.
+
+The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
+it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
+nginx drops header names with an underscore. Thus the rate gateway drops `logos_key`.
+
+The key must be active and belong to the team. A blank header counts as no header. A missing or unknown key
+gets 401. A key of another team gets 403. The key can use only the three routes below.
+
+| Setting | Default | Use |
+|---|---|---|
+| `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
+| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
+| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
+
+Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
+limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+proxy in front of the agent service too.
+
+### Intake routes
+
+All three routes accept the `logos-key` header. Use `example.org` names only in examples.
+
+**`POST /security/inventory`** sends one snapshot of the fleet in each run. A source owns its hosts. If
+`complete` is `true`, then the hosts of the source that are not in the request are marked as removed. If
+`complete` is `false`, then nothing is removed. A request with an older `observed_at` gets 409. A request with
+the same `observed_at` changes nothing.
+
+```json
+{
+  "source": "fleet-orchestrator",
+  "observed_at": "2026-11-30T10:00:00Z",
+  "complete": true,
+  "hosts": [{
+    "key": "app01.example.org",
+    "kind": "vm",
+    "display_name": "app01",
+    "groups": {"cluster": "cluster-a", "system": "web"},
+    "coverage": "ok",
+    "os": {"id": "debian", "version_id": "12"},
+    "kernel": "6.1.0-28-amd64",
+    "packages": {"openssl": "3.0.15-1"},
+    "containers": [{
+      "name": "web-nginx-1",
+      "image_ref": "registry.example.org/web/nginx:1.27",
+      "image_id": "sha256:<64 hexadecimal characters>"
+    }]
+  }],
+  "images": [{
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "repositories": ["registry.example.org/web/nginx"],
+    "scan": "scanned",
+    "scanned_at": "2026-11-30T09:55:00Z"
+  }]
+}
+```
+
+The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
+`ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most
+2000 hosts, 300 containers for each host, 300 packages for each host and 5000 images.
+
+The orchestrator must list every image that its containers reference in the `images` array. Logos has no scan
+status for an image that is not listed. Such an image stays a coverage gap, and its hosts stay unknown. Use
+`"scan": "gap"` and a `gap_reason` for an image that the orchestrator cannot scan.
+
+**`POST /security/scans/trivy`** sends the full Trivy report of one target. It replaces the stored findings
+of that target. Send exactly one of `image_digest` (the image ID) and `host`. All severities are stored.
+
+```json
+{
+  "host": "app01.example.org",
+  "scanned_at": "2026-11-30T09:58:00Z",
+  "report": {"Results": [{
+    "Target": "debian",
+    "Vulnerabilities": [{
+      "VulnerabilityID": "CVE-2099-0001",
+      "PkgName": "openssl",
+      "InstalledVersion": "3.0.15-1",
+      "FixedVersion": "3.0.16-1",
+      "Severity": "HIGH"
+    }]
+  }]}
+}
+```
+
+A report has at most 100 results and 20 000 rows. A scan with an older `scanned_at` gets 409.
+
+**`GET /security/fleet/summary`** returns counts for alerts. It returns the host classes, the number of
+findings for each rating, the number of pending findings, and a list of armed findings. Each armed finding
+has `rated`. The value is `false` if the rating is only the default for a critical finding. Alert on armed
+findings with `rated` set to `true`.
+
+The list of armed findings has at most 1000 entries. Rated entries come first, then urgent before
+unconfirmed, then by advisory ID, package and installed version. `armed_total` gives the number of all armed findings. If
+`armed_truncated` is `true`, then the list is not complete.
+
+```json
+{
+  "hosts": {"total": 8, "critical": 3, "relevant": 1, "clean": 2, "unknown": 2},
+  "pending": 2,
+  "armed_total": 1,
+  "armed_truncated": false,
+  "armed": [{"advisory_id": "CVE-2099-0001", "package": "openssl",
+             "installed_version": "3.0.15-1", "rating": "unconfirmed", "rated": true}]
+}
+```

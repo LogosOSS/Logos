@@ -25,11 +25,14 @@ from . import (
     db,
     docker_engine,
     github,
+    inference_settings,
     memory_budget,
     memory_usage,
     model_policy,
     pulse,
     repository_context,
+    security_fleet,
+    security_fleet_views,
     security_incidents,
     security_scans,
     security_store,
@@ -37,7 +40,7 @@ from . import (
     workspace_storage,
 )
 from .artifacts import read_artifact
-from .auth import Principal, require_agent_operator
+from .auth import Principal, require_agent_operator, require_security_ingest
 from .config import settings
 from .schemas import (
     TERMINAL_STATUSES,
@@ -46,6 +49,8 @@ from .schemas import (
     ControlState,
     ControlUpdate,
     EventKind,
+    InferenceSettings,
+    InferenceSettingsUpdate,
     InstructionState,
     InstructionUpdate,
     QueueMove,
@@ -58,8 +63,10 @@ from .schemas import (
     WorkspaceCreate,
     WorkspaceStorage,
 )
+from .security_fleet import BodyLimitMiddleware, StaleSnapshot
+from .security_fleet_models import AnswerInput, InventoryInput, OverrideInput
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
-from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block
+from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
 from .sessions import reserved_memory_mb as sessions_reserved_memory_mb
 from .sessions import resumption_base
 
@@ -91,7 +98,7 @@ async def lifespan(_app: FastAPI):
     # up to *show* the reason, and admission is gated on it anyway.
     policy = await model_policy.refresh()
     if not policy.ok:
-        logger.error("no session will start until the model policy is satisfied: %s", policy.detail)
+        logger.error("local sessions cannot start until the model policy is satisfied: %s", policy.detail)
     if settings.session_github_token and settings.session_github_token == settings.github_token:
         logger.warning(
             "session containers get the runner's own GitHub token: it can dispatch "
@@ -130,6 +137,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.add_middleware(BodyLimitMiddleware)
 
 
 # --- health ---------------------------------------------------------------
@@ -252,7 +260,9 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
     running = counts.get(SessionStatus.RUNNING.value, 0)
     paused = counts.get(SessionStatus.PAUSED.value, 0)
     control = await controls.current()
-    next_session = await db.next_queued_session() if counts.get(SessionStatus.QUEUED.value, 0) else None
+    queued = counts.get(SessionStatus.QUEUED.value, 0)
+    next_session = await db.next_queued_session() if queued else None
+    next_remote = await db.next_queued_session(remote=True) if queued else None
     memory_override = (next_session or {}).get("memory_override_mb")
     max_parallel = control.parallel_for(memory_override)
     may_start, reason = capacity.start_decision(reading, running=running, paused=paused, max_parallel=max_parallel)
@@ -263,6 +273,11 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
         memory_block = await memory_admission_block(control, override_mb=memory_override)
         if memory_block:
             may_start, reason = False, memory_block
+    remote_block = await remote_admission_block(
+        control,
+        active=running + paused + counts.get(SessionStatus.STARTING.value, 0),
+        override_mb=(next_remote or {}).get("memory_override_mb"),
+    )
     # The local-only model policy gates admission as hard as load does, so
     # the page that explains why nothing starts has to show it too — an
     # operator staring at an idle platform should not have to read the logs
@@ -283,11 +298,13 @@ async def get_capacity(_: Principal = Depends(require_agent_operator)) -> Capaci
         own_slots=own_slots,
         other_slots=other_slots,
         sessions_running=running,
-        sessions_queued=counts.get(SessionStatus.QUEUED.value, 0),
+        sessions_queued=queued,
         sessions_paused=paused,
         max_parallel=max_parallel,
         may_start=may_start,
         reason=reason,
+        remote_may_start=not remote_block,
+        remote_reason=remote_block or "Runner has room for remote sessions",
     )
 
 
@@ -370,6 +387,33 @@ async def get_models(_: Principal = Depends(require_agent_operator)) -> dict[str
         "local_only": policy.ok,
         "detail": policy.detail,
     }
+
+
+@app.get("/inference-settings", response_model=InferenceSettings, tags=["capacity"])
+async def get_inference_settings(_: Principal = Depends(require_agent_operator)) -> dict:
+    return await inference_settings.view()
+
+
+@app.put("/inference-settings", response_model=InferenceSettings, tags=["capacity"])
+async def put_inference_settings(
+    body: InferenceSettingsUpdate, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    if not principal.has_role("logos_admin"):
+        raise HTTPException(status_code=403, detail="Logos administrator role is required")
+    try:
+        state = await inference_settings.save(
+            body.mode, body.model, body.provider_id, body.model_id, principal.username
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "%s selected %s Agent inference (provider_id=%s, model_id=%s)",
+        principal.username,
+        body.mode,
+        body.provider_id,
+        body.model_id,
+    )
+    return state
 
 
 @app.get("/triggers", tags=["capacity"])
@@ -498,16 +542,19 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Private sessions cannot open a pull request or capture Dev screenshots",
         )
-    # Refuse a model that is not served locally at the point where a person
-    # asks for it, rather than accepting the session and failing it later:
-    # agent work must never bill a cloud provider, and the operator finds out
-    # in the form they submitted.
-    policy = await model_policy.refresh()
-    if not policy.allows(body.model):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=policy.refusal(body.model))
+    # An operator's saved choice applies to every new session, including
+    # this manual endpoint. The central insert captures it transactionally.
+    selected = await db.agent_inference_selection()
+    remote = selected.get("mode") == "cloud"
+    if not remote:
+        chosen = selected.get("model") or body.model
+        policy = await model_policy.refresh()
+        if not policy.allows(chosen):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=policy.refusal(chosen))
 
     task = body.task
     target: dict = {}
+    link = None
     if body.team_repository_id is not None:
         link = await db.coding_repository(body.team_repository_id)
         if link is None:
@@ -521,11 +568,6 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Dev screenshots are only available for the platform repository",
             )
-        # The same task a triggered session for this repository gets: the
-        # request, followed by the repository's build command and the
-        # instructions its team wrote.
-        with repository_context.scope(link):
-            task = await conventions.for_task(body.task)
         target = {
             "repo_url": link["repo_url"],
             "repo_slug": link["repo_slug"],
@@ -533,6 +575,24 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
             "verification_command": link.get("verification_command"),
             "repo_base_branch": link.get("branch") or "main",
         }
+    if remote and not await inference_settings.permits_pin(
+        {
+            "inference_provider_id": selected.get("provider_id"),
+            "inference_model_id": selected.get("model_id"),
+            "inference_base_url": selected.get("provider_base_url"),
+            "model": selected.get("model"),
+            **target,
+        }
+    ):
+        raise HTTPException(
+            status_code=409, detail="The selected remote Agent model is not eligible for this repository"
+        )
+    if link is not None:
+        # The same task a triggered session for this repository gets: the
+        # request, followed by the repository's build command and the
+        # instructions its team wrote.
+        with repository_context.scope(link):
+            task = await conventions.for_task(body.task)
     try:
         session_id = await db.create_session(
             workspace_id=body.workspace_id,
@@ -547,6 +607,7 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
             # An idle workspace that last worked on another repository moves
             # to this one's branch; a busy one is refused (db.WorkspaceBusy).
             point_workspace_at=target.get("repo_base_branch") or "main",
+            expected_inference=selected,
             **target,
         )
     except ValueError as exc:
@@ -645,6 +706,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             automatic_analysis=False if row.get("trigger_kind") == "analysis" else None,
             retry_analysis_session_id=session_id if row.get("trigger_kind") == "analysis" else None,
             point_workspace_at=resumption_base(row),
+            retry_inference_session_id=session_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -843,9 +905,80 @@ def _summary_fields(row: dict) -> dict:
 
 @app.post("/security/scans/trivy", tags=["security"])
 async def import_security_scan(
-    body: security_scans.ScanInput, principal: Principal = Depends(require_agent_operator)
+    body: security_scans.ScanInput, principal: Principal = Depends(require_security_ingest)
 ) -> dict:
     try:
         return await security_scans.ingest_scan(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/security/fleet", tags=["security"])
+async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
+    return await security_fleet_views.overview()
+
+
+@app.get("/security/fleet/summary", tags=["security"])
+async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> dict:
+    return await security_fleet_views.summary()
+
+
+@app.get("/security/fleet/hosts/{key}", tags=["security"])
+async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+    detail = await security_fleet_views.host_detail(key.strip().lower())
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
+    return detail
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])
+async def answer_fleet_assessment(
+    assessment_id: int, body: AnswerInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    try:
+        found = await security_fleet.answer(assessment_id, body, principal.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def override_fleet_assessment(
+    assessment_id: int, body: OverrideInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    if not await security_fleet.set_override(assessment_id, body, principal.username):
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.delete("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def remove_fleet_override(assessment_id: int, principal: Principal = Depends(require_agent_operator)) -> dict:
+    try:
+        found = await security_fleet.clear_override(assessment_id, principal.username)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.get("/security/fleet/assessments/{assessment_id}/events", tags=["security"])
+async def fleet_assessment_history(assessment_id: int, _: Principal = Depends(require_agent_operator)) -> list[dict]:
+    events = await security_fleet.history(assessment_id)
+    if events is None:
+        raise HTTPException(404, "Assessment not found")
+    return events
+
+
+@app.post("/security/inventory", tags=["security"])
+async def import_fleet_inventory(body: InventoryInput, principal: Principal = Depends(require_security_ingest)) -> dict:
+    try:
+        return await security_fleet.ingest_inventory(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

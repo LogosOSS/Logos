@@ -48,6 +48,19 @@
     </dependencyManagement>
 
     <dependencies>
+          <!-- Declare the WAR extraction tool so the SBOM includes the JAR shipped by the Boot packager. -->
+          <dependency>
+              <groupId>org.springframework.boot</groupId>
+              <artifactId>spring-boot-jarmode-tools</artifactId>
+              <scope>runtime</scope>
+              <exclusions>
+                  <!-- The executable WAR already contains the launcher classes. -->
+                  <exclusion>
+                      <groupId>org.springframework.boot</groupId>
+                      <artifactId>spring-boot-loader</artifactId>
+                  </exclusion>
+              </exclusions>
+          </dependency>
           <dependency>
               <groupId>org.springframework.boot</groupId>
               <artifactId>spring-boot-starter-web</artifactId>
@@ -151,8 +164,16 @@
         </testResources>
         <plugins>
             <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <!-- Maven already includes the declared jarmode-tools dependency. -->
+                    <includeTools>false</includeTools>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
