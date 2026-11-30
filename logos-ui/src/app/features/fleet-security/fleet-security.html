@@ -113,7 +113,7 @@
                             @if (f.known_exploited) { <span class="exploited">Exploited</span> }</td>
                           <td data-label="Package">{{ f.package }}</td>
                           <td data-label="Installed → fixed">{{ f.installed_version }} → {{ f.fixed_version || '—' }}</td>
-                          <td data-label="Severity"><span class="severity">{{ f.severity }}</span></td>
+                          <td data-label="Severity"><span class="severity" [class]="'sev-' + f.severity.toLowerCase()">{{ f.severity }}</span></td>
                           <td data-label="Rating"><span class="rating" [attr.data-rating]="f.effective_rating ?? (f.assessment_id === null ? 'none' : 'pending')">{{ ratingText(f) }}</span></td>
                           <td data-label="Source">{{ sourceText(f) }}</td>
                         </tr>

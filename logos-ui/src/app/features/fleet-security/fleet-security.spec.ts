@@ -201,6 +201,17 @@ describe('Fleet security page', () => {
     expect(line).toMatch(/^web-nginx-1 nginx:1\.27 \(sha256:ab12/);
   });
 
+  it('grades the severity column by severity', async () => {
+    await render();
+    await openFinding(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'].map((severity, i) =>
+      finding({ severity, advisory_id: `CVE-2026-000${i}` })));
+    const cells = [...el.querySelectorAll<HTMLElement>('td[data-label="Severity"] .severity')];
+    expect(cells.map(c => [c.textContent!.trim(), [...c.classList].filter(n => n.startsWith('sev-'))])).toEqual([
+      ['CRITICAL', ['sev-critical']], ['HIGH', ['sev-high']], ['MEDIUM', ['sev-medium']],
+      ['LOW', ['sev-low']], ['UNKNOWN', ['sev-unknown']],
+    ]);
+  });
+
   it('shows the assessment status only when it is not rated', async () => {
     await render();
     await openFinding([finding(), finding({ advisory_id: 'CVE-2026-5555', package: 'zlib', status: 'queued' })]);

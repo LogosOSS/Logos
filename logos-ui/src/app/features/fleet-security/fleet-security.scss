@@ -3,7 +3,7 @@
 .filters label { min-width: 0; } .filters .search { flex: 1 1 240px; }
 .filter-help { font-size: .76rem; margin: 6px 0 0; }
 .host-class { margin-top: 28px; } .host-class h2, .count { margin: 0 0 12px; }
-.count { color: rgb(var(--color-text-600)); font-weight: 400; }
+.count { color: rgb(var(--color-typography-700)); font-weight: 400; }
 .group-label { font-size: .9rem; margin: 18px 0 8px; }
 .hosts, .plain, .containers { list-style: none; margin: 0; padding: 0; }
 .plain li { padding: 8px 0; } .plain li p { margin: 2px 0; }
@@ -12,7 +12,7 @@
 .host-toggle { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; flex-wrap: wrap; width: 100%; padding: 14px 20px;
   background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .host-main { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.host-key { font-size: .91rem; overflow-wrap: anywhere; } .host-meta, .host-counts { font-size: .77rem; color: rgb(var(--color-text-600)); }
+.host-key { font-size: .91rem; overflow-wrap: anywhere; } .host-meta, .host-counts { font-size: .77rem; color: rgb(var(--color-typography-700)); }
 .host-counts { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; }
 .critical-count { color: #a33620; font-size: .8rem; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--color-background-300)); flex: none; align-self: center; }
@@ -22,7 +22,7 @@
 .containers li { padding: 3px 0; overflow-wrap: anywhere; }
 .table-wrap { max-width: 100%; overflow-x: auto; margin-top: 12px; }
 .findings { width: 100%; border-collapse: collapse; font-size: .8rem; }
-.findings th { text-align: left; font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: rgb(var(--color-text-600)); }
+.findings th { text-align: left; font-size: .7rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: rgb(var(--color-typography-700)); }
 .findings th, .findings td { padding: 8px 10px; border-bottom: 1px solid rgb(var(--color-background-300)); vertical-align: top; }
 .finding-row.open td { background: rgb(var(--color-background-100)); }
 .finding-detail > td { padding: 0 0 12px; }
@@ -46,6 +46,14 @@ h5 { margin: 14px 0 6px; font-size: .82rem; }
   .findings, .findings tbody, .findings tr, .findings td { display: block; width: 100%; }
   .finding-row { padding: 8px 0; border-bottom: 1px solid rgb(var(--color-background-300)); }
   .finding-row td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 8px; border: 0; padding: 3px 4px; overflow-wrap: anywhere; }
-  .finding-row td::before { content: attr(data-label); font-size: .7rem; font-weight: 700; color: rgb(var(--color-text-600)); }
+  .finding-row td::before { content: attr(data-label); font-size: .7rem; font-weight: 700; color: rgb(var(--color-typography-700)); }
   .finding-detail > td { padding: 0 0 12px; border: 0; }
 }
+/* Trivy severity, graded: the shared .severity style is a single red because the incidents page
+   shows only high and critical advisories. */
+.severity.sev-critical { color: #a33620; }
+.severity.sev-high { color: #8a5310; }
+.severity.sev-medium { color: inherit; font-weight: 600; }
+.severity.sev-low, .severity.sev-unknown { color: rgb(var(--color-typography-700)); font-weight: 500; }
+:host-context([data-theme='dark']) .severity.sev-critical { color: #f29a82; }
+:host-context([data-theme='dark']) .severity.sev-high { color: #e3b866; }
