@@ -35,10 +35,11 @@ ENV JAVA_VERSION=jdk-25.0.5.1+2
 # apt installs exact versions from a fixed Ubuntu archive snapshot, so every
 # build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
 # digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting.
+# design, hence the apt setting. These runtime packages are all in main.
 ARG APT_SNAPSHOT=20261117T000000Z
 RUN sed -i -E \
-      "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#g" \
+      -e "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#g" \
+      -e 's/^Components:.*/Components: main/' \
       /etc/apt/sources.list.d/ubuntu.sources \
   && ! grep -q -E '(archive|security)\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources \
   && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot

@@ -219,12 +219,12 @@ func TestProviderBatchPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.admission.keyStatement.Close()
-	g.exactDeployments, err = db.Prepare(deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id")
+	g.exactDeployments, err = db.Prepare(exactDeploymentQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.exactDeployments.Close()
-	g.allDeployments, err = db.Prepare(deploymentProjection + " ORDER BY p.id")
+	g.allDeployments, err = db.Prepare(allDeploymentsQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +271,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if sent != 1 {
 		t.Fatalf("provider inference dispatches after refusal = %d", sent)
 	}
+	checkQueueFileLifecycle(t, &g, k, policy, upload.filename, buf, media, ask)
 	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
 	ask(k, "GET", "/v1/files/"+mapped+"/content", nil, "", 403)
 	ask(k, "DELETE", "/v1/files/"+mapped, nil, "", 200)

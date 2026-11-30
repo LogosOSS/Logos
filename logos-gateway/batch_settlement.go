@@ -20,7 +20,7 @@ func (g *Gateway) startBatches(ctx context.Context) {
 	go scheduled(ctx, "provider batch reconciliation", interval, g.reconcileBatches)
 }
 func (g *Gateway) reconcileBatches(ctx context.Context) error {
-	rows, err := g.db.QueryContext(ctx, batchObjectsSQL+" WHERE b.kind='batch' AND b.execution='provider' AND b.settled_at IS NULL ORDER BY b.updated_at,b.id LIMIT 50")
+	rows, err := g.db.QueryContext(ctx, unsettledBatchesQuery)
 	if err != nil {
 		return err
 	}

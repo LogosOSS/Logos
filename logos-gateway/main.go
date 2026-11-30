@@ -110,12 +110,12 @@ func run() error {
 		return fmt.Errorf("prepare key lookup: %w", err)
 	}
 	defer a.keyStatement.Close()
-	exact, err := db.PrepareContext(ctx, deploymentProjection+" AND lower(m.name)=lower($2) ORDER BY p.id")
+	exact, err := db.PrepareContext(ctx, exactDeploymentQuery)
 	if err != nil {
 		return fmt.Errorf("prepare named deployment lookup: %w", err)
 	}
 	defer exact.Close()
-	all, err := db.PrepareContext(ctx, deploymentProjection+" ORDER BY p.id")
+	all, err := db.PrepareContext(ctx, allDeploymentsQuery)
 	if err != nil {
 		return fmt.Errorf("prepare alias lookup: %w", err)
 	}
@@ -148,7 +148,9 @@ func run() error {
 	}
 	g.startBatches(life)
 	g.startCloudQueue(life)
-	g.startJobs(life)
+	if err := g.startJobs(life); err != nil {
+		return err
+	}
 	server := gatewayServer(configured("GO_GATEWAY_LISTEN", ":8081"), g, time.Duration(asyncTimeout)*time.Millisecond)
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.ListenAndServe() }()
@@ -156,7 +158,7 @@ func run() error {
 	case err := <-errCh:
 		return err
 	case <-life.Done():
-		shutdown, end := context.WithTimeout(context.Background(), max(30*time.Second, g.drainTimeout))
+		shutdown, end := context.WithTimeout(context.WithoutCancel(life), max(30*time.Second, g.drainTimeout))
 		defer end()
 		return server.Shutdown(shutdown)
 	}

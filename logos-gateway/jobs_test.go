@@ -84,12 +84,17 @@ func TestCloudJobWithOnlyOneSlot(t *testing.T) {
 		return stmt
 	}
 	g.admission.keyStatement = prepare(quotaQuery)
-	g.exactDeployments = prepare(deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id")
-	g.allDeployments = prepare(deploymentProjection + " ORDER BY p.id")
+	g.exactDeployments = prepare(exactDeploymentQuery)
+	g.allDeployments = prepare(allDeploymentsQuery)
 	g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute)})
-	g.startJobs(ctx)
+	t.Setenv("LOGOS_GATEWAY_PUBLIC_ORIGIN", "https://logos.example")
+	if err := g.startJobs(ctx); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest("POST", "https://logos.example/jobs/openai/chat/completions", strings.NewReader(`{"model":"bench-cloud-model","messages":[{"role":"user","content":"async"}],"stream":true}`))
 	req.Header.Set("Authorization", "Bearer lg-bench-gw-0000")
+	req.Host = "client-supplied.example"
+	req.Header.Set("X-Forwarded-Host", "untrusted.example")
 	req.Header.Set("X-Logos-Provider", strconv.Itoa(pid))
 	rec := httptest.NewRecorder()
 	g.ServeHTTP(rec, req)
@@ -99,7 +104,7 @@ func TestCloudJobWithOnlyOneSlot(t *testing.T) {
 	id := string(parseObject(rec.Body.Bytes())["job_id"])
 	defer db.Exec("DELETE FROM jobs WHERE id=$1", id)
 	location := rec.Header().Get("Location")
-	if location != "https://logos.example/jobs/"+id {
+	if location != "/jobs/"+id || batchText(parseObject(rec.Body.Bytes())["status_url"]) != "https://logos.example/jobs/"+id {
 		t.Fatalf("Location %q", location)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; {
@@ -128,5 +133,101 @@ func TestCloudJobWithOnlyOneSlot(t *testing.T) {
 	g.jobStatus(rec, req, gatewayKey{id: 502, team: 501}, n)
 	if rec.Code != 403 {
 		t.Fatal("another key could get the job")
+	}
+}
+
+func TestJobPublicOriginRequiresAnOrigin(t *testing.T) {
+	for _, raw := range []string{"file:///tmp/status", "https://invalid.example/service", "https://user@example.com", "https://example.com?mode=test", "https://example.com#link", "https://%"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("LOGOS_GATEWAY_PUBLIC_ORIGIN", raw)
+			g := new(Gateway)
+			if err := g.startJobs(t.Context()); err == nil {
+				t.Fatalf("accepted %q", raw)
+			}
+		})
+	}
+}
+
+func TestJobErrorPreservesProviderDetails(t *testing.T) {
+	for _, tt := range []struct{ raw, fallback, message string }{
+		{`{"error":{"message":"not enough context","type":"invalid_request_error","code":"context_length_exceeded"}}`, "fallback", "not enough context"},
+		{`{"detail":"Unavailable"}`, "fallback", "Unavailable"},
+		{`{}`, "Interrupted by a restart", "Interrupted by a restart"},
+	} {
+		_, detail := jobError(400, []byte(tt.raw), tt.fallback)
+		b, err := json.Marshal(detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nested := parseObject(parseObject(b)["error"])
+		if message := batchText(nested["message"]); message != tt.message {
+			t.Fatalf("message %q, want %q", message, tt.message)
+		}
+	}
+}
+
+func TestJobStatusReflectsContextLengthErrors(t *testing.T) {
+	code, _ := jobError(500, []byte(`{"error":{"message":"maximum context length exceeded"}}`), "")
+	if code != 400 {
+		t.Fatalf("expected HTTP 400, got %d", code)
+	}
+}
+
+func TestPollHistoricalJobs(t *testing.T) {
+	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires dedicated gateway database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var guard bool
+	if err = db.QueryRow(`SELECT current_database()='logos_gateway_test' AND EXISTS(SELECT 1 FROM api_keys WHERE id=501 AND key_value='lg-bench-gw-0000')`).Scan(&guard); err != nil || !guard {
+		t.Fatal("dedicated job fixture required")
+	}
+	g := Gateway{db: db}
+	owner := gatewayKey{id: 501, team: 501}
+	cases := []struct {
+		status, result, errMessage string
+		code                       int
+		expected                   string
+	}{
+		{"pending", "", "", 200, `"result":null`},
+		{"success", `{"status_code":200,"data":{"encoding":"base64","content_type":"audio/wav","content_base64":"AAE="}}`, "", 200, `"content_base64":"AAE="`},
+		{"success", `{"status_code":500,"data":{"error":{"message":"maximum context length exceeded"}}}`, "", 400, "context_length_exceeded"},
+		{"success", `{"status_code":429,"data":{"detail":"Too many requests"}}`, "", 429, "rate_limit_error"},
+		{"failed", "", "Interrupted by restart", 500, "Interrupted by restart"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.status+"/"+strconv.Itoa(tc.code), func(t *testing.T) {
+			var id int
+			err := db.QueryRow(`INSERT INTO jobs(status,request_payload,result_payload,error_message,api_key_id,team_id) VALUES($1,'{}',nullif($2,'')::jsonb,nullif($3,''),501,501) RETURNING id`, tc.status, tc.result, tc.errMessage).Scan(&id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Exec("DELETE FROM jobs WHERE id=$1", id)
+			r := httptest.NewRequest("GET", "/jobs/"+strconv.Itoa(id), nil)
+			w := httptest.NewRecorder()
+			if !g.handleJob(w, r, owner, nil) || w.Code != tc.code || !strings.Contains(w.Body.String(), tc.expected) {
+				t.Fatalf("poll: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	g.jobStatus(w, httptest.NewRequest("GET", "/jobs/0", nil), owner, 0)
+	if w.Code != 404 {
+		t.Fatal("unknown job status", w.Code)
+	}
+}
+
+func TestQueuedResponseKeepsFirstStatus(t *testing.T) {
+	w := &queuedResponse{header: make(http.Header)}
+	w.WriteHeader(429)
+	w.WriteHeader(500)
+	_, err := w.Write([]byte("capacity"))
+	if err != nil || w.status != 429 || w.body.String() != "capacity" {
+		t.Fatal("incorrect queued response")
 	}
 }

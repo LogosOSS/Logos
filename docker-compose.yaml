@@ -372,6 +372,7 @@ services:
       logos-redis:
         condition: service_healthy
     environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb

@@ -32,6 +32,11 @@ const deploymentProjection = `SELECT m.id,m.name,p.id,p.provider_type,p.cloud_pr
  JOIN provider_processing_privacy region ON region.provider_id=p.id
  WHERE ed.api_key_id=$1`
 
+const (
+	exactDeploymentQuery = deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id"
+	allDeploymentsQuery  = deploymentProjection + " ORDER BY p.id"
+)
+
 func scanDeployments(ctx context.Context, stmt *sql.Stmt, args ...any) ([]deployment, error) {
 	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {

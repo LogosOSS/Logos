@@ -19,14 +19,27 @@ import (
 )
 
 type jobRuntime struct {
-	life    context.Context
-	slots   chan struct{}
-	timeout time.Duration
+	publicOrigin string
+	life         context.Context
+	slots        chan struct{}
+	timeout      time.Duration
 }
 type cloudJobKey struct{}
 
-func (g *Gateway) startJobs(ctx context.Context) {
-	g.jobs = jobRuntime{ctx, make(chan struct{}, batchSetting("LOGOS_GATEWAY_MAX_ASYNC_JOBS", 16)), time.Duration(batchSetting("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", 1800000)) * time.Millisecond}
+func (g *Gateway) startJobs(ctx context.Context) error {
+	origin := strings.TrimRight(configured("LOGOS_GATEWAY_PUBLIC_ORIGIN", ""), "/")
+	if origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("LOGOS_GATEWAY_PUBLIC_ORIGIN must be an HTTP or HTTPS origin")
+		}
+	}
+	g.jobs = jobRuntime{
+		publicOrigin: origin,
+		life:         ctx,
+		slots:        make(chan struct{}, batchSetting("LOGOS_GATEWAY_MAX_ASYNC_JOBS", 16)),
+		timeout:      time.Duration(batchSetting("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", 1800000)) * time.Millisecond,
+	}
 	// An interrupted request may have reached the provider. End its job without
 	// submitting the paid work a second time. A live job has a bounded deadline.
 	go func() {
@@ -45,6 +58,7 @@ func (g *Gateway) startJobs(ctx context.Context) {
 			}
 		}
 	}()
+	return nil
 }
 
 func (g *Gateway) handleJob(w http.ResponseWriter, r *http.Request, k gatewayKey, body []byte) bool {
@@ -155,11 +169,15 @@ func (g *Gateway) submitCloudJob(w http.ResponseWriter, r *http.Request, k gatew
 		} else if strings.HasPrefix(h.Get("Content-Type"), "text/") && utf8.Valid(out) {
 			data = string(out)
 		} else {
-			data = map[string]any{"content_type": h.Get("Content-Type"), "content_base64": out}
+			media := h.Get("Content-Type")
+			if media == "" {
+				media = "application/octet-stream"
+			}
+			data = map[string]any{"content_type": media, "content_base64": out, "encoding": "base64"}
 		}
 		result, err := json.Marshal(map[string]any{"data": data, "status_code": status})
 		if err == nil {
-			finish, done := context.WithTimeout(context.Background(), 10*time.Second)
+			finish, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer done()
 			_, err = g.db.ExecContext(finish, `UPDATE jobs SET status='success',result_payload=$2::jsonb,updated_at=now() WHERE id=$1 AND status='running'`, id, string(result))
 		}
@@ -167,12 +185,9 @@ func (g *Gateway) submitCloudJob(w http.ResponseWriter, r *http.Request, k gatew
 			log.Printf("persist job %d: %T", id, err)
 		}
 	}()
-	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	location := (&url.URL{Scheme: scheme, Host: r.Host, Path: "/jobs/" + strconv.Itoa(id)}).String()
-	w.Header().Set("Location", location)
+	pathToJob := "/jobs/" + strconv.Itoa(id)
+	w.Header().Set("Location", pathToJob)
+	location := g.jobs.publicOrigin + pathToJob
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(202)
 	return json.NewEncoder(w).Encode(map[string]any{"job_id": id, "team_id": k.team, "status_url": location})
@@ -249,27 +264,61 @@ func (g *Gateway) jobStatus(w http.ResponseWriter, r *http.Request, k gatewayKey
 		if json.Unmarshal(result, &value) == nil && value.Status >= 400 && value.Status <= 599 {
 			code = value.Status
 			payload["result"] = nil
-			payload["error"] = jobError(value.Data, http.StatusText(code))
+			code, payload["error"] = jobError(code, value.Data, http.StatusText(code))
 		}
 	} else if status == "failed" {
 		code = 500
-		payload["error"] = jobError(nil, failure.String)
+		code, payload["error"] = jobError(code, nil, failure.String)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func jobError(body []byte, fallback string) any {
+var jobErrorTypes = map[int]string{
+	400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error",
+	409: "conflict_error", 422: "invalid_request_error", 429: "rate_limit_error", 504: "timeout_error",
+}
+
+func jobError(code int, body []byte, fallback string) (int, any) {
 	fields := parseObject(body)
-	if nested := parseObject(fields["error"]); nested != nil {
-		return map[string]any{"error": nested}
+	nested := parseObject(fields["error"])
+	if nested == nil || batchText(nested["message"]) == "" {
+		msg := batchText(body)
+		for _, n := range []string{"detail", "message", "error"} {
+			if candidate := batchText(fields[n]); candidate != "" {
+				msg = candidate
+				break
+			}
+		}
+		if msg == "" {
+			msg = fallback
+		}
+		message, _ := json.Marshal(msg)
+		nested = object{"message": message}
 	}
-	for _, s := range []string{"detail", "message", "error"} {
-		if text := batchText(fields[s]); text != "" {
-			fallback = text
+	if nested["type"] == nil {
+		kind := jobErrorTypes[code]
+		if kind == "" {
+			kind = "api_error"
+			if code >= 400 && code < 500 {
+				kind = "invalid_request_error"
+			}
+		}
+		nested["type"], _ = json.Marshal(kind)
+	}
+	message := strings.ToLower(batchText(nested["message"]))
+	for _, pattern := range []string{"maximum context length", "exceeds the model's context window", "context length exceeded"} {
+		if strings.Contains(message, pattern) {
+			if nested["code"] == nil {
+				nested["code"] = json.RawMessage(`"context_length_exceeded"`)
+			}
+			if code >= 500 {
+				code = 400
+				nested["type"] = json.RawMessage(`"invalid_request_error"`)
+			}
 			break
 		}
 	}
-	return map[string]any{"error": map[string]any{"message": fallback, "type": "upstream_error", "code": nil, "param": nil}}
+	return code, map[string]object{"error": nested}
 }

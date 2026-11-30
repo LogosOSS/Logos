@@ -361,7 +361,10 @@ refuses a key that is not yours.
 
 Use the async job API for work that can wait but is not large. It frees the
 client from the wait and does not need the machinery of the Batch API.
-`POST /jobs/v1/chat/completions` returns `202` with a `Location` header.
+`POST /jobs/v1/chat/completions` returns `202` with a `Location` header pointing to the job on the same origin.
+In Compose the JSON `status_url` uses the configured public origin. Set
+`LOGOS_GATEWAY_PUBLIC_ORIGIN` when serving the API under a different hostname
+or port. A standalone gateway without a public origin returns a relative URL.
 `GET /jobs/{job_id}` polls for the result. These jobs run the ordinary pipeline.
 Logos bills them at the **standard** per-token rate. The batch discount comes
 from the batch endpoint of the provider, and only the routes above use it.

@@ -78,6 +78,8 @@ python3 summarize.py "$scratch/samples" > "$scratch/comparison.json"
 docker compose -f compose.yaml down --volumes
 ```
 
+The contract suite was also repeated after the review changes. It checks the public HTTP and ledger results plus local GPU scheduling and cloud isolation. [Post-review contract and artifact hashes](results/reviewed-contract.json)
+
 The quantitative project is named `logos-gateway-replay` and uses localhost port 35440. The contract test creates and removes a separate project. Its Go-only cases explicitly verify that the configured orchestrator port refuses connections. The Java comparison uses a reference WAR built before the public gateway moved out of the management service. Its SHA-256 and the measured Go executable's SHA-256 are recorded in the contract output.
 
 Each of the three six-run series has separate result files. Each raw sample carries the implementation, scenario, round and deterministic request ID. The percentile calculation uses nearest rank. Pairwise differences compare the same request in the same repetition. [Initial comparison](results/initial-comparison.json) · [Initial samples](results/initial-samples.jsonl.gz) · [Integrated HTTP and billing contracts](results/integrated-contract.json)

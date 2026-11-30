@@ -57,6 +57,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/logososs/${{ inputs.image }}
+          # The image is built from the checked-out PR head.
+          labels: org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
           tags: |
             type=ref,event=pr
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

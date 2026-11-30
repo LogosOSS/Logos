@@ -33,19 +33,25 @@ const batchGrantSQL = `WHERE p.provider_type='cloud' AND trim(coalesce(p.base_ur
 
 type batchRow interface{ Scan(...any) error }
 
+const (
+	batchProviderByIDQuery           = batchProviderSQL + " WHERE p.id=$1"
+	permittedBatchProviderQuery      = batchProviderSQL + batchGrantSQL + " AND p.id=$2"
+	listPermittedBatchProvidersQuery = batchProviderSQL + batchGrantSQL + " ORDER BY p.id"
+)
+
 func scanBatchProvider(row batchRow) (batchProvider, error) {
 	var p batchProvider
 	err := row.Scan(&p.id, &p.name, &p.base, &p.kind, &p.auth, &p.format, &p.secret, &p.capable, &p.checked)
 	return p, err
 }
 func (g *Gateway) batchProvider(ctx context.Context, id int) (batchProvider, error) {
-	return scanBatchProvider(g.db.QueryRowContext(ctx, batchProviderSQL+" WHERE p.id=$1", id))
+	return scanBatchProvider(g.db.QueryRowContext(ctx, batchProviderByIDQuery, id))
 }
 func (g *Gateway) batchGrant(ctx context.Context, key, id int) (batchProvider, error) {
-	return scanBatchProvider(g.db.QueryRowContext(ctx, batchProviderSQL+batchGrantSQL+" AND p.id=$2", key, id))
+	return scanBatchProvider(g.db.QueryRowContext(ctx, permittedBatchProviderQuery, key, id))
 }
 func (g *Gateway) batchCandidates(ctx context.Context, key int) ([]batchProvider, error) {
-	rows, err := g.db.QueryContext(ctx, batchProviderSQL+batchGrantSQL+" ORDER BY p.id", key)
+	rows, err := g.db.QueryContext(ctx, listPermittedBatchProvidersQuery, key)
 	if err != nil {
 		return nil, err
 	}

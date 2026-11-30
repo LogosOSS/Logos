@@ -28,12 +28,12 @@ cd "$(dirname "$0")/.."
 ready=0
 KILL_TARGET=""
 while IFS= read -r cid; do
-  if [ -n "$cid" ] && [ "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" = healthy ]; then
+  if [[ -n "$cid" && "$(docker inspect --format '{{.State.Health.Status}}' "$cid")" == healthy ]]; then
     ready=$((ready + 1))
     KILL_TARGET="$cid"
   fi
 done < <(docker compose -f "$COMPOSE_FILE" ps --status running -q logos-gateway)
-if [ "$ready" -lt 2 ]; then
+if ((ready < 2)); then
   echo "Need two healthy logos-gateway replicas under $COMPOSE_FILE (found $ready)." >&2
   echo "Start with: docker compose -f $COMPOSE_FILE up -d --scale logos-gateway=2" >&2
   exit 1

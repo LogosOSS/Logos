@@ -75,7 +75,7 @@ func (g *Gateway) learnFailedPoll(ctx context.Context, p batchProvider, b batchO
 	if input == "" {
 		return
 	}
-	file, err := scanBatchOwner(g.db.QueryRowContext(ctx, batchObjectsSQL+" WHERE b.kind='file' AND b.upstream_id=$1 AND b.provider_id=$2", input, p.id))
+	file, err := scanBatchOwner(g.db.QueryRowContext(ctx, providerInputFileQuery, input, p.id))
 	if err == nil {
 		g.learnBatchRefusal(ctx, p, file, reason)
 	}

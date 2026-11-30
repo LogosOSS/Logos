@@ -52,6 +52,12 @@ const allowedAgentTeam = `((s.team_repository_id IS NULL AND s.repo_slug IS NULL
 	        WHERE a.agent_session_id=s.id AND a.team_repository_id=tr.id AND a.team_id=tr.team_id
 	        AND (tr.automatic_workflow_analysis OR NOT (a.automatically_queued OR s.created_by='logos-agent (analysis)')))))) )`
 
+const (
+	bindAgentTagQuery    = `UPDATE agent_sessions s SET inference_client_tag=$2 WHERE s.inference_grant_hash=$1 AND inference_client_tag IS NULL AND ` + activeSession
+	agentIdentityQuery   = `SELECT s.id,p.id,m.id,m.name,p.base_url,coalesce(nullif(mp.api_key,''),p.api_key,''),` + allowedAgentTeam + agentScope
+	revalidateAgentQuery = `SELECT s.id,p.id,m.id,m.name,p.base_url` + agentScope + ` AND ` + allowedAgentTeam
+)
+
 type agentIdentity struct {
 	session           int64
 	provider, modelID int
@@ -162,7 +168,7 @@ func (g *Gateway) serveAgent(w http.ResponseWriter, r *http.Request) bool {
 func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, tag, beta string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	_, err := g.db.ExecContext(ctx, `UPDATE agent_sessions s SET inference_client_tag=$2 WHERE s.inference_grant_hash=$1 AND inference_client_tag IS NULL AND `+activeSession, hash, tag)
+	_, err := g.db.ExecContext(ctx, bindAgentTagQuery, hash, tag)
 	if err != nil {
 		reject(w, "Agent relay is unavailable", 503)
 		return
@@ -170,7 +176,7 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 	var grant agentIdentity
 	var base, key string
 	var permitted bool
-	err = g.db.QueryRowContext(ctx, `SELECT s.id,p.id,m.id,m.name,p.base_url,coalesce(nullif(mp.api_key,''),p.api_key,''),`+allowedAgentTeam+agentScope, hash, tag).Scan(&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &key, &permitted)
+	err = g.db.QueryRowContext(ctx, agentIdentityQuery, hash, tag).Scan(&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &key, &permitted)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, "Agent inference grant is invalid", 401)
 		return
@@ -308,7 +314,7 @@ func (g *Gateway) watchAgent(ctx context.Context, cancel context.CancelFunc, gra
 			var valid agentIdentity
 			var base string
 			check, done := context.WithTimeout(ctx, 2*time.Second)
-			err := g.db.QueryRowContext(check, `SELECT s.id,p.id,m.id,m.name,p.base_url`+agentScope+` AND `+allowedAgentTeam, hash, tag).Scan(&valid.session, &valid.provider, &valid.modelID, &valid.model, &base)
+			err := g.db.QueryRowContext(check, revalidateAgentQuery, hash, tag).Scan(&valid.session, &valid.provider, &valid.modelID, &valid.model, &base)
 			done()
 			target, ok := agentTarget(base)
 			valid.target = target

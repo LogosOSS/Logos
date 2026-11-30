@@ -195,7 +195,7 @@ func (g *Gateway) createQueueObjects(w http.ResponseWriter, r *http.Request, k g
 			return err
 		}
 	}
-	created, err := scanBatchOwner(tx.QueryRowContext(ctx, batchObjectsSQL+" WHERE b.kind=$1 AND b.upstream_id=$2", kind, publicID))
+	created, err := scanBatchOwner(tx.QueryRowContext(ctx, createdBatchQuery, kind, publicID))
 	if err != nil {
 		return err
 	}

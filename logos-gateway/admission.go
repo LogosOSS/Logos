@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
@@ -517,9 +516,10 @@ const quotaQuery = `SELECT ak.id,ak.key_value,ak.name,ak.key_type::text,ak.team_
  FROM api_keys ak LEFT JOIN teams t ON t.id=ak.team_id
  WHERE ak.key_value=$1 AND ak.is_active AND ak.internal_service IS NULL`
 
-// Use the exact release script (GatewayCloudRateLimiter.ADMIT_SCRIPT), including its trailing newline.
-// EVALSHA lets Java and Go share both the same loaded Redis script and window data.
-var rateScriptSHA = fmt.Sprintf("%x", sha1.Sum([]byte(rateScript)))
+// Redis names EVALSHA scripts by their content digest. This is the identifier
+// returned by SCRIPT LOAD for rateScript (including its trailing newline).
+// The RESP contract test checks that the identifier matches the shipped Lua.
+const rateScriptSHA = "da85a47c7c08c10bd455796d2cbfbe134c2b3387"
 
 const rateScript = `local rpm_key = KEYS[1]
 local tpm_key = KEYS[2]

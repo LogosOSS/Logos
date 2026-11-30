@@ -150,12 +150,12 @@ func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer g.admission.keyStatement.Close()
-	g.exactDeployments, err = db.Prepare(deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id")
+	g.exactDeployments, err = db.Prepare(exactDeploymentQuery)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer g.exactDeployments.Close()
-	g.allDeployments, err = db.Prepare(deploymentProjection + " ORDER BY p.id")
+	g.allDeployments, err = db.Prepare(allDeploymentsQuery)
 	if err != nil {
 		t.Fatal(err)
 	}

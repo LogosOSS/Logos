@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -66,6 +67,7 @@ func parseSearchResults(raw []byte) ([]searchHit, error) {
 	empty := false
 	field, address := "", ""
 	depth, fieldDepth := 0, 0
+	currentHit := -1
 	var buf strings.Builder
 	for {
 		tok, err := dec.Token()
@@ -89,6 +91,7 @@ func parseSearchResults(raw []byte) ([]searchHit, error) {
 				empty = true
 			}
 			if tag.Name.Local == "a" && slices.Contains(classes, "result__a") {
+				currentHit = -1
 				field, fieldDepth, address = "title", depth, searchAddress(href)
 				buf.Reset()
 			} else if slices.Contains(classes, "result__snippet") {
@@ -104,9 +107,13 @@ func parseSearchResults(raw []byte) ([]searchHit, error) {
 				value := strings.Join(strings.Fields(buf.String()), " ")
 				if field == "title" && address != "" && value != "" && !seen[address] {
 					seen[address] = true
+					if len(hits) == 10 {
+						return hits, nil
+					}
+					currentHit = len(hits)
 					hits = append(hits, searchHit{Title: limitedRunes(value, 300), URL: address})
-				} else if field == "snippet" && len(hits) > 0 {
-					hits[len(hits)-1].Snippet = limitedRunes(value, 1000)
+				} else if field == "snippet" && currentHit >= 0 {
+					hits[currentHit].Snippet = limitedRunes(value, 1000)
 					if len(hits) >= 10 {
 						return hits, nil
 					}
@@ -225,7 +232,10 @@ func historyForSearch(messages any) []any {
 				var hits []searchHit
 				for _, v := range arr(b["content"]) {
 					h := obj(v)
-					snippet, _ := base64.StdEncoding.DecodeString(str(h["encrypted_content"]))
+					snippet, err := base64.StdEncoding.DecodeString(str(h["encrypted_content"]))
+					if err != nil {
+						snippet = nil
+					}
 					hits = append(hits, searchHit{str(h["title"]), str(h["url"]), string(snippet)})
 				}
 				text := "No results."
@@ -465,16 +475,47 @@ func (g *Gateway) serveMessageSearch(w http.ResponseWriter, r *http.Request, k g
 			stream.event("ping", document{})
 		case answer := <-result:
 			if answer == nil || answer["type"] == "error" {
-				stream.event("error", document{"error": document{"type": "api_error", "message": firstText(obj(answer["error"])["message"], "Model turn unavailable")}})
+				detail := obj(answer["error"])
+				stream.event("error", document{"error": document{"type": firstText(detail["type"], "api_error"), "message": firstText(detail["message"], "Model turn unavailable")}})
 				return true
 			}
-			for i, block := range arr(answer["content"]) {
-				stream.event("content_block_start", document{"index": i, "content_block": block})
-				stream.event("content_block_stop", document{"index": i})
-			}
-			stream.event("message_delta", document{"delta": document{"stop_reason": answer["stop_reason"], "stop_sequence": answer["stop_sequence"]}, "usage": answer["usage"]})
-			stream.event("message_stop", document{})
+			stream.searchAnswer(answer)
 			return true
 		}
 	}
+}
+
+// A Messages SDK builds its final message from the block deltas of a streamed answer.
+func (s *dialectStream) searchAnswer(answer document) {
+	for i, raw := range arr(answer["content"]) {
+		block := obj(raw)
+		start := block
+		var delta document
+		switch block["type"] {
+		case "text":
+			start = textPart("")
+			delta = document{"type": "text_delta", "text": str(block["text"])}
+		case "thinking":
+			start = document{"type": "thinking", "thinking": "", "signature": ""}
+			delta = document{"type": "thinking_delta", "thinking": str(block["thinking"])}
+		case "tool_use", "server_tool_use":
+			start = maps.Clone(block)
+			start["input"] = document{}
+			input := obj(block["input"])
+			if input == nil {
+				input = document{}
+			}
+			delta = document{"type": "input_json_delta", "partial_json": compactValue(input)}
+		}
+		s.event("content_block_start", document{"index": i, "content_block": start})
+		if delta != nil {
+			s.event("content_block_delta", document{"index": i, "delta": delta})
+		}
+		if block["type"] == "thinking" && str(block["signature"]) != "" {
+			s.event("content_block_delta", document{"index": i, "delta": document{"type": "signature_delta", "signature": block["signature"]}})
+		}
+		s.event("content_block_stop", document{"index": i})
+	}
+	s.event("message_delta", document{"delta": document{"stop_reason": answer["stop_reason"], "stop_sequence": answer["stop_sequence"]}, "usage": answer["usage"]})
+	s.event("message_stop", document{})
 }

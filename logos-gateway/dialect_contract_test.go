@@ -32,6 +32,13 @@ func TestDialectCompatibilityBridge(t *testing.T) {
 		}
 		var answer any
 		switch q.Operation {
+		case "search_history":
+			answer = historyForSearch(q.Input["messages"])
+		case "search_stream_rest":
+			w := httptest.NewRecorder()
+			s := newDialectStream(deployment{}, &streamWriter{w: w})
+			s.searchAnswer(q.Input)
+			answer = w.Body.String()
 		case "to_messages":
 			answer = toMessages(q.Input)
 		case "to_responses", "to_chat_completions":
