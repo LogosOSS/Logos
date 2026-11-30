@@ -5068,7 +5068,7 @@ class DBManager:
                 return self.get_log_id_by_request_id(request_id)
             raise
 
-    def set_time_at_first_token(self, log_id: int):
+    def set_time_at_first_token(self, log_id: int, *, at: datetime.datetime | None = None):
         sql = text("""
                    UPDATE log_entry
                    SET time_at_first_token = :timestamp
@@ -5077,7 +5077,7 @@ class DBManager:
         self.session.execute(
             sql,
             {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc),
+                "timestamp": at if at is not None else datetime.datetime.now(datetime.timezone.utc),
                 "log_id": log_id,
             },
         )
@@ -5178,7 +5178,7 @@ class DBManager:
         model_id=None,
         provider_id=None,
         service_tier=None,
-        set_first_token: bool = False,
+        first_response_at: datetime.datetime | None = None,
         request_id=None,
         result_status=None,
         error_message=None,
@@ -5223,7 +5223,7 @@ class DBManager:
             "timestamp": datetime.datetime.now(datetime.timezone.utc),
             "log_id": log_id,
             "request_id": request_id,
-            "first_token": datetime.datetime.now(datetime.timezone.utc) if set_first_token else None,
+            "first_token": first_response_at,
         }
         if status_value is not None:
             assignments.append("result_status     = :result_status")

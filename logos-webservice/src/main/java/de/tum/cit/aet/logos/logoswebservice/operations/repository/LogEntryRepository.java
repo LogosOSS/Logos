@@ -1354,7 +1354,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
      * first token). Covers local workers and cloud providers alike; each row
      * says which it is, classified as {@link #findTimeSeries} does (a provider
      * whose privacy level is LOCAL, or none, is local; a request without a
-     * provider counts as local too).
+     * provider counts as local too). The serial timeline uses only successful
+     * requests with all four ordered, exact timestamps. Compute the intervals
+     * per request before taking percentiles, not by subtracting percentiles.
      *
      * The window predicate, the scope and the provider-call split are the ones
      * {@link #findModelBreakdown} uses, so a model's averages there and its
@@ -1376,6 +1378,8 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         WITH finished AS (
             SELECT le.model_id, le.model_name, le.provider_id, le.reasoning_effort,
                    (logos_stats_request_state(le.result_status, le.timestamp_response, le.timestamp_forwarding, le.timestamp_provider_call) = 'error') AS failed,
+                   le.timestamp_request AS arrived_at, le.timestamp_provider_call AS called_at,
+                   le.time_at_first_token AS first_at, le.timestamp_provider_response AS completed_at,
                    CASE WHEN le.timestamp_request IS NOT NULL
                           AND COALESCE(le.timestamp_provider_call, le.timestamp_forwarding) IS NOT NULL
                         THEN EXTRACT(EPOCH FROM (COALESCE(le.timestamp_provider_call, le.timestamp_forwarding)
@@ -1401,11 +1405,16 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
         ),
+        timed AS (
+            SELECT f.*,
+                   (arrived_at <= called_at AND called_at <= first_at AND first_at <= completed_at) AS complete_timing
+            FROM finished f
+        ),
         named AS (
             SELECT f.*, m.id AS live_model_id, m.name AS live_model_name,
                    CASE WHEN m.id IS NULL THEN f.model_name END AS deleted_model_name,
                    CASE WHEN m.id IS NULL AND f.model_name IS NULL THEN f.model_id END AS unnamed_model_id
-            FROM finished f
+            FROM timed f
             LEFT JOIN models m ON m.id = f.model_id
         )
         SELECT COALESCE(f.live_model_id, MIN(f.model_id)) AS modelId,
@@ -1422,7 +1431,20 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
                (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.upstream_ms))::double precision AS upstreamP95Ms,
                COUNT(f.ttft_ms)::bigint AS ttftSamples,
                (percentile_cont(0.5)  WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP50Ms,
-               (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP95Ms
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP95Ms,
+               COUNT(*) FILTER (WHERE f.complete_timing AND NOT f.failed)::bigint AS timelineSamples,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.called_at - f.arrived_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineLogosP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.called_at - f.arrived_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineLogosP95Ms,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.first_at - f.called_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineProviderFirstP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.first_at - f.called_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineProviderFirstP95Ms,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.completed_at - f.first_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineAfterFirstP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.completed_at - f.first_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineAfterFirstP95Ms
         FROM named f
         LEFT JOIN providers p ON p.id = f.provider_id
         GROUP BY f.live_model_id, f.live_model_name, f.deleted_model_name, f.unnamed_model_id, f.provider_id, p.name,

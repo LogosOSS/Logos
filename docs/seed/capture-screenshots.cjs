@@ -937,17 +937,23 @@ const SHOTS = [
         await route.fulfill({ json: {
           range: { start: range.start_date, end: range.end_date },
           rows: [
-            { reasoningEffort: "low", requestCount: 60, ttftSamples: 60, upstreamP50Ms: 850, upstreamP95Ms: 1500 },
-            { reasoningEffort: "medium", requestCount: 42, ttftSamples: 38, upstreamP50Ms: 1100, upstreamP95Ms: 2400 },
-          ].map(row => ({
-            modelId: Number(ids.model), modelName: "llama-3.1-8b-instruct",
-            providerId: Number(ids.worker), providerName: "Docs Local Worker", local: true, errorCount: 0,
-            queueP50Ms: 17, queueP95Ms: 55, ttftP50Ms: 135, ttftP95Ms: 420, ...row,
-          })),
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "low", requestCount: 96,
+              timeline: { samples: 92, logosP50Ms: 18, logosP95Ms: 60, providerFirstP50Ms: 210,
+                providerFirstP95Ms: 510, afterFirstP50Ms: 1200, afterFirstP95Ms: 2400 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "low", requestCount: 84,
+              timeline: { samples: 80, logosP50Ms: 22, logosP95Ms: 72, providerFirstP50Ms: 950,
+                providerFirstP95Ms: 2400, afterFirstP50Ms: 1300, afterFirstP95Ms: 2600 } },
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "high", requestCount: 68,
+              timeline: { samples: 66, logosP50Ms: 20, logosP95Ms: 65, providerFirstP50Ms: 800,
+                providerFirstP95Ms: 1800, afterFirstP50Ms: 3100, afterFirstP95Ms: 6900 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "high", requestCount: 72,
+              timeline: { samples: 69, logosP50Ms: 24, logosP95Ms: 76, providerFirstP50Ms: 1900,
+                providerFirstP95Ms: 4200, afterFirstP50Ms: 3400, afterFirstP95Ms: 7300 } },
+          ].map(row => ({ modelId: Number(ids.model), local: true, ...row })),
         } });
       });
       await resultsView(p, ids, ["Request measurements"]);
-      await p.locator(".latency-chart").first().waitFor();
+      await p.getByRole("region", { name: "Provider TTFT" }).getByText("510 ms").waitFor();
       await p.unroute(endpoint);
     },
   },
