@@ -8,6 +8,8 @@ import os
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+
+from app import db
 from tests.fleet_database import fleet_database
 
 pytestmark = pytest.mark.skipif(
@@ -84,3 +86,34 @@ async def test_fleet_schema_applies_and_enforces_enums(database):
         await conn.execute(text("DELETE FROM security_fleet_hosts WHERE key = 'host-a'"))
         remaining = await conn.scalar(text("SELECT count(*) FROM security_fleet_containers"))
     assert remaining == 0
+
+
+async def test_key_lookup_enforces_team_and_active(database):
+    team, other = 3, 9
+    keys = {
+        "k-ingest": (team, True),
+        "k-other": (other, True),
+        "k-inactive": (team, False),
+        "k-teamless": (None, True),
+    }
+    ids = {}
+    async with database.begin() as conn:
+        for value, (team_id, active) in keys.items():
+            ids[value] = (
+                await conn.execute(
+                    text("INSERT INTO api_keys (key_value, team_id, is_active) VALUES (:v, :t, :a) RETURNING id"),
+                    {"v": value, "t": team_id, "a": active},
+                )
+            ).scalar_one()
+
+    assert await db.ingest_key_id("k-ingest", team) == ids["k-ingest"]
+    assert await db.ingest_key_id("k-other", team) is None
+    assert await db.ingest_key_id("k-inactive", team) is None
+    assert await db.ingest_key_id("k-teamless", team) is None
+    assert await db.ingest_key_id("unknown", team) is None
+
+    assert await db.active_key_team("k-ingest") == team
+    assert await db.active_key_team("k-other") == other
+    assert await db.active_key_team("k-inactive") is None
+    assert await db.active_key_team("k-teamless") is None
+    assert await db.active_key_team("unknown") is None
