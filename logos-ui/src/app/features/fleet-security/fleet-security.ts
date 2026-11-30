@@ -42,7 +42,7 @@ interface FleetEvent {
   detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null } | null;
 }
 interface HostGroup { label: string; hosts: FleetHost[] }
-type EventState = FleetEvent[] | 'loading' | 'error';
+type EventState = FleetEvent[] | 'loading' | { error: string };
 
 const BASE = '/api/agent/security/fleet';
 const MIN_TEXT = 20;
@@ -188,6 +188,7 @@ export class FleetSecurity implements OnInit {
   findingId(hostKey: string, f: Finding): string { return `${hostKey}|${this.findingKey(f)}`; }
   ratingText(f: Finding): string {
     if (f.effective_rating) return this.label(f.effective_rating);
+    if (f.assessment_id !== null && f.status === 'failed') return 'failed';
     return f.pending || f.assessment_id !== null ? 'pending' : '—';
   }
   sourceText(f: Finding): string {
@@ -238,13 +239,21 @@ export class FleetSecurity implements OnInit {
   }
 
   eventState(id: number): EventState | undefined { return this.events()[id]; }
+  eventList(id: number): FleetEvent[] | null {
+    const state = this.events()[id];
+    return Array.isArray(state) ? state : null;
+  }
+  eventError(id: number): string {
+    const state = this.events()[id];
+    return state !== undefined && typeof state === 'object' && !Array.isArray(state) ? state.error : '';
+  }
   async toggleEvents(id: number): Promise<void> {
     if (this.events()[id] !== undefined) { this.events.update(e => without(e, id)); return; }
     this.events.update(e => ({ ...e, [id]: 'loading' }));
     try {
       const list = await firstValueFrom(this.http.get<FleetEvent[]>(`${BASE}/assessments/${id}/events`));
       this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: list } : e));
-    } catch { this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: 'error' } : e)); }
+    } catch (err) { this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: { error: this.message(err) } } : e)); }
   }
   eventLabel(status: string): string { return EVENT_LABELS[status] ?? status; }
   eventText(e: FleetEvent): string {

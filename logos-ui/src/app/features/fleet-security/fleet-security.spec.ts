@@ -140,10 +140,12 @@ describe('Fleet security page', () => {
         severity: 'HIGH', effective_rating: null, rated: false, pending: true, assessment_id: 8 }),
       finding({ advisory_id: 'CVE-2026-3333', package: 'zlib', severity: 'MEDIUM', effective_rating: null, rated: false,
         pending: false, assessment_id: null }),
+      finding({ advisory_id: 'CVE-2026-4444', package: 'openssl', severity: 'HIGH', effective_rating: null, rated: false,
+        pending: true, assessment_id: 9, status: 'failed' }),
     ]));
     await settle();
     const rows = [...el.querySelectorAll('tr.finding-row')].map(r => r.textContent!.replace(/\s+/g, ' '));
-    expect(rows.length).toBe(3);
+    expect(rows.length).toBe(4);
     expect(rows[0]).toContain('CVE-2026-1234');
     expect(rows[0]).toContain('1.27.0 → 1.27.3');
     expect(rows[0]).toContain('Unconfirmed');
@@ -151,6 +153,8 @@ describe('Fleet security page', () => {
     expect(rows[1]).toContain('pending');
     expect(rows[2]).toContain('MEDIUM');
     expect(rows[2]).toContain('—');
+    expect(rows[3]).toContain('failed');
+    expect(rows[3]).not.toContain('pending');
   });
 
   it('submits an answer and reloads the host', async () => {
@@ -180,6 +184,14 @@ describe('Fleet security page', () => {
     http.expectOne(OVERVIEW).flush(overview());
     await settle();
     expect(el.textContent).toContain('No, every listener uses HTTP/1.1 only.');
+    const history = el.querySelector<HTMLButtonElement>('button.events-toggle')!;
+    history.click();
+    await settle();
+    expect(history.getAttribute('aria-expanded')).toBe('true');
+    http.expectOne(`${OVERVIEW}/assessments/7/events`)
+      .flush({ detail: 'Assessment not found' }, { status: 404, statusText: 'Not Found' });
+    await settle();
+    expect(el.querySelector('.events-error[role="alert"]')?.textContent).toContain('Assessment not found');
   });
 
   it('keeps override disabled until a reason of 20 characters', async () => {
@@ -214,6 +226,115 @@ describe('Fleet security page', () => {
     http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail([finding()]));
     http.expectOne(OVERVIEW).flush(overview());
     await settle();
+  });
+
+  function keysIn(selector: string): string[] {
+    return [...el.querySelectorAll(`${selector} .host-key`)].map(k => k.textContent!.trim());
+  }
+  function allKeys(): string[] { return [...el.querySelectorAll('.host-key')].map(k => k.textContent!.trim()); }
+
+  it('keeps server order inside groups by kind and by a groups key', async () => {
+    await render({
+      counts: { critical: 4, relevant: 0, clean: 0, unknown: 0, pending: 0 },
+      hosts: [
+        host('h1.example.org', 'critical', { kind: 'vm', groups: { cluster: 'cluster-b' }, counts: counts({ urgent: 3 }) }),
+        host('h2.example.org', 'critical', { kind: 'physical', groups: { cluster: 'cluster-a', system: 'db' }, counts: counts({ urgent: 2 }) }),
+        host('h3.example.org', 'critical', { kind: 'vm', groups: { cluster: 'cluster-a' }, counts: counts({ urgent: 1 }) }),
+        host('h0.example.org', 'critical', { kind: 'vm', groups: {}, counts: counts({ unconfirmed: 1 }) }),
+      ],
+      gaps: [], removed: [],
+    });
+    const grouping = el.querySelector<HTMLSelectElement>('select[name="grouping"]')!;
+    expect([...grouping.options].map(o => o.value)).toEqual(['none', 'kind', 'cluster', 'system']);
+    const sequence = () => [...el.querySelectorAll('.class-critical .group-label, .class-critical .host-key')]
+      .map(n => n.textContent!.replace(/\s+/g, ' ').trim());
+    expect(sequence()).toEqual(['h1.example.org', 'h2.example.org', 'h3.example.org', 'h0.example.org']);
+    await type(grouping, 'kind');
+    expect(sequence()).toEqual(['physical (1)', 'h2.example.org', 'vm (3)', 'h1.example.org', 'h3.example.org', 'h0.example.org']);
+    await type(grouping, 'cluster');
+    expect(sequence()).toEqual(['cluster-a (2)', 'h2.example.org', 'h3.example.org', 'cluster-b (1)', 'h1.example.org',
+      'No cluster (1)', 'h0.example.org']);
+    await type(grouping, 'none');
+    expect(sequence()).toEqual(['h1.example.org', 'h2.example.org', 'h3.example.org', 'h0.example.org']);
+  });
+
+  it('rating filter including pending narrows the host lists', async () => {
+    await render();
+    const rating = el.querySelector<HTMLSelectElement>('select[name="rating"]')!;
+    expect([...rating.options].map(o => o.value))
+      .toEqual(['all', 'urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant', 'pending']);
+    await type(rating, 'pending');
+    expect(allKeys()).toEqual(['alpha.example.org']);
+    expect(el.querySelector('details.class-clean summary')!.textContent).toContain('(0)');
+    await type(rating, 'urgent');
+    expect(allKeys()).toEqual(['zeta.example.org']);
+    await type(rating, 'unconfirmed');
+    expect(keysIn('.class-critical')).toEqual(['zeta.example.org', 'alpha.example.org']);
+    await type(rating, 'relevant');
+    expect(allKeys()).toEqual(['rel01.example.org']);
+    expect(el.querySelector('.class-critical')!.textContent).toContain('No critical hosts in this view');
+    await type(rating, 'all');
+    expect(allKeys().length).toBe(5);
+  });
+
+  it('text filter matches host key, display name and image refs', async () => {
+    const data = overview();
+    data.hosts[2] = host('rel01.example.org', 'relevant', { display_name: 'Billing primary', counts: counts({ relevant: 1 }) });
+    data.hosts[3] = host('clean01.example.org', 'clean', {
+      containers: [{ name: 'cache', image_id: 'sha256:cd34', image_ref: 'registry.example.org/cache:2', image_status: 'scanned' }] });
+    await render(data);
+    const search = el.querySelector<HTMLInputElement>('input[name="text"]')!;
+    await type(search, 'ZETA');
+    expect(allKeys()).toEqual(['zeta.example.org']);
+    await type(search, 'billing');
+    expect(allKeys()).toEqual(['rel01.example.org']);
+    await type(search, 'cache:2');
+    expect(allKeys()).toEqual(['clean01.example.org']);
+    await type(search, 'nginx:1.27');
+    expect(allKeys()).toEqual(['zeta.example.org', 'alpha.example.org', 'rel01.example.org', 'stale01.example.org']);
+    await type(search, 'CVE-2026-1234');
+    expect(allKeys()).toEqual([]);
+    await type(search, '  ');
+    expect(allKeys().length).toBe(5);
+  });
+
+  it("severity filter narrows an expanded host's findings", async () => {
+    await render();
+    hostToggle('zeta.example.org').click();
+    await settle();
+    http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`).flush(detail([
+      finding(),
+      finding({ advisory_id: 'CVE-2026-2222', package: 'libxml2', severity: 'HIGH', effective_rating: null, pending: true, assessment_id: 8 }),
+      finding({ advisory_id: 'CVE-2026-3333', package: 'zlib', severity: 'MEDIUM', effective_rating: null, pending: false, assessment_id: null }),
+    ]));
+    await settle();
+    const advisories = () => [...el.querySelectorAll('tr.finding-row .finding-toggle')].map(b => b.textContent!.trim());
+    expect(advisories()).toEqual(['CVE-2026-1234', 'CVE-2026-2222', 'CVE-2026-3333']);
+    const severity = el.querySelector<HTMLSelectElement>('select[name="severity"]')!;
+    expect([...severity.options].map(o => o.value)).toEqual(['all', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW']);
+    await type(severity, 'HIGH');
+    expect(advisories()).toEqual(['CVE-2026-2222']);
+    expect(allKeys().length).toBe(5);
+    await type(severity, 'LOW');
+    expect(advisories()).toEqual([]);
+    expect(el.querySelector('.findings tbody')!.textContent).toContain('No findings match the filters.');
+    await type(severity, 'all');
+    expect(advisories().length).toBe(3);
+  });
+
+  it('stops polling when destroyed', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await render();
+      vi.advanceTimersByTime(15_000);
+      http.expectOne(OVERVIEW).flush(overview());
+      await settle();
+      vi.advanceTimersByTime(14_999);
+      http.expectNone(OVERVIEW);
+      fixture.destroy();
+      vi.advanceTimersByTime(60_000);
+      http.expectNone(OVERVIEW);
+    } finally { vi.useRealTimers(); }
   });
 
   it('renders API text as text, not HTML', async () => {

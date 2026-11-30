@@ -193,13 +193,12 @@
           <small>At least {{ minText }} characters</small></div>
       </form>
       <div class="actions links">
-        <button type="button" class="text-btn" (click)="toggleEvents(id)" [attr.aria-expanded]="eventState(id) !== undefined">Event history</button>
+        <button type="button" class="text-btn events-toggle" (click)="toggleEvents(id)" [attr.aria-expanded]="eventState(id) !== undefined">Event history</button>
         @if (f.session_id) { <a class="session-link" routerLink="/agents" [queryParams]="{ session: f.session_id }">Agent session #{{ f.session_id }}</a> }
       </div>
-      @let events = eventState(id);
-      @if (events === 'loading') { <p role="status" class="muted">Loading event history…</p> }
-      @else if (events === 'error') { <p role="alert" class="error-text">Could not load the event history.</p> }
-      @else if (events) {
+      @if (eventState(id) === 'loading') { <p role="status" class="muted">Loading event history…</p> }
+      @if (eventError(id); as message) { <p role="alert" class="error-text events-error">{{ message }}</p> }
+      @if (eventList(id); as events) {
         <ol class="plain events">
           @for (e of events; track e.id) {
             <li>{{ e.created_at | date:'MMM d, HH:mm' }} · <strong>{{ eventLabel(e.status) }}</strong> · {{ e.created_by }}@if (eventText(e)) { — {{ eventText(e) }}}</li>
