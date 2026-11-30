@@ -27,12 +27,12 @@ for screenshots of the schedule controls.
 6. Check for **Enabled** and a green dot beside the worker.
 
 The schedule persists after a page reload or browser close.
-Use **Edit schedule** to set the daily start and end time for the selected model and worker, then select **Save window**.
+Use **Edit schedule** to set the daily start and end time. Select **Save**.
 The end must be on the same day and more than 10 minutes after the start.
 Until you save a custom window, the pair follows the deployment default of 05:00–08:00 Europe/Berlin.
 An active round keeps its original end time.
 Changing the window allows another run on the same day. It uses the pair's existing daily quota slot.
-To remove the pair from rotation, open **Edit schedule**, select **Disable automatic benchmarks** and confirm.
+To remove the pair from rotation, open **Edit schedule**, select **Disable nightly runs**, then **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.

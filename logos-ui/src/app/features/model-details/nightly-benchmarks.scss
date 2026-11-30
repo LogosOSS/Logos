@@ -1,6 +1,6 @@
 :host { display: block; min-width: 0; }
 
-button {
+.nightly-tile, .nightly button {
   min-height: 44px;
   border: 1px solid rgb(var(--color-outline-300));
   border-radius: 8px;
@@ -10,7 +10,7 @@ button {
   cursor: pointer;
 }
 
-button:focus-visible, select:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid rgb(var(--color-primary-500));
   outline-offset: 2px;
 }
@@ -86,16 +86,33 @@ button:focus-visible, select:focus-visible {
   color: rgb(var(--color-background-0));
 }
 
-.nightly__actions, .nightly-editor__footer { display: flex; flex-wrap: wrap; gap: 8px; }
-.nightly-editor__footer { justify-content: flex-end; }
+.nightly__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .nightly-editor {
   display: grid;
   gap: 16px;
+  padding-inline: 8px;
 
   p { margin: 0; }
-  [role="alert"] { color: rgb(var(--color-error)); }
-  button { justify-self: start; color: rgb(var(--color-error)); }
+  [role="alert"] { color: rgb(var(--color-error)); font-size: var(--font-size-sm); }
+}
+
+.nightly-editor__title {
+  display: block;
+  padding: 4px 8px 0;
+}
+
+.nightly-editor__context {
+  display: grid;
+  gap: 4px;
+  color: rgb(var(--color-typography-500));
+  font-size: var(--font-size-md);
+  overflow-wrap: anywhere;
+}
+
+.nightly-editor__provider {
+  color: rgb(var(--color-typography-0));
+  font-weight: var(--font-weight-semibold);
 }
 
 .nightly-editor__times {
@@ -103,22 +120,43 @@ button:focus-visible, select:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 
-  label { display: grid; gap: 4px; }
+  label {
+    display: grid;
+    gap: 6px;
+    color: rgb(var(--color-typography-300));
+    font-size: var(--font-size-md);
+    font-weight: var(--font-weight-medium);
+  }
+
   input {
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
     min-height: 44px;
-    padding: 8px;
+    padding: 8px 10px;
     border: 1px solid rgb(var(--color-outline-300));
     border-radius: 8px;
     background: rgb(var(--color-surface-0));
     color: rgb(var(--color-typography-0));
     font: inherit;
+    font-variant-numeric: tabular-nums;
   }
 }
 
-.nightly-editor button, .nightly-editor__footer button { padding: 8px 12px; }
-.nightly-editor__save { background: rgb(var(--color-primary-600)); color: rgb(var(--color-background-0)); }
-.nightly-editor button:disabled, .nightly-editor__footer button:disabled { opacity: .5; cursor: default; }
+.nightly-editor__footer {
+  padding: 8px;
+}
+
+.nightly-editor__disable {
+  grid-column: 1 / -1;
+  border-color: rgb(var(--color-typography-500) / var(--opacity-border));
+
+  &:hover:not(:disabled) { background: rgb(var(--color-error) / var(--opacity-faint)); }
+}
+
+@media (max-width: 350px) {
+  .nightly-editor__times { grid-template-columns: 1fr; }
+}
 
 .nightly__workload {
   max-width: 32rem;

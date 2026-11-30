@@ -90,8 +90,8 @@ describe('Nightly benchmark management', () => {
     await operation;
     expect(control.editing()).toBe(true);
     expect(control.windowError()).toContain('Could not save');
-    control.disableFromEditor();
-    expect(control.editing()).toBe(false);
+    control.requestDisable();
+    expect(control.editing()).toBe(true);
     expect(control.confirming()).toBe(true);
     http.expectNone('/api/logosdb/model_benchmarks/nightly/configure');
     const disable = control.confirmDisable();
@@ -99,7 +99,32 @@ describe('Nightly benchmark management', () => {
     expect(request.request.body).toEqual({ model_provider_id: 31, enabled: false, expected_enabled: true });
     request.flush({ ...control.state()!, enabled: false, status: 'disabled' });
     await disable;
+    expect(control.editing()).toBe(false);
     expect(control.state()?.enabled).toBe(false);
+  });
+
+  it('returns to the unsaved time window when the user cancels disabling', async () => {
+    const fixture = TestBed.createComponent(NightlySettingsHost);
+    fixture.detectChanges();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...control.state(), enabled: true });
+    await fixture.whenStable();
+
+    const worker = fixture.componentInstance.worker();
+    worker.openEditor();
+    worker.windowEnd = '09:30';
+    await fixture.whenStable();
+    document.querySelector<HTMLButtonElement>('.nightly-editor__disable')!.click();
+    await fixture.whenStable();
+
+    const confirmation = document.querySelector('[role="dialog"][aria-label="Disable automatic benchmarks?"]')!;
+    confirmation.querySelector<HTMLButtonElement>('.btn-secondary')!.click();
+    await fixture.whenStable();
+
+    const endTime = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="time"]')[1];
+    expect(endTime.value).toBe('09:30');
+    expect(worker.state()?.enabled).toBe(true);
+    http.expectNone('/api/logosdb/model_benchmarks/nightly/configure');
+    http.expectNone('/api/logosdb/model_benchmarks/nightly/window');
   });
 
   it('labels the rotation status and distinguishes worker recovery', async () => {

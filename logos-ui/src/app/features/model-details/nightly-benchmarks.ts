@@ -3,7 +3,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
-import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
+import { TumAetUiDialogComponent } from '@tumaet/ui-angular';
 import { requestDatasetLabel } from './benchmark-configuration';
 
 interface SavedWorkload { id: string; name: string; request_count: number; provenance: string; created_at?: string; }
@@ -26,7 +26,7 @@ export interface NightlyStatus {
 @Component({
   selector: 'app-nightly-benchmarks',
   standalone: true,
-  imports: [ModalConfirmComponent, ModalFormComponent, FormsModule],
+  imports: [ModalConfirmComponent, TumAetUiDialogComponent, FormsModule],
   templateUrl: './nightly-benchmarks.html',
   styleUrl: './nightly-benchmarks.scss',
 })
@@ -183,9 +183,10 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
     }
   }
 
-  disableFromEditor(): void {
-    this.editing.set(false);
-    void this.toggleNightly();
+  requestDisable(): void {
+    if (!this.state()?.enabled || this.saving()) return;
+    this.error.set(null);
+    this.confirming.set(true);
   }
 
   get automaticSource(): boolean { return this.state()?.workload_policy?.kind === 'recent_user'; }
@@ -247,10 +248,10 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
   async toggleNightly(): Promise<void> {
     const state = this.state();
     if (!state || this.saving() || this.enableBlocker) return;
-    this.error.set(null);
     if (state.enabled) {
-      this.confirming.set(true);
+      this.requestDisable();
     } else {
+      this.error.set(null);
       await this.setEnabled(true);
     }
   }
@@ -270,6 +271,7 @@ export class NightlyBenchmarks implements OnChanges, OnDestroy {
         }));
       if (version !== this.version || this.destroyed) return;
       this.state.set({ ...this.state(), ...state, window: state.window ?? this.state()?.window });
+      if (!enabled) this.editing.set(false);
       this.confirming.set(false);
       this.error.set(null);
     } catch (error) {
