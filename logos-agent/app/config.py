@@ -21,6 +21,14 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _optional_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
+
+
 def _float(name: str, default: float) -> float:
     raw = os.getenv(name, "")
     try:
@@ -107,6 +115,15 @@ class Settings:
     # service refuses to start with this on unless LOGOS_AGENT_DEV_MODE is set.
     auth_disabled: bool = _bool("LOGOS_AGENT_AUTH_DISABLED", False)
     dev_mode: bool = _bool("LOGOS_AGENT_DEV_MODE", False)
+
+    # The team whose API keys may submit fleet-security data (host inventory,
+    # findings, model ratings). Unset refuses every key; operators still pass.
+    security_ingest_team_id: int | None = _optional_int("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID")
+    # Severities that count as assessable in the fleet view.
+    fleet_assess_severities: tuple[str, ...] = tuple(
+        s.upper() for s in _csv("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL", "HIGH"))
+    )
+    fleet_max_active: int = _int("LOGOS_AGENT_FLEET_MAX_ACTIVE", 2)
 
     # --- the platform this runner serves ---------------------------------
     # This service (on the stack's internal network) reads capacity and

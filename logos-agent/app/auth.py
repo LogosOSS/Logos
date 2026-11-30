@@ -14,6 +14,7 @@ from fastapi import Depends, HTTPException, Request, status
 from jwt import PyJWKClient
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import db
 from .config import settings
 from .db import active_user_role
 
@@ -145,3 +146,27 @@ async def require_agent_operator(
     if not principal.has_role(settings.required_role):
         raise HTTPException(status_code=403, detail=f"Logos role {settings.required_role} is required")
     return principal
+
+
+async def require_security_ingest(request: Request) -> Principal:
+    """Authorise fleet-security intake: a key of the designated team, or an operator.
+
+    The key value is never logged or echoed in an error detail.
+    """
+    key_value = request.headers.get("logos_key")
+    if key_value is None:
+        return await require_agent_operator(await current_principal(request))
+    team_id = settings.security_ingest_team_id
+    if team_id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Security intake is not enabled")
+    try:
+        key_id = await db.ingest_key_id(key_value, team_id)
+        if key_id is None and await db.active_key_team(key_value) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Key is not authorised for security intake"
+            )
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Logos authorization unavailable")
+    if key_id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid key")
+    return Principal(subject=f"key:{key_id}", username=f"key:{key_id}", roles=frozenset({"security_ingest"}))

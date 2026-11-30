@@ -58,7 +58,10 @@ def test_only_health_is_unauthenticated(routes):
         if route.path in open_paths:
             continue
         dependency_names = {getattr(d.call, "__name__", "") for d in route.dependant.dependencies}
-        assert "require_agent_operator" in dependency_names, f"{route.path} does not require the operator role"
+        assert dependency_names & {
+            "require_agent_operator",
+            "require_security_ingest",
+        }, f"{route.path} does not require the operator role"
 
 
 def test_openapi_schema_generates(routes):

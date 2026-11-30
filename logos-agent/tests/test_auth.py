@@ -132,3 +132,55 @@ class TestTokenAudience:
         with pytest.raises(HTTPException) as excinfo:
             await auth.current_principal(self._request(token))
         assert excinfo.value.status_code == 401
+
+
+class TestSecurityIngest:
+    """Key-based intake authorisation for the designated team."""
+
+    KEY = "lg-secret-key-value"
+
+    @staticmethod
+    def _request(**headers):
+        return SimpleNamespace(headers={k.lower(): v for k, v in headers.items()})
+
+    def _patch(self, monkeypatch, *, key_id, key_team=None, team=3):
+        _settings(monkeypatch, security_ingest_team_id=team)
+        monkeypatch.setattr(auth.db, "ingest_key_id", AsyncMock(return_value=key_id))
+        monkeypatch.setattr(auth.db, "active_key_team", AsyncMock(return_value=key_team))
+
+    async def test_ingest_key_of_designated_team_is_accepted(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        principal = await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert principal.username == "key:7"
+        assert principal.has_role("security_ingest")
+
+    async def test_ingest_key_of_other_team_is_forbidden(self, monkeypatch):
+        self._patch(monkeypatch, key_id=None, key_team=9)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 403
+
+    async def test_inactive_or_unknown_key_is_unauthorized(self, monkeypatch):
+        self._patch(monkeypatch, key_id=None, key_team=None)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 401
+
+    async def test_ingest_key_refused_when_team_unset(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3, team=None)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 401
+
+    async def test_ingest_falls_back_to_operator_bearer(self, monkeypatch):
+        admin = auth.Principal(subject="u", username="admin", roles=frozenset({"logos_admin"}))
+        monkeypatch.setattr(auth, "current_principal", AsyncMock(return_value=admin))
+        assert await auth.require_security_ingest(self._request()) is admin
+
+    async def test_ingest_error_never_echoes_the_key(self, monkeypatch):
+        for key_id, key_team, expected in ((None, 9, 403), (None, None, 401)):
+            self._patch(monkeypatch, key_id=key_id, key_team=key_team)
+            with pytest.raises(HTTPException) as exc:
+                await auth.require_security_ingest(self._request(logos_key=self.KEY))
+            assert exc.value.status_code == expected
+            assert self.KEY not in str(exc.value.detail)
