@@ -70,7 +70,8 @@ This section is a behavioral rule, not a technical control — the repository ca
 ### Conventions
 
 - Avoid the imprecise terms `frontend` and `backend` in comments and documentation — name the actual component (user interface, web application, application server, feature service, data service, infrastructure service).
-- Keep comments, docstrings, and test names focused on current behavior and implementation constraints; no issue/PR history or local provider names. A reference belongs in the commit message or the pull request, not in code that outlives it.
+- Keep comments, docstrings, and test names focused on current behavior and implementation constraints; leave out issue and PR history.
+- Never disclose real provider or worker names, hostnames, aliases, or deployment IDs in source, comments, tests, documentation, commits, screenshots, or GitHub issue and PR text or discussions. Use synthetic labels and IDs, including in performance examples.
 - Pre-commit hooks (autoflake, isort, black 120 cols, flake8) gate Python code — see `README.md` for setup and manual runs.
 
 ### Dependencies

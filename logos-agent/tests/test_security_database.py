@@ -63,6 +63,7 @@ async def database(monkeypatch, tmp_path):
                 "080_security_incidents.xml",
                 "081_security_manual_updates.xml",
                 "094_security_feed_retry_window.xml",
+                "112_fleet_security.xml",
             ):
                 sql = (
                     ET.parse(changelogs / name)
@@ -502,9 +503,9 @@ async def test_scan_import_keeps_unfixed_evidence_and_only_newer_observations(da
 
 
 async def test_admin_api_updates_evidence_and_reports_action_conflicts(database):
-    main.app.dependency_overrides[auth.current_principal] = lambda: auth.Principal(
-        "admin-subject", "admin", frozenset({"logos_admin"})
-    )
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    main.app.dependency_overrides[auth.current_principal] = lambda: admin
+    main.app.dependency_overrides[auth.require_security_ingest] = lambda: admin
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
             assert (await client.get("/security")).json()["repositories"] == []

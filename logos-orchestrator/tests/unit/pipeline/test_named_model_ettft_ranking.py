@@ -66,7 +66,7 @@ def _deployments(provider_order=(PROVIDER_FAR, PROVIDER_NEAR)):
 def _pin_waits(scheduler, waits: dict[int, float], *, unavailable: bool = False):
     factory = _unavailable if unavailable else _busy
 
-    def estimate(model_id, provider_id, provider_type, input_tokens=0, request_id=None):
+    def estimate(model_id, provider_id, provider_type, **_kwargs):
         return factory(waits[provider_id])
 
     scheduler._estimate_ettft = estimate  # type: ignore[method-assign]
@@ -222,7 +222,7 @@ class TestControlsUnchanged:
         )
         scheduler = _make_scheduler(logosnode=logosnode)
 
-        def estimate(model_id, provider_id, provider_type, input_tokens=0, request_id=None):
+        def estimate(model_id, provider_id, provider_type, **_kwargs):
             waits = {
                 (MODEL_ID, PROVIDER_NEAR): 5.0,
                 (MODEL_ID, PROVIDER_FAR): 5.0,
@@ -262,7 +262,7 @@ class TestControlsUnchanged:
         scheduler = _make_scheduler(logosnode=logosnode)
         _pin_waits(scheduler, {PROVIDER_NEAR: WAIT_NEAR, PROVIDER_FAR: WAIT_FAR})
 
-        def estimate(model_id, provider_id, provider_type, input_tokens=0, request_id=None):
+        def estimate(model_id, provider_id, provider_type, **_kwargs):
             if model_id == OTHER_MODEL_ID:
                 return _busy(1.0)
             return _busy({PROVIDER_NEAR: WAIT_NEAR, PROVIDER_FAR: WAIT_FAR}[provider_id])
@@ -286,7 +286,7 @@ class TestControlsUnchanged:
         )
         scheduler = _make_scheduler(logosnode=logosnode)
 
-        def estimate(model_id, provider_id, provider_type, input_tokens=0, request_id=None):
+        def estimate(model_id, provider_id, provider_type, **_kwargs):
             if model_id == OTHER_MODEL_ID:
                 return _unavailable(1.0)
             return _unavailable({PROVIDER_NEAR: WAIT_NEAR, PROVIDER_FAR: WAIT_FAR}[provider_id])
