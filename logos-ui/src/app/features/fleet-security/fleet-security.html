@@ -95,7 +95,7 @@
                 @if (d.containers.length) {
                   <ul class="containers" aria-label="Containers">
                     @for (c of d.containers; track c.name) {
-                      <li><strong>{{ c.name }}</strong> <code>{{ c.image_ref }}</code> <span class="muted">({{ shortId(c.image_id) }})@if (c.image_status !== 'scanned') { · {{ words(c.image_status) }}}</span></li>
+                      <li><strong>{{ c.name }}</strong>{{ ' ' }}<code>{{ c.image_ref }}</code>{{ ' ' }}<span class="muted">({{ shortId(c.image_id) }})@if (c.image_status !== 'scanned') { · {{ words(c.image_status) }}}</span></li>
                     }
                   </ul>
                 }
@@ -146,7 +146,7 @@
     @if (id === null) {
       <p>This severity is not assessed for the fleet. Trivy severity only.</p>
     } @else {
-      <p><strong>Rating:</strong> {{ ratingText(f) }} · {{ sourceText(f) }}@if (f.status) { · {{ words(f.status) }}}</p>
+      <p><strong>Rating:</strong> {{ ratingText(f) }} · {{ sourceText(f) }}@if (f.status && f.status !== 'rated') { · {{ words(f.status) }}}</p>
       @if (f.rationale) { <h5>Rationale</h5><p class="prose">{{ f.rationale }}</p> }
       @if (f.recommended_action) {
         <div class="recommendation"><span class="eyebrow">RECOMMENDED ACTION</span><p class="prose">{{ f.recommended_action }}</p></div>
@@ -184,7 +184,7 @@
       <form class="action-form" (ngSubmit)="submitOverride(hostKey, f)">
         <h5>{{ f.override ? 'Replace the override' : 'Override the rating' }}</h5>
         <p>Holds until the evidence changes. Record why the rating differs as deployed.</p>
-        <label>Rating<select class="override-rating" name="rating" [(ngModel)]="overrideRating[id]" required>
+        <label>Rating<select class="override-rating" name="rating" [ngModel]="overrideRating[id] ?? ''" (ngModelChange)="overrideRating[id] = $event" required>
           <option value="" disabled>Choose a rating</option>
           @for (r of ratings; track r) { <option [value]="r">{{ label(r) }}</option> }
         </select></label>

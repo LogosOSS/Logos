@@ -194,6 +194,34 @@ describe('Fleet security page', () => {
     expect(el.querySelector('.events-error[role="alert"]')?.textContent).toContain('Assessment not found');
   });
 
+  it('separates the container name, image reference and image ID', async () => {
+    await render();
+    await openFinding();
+    const line = el.querySelector('ul.containers li')!.textContent!;
+    expect(line).toMatch(/^web-nginx-1 nginx:1\.27 \(sha256:ab12/);
+  });
+
+  it('shows the assessment status only when it is not rated', async () => {
+    await render();
+    await openFinding([finding(), finding({ advisory_id: 'CVE-2026-5555', package: 'zlib', status: 'queued' })]);
+    const rating = () => [...el.querySelectorAll('.evidence p')].find(p => p.textContent!.includes('Rating:'))!
+      .textContent!.replace(/\s+/g, ' ').trim();
+    expect(rating()).toBe('Rating: Unconfirmed · Rated');
+    el.querySelectorAll<HTMLButtonElement>('button.finding-toggle')[1].click();
+    await settle();
+    expect(rating()).toBe('Rating: Unconfirmed · Rated · queued');
+  });
+
+  it('shows the rating placeholder until a rating is chosen', async () => {
+    await render();
+    await openFinding();
+    const select = el.querySelector<HTMLSelectElement>('select.override-rating')!;
+    expect(select.value).toBe('');
+    expect(select.selectedOptions[0]?.textContent?.trim()).toBe('Choose a rating');
+    await type(select, 'low');
+    expect(fixture.componentInstance.overrideRating[7]).toBe('low');
+  });
+
   it('keeps override disabled until a reason of 20 characters', async () => {
     await render();
     await openFinding([finding({ override: { rating: 'low', reason: 'Only reachable from the admin network.', by: 'admin', at: '2026-11-30T12:00:00Z' } })]);
