@@ -34,8 +34,26 @@ var agentOperatingKey = regexp.MustCompile("^[A-Za-z0-9._~+/=-]{1,512}$")
 var agentBeta = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_,. -]*$")
 var agentRetryAfter = regexp.MustCompile("^[0-9]{1,5}$")
 
-const activeSession = "s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'"
-const agentScope = `
+type agentIdentity struct {
+	session           int64
+	provider, modelID int
+	model, target     string
+}
+
+// Revalidation checks the same grant and repository policy without returning the provider credential.
+func (g *Gateway) lookupAgentGrant(ctx context.Context, hash, tag string, withCredential bool) (agentIdentity, string, bool, error) {
+	var grant agentIdentity
+	var credential, base string
+	var permitted bool
+	err := g.db.QueryRowContext(ctx, `SELECT s.id,p.id,m.id,m.name,p.base_url,
+ CASE WHEN $3 THEN coalesce(nullif(mp.api_key,''),p.api_key,'') ELSE '' END,
+ ((s.team_repository_id IS NULL AND s.repo_slug IS NULL AND s.trigger_kind IS DISTINCT FROM 'analysis')
+	OR EXISTS (SELECT 1 FROM team_repositories tr JOIN team_privacy_providers pp ON pp.team_id=tr.team_id
+	WHERE pp.provider_id=s.inference_provider_id AND tr.id=s.team_repository_id AND lower(tr.repo_slug)=lower(s.repo_slug)
+	AND ((s.trigger_kind IS DISTINCT FROM 'analysis' AND tr.agent_enabled)
+	    OR (s.trigger_kind='analysis' AND s.no_push AND EXISTS (SELECT 1 FROM ai_workflow_analyses a
+	        WHERE a.agent_session_id=s.id AND a.team_repository_id=tr.id AND a.team_id=tr.team_id
+	        AND (tr.automatic_workflow_analysis OR NOT (a.automatically_queued OR s.created_by='logos-agent (analysis)')))))) )
 	FROM agent_sessions s JOIN models m ON m.id=s.inference_model_id AND m.name=s.model
 	JOIN providers p ON p.id=s.inference_provider_id
 	JOIN model_provider mp ON mp.model_id=m.id AND mp.provider_id=p.id
@@ -43,25 +61,12 @@ const agentScope = `
 	AND p.provider_type='cloud' AND p.cloud_provider_type='logos' AND p.base_url=s.inference_base_url
 	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
 	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))
-	AND ` + activeSession
-const allowedAgentTeam = `((s.team_repository_id IS NULL AND s.repo_slug IS NULL AND s.trigger_kind IS DISTINCT FROM 'analysis')
-	OR EXISTS (SELECT 1 FROM team_repositories tr JOIN team_privacy_providers pp ON pp.team_id=tr.team_id
-	WHERE pp.provider_id=s.inference_provider_id AND tr.id=s.team_repository_id AND lower(tr.repo_slug)=lower(s.repo_slug)
-	AND ((s.trigger_kind IS DISTINCT FROM 'analysis' AND tr.agent_enabled)
-	    OR (s.trigger_kind='analysis' AND s.no_push AND EXISTS (SELECT 1 FROM ai_workflow_analyses a
-	        WHERE a.agent_session_id=s.id AND a.team_repository_id=tr.id AND a.team_id=tr.team_id
-	        AND (tr.automatic_workflow_analysis OR NOT (a.automatically_queued OR s.created_by='logos-agent (analysis)')))))) )`
-
-const (
-	bindAgentTagQuery    = `UPDATE agent_sessions s SET inference_client_tag=$2 WHERE s.inference_grant_hash=$1 AND inference_client_tag IS NULL AND ` + activeSession
-	agentIdentityQuery   = `SELECT s.id,p.id,m.id,m.name,p.base_url,coalesce(nullif(mp.api_key,''),p.api_key,''),` + allowedAgentTeam + agentScope
-	revalidateAgentQuery = `SELECT s.id,p.id,m.id,m.name,p.base_url` + agentScope + ` AND ` + allowedAgentTeam
-)
-
-type agentIdentity struct {
-	session           int64
-	provider, modelID int
-	model, target     string
+	AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'`, hash, tag, withCredential).Scan(
+		&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &credential, &permitted)
+	if err == nil {
+		grant.target, _ = agentTarget(base)
+	}
+	return grant, credential, permitted, err
 }
 
 func agentTarget(base string) (string, bool) {
@@ -168,15 +173,14 @@ func (g *Gateway) serveAgent(w http.ResponseWriter, r *http.Request) bool {
 func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, tag, beta string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	_, err := g.db.ExecContext(ctx, bindAgentTagQuery, hash, tag)
+	_, err := g.db.ExecContext(ctx, `UPDATE agent_sessions s SET inference_client_tag=$2
+ WHERE s.inference_grant_hash=$1 AND inference_client_tag IS NULL
+ AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'`, hash, tag)
 	if err != nil {
 		reject(w, "Agent relay is unavailable", 503)
 		return
 	}
-	var grant agentIdentity
-	var base, key string
-	var permitted bool
-	err = g.db.QueryRowContext(ctx, agentIdentityQuery, hash, tag).Scan(&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &key, &permitted)
+	grant, key, permitted, err := g.lookupAgentGrant(ctx, hash, tag, true)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, "Agent inference grant is invalid", 401)
 		return
@@ -189,12 +193,10 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 		reject(w, "Agent repository privacy does not allow remote inference", 403)
 		return
 	}
-	target, ok := agentTarget(base)
-	if !ok || !agentOperatingKey.MatchString(key) {
+	if grant.target == "" || !agentOperatingKey.MatchString(key) {
 		reject(w, "Agent relay is unavailable", 503)
 		return
 	}
-	grant.target = target
 	if !g.acquire() {
 		reject(w, "Gateway capacity exhausted", 503)
 		return
@@ -311,14 +313,10 @@ func (g *Gateway) watchAgent(ctx context.Context, cancel context.CancelFunc, gra
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			var valid agentIdentity
-			var base string
 			check, done := context.WithTimeout(ctx, 2*time.Second)
-			err := g.db.QueryRowContext(check, revalidateAgentQuery, hash, tag).Scan(&valid.session, &valid.provider, &valid.modelID, &valid.model, &base)
+			valid, _, permitted, err := g.lookupAgentGrant(check, hash, tag, false)
 			done()
-			target, ok := agentTarget(base)
-			valid.target = target
-			if err != nil || !ok || valid != grant || time.Since(start)-time.Duration(activity.Load()) >= agentIdle {
+			if err != nil || !permitted || valid != grant || time.Since(start)-time.Duration(activity.Load()) >= agentIdle {
 				cancel()
 				return
 			}

@@ -19,24 +19,35 @@ type batchOwner struct {
 	data                                                        object
 }
 
-const batchObjectsSQL = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
+const createdBatchQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
  coalesce(b.provider_id,0),b.upstream_id,coalesce(b.provider_object_id,''),coalesce(b.input_file_id,''),
  b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
  jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
  'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
  'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
  'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
- FROM batch_objects b `
-const batchOwnerWhere = `b.kind=$1 AND (($2::integer<>0 AND b.team_id=$2) OR ($2=0 AND b.team_id IS NULL AND
- (($3::integer<>0 AND b.user_id=$3) OR ($3=0 AND b.api_key_id=$4))))`
+ FROM batch_objects b
+ WHERE b.kind=$1 AND b.upstream_id=$2`
 
-const (
-	ownedBatchQuery        = batchObjectsSQL + " WHERE " + batchOwnerWhere + " AND b.upstream_id=$5"
-	listOwnedBatchesQuery  = batchObjectsSQL + " WHERE " + batchOwnerWhere + " ORDER BY b.created_at DESC,b.id DESC LIMIT 100"
-	createdBatchQuery      = batchObjectsSQL + " WHERE b.kind=$1 AND b.upstream_id=$2"
-	providerInputFileQuery = batchObjectsSQL + " WHERE b.kind='file' AND b.upstream_id=$1 AND b.provider_id=$2"
-	unsettledBatchesQuery  = batchObjectsSQL + " WHERE b.kind='batch' AND b.execution='provider' AND b.settled_at IS NULL ORDER BY b.updated_at,b.id LIMIT 50"
-)
+const providerInputFileQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
+ coalesce(b.provider_id,0),b.upstream_id,coalesce(b.provider_object_id,''),coalesce(b.input_file_id,''),
+ b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
+ jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
+ 'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
+ FROM batch_objects b
+ WHERE b.kind='file' AND b.upstream_id=$1 AND b.provider_id=$2`
+
+const unsettledBatchesQuery = `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
+ coalesce(b.provider_id,0),b.upstream_id,coalesce(b.provider_object_id,''),coalesce(b.input_file_id,''),
+ b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
+ jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
+ 'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
+ FROM batch_objects b
+ WHERE b.kind='batch' AND b.execution='provider' AND b.settled_at IS NULL ORDER BY b.updated_at,b.id LIMIT 50`
 
 func scanBatchOwner(row batchRow) (batchOwner, error) {
 	var b batchOwner
@@ -51,7 +62,16 @@ func scanBatchOwner(row batchRow) (batchOwner, error) {
 	return b, err
 }
 func (g *Gateway) ownedBatch(ctx context.Context, k gatewayKey, kind, id string) (batchOwner, error) {
-	b, err := scanBatchOwner(g.db.QueryRowContext(ctx, ownedBatchQuery, kind, k.team, k.user, k.id, id))
+	b, err := scanBatchOwner(g.db.QueryRowContext(ctx, `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
+ coalesce(b.provider_id,0),b.upstream_id,coalesce(b.provider_object_id,''),coalesce(b.input_file_id,''),
+ b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
+ jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
+ 'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
+ FROM batch_objects b
+ WHERE b.kind=$1 AND (($2::integer<>0 AND b.team_id=$2) OR ($2=0 AND b.team_id IS NULL AND
+ (($3::integer<>0 AND b.user_id=$3) OR ($3=0 AND b.api_key_id=$4)))) AND b.upstream_id=$5`, kind, k.team, k.user, k.id, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		err = batchFail(404, "not_found", "No such "+kind)
 	}
@@ -112,7 +132,17 @@ func batchSummary(b batchOwner) map[string]any {
 	return result
 }
 func (g *Gateway) listBatch(w http.ResponseWriter, ctx context.Context, k gatewayKey, kind string) error {
-	rows, err := g.db.QueryContext(ctx, listOwnedBatchesQuery, kind, k.team, k.user, k.id)
+	rows, err := g.db.QueryContext(ctx, `SELECT b.id,coalesce(b.api_key_id,0),coalesce(b.team_id,0),coalesce(b.user_id,0),
+ coalesce(b.provider_id,0),b.upstream_id,coalesce(b.provider_object_id,''),coalesce(b.input_file_id,''),
+ b.execution,b.kind,coalesce(b.log_level::text,''),coalesce(b.models,'[]'::jsonb),
+ jsonb_build_object('status',b.status,'created_at',extract(epoch FROM b.created_at)::bigint,'output_file_id',b.output_file_id,
+ 'error_file_id',b.error_file_id,'total_requests',b.total_requests,'completed_requests',b.completed_requests,'failed_requests',b.failed_requests,
+ 'size_bytes',b.size_bytes,'filename',b.filename,'endpoint',b.endpoint,'completion_window',b.completion_window,'request_metadata',b.request_metadata,
+ 'started_at',extract(epoch FROM b.started_at)::bigint,'finished_at',extract(epoch FROM b.finished_at)::bigint,'settled_at',b.settled_at)
+ FROM batch_objects b
+ WHERE b.kind=$1 AND (($2::integer<>0 AND b.team_id=$2) OR ($2=0 AND b.team_id IS NULL AND
+ (($3::integer<>0 AND b.user_id=$3) OR ($3=0 AND b.api_key_id=$4))))
+ ORDER BY b.created_at DESC,b.id DESC LIMIT 100`, kind, k.team, k.user, k.id)
 	if err != nil {
 		return err
 	}

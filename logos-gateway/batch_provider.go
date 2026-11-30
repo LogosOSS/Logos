@@ -21,23 +21,7 @@ type batchProvider struct {
 	checked                                sql.NullTime
 }
 
-const batchProviderSQL = `SELECT p.id,p.name,coalesce(p.base_url,''),coalesce(p.cloud_provider_type::text,''),
- coalesce(p.auth_name,''),coalesce(p.auth_format,''),coalesce(nullif(p.api_key,''),(SELECT mp.api_key FROM model_provider mp
- WHERE mp.provider_id=p.id AND nullif(mp.api_key,'') IS NOT NULL ORDER BY mp.id LIMIT 1),''),
- bc.supports_batch,bc.checked_at FROM providers p LEFT JOIN provider_batch_capability bc ON bc.provider_id=p.id `
-const batchGrantSQL = `WHERE p.provider_type='cloud' AND trim(coalesce(p.base_url,''))<>'' AND EXISTS (
- SELECT 1 FROM api_keys ak LEFT JOIN teams t ON t.id=ak.team_id WHERE ak.id=$1 AND ak.is_active AND
- (t.id IS NULL OR t.privacy_scope='WORLDWIDE') AND
- ((ak.use_custom_permissions AND EXISTS(SELECT 1 FROM allowed_key_provider_grants pg WHERE pg.api_key_id=ak.id AND pg.provider_id=p.id))
- OR (NOT ak.use_custom_permissions AND EXISTS(SELECT 1 FROM allowed_team_provider_grants pg WHERE pg.team_id=ak.team_id AND pg.provider_id=p.id)))) `
-
 type batchRow interface{ Scan(...any) error }
-
-const (
-	batchProviderByIDQuery           = batchProviderSQL + " WHERE p.id=$1"
-	permittedBatchProviderQuery      = batchProviderSQL + batchGrantSQL + " AND p.id=$2"
-	listPermittedBatchProvidersQuery = batchProviderSQL + batchGrantSQL + " ORDER BY p.id"
-)
 
 func scanBatchProvider(row batchRow) (batchProvider, error) {
 	var p batchProvider
@@ -45,13 +29,39 @@ func scanBatchProvider(row batchRow) (batchProvider, error) {
 	return p, err
 }
 func (g *Gateway) batchProvider(ctx context.Context, id int) (batchProvider, error) {
-	return scanBatchProvider(g.db.QueryRowContext(ctx, batchProviderByIDQuery, id))
+	return scanBatchProvider(g.db.QueryRowContext(ctx, `SELECT p.id,p.name,coalesce(p.base_url,''),coalesce(p.cloud_provider_type::text,''),
+ coalesce(p.auth_name,''),coalesce(p.auth_format,''),coalesce(nullif(p.api_key,''),(SELECT mp.api_key FROM model_provider mp
+ WHERE mp.provider_id=p.id AND nullif(mp.api_key,'') IS NOT NULL ORDER BY mp.id LIMIT 1),''),
+ bc.supports_batch,bc.checked_at FROM providers p LEFT JOIN provider_batch_capability bc ON bc.provider_id=p.id
+ WHERE p.id=$1`, id))
 }
 func (g *Gateway) batchGrant(ctx context.Context, key, id int) (batchProvider, error) {
-	return scanBatchProvider(g.db.QueryRowContext(ctx, permittedBatchProviderQuery, key, id))
+	providers, err := g.permittedBatchProviders(ctx, key, &id)
+	if err != nil {
+		return batchProvider{}, err
+	}
+	if len(providers) == 0 {
+		return batchProvider{}, sql.ErrNoRows
+	}
+	return providers[0], nil
 }
+
 func (g *Gateway) batchCandidates(ctx context.Context, key int) ([]batchProvider, error) {
-	rows, err := g.db.QueryContext(ctx, listPermittedBatchProvidersQuery, key)
+	return g.permittedBatchProviders(ctx, key, nil)
+}
+
+func (g *Gateway) permittedBatchProviders(ctx context.Context, key int, id *int) ([]batchProvider, error) {
+	rows, err := g.db.QueryContext(ctx, `SELECT p.id,p.name,coalesce(p.base_url,''),coalesce(p.cloud_provider_type::text,''),
+ coalesce(p.auth_name,''),coalesce(p.auth_format,''),coalesce(nullif(p.api_key,''),(SELECT mp.api_key FROM model_provider mp
+ WHERE mp.provider_id=p.id AND nullif(mp.api_key,'') IS NOT NULL ORDER BY mp.id LIMIT 1),''),
+ bc.supports_batch,bc.checked_at FROM providers p LEFT JOIN provider_batch_capability bc ON bc.provider_id=p.id
+ WHERE p.provider_type='cloud' AND trim(coalesce(p.base_url,''))<>'' AND EXISTS (
+ SELECT 1 FROM api_keys ak LEFT JOIN teams t ON t.id=ak.team_id WHERE ak.id=$1 AND ak.is_active AND
+ (t.id IS NULL OR t.privacy_scope='WORLDWIDE') AND
+ ((ak.use_custom_permissions AND EXISTS(SELECT 1 FROM allowed_key_provider_grants pg WHERE pg.api_key_id=ak.id AND pg.provider_id=p.id))
+ OR (NOT ak.use_custom_permissions AND EXISTS(SELECT 1 FROM allowed_team_provider_grants pg WHERE pg.team_id=ak.team_id AND pg.provider_id=p.id))))
+ AND ($2::integer IS NULL OR p.id=$2)
+ ORDER BY p.id`, key, id)
 	if err != nil {
 		return nil, err
 	}
