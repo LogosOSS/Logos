@@ -41,10 +41,12 @@ export class ProviderManagementService {
   addProvider(payload: AddProviderPayload): Promise<any> {
     return firstValueFrom(this.http.post<any>('/api/logosdb/add_provider', {
       provider_name:      payload.name,
-      base_url:           payload.base_url ?? null,
-      api_key:            payload.api_key ?? null,
-      auth_name:          payload.auth_name ?? null,
-      auth_format:        payload.auth_format ?? null,
+      ...(payload.provider_type === 'cloud' ? {
+        base_url: payload.base_url ?? null,
+        api_key: payload.api_key ?? null,
+        auth_name: payload.auth_name ?? null,
+        auth_format: payload.auth_format ?? null,
+      } : {}),
       provider_type:      payload.provider_type,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,
@@ -57,10 +59,12 @@ export class ProviderManagementService {
     return firstValueFrom(this.http.post<any>('/api/logosdb/update_provider', {
       provider_id:        payload.provider_id,
       provider_name:      payload.name ?? null,
-      base_url:           payload.base_url ?? null,
-      api_key:            payload.api_key,
-      auth_name:          payload.auth_name,
-      auth_format:        payload.auth_format,
+      ...(payload.provider_type !== 'logosnode' ? {
+        base_url: payload.base_url ?? null,
+        api_key: payload.api_key,
+        auth_name: payload.auth_name,
+        auth_format: payload.auth_format,
+      } : {}),
       provider_type:      payload.provider_type ?? null,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,

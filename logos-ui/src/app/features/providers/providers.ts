@@ -361,7 +361,8 @@ export class Providers implements OnInit, OnDestroy {
     const q = this.search().toLowerCase().trim();
     if (!q) return this.providers();
     return this.providers().filter(
-      (p) => p.name.toLowerCase().includes(q) || (p.base_url ?? '').toLowerCase().includes(q),
+      (p) => p.name.toLowerCase().includes(q)
+        || (p.provider_type === 'cloud' && (p.base_url ?? '').toLowerCase().includes(q)),
     );
   });
   // Listed apart: a cloud provider is configured by vendor and endpoint, a
@@ -619,10 +620,12 @@ export class Providers implements OnInit, OnDestroy {
     this.addError.set('');
     const payload: AddProviderPayload = {
       name: this.addName().trim(),
-      base_url: this.addBaseUrl().trim() || undefined,
-      api_key: this.addApiKey().trim() || undefined,
-      auth_name: this.addAuthName().trim() || undefined,
-      auth_format: this.addAuthFormat().trim() || undefined,
+      ...(this.addProviderType() === 'cloud' ? {
+        base_url: this.addBaseUrl().trim() || undefined,
+        api_key: this.addApiKey().trim() || undefined,
+        auth_name: this.addAuthName().trim() || undefined,
+        auth_format: this.addAuthFormat().trim() || undefined,
+      } : {}),
       provider_type: this.addProviderType(),
       cloud_provider_type:
         this.addCloudProviderType() === 'none' ? undefined : this.addCloudProviderType(),
@@ -745,9 +748,11 @@ export class Providers implements OnInit, OnDestroy {
     const payload: UpdateProviderPayload = {
       provider_id: target.id,
       name: this.editName().trim() || undefined,
-      base_url: this.editBaseUrl().trim(),
-      auth_name: this.editAuthName().trim(),
-      auth_format: this.editAuthFormat().trim(),
+      ...(this.editProviderType() === 'cloud' ? {
+        base_url: this.editBaseUrl().trim(),
+        auth_name: this.editAuthName().trim(),
+        auth_format: this.editAuthFormat().trim(),
+      } : {}),
       provider_type: this.editProviderType(),
       // Send 'none' literally — the application server treats null as "leave unchanged",
       // so mapping it to null makes resetting the cloud type a silent no-op.

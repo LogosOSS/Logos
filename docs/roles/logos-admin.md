@@ -479,11 +479,13 @@ Select **Add Provider**. The dialog asks for the classification first:
 4. For a worker, choose **Worker Access**. **Shared** is the default.
    **Reserved (team opt-in)** requires an explicit provider grant for each team,
    including teams using **All local providers**.
-5. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
-   proposes the public endpoint of the vendor. Replace it for a proxy or a
-   regional endpoint. A URL that you typed stays when you change the vendor.
-6. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
-   empty to use the vendor default that the placeholders show.
+5. Enter the **Name**.
+6. For a cloud provider, check the **Base URL** and enter its **API Key**.
+   For OpenAI, Anthropic, DeepSeek and Groq, the dialog shows the default endpoint.
+   Change it for a proxy or a regional endpoint. A URL that you enter stays when you change the vendor.
+   Leave **Header Name** and **Format** empty to use the vendor defaults.
+
+A worker connects to Logos with its worker key. Its dialog does not show **Base URL** or **Auth** fields.
 
 ![Add Provider dialog with Anthropic selected](/img/roles/logos-admin-add-provider.png)
 
