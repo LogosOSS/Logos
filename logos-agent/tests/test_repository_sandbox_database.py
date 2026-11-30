@@ -8,15 +8,17 @@ import asyncio
 import os
 import uuid
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from app import analysis_triggers, controls, db, inference_settings, main, model_policy, repository_context, triggers
-from app.auth import Principal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import analysis_triggers, controls, db, inference_settings, main, model_policy, repository_context, triggers
+from app.auth import Principal
 
 # Taken before the shared fixture stubs it for the tests without a database.
 REAL_SESSION_MEMORY_MB = db.session_memory_mb
@@ -48,7 +50,7 @@ async def database(monkeypatch):
             await conn.execute(text("CREATE TABLE teams (id SERIAL PRIMARY KEY, name text)"))
             await conn.execute(text("""CREATE TABLE team_repositories (
                 id SERIAL PRIMARY KEY, team_id integer, repo_url text, repo_slug text, branch text, paths jsonb,
-                automatic_workflow_analysis boolean NOT NULL DEFAULT TRUE, workflow_release_baseline jsonb,
+                automatic_workflow_analysis boolean NOT NULL DEFAULT TRUE,
                 agent_enabled boolean NOT NULL DEFAULT TRUE, agent_instructions text, verification_command text,
                 agent_egress_hosts jsonb NOT NULL DEFAULT '[]'::jsonb,
                 agent_egress_unrestricted boolean NOT NULL DEFAULT FALSE,
@@ -67,7 +69,7 @@ async def database(monkeypatch):
                 trigger_kind text, trigger_ref text, reply_target text, reaction_target text,
                 priority integer, priority_reason text, environment_notes text,
                 repo_url text, repo_slug text, team_repository_id integer, verification_command text,
-                repo_base_branch text, push_repo_slug text, egress_token_hash text, workflow_analysis_target jsonb,
+                repo_base_branch text, push_repo_slug text, egress_token_hash text,
                 memory_mb integer, memory_override_mb integer, memory_peak_bytes bigint, subagent_count integer,
                 progress_percent integer, progress_active_s bigint, progress_reported_at timestamptz,
                 active_seconds double precision NOT NULL DEFAULT 0, active_since timestamptz,
@@ -770,52 +772,52 @@ async def test_activity_clock_freezes_and_metadata_survives_reread_and_out_of_or
     assert row["active_since"] is None
 
 
-async def test_nightly_entry_point_persists_baseline_and_pinned_per_link_session(database, monkeypatch):
+async def test_nightly_entry_point_pins_published_release_per_link_session(database, monkeypatch):
     from unittest.mock import AsyncMock
 
     from app import github
+    from app.analysis_cadence import link_scope
 
     last, branch, release = "a" * 40, "b" * 40, "c" * 40
     async with database.begin() as conn:
-        await conn.execute(
+        cycle = await conn.scalar(
             text("""
             INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
-            VALUES (1, 1, 'succeeded', :last, now()), (1, 1, 'skipped', :branch, now())
+            VALUES (1, 1, 'succeeded', :last, now() - interval '1 day') RETURNING id
             """),
-            {"last": last, "branch": branch},
+            {"last": last},
         )
 
-    baseline = {"id": 1, "tag_name": "v1", "draft": False, "prerelease": False, "published_at": "2025-01-01T00:00:00Z"}
-    candidate = {"id": 2, "tag_name": "v2", "draft": False, "prerelease": True, "published_at": "2025-02-01T00:00:00Z"}
-    listing = AsyncMock(return_value=([candidate, baseline], False))
-    monkeypatch.setattr(github, "_get_all_bounded", listing)
+    older = {"id": 1, "tag_name": "v1", "draft": False, "prerelease": False, "published_at": "2025-01-01T00:00:00Z"}
+    candidate = {
+        "id": 2,
+        "tag_name": "v2",
+        "draft": False,
+        "prerelease": True,
+        "published_at": datetime.now(timezone.utc).isoformat(),
+    }
+    monkeypatch.setattr(github, "_get_all_bounded", AsyncMock(return_value=([candidate, older], False)))
     monkeypatch.setattr(github, "branch_head", AsyncMock(return_value=branch))
-    monkeypatch.setattr(github, "release_commit", AsyncMock(return_value=release))
+    resolve = AsyncMock(return_value=release)
+    monkeypatch.setattr(github, "release_commit", resolve)
     monkeypatch.setattr(github, "commit_is_ancestor", AsyncMock(side_effect=lambda repo, old, new: new == branch))
     poller = analysis_triggers.AnalysisPoller()
     monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
 
     assert await poller.poll_once() == []
-    async with database.begin() as conn:
-        stored = await conn.scalar(text("SELECT workflow_release_baseline FROM team_repositories WHERE id=1"))
-    assert stored["release_ids"] == [1]
-
-    # Promotion makes the same publication stable; its date did not change.
+    resolve.assert_not_awaited()
     candidate["prerelease"] = False
-    queued = await poller.poll_once()
-    assert len(queued) == 1
-    session = await db.get_session(queued[0])
-    async with database.begin() as conn:
-        cycle = await conn.scalar(text("SELECT id FROM ai_workflow_analyses WHERE commit_sha = :last"), {"last": last})
-    assert session["workflow_analysis_target"] == {"sha": release, "scope": stored["scope"], "cycle": str(cycle)}
+    (sid,) = await poller.poll_once()
+    resolve.assert_awaited_once_with("o/a", "v2")
+    resolve.return_value = branch  # A retag must not change a queued analysis.
+    session = await db.get_session(sid)
+    assert session["workflow_analysis_target"] == {
+        "sha": release,
+        "scope": link_scope({"repo_slug": "o/a", "branch": "main"}),
+        "cycle": str(cycle),
+    }
     assert session["repo_base_branch"] == "main"
     assert session["no_push"]
-    async with database.begin() as conn:
-        observed = await conn.scalar(
-            text("SELECT workflow_release_baseline->'observed' FROM team_repositories WHERE id=1")
-        )
-    assert observed == {"2": release}
-    assert await poller._record_release_target({"id": 1}, stored["scope"], 2, branch) == release
     assert await poller.poll_once() == []
 
 

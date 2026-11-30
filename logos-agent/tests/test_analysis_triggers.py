@@ -28,7 +28,6 @@ def _link(link_id: int, last_commit: str | None) -> dict:
         "last_success_id": 99 if last_commit else None,
         "last_success_at": datetime.now(timezone.utc) - timedelta(days=31),
     }
-    link["workflow_release_baseline"] = {"scope": link_scope(link), "release_ids": []}
     return link
 
 
@@ -50,8 +49,6 @@ def _poller(monkeypatch, links: list[dict], heads: dict[str, str | None]) -> tup
     monkeypatch.setattr(poller, "_queue", queue)
     monkeypatch.setattr(github, "branch_head", branch_head)
     monkeypatch.setattr(github, "stable_releases", AsyncMock(return_value=[]))
-    monkeypatch.setattr(poller, "_seed_release_baseline", AsyncMock())
-    monkeypatch.setattr(poller, "_record_release_target", AsyncMock(side_effect=lambda link, scope, release, sha: sha))
     return poller, queued
 
 
@@ -85,15 +82,15 @@ def test_nightly_can_be_turned_off(monkeypatch):
     assert not AnalysisPoller()._nightly_due(datetime(2026, 10, 3, 0, 0, tzinfo=timezone.utc))
 
 
-async def test_release_cutover_seeds_legacy_ids_without_replaying_them(monkeypatch):
+async def test_release_published_before_last_success_is_ignored(monkeypatch):
     link = _link(1, HEAD)
     link["last_success_at"] = datetime.now(timezone.utc)
-    link.pop("workflow_release_baseline")
     poller, queued = _poller(monkeypatch, [link], {link["repo_slug"]: MOVED})
-    github.stable_releases.return_value = [github.StableRelease(7, "v1", datetime.now(timezone.utc))]
-
+    github.stable_releases.return_value = [github.StableRelease(7, "v1", link["last_success_at"])]
+    lookup = AsyncMock()
+    monkeypatch.setattr(github, "release_commit", lookup)
     assert await poller._nightly_pass() == []
-    poller._seed_release_baseline.assert_awaited_once_with(link, link_scope(link), [7])
+    lookup.assert_not_awaited()
     assert queued == []
 
 
@@ -106,11 +103,9 @@ async def test_new_stable_tag_uses_its_commit_not_branch_tip_per_link(monkeypatc
             paths=[f"path-{link['id']}"],
             last_success_at=datetime.now(timezone.utc),
         )
-        link["workflow_release_baseline"] = {"scope": link_scope(link), "release_ids": [7]}
     poller, queued = _poller(monkeypatch, links, {"acme/shared": MOVED})
     github.stable_releases.return_value = [
-        # An existing prerelease may have an old publication timestamp after promotion.
-        github.StableRelease(8, "v2", datetime(2025, 1, 1, tzinfo=timezone.utc)),
+        github.StableRelease(8, "v2", datetime.now(timezone.utc)),
     ]
     resolve = AsyncMock(return_value=TAG)
     monkeypatch.setattr(github, "release_commit", resolve)
@@ -122,7 +117,7 @@ async def test_new_stable_tag_uses_its_commit_not_branch_tip_per_link(monkeypatc
 
 
 async def test_known_older_out_of_branch_unknown_or_already_scanned_tag_is_not_queued(monkeypatch):
-    first = datetime.now(timezone.utc)
+    first = datetime.now(timezone.utc) - timedelta(seconds=1)
     links = [_link(i, HEAD) for i in range(1, 6)]
     for link in links:
         link["last_success_at"] = first
@@ -130,8 +125,8 @@ async def test_known_older_out_of_branch_unknown_or_already_scanned_tag_is_not_q
     links[4]["attempted_targets"] = [{"sha": TAG, "scope": link_scope(links[4])}] * 3
     poller, queued = _poller(monkeypatch, links, {item["repo_slug"]: MOVED for item in links})
     github.stable_releases.return_value = [
-        github.StableRelease(1, "v1", first),
-        github.StableRelease(2, "v1-mirror", first),
+        github.StableRelease(1, "v1", first + timedelta(seconds=1)),
+        github.StableRelease(2, "v1-mirror", first + timedelta(seconds=1)),
     ]
     monkeypatch.setattr(github, "release_commit", AsyncMock(return_value=TAG))
 
@@ -145,21 +140,6 @@ async def test_known_older_out_of_branch_unknown_or_already_scanned_tag_is_not_q
     monkeypatch.setattr(github, "commit_is_ancestor", compare)
     assert await poller._nightly_pass() == []
     assert not queued
-
-
-async def test_retry_uses_first_pinned_sha_even_if_release_tag_moves(monkeypatch):
-    link = _link(1, HEAD)
-    link["last_success_at"] = datetime.now(timezone.utc)
-    link["workflow_release_baseline"]["observed"] = {"21": TAG}
-    poller, queued = _poller(monkeypatch, [link], {link["repo_slug"]: MOVED})
-    github.stable_releases.return_value = [github.StableRelease(21, "v2", datetime.now(timezone.utc))]
-    lookup = AsyncMock(return_value=MOVED)
-    monkeypatch.setattr(github, "release_commit", lookup)
-    monkeypatch.setattr(github, "commit_is_ancestor", AsyncMock(side_effect=lambda repo, old, new: new == MOVED))
-
-    assert await poller._nightly_pass() == [1001]
-    assert queued == [(1, TAG)]
-    lookup.assert_not_awaited()
 
 
 async def test_configured_age_uses_last_success_not_newer_skip(monkeypatch):

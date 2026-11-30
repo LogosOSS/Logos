@@ -98,8 +98,8 @@ class AnalysisPoller:
         self._last_error: str = ""
         self._last_pass: datetime | None = None
         self._queued_total = 0
-        # The schedule is in memory; the release baseline and attempt
-        # history in PostgreSQL also deduplicate a pass after restart.
+        # The schedule is in memory; existing analysis and session rows
+        # deduplicate a pass after restart.
         self._nightly_done_for: date | None = None
         self._skipped_unchanged_total = 0
         self.on_queued: Callable[[], Awaitable[None]] | None = None
@@ -201,7 +201,7 @@ class AnalysisPoller:
             covered = set(link.get("successful_commits") or [])
             last_success_id = link.get("last_success_id")
             cycle = str(last_success_id) if last_success_id is not None else None
-            attempts = [item for item in (link.get("attempted_targets") or []) if item.get("scope") == scope]
+            attempts = [item for item in (link.get("attempted_targets") or []) if item and item.get("scope") == scope]
             release_attempts = Counter(item["sha"] for item in attempts)
             branch_attempts = Counter(
                 item["sha"] for item in attempts if item.get("kind") == "branch" and item.get("cycle") == cycle
@@ -210,39 +210,25 @@ class AnalysisPoller:
             if slug not in release_lists:
                 release_lists[slug] = await github.stable_releases(slug)
             releases = release_lists[slug]
-            baseline = link.get("workflow_release_baseline") or {}
-            target = None
-            if releases is not None:
-                if baseline.get("scope") != scope:
-                    # The first complete observation is a rollout baseline,
-                    # not new work. Keep stable identities rather than a date
-                    # so an older prerelease promoted later is still visible.
-                    await self._seed_release_baseline(link, scope, [release.id for release in releases])
-                elif head:
-                    known = set(baseline["release_ids"])
-                    observed = baseline.get("observed") or {}
-                    for release in releases:
-                        if release.id in known:
-                            continue
-                        sha = commit_sha(observed.get(str(release.id)))
-                        if not sha:
-                            tag = (slug, release.tag)
-                            if tag not in tag_commits:
-                                tag_commits[tag] = await github.release_commit(*tag)
-                            if tag_sha := tag_commits[tag]:
-                                sha = await self._record_release_target(link, scope, release.id, tag_sha)
-                        if not sha or sha in covered or release_attempts[sha] >= MAX_TARGET_ATTEMPTS or sha == previous:
-                            continue
-                        if await ancestor(slug, sha, head) is not True:
-                            continue
-                        # Don't replace newer results with a late-published
-                        # older release. Unknown ancestry is not permission.
-                        if previous and await ancestor(slug, sha, previous) is not False:
-                            continue
-                        target = sha
-                        break
-
             last_success_at = link.get("last_success_at")
+            target = None
+            if releases is not None and head and last_success_at is not None:
+                for release in releases:
+                    if release.published_at <= last_success_at:
+                        continue
+                    tag = (slug, release.tag)
+                    if tag not in tag_commits:
+                        tag_commits[tag] = await github.release_commit(*tag)
+                    sha = commit_sha(tag_commits[tag])
+                    if not sha or sha in covered or release_attempts[sha] >= MAX_TARGET_ATTEMPTS or sha == previous:
+                        continue
+                    if await ancestor(slug, sha, head) is not True:
+                        continue
+                    if previous and await ancestor(slug, sha, previous) is not False:
+                        continue
+                    target = sha
+                    break
+
             due = last_success_at is not None and now - last_success_at >= timedelta(
                 days=settings.analysis_refresh_days
             )
@@ -268,71 +254,24 @@ class AnalysisPoller:
         logger.info("nightly analysis pass: %s queued, %s unchanged", len(queued), skipped)
         return queued
 
-    async def _seed_release_baseline(self, link: dict[str, Any], scope: str, release_ids: list[int]) -> None:
-        async with db.sessionmaker()() as conn:
-            row = (
-                (
-                    await conn.execute(
-                        text(
-                            "SELECT repo_slug, branch, paths, automatic_workflow_analysis FROM team_repositories "
-                            "WHERE id = :id FOR UPDATE"
-                        ),
-                        {"id": link["id"]},
-                    )
-                )
-                .mappings()
-                .first()
-            )
-            if row is None or not row["automatic_workflow_analysis"] or link_scope(row) != scope:
-                return
-            await conn.execute(
-                text("""
-                    UPDATE team_repositories SET workflow_release_baseline =
-                        jsonb_build_object('scope', CAST(:scope AS text), 'release_ids', CAST(:ids AS bigint[]))
-                     WHERE id = :id AND workflow_release_baseline->>'scope' IS DISTINCT FROM :scope
-                    """),
-                {"id": link["id"], "scope": scope, "ids": release_ids},
-            )
-            await conn.commit()
-
-    async def _record_release_target(self, link: dict[str, Any], scope: str, release_id: int, sha: str) -> str | None:
-        """Freeze the first resolution of a release identity independently of scan success."""
-        async with db.sessionmaker()() as conn:
-            stored = await conn.scalar(
-                text("""
-                    UPDATE team_repositories
-                       SET workflow_release_baseline = jsonb_set(
-                           workflow_release_baseline, '{observed}',
-                           COALESCE(workflow_release_baseline->'observed', '{}'::jsonb) ||
-                           jsonb_build_object(CAST(:release AS text), COALESCE(
-                               workflow_release_baseline->'observed'->>CAST(:release AS text), CAST(:sha AS text))))
-                     WHERE id = :id AND automatic_workflow_analysis
-                       AND workflow_release_baseline->>'scope' = :scope
-                 RETURNING workflow_release_baseline->'observed'->>CAST(:release AS text)
-                    """),
-                {"id": link["id"], "scope": scope, "release": str(release_id), "sha": sha},
-            )
-            await conn.commit()
-        return commit_sha(stored)
-
     async def _links_for_nightly(self) -> list[dict[str, Any]]:
         """Repositories with a succeeded analysis and nothing in flight, with that analysis' commit."""
         async with db.sessionmaker()() as conn:
             rows = (
                 (
                     await conn.execute(
-                        text("""
+                        text(f"""
                         SELECT tr.id, tr.team_id, tr.repo_url, tr.repo_slug, tr.branch, tr.paths,
-                               tr.workflow_release_baseline, latest.id AS last_success_id,
+                               latest.id AS last_success_id,
                                latest.commit_sha AS last_commit,
                                latest.finished_at AS last_success_at,
                                ARRAY(SELECT a.commit_sha FROM ai_workflow_analyses a
                                       WHERE a.team_repository_id = tr.id AND a.status = 'succeeded'
                                         AND a.commit_sha IS NOT NULL) AS successful_commits,
-                               ARRAY(SELECT s.workflow_analysis_target
+                               ARRAY(SELECT {db._ANALYSIS_TARGET_FROM_REF}
                                       FROM agent_sessions s JOIN ai_workflow_analyses a ON a.agent_session_id = s.id
                                      WHERE a.team_repository_id = tr.id AND a.automatically_queued
-                                       AND s.workflow_analysis_target IS NOT NULL) AS attempted_targets
+                                       AND s.trigger_ref LIKE 'workflow-analysis:%') AS attempted_targets
                           FROM team_repositories tr
                           JOIN LATERAL (
                               SELECT a.id, a.commit_sha, a.finished_at
@@ -476,12 +415,6 @@ class AnalysisPoller:
         paths = link.get("paths")
         paths_label = ", ".join(paths) if isinstance(paths, list) and paths else "(entire repository)"
         trigger_ref = f"team-repository:{link_id}"
-        if target:
-            trigger_ref += f":{target['scope']}:{target['sha']}"
-            if target.get("kind") == "branch":
-                # The general retry runner also groups attempts by trigger_ref.
-                trigger_ref += f":branch-cycle:{target['cycle']}"
-
         if selected is None:
             selected = await inference_settings.automation_selection()
         if selected is None or not await inference_settings.permits_automation_repository(

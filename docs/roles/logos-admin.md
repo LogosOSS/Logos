@@ -942,7 +942,7 @@ The message view keeps up to 64 recent messages and marks shortened text.
 ![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
-Each night, the runner checks for new stable GitHub releases on the linked branch.
+Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
 Without a new release, it analyses a changed linked branch after 30 days since
 the last successful analysis by default. **Analyze
 enabled repositories** in **Automatic work** immediately queues an analysis for

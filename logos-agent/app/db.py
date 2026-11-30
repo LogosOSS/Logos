@@ -903,6 +903,14 @@ async def create_session(
         or (automatic_analysis is None and retry_analysis_session_id is None)
     ):
         raise ValueError("a pinned target belongs to a read-only linked analysis")
+    if workflow_analysis_target:
+        # Preserve the immutable checkout and per-target retry identity in
+        # the existing internal trigger reference; no additional schema.
+        target = workflow_analysis_target
+        kind = target.get("kind") or "release"
+        trigger_ref = (
+            f"workflow-analysis:{team_repository_id}:{target['scope']}:{target['sha']}:{kind}:{target['cycle']}"
+        )
     async with sessionmaker()() as db:
         if automatic_analysis is not None or retry_analysis_session_id is not None:
             # Every producer takes the link before the workspace or in-flight slot.
@@ -983,11 +991,12 @@ async def create_session(
                             SELECT COUNT(*) FROM ai_workflow_analyses a
                               JOIN agent_sessions s ON s.id = a.agent_session_id
                              WHERE a.team_repository_id = :repo AND a.automatically_queued
-                               AND s.workflow_analysis_target->>'sha' = :sha
-                               AND s.workflow_analysis_target->>'scope' = :scope
+                               AND s.trigger_ref LIKE 'workflow-analysis:%'
+                               AND split_part(s.trigger_ref, ':', 4) = :sha
+                               AND split_part(s.trigger_ref, ':', 3) = :scope
                                AND (CAST(:cycle AS text) IS NULL OR
-                                    (s.workflow_analysis_target->>'kind' = 'branch'
-                                     AND s.workflow_analysis_target->>'cycle' = CAST(:cycle AS text)))
+                                    (split_part(s.trigger_ref, ':', 5) = 'branch'
+                                     AND split_part(s.trigger_ref, ':', 6) = CAST(:cycle AS text)))
                             """),
                         {**params, "cycle": observed if branch_refresh else None},
                     )
@@ -1092,7 +1101,7 @@ async def create_session(
                          reply_target, reaction_target, priority, priority_reason,
                          repo_url, repo_slug, team_repository_id, verification_command,
                          repo_base_branch, memory_override_mb,
-                         inference_provider_id, inference_model_id, inference_base_url, workflow_analysis_target)
+                         inference_provider_id, inference_model_id, inference_base_url)
                     VALUES
                         (:workspace_id, :task, :model, 'queued', :created_by,
                          :open_pr, :deploy, CAST(:paths AS jsonb),
@@ -1101,8 +1110,7 @@ async def create_session(
                          :reaction_target,
                          :priority, :priority_reason,
                          :repo_url, :repo_slug, :team_repository_id, :verification_command,
-                         :repo_base_branch, :memory_override_mb, :provider_pin, :model_pin, :base_url_pin,
-                         CAST(:workflow_analysis_target AS jsonb))
+                         :repo_base_branch, :memory_override_mb, :provider_pin, :model_pin, :base_url_pin)
                     RETURNING id
                     """),
                 {
@@ -1136,9 +1144,6 @@ async def create_session(
                     "verification_command": verification_command,
                     "repo_base_branch": repo_base_branch,
                     "memory_override_mb": memory_override_mb,
-                    "workflow_analysis_target": (
-                        json.dumps(workflow_analysis_target) if workflow_analysis_target else None
-                    ),
                     "provider_pin": provider_pin,
                     "model_pin": model_pin,
                     "base_url_pin": base_url_pin,
@@ -1384,7 +1389,18 @@ async def count_active_trigger_sessions() -> int:
     return int(count or 0)
 
 
-_SESSION_SELECT = """
+_ANALYSIS_TARGET_FROM_REF = """
+    CASE WHEN s.trigger_kind = 'analysis' AND s.no_push
+              AND s.trigger_ref ~ '^workflow-analysis:[0-9]+:[0-9a-f]{64}:[0-9a-f]{40}:(release|branch):[0-9]+$'
+         THEN jsonb_strip_nulls(jsonb_build_object(
+              'scope', split_part(s.trigger_ref, ':', 3),
+              'sha', split_part(s.trigger_ref, ':', 4),
+              'kind', NULLIF(split_part(s.trigger_ref, ':', 5), 'release'),
+              'cycle', split_part(s.trigger_ref, ':', 6)))
+    END
+"""
+
+_SESSION_SELECT = f"""
     SELECT s.id, s.workspace_id, w.name AS workspace_name, s.task, s.status,
            s.model, s.inference_provider_id, s.inference_model_id, s.inference_base_url,
            s.branch_name, s.pr_url, s.created_by, s.created_at,
@@ -1394,7 +1410,7 @@ _SESSION_SELECT = """
            s.reply_target, s.reaction_target,
            s.priority, s.priority_reason, s.environment_notes,
            s.repo_url, s.repo_slug, s.team_repository_id, s.verification_command, s.repo_base_branch,
-           s.workflow_analysis_target,
+           {_ANALYSIS_TARGET_FROM_REF} AS workflow_analysis_target,
            s.push_repo_slug, s.memory_mb, s.memory_override_mb, s.memory_peak_bytes,
            s.subagent_count, s.progress_percent,
            s.progress_active_s, s.progress_reported_at, s.active_seconds, s.active_since,
@@ -1985,7 +2001,8 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                            s.trigger_kind, s.trigger_ref, s.reply_target, s.reaction_target,
                            s.priority, s.priority_reason, s.open_pull_request, s.error,
                            s.finished_at, s.repo_url, s.repo_slug, s.team_repository_id,
-                           s.verification_command, s.repo_base_branch, s.no_push, s.workflow_analysis_target
+                           s.verification_command, s.repo_base_branch, s.no_push,
+                           {_ANALYSIS_TARGET_FROM_REF} AS workflow_analysis_target
                       FROM agent_sessions s
                      WHERE s.status = 'failed'
                        AND COALESCE(s.trigger_ref, '') <> ''
