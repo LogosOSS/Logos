@@ -742,9 +742,6 @@
           <section id="performance-measurements" class="performance-view performance-request-view" aria-label="Request measurements" [hidden]="performanceView() !== 'measurements'">
           <div class="delays">
             <div class="delays__header">
-              <div>
-                  <p class="delays__subtitle">Request timings by provider and reasoning effort. Prompt and response content are excluded.</p>
-              </div>
               <app-time-range-bar
                 [preset]="delayPreset()"
                 [offset]="delayOffset()"

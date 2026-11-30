@@ -49,7 +49,7 @@ export interface RequestLatencyStats {
   rows: RequestLatencyRow[];
 }
 
-/** The page scope the delay table is narrowed to; `null` means "do not narrow by it". */
+/** The scope of the request measurements; `null` means "do not narrow by it". */
 export interface RequestLatencyScope {
   teamId: number | null;
   userId: number | null;

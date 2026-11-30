@@ -206,32 +206,29 @@ Use a provider checkbox to grant or revoke access to that provider for the team.
 #### Performance
 
 Open **Model Details → Performance → Request measurements** to inspect request times.
-This view uses timing metadata. It does not use prompt or response content.
-The view shows local and cloud providers. It has one row for each
-provider of the model and for each reasoning effort. A **Local** or **Cloud** tag
-next to the provider name shows the provider type. The row shows these values,
-each as the median (p50) and as the 95th percentile (p95):
+Use the time range bar to select the period. The view uses timing metadata and excludes prompt and response content.
 
-1. **Logos latency**: request arrival at Logos to the call to the provider.
-2. **Provider TTFT**: provider call to the first response event that Logos records.
-3. **Response tail (TTLT − TTFT)**: first response event to the end of the provider response.
+- Select **Workers** and a reasoning effort to compare workers. For models with cloud providers, select **Providers**.
+- Select **Reasoning efforts** and a worker or provider to compare efforts. The chart uses the effort that Logos sent.
+- Look for **default** when the request has no specified effort.
 
-For streaming, the first event can be a chunk without visible text.
-For a non-streaming request, it can be the first body byte or the complete response.
-The three phases use the same requests. Logos excludes failures and missing or out-of-order timestamps.
-**Timed N** shows the number of requests with all four timestamps. A phase of 0 ms is a valid measurement.
+Some local models support only certain effort levels. Logos maps the requested effort to the closest level that the model supports.
 
-The **Effort** column shows the reasoning effort that Logos sent to the
-provider. Some local models accept only some effort levels. For these models,
-Logos changes the effort of the client to the nearest level that the model
-accepts. The column then shows the changed level, not the level of the client.
-The value `default` shows that the request did not contain an effort.
+Read the three phases in order.
 
-An increase in **Logos latency** shows a larger delay before the provider call.
-Use the time range bar to select the period.
-The bar chart shows p50 and p95 separately for each metric. Do not add these percentiles.
+1. **Logos latency** starts when Logos receives the request and ends when Logos calls the provider.
+2. **Provider TTFT** starts at the provider call and ends at the first response signal that Logos records.
+3. **Response tail** starts at that signal and ends when the provider completes the response.
 
-![Request measurements and timing chart](/img/roles/logos-admin-model-request-measurements.png)
+The first signal can be a chunk without visible text. For a non-streaming request, it can be the complete response.
+All three phases use the same requests. Logos excludes failures and requests with missing or out-of-order timestamps.
+
+Each phase has one time scale for all rows. The points show P50 and P95.
+The count beside each name shows how many requests have complete timing out of all finished requests.
+
+In the example, both workers use low effort. Example Worker B takes longer to send its first signal.
+
+![Low-effort request measurements for Example Worker A and Example Worker B](/img/roles/logos-admin-model-request-measurements.png)
 
 ### Model Benchmarks
 
