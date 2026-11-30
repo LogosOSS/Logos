@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from . import db
-from .config import settings
+from .config import SEVERITY_NAMES, settings
 from .security_fleet_models import AnswerInput, FleetHost, InventoryInput, OverrideInput
 
 
@@ -340,7 +340,7 @@ async def store_findings(
 
 # --- assessment pairs ---------------------------------------------------------
 
-SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+SEVERITIES = SEVERITY_NAMES
 RATINGS = ("urgent", "unconfirmed", "relevant", "low", "not_relevant")
 ARMED = frozenset({"urgent", "unconfirmed"})
 AGENT = "LogosOSSAgent"
@@ -372,7 +372,7 @@ PRESENT_CTE = """
         FROM present GROUP BY advisory_id, package, installed_version
     )"""
 
-# Present pairs that are assessed (severity in the configured set, or a known-exploited
+# Present pairs that are assessed (CRITICAL, a configured severity, or a known-exploited
 # advisory) or that already have an assessment row. Needs the `assess_ranks` parameter.
 TRACKED_CTE = """
     tracked AS (
@@ -393,7 +393,9 @@ WANTED = """unnest(CAST(:advisories AS text[]), CAST(:packages AS text[]), CAST(
 
 
 def assess_ranks() -> list[int]:
-    return [SEVERITIES.index(s) + 1 for s in settings.fleet_assess_severities if s in SEVERITIES]
+    """Severity ranks the model rates: CRITICAL always, plus the configured severities."""
+    names = {"CRITICAL", *settings.fleet_assess_severities}
+    return sorted(SEVERITIES.index(s) + 1 for s in names if s in SEVERITIES)
 
 
 def wanted(keys: list[PairKey]) -> dict[str, list[str]]:

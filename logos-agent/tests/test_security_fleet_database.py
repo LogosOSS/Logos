@@ -695,6 +695,20 @@ async def test_summary_counts_and_rated_flag(database):
     assert findings["CVE-2026-0009"]["severity"] == "MEDIUM"
 
 
+async def test_critical_is_tracked_when_the_setting_names_only_high(database, monkeypatch):
+    monkeypatch.setattr(security_fleet, "settings", replace(security_fleet.settings, fleet_assess_severities=("HIGH",)))
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH"), vuln("CVE-2026-0003", "MEDIUM"))
+    assert await security_fleet.sync_assessments() == 2
+    assert set(await assessments(database)) == {"CVE-2026-0001", "CVE-2026-0002"}
+
+    summary = await security_fleet_views.summary()
+    assert [(a["advisory_id"], a["rating"], a["rated"]) for a in summary["armed"]] == [
+        ("CVE-2026-0001", "unconfirmed", False)
+    ]
+    assert summary["hosts"]["critical"] == 1 and summary["pending"] == 2
+
+
 async def test_overview_sort_is_deterministic(database):
     hosts = [
         ok("z-clean.example.org", IMG5),

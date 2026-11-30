@@ -154,6 +154,28 @@ def test_fingerprint_is_order_independent():
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
 
 
+def test_critical_is_always_assessed(monkeypatch):
+    from dataclasses import replace
+
+    from app import security_fleet
+
+    for configured, ranks in ((("HIGH",), [4, 5]), ((), [5]), (("LOW", "CRITICAL"), [2, 5])):
+        monkeypatch.setattr(
+            security_fleet, "settings", replace(security_fleet.settings, fleet_assess_severities=configured)
+        )
+        assert security_fleet.assess_ranks() == ranks
+
+
+def test_unknown_assess_severities_are_logged_and_dropped(monkeypatch, caplog):
+    from app import config
+
+    monkeypatch.setenv("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", "high, Severe,medium")
+    with caplog.at_level("WARNING", logger="app.config"):
+        values = config._severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL",))
+    assert values == ("HIGH", "MEDIUM")
+    assert "SEVERE" in caplog.text
+
+
 @pytest.mark.parametrize("role", ["app_admin", "app_developer"])
 async def test_fleet_views_reject_non_logos_admins(role, monkeypatch):
     import httpx
