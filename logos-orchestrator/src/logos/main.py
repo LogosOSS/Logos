@@ -2464,16 +2464,26 @@ async def _streaming_response(
                     last_chunk_at = stream_first_byte_at if first_chunk_pending else arrival
                     first_chunk_pending = False
                     stream_log.received_bytes = stream_log.received_bytes or bool(chunk)
+                    # Persist the upstream arrival before enrichment or a client
+                    # closing the generator at its terminal yield.
+                    timing_error = None
+                    if chunk and not ttft_recorded:
+                        if log_id:
+                            try:
+                                with DBManager() as db:
+                                    db.set_time_at_first_token(log_id, at=last_chunk_at)
+                            except Exception as exc:
+                                # Preserve delivery of the received frame before
+                                # the existing stream-error handling runs.
+                                timing_error = exc
+                        _record_ettft_accuracy(scheduling_stats)
+                        ttft_recorded = True
                     for outgoing_chunk in await enriched_chunks(chunk):
                         for client_chunk in client_chunks(outgoing_chunk):
                             yield client_chunk
                     _live_streams.update(request_id, stream_log.streamed_tokens())
-                    if chunk and not ttft_recorded:
-                        if log_id:
-                            with DBManager() as db:
-                                db.set_time_at_first_token(log_id)
-                        _record_ettft_accuracy(scheduling_stats)
-                        ttft_recorded = True
+                    if timing_error is not None:
+                        raise timing_error
             # The upstream stream is exhausted. When the executor recovered from
             # a mid-stream transport failure it set stream_status.error (and
             # error_at) and ended the iterator without raising — so end the exec

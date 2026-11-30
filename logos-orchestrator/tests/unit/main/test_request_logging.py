@@ -822,7 +822,8 @@ async def test_cloud_streaming_stamps_the_call_from_the_executor_dispatch_instan
 
 
 @pytest.mark.asyncio
-async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(monkeypatch):
+@pytest.mark.parametrize("single_chunk", [True, False])
+async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(monkeypatch, single_chunk):
     """Clients that close at the [DONE] yield must still get a provider-response
     stamp. Without it, finalization records success but statistics fall back to
     completion time and include post-provider billing delay."""
@@ -835,11 +836,10 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
         SimpleNamespace(prepare_headers_and_payload=lambda context, payload: ({}, payload)),
         raising=False,
     )
+    chunk = b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+    done = b"data: [DONE]\n\n"
     pipeline, completion_calls, _ = _make_pipeline(
-        stream_chunks=[
-            b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n',
-            b"data: [DONE]\n\n",
-        ],
+        stream_chunks=[chunk + done] if single_chunk else [chunk, done],
         provider_response_calls=provider_response_calls,
     )
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
@@ -854,7 +854,7 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
             messages_upstream=False,
         ),
         {"messages": [{"role": "user", "content": "hi"}]},
-        None,
+        42,
         12,
         27,
         -1,
@@ -868,10 +868,9 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
         },
     )
     body = response.body_iterator
-    # Drain both upstream frames, then close — the GeneratorExit path that
-    # used to skip the post-loop stamp.
-    await body.__anext__()
-    await body.__anext__()
+    # Close at the first yield containing the terminal frame.
+    while b"[DONE]" not in await body.__anext__():
+        pass
     await body.aclose()
     await asyncio.wait_for(body.drain_task, 1)
 
@@ -881,6 +880,12 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
     assert request_id == "req-close-after-done"
     assert at is not None, "closing after [DONE] must preserve the response stamp"
     assert isinstance(at, main.datetime.datetime)
+    assert dummy_db.ttft_calls == [42]
+    (first_at,) = dummy_db.first_token_timestamps
+    if single_chunk:
+        assert first_at == at
+    else:
+        assert first_at <= at
 
 
 @pytest.mark.asyncio
