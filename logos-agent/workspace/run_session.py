@@ -810,6 +810,27 @@ _INTERRUPTIONS = (
     "econnreset",
 )
 
+
+def _is_cli_request_timeout(text: str) -> bool:
+    """Recognise the CLI's distinct timeout diagnostic, not generic tool errors."""
+    text = text.strip().lower()
+    return text.startswith("request timed out. if the api is slow to answer,") and "api_timeout_ms" in text
+
+
+def _assistant_reports_cli_request_timeout(event: dict) -> bool:
+    message = event.get("message")
+    if event.get("type") != "assistant" or event.get("parent_tool_use_id") or not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+        and _is_cli_request_timeout(block["text"])
+        for block in content
+    )
+
+
 # What the runner appends to whenever it freezes this session, in the
 # runner's state directory the runner mounts into us read-only. The
 # authoritative signal, and the reason the list above is no longer
@@ -906,10 +927,12 @@ def _drive_agent(cmd: list[str], activity: SessionActivity | None = None) -> tup
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
+            interrupted = interrupted or _is_cli_request_timeout(line)
             print(redact_output(line), flush=True)
             continue
         if not isinstance(event, dict):
             continue
+        interrupted = interrupted or _assistant_reports_cli_request_timeout(event)
         if (
             not root
             and event.get("type") == "system"

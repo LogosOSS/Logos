@@ -1588,6 +1588,59 @@ class TestKnowingItWasFrozen:
         assert not interrupted and not frozen
 
 
+class TestClientRequestTimeout:
+    _TIMEOUT = (
+        "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, "
+        "set API_TIMEOUT_MS above the limit in force (600000 by default)."
+    )
+
+    @pytest.mark.parametrize("stream_json", [False, True])
+    def test_exact_cli_timeout_continues_the_existing_conversation(self, tmp_path, monkeypatch, stream_json):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        monkeypatch.setenv("LOGOS_SESSION_ENVIRONMENT_NOTES", "notes")
+        monkeypatch.delenv("LOGOS_SESSION_CONTINUE", raising=False)
+        calls = []
+        failure = self._TIMEOUT
+        if stream_json:
+            failure = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": failure}]}})
+
+        def popen(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeProcess(failure, 1) if len(calls) == 1 else FakeProcess("", 0)
+
+        class FakeProcess:
+            def __init__(self, line, code):
+                self.stdout = iter([line])
+                self.code = code
+
+            def wait(self):
+                return self.code
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", popen)
+
+        run_session.run_agent("Check one Lean lemma.")
+
+        assert len(calls) == 2
+        assert "--continue" not in calls[0]
+        assert "--continue" in calls[1]
+
+    def test_tool_output_containing_the_timeout_is_not_an_interruption(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": self._TIMEOUT}]}}
+
+        class FakeProcess:
+            stdout = iter([json.dumps(event)])
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", lambda *a, **k: FakeProcess())
+
+        _code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
+
+        assert not interrupted and not frozen
+
+
 class TestHowOftenASessionMayComeBack:
     """Two kinds of interruption, two numbers.
 
