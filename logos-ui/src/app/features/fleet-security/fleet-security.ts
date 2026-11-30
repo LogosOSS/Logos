@@ -91,7 +91,7 @@ export class FleetSecurity implements OnInit {
   overrideReason: Record<number, string> = {};
 
   readonly groupKeys = computed(() =>
-    [...new Set((this.data()?.hosts ?? []).flatMap(h => Object.keys(h.groups ?? {})))].sort());
+    [...new Set((this.data()?.hosts ?? []).flatMap(h => Object.keys(h.groups ?? {})))].sort((a, b) => a.localeCompare(b)));
   readonly filtered = computed(() => {
     const rating = this.ratingFilter();
     const text = this.text().trim().toLowerCase();
@@ -148,7 +148,7 @@ export class FleetSecurity implements OnInit {
   }
   groupValues(groups: Record<string, string> | null): string[] {
     const g = groups ?? {};
-    return Object.keys(g).sort().map(k => g[k]);
+    return Object.keys(g).sort((a, b) => a.localeCompare(b)).map(k => g[k]);
   }
   coverageText(h: FleetHost): string {
     if (h.coverage !== 'ok') return `${this.words(h.coverage)}${h.coverage_reason ? ': ' + h.coverage_reason : ''}`;
