@@ -119,6 +119,32 @@ def _session(**overrides):
     return values
 
 
+async def test_agent_discovery_does_not_offer_or_count_reserved_workers(database, monkeypatch):
+    monkeypatch.setattr(
+        model_policy, "settings", replace(model_policy.settings, internal_secret="test", default_model="")
+    )
+    async with database.begin() as conn:
+        for ddl in (
+            "CREATE TABLE models (id integer PRIMARY KEY, name text)",
+            "CREATE TABLE providers (id integer PRIMARY KEY, provider_type text, reserved boolean NOT NULL)",
+            "CREATE TABLE model_provider (model_id integer, provider_id integer)",
+            "CREATE TABLE model_aliases (model_id integer, alias text)",
+            "CREATE TABLE api_keys (internal_service text, is_active boolean)",
+        ):
+            await conn.execute(text(ddl))
+        await conn.execute(text("INSERT INTO api_keys VALUES ('agent', true)"))
+        await conn.execute(text("INSERT INTO models VALUES (1, 'shared-model'), (2, 'reserved-only')"))
+        await conn.execute(text("INSERT INTO providers VALUES (10, 'logosnode', false), (20, 'logosnode', true)"))
+        await conn.execute(text("INSERT INTO model_provider VALUES (1, 10), (1, 20), (2, 20)"))
+
+    policy = await model_policy.load()
+
+    assert policy.offered == ("shared-model",)
+    assert not policy.allows("reserved-only")
+    assert policy.lane("shared-model") == frozenset({("10", "1")})
+    assert policy.lane() == policy.lane("shared-model")
+
+
 async def test_the_fork_recorded_at_preparation_reaches_finalization(database):
     session_id = await db.create_session(**_session())
     await db.update_session(session_id, push_repo_slug="LogosOSSAgent/a")

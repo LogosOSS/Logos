@@ -110,7 +110,7 @@ async def reachable_deployments() -> list[dict[str, Any]]:
     """Same local-only scope as DBManager.get_deployments_for_api_key.
 
     Explicit user/team grants cannot extend this service identity to cloud.
-    Even a model offered by both provider types reaches only its local copy.
+    Only non-reserved local workers are available to the agent identity.
     """
     async with sessionmaker()() as db:
         rows = (await db.execute(text("""
@@ -121,7 +121,7 @@ async def reachable_deployments() -> list[dict[str, Any]]:
             FROM models m
             JOIN model_provider mp ON mp.model_id = m.id
             JOIN providers p ON p.id = mp.provider_id
-            WHERE p.provider_type = 'logosnode'
+            WHERE p.provider_type = 'logosnode' AND NOT p.reserved
               AND EXISTS (SELECT 1 FROM api_keys
                           WHERE internal_service = 'agent' AND is_active = true)
             ORDER BY m.name, p.id

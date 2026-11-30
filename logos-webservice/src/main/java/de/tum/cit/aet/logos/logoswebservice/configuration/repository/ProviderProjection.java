@@ -9,6 +9,7 @@ public interface ProviderProjection {
     String getCloudProviderType();
     String getPrivacyLevel();
     boolean getEuProcessingVerified();
+    boolean getReserved();
     String getAuthName();
     String getAuthFormat();
 }
