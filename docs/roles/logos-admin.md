@@ -1138,19 +1138,24 @@ fleet. A Trivy severity alone does not show if a finding matters on your hosts.
 
 ### Host classes
 
-The five totals at the top count hosts, except **Pending**, which counts findings. Each host is in exactly
-one class.
+On this page, a finding is one advisory in one package at one installed version. Logos counts a finding one
+time, also if many hosts or images have it. An armed finding has the rating **Urgent** or **Unconfirmed**.
+Armed findings make a host critical.
+
+The first four totals at the top count hosts. **Pending** counts findings. Each host is in exactly one class.
 
 | Class | Meaning |
 |---|---|
-| Critical | The host has a finding with the rating **Urgent** or **Unconfirmed**. This includes a critical finding that has no rating yet. |
-| Relevant | The host has no critical finding. It has a finding that the model rated **Relevant**. |
-| Clean | The host has no critical or relevant finding. Logos read and scanned the host and all its images. |
-| Unknown | Logos did not fully read or scan the host. The coverage is not `ok`, or an image is not scanned. |
-| Pending | A finding of an assessed severity has no rating yet. |
+| Critical | The host has an armed finding. This includes a critical finding that has no rating yet. |
+| Relevant | The host has no armed finding. It has a finding that the model rated **Relevant**. |
+| Clean | The coverage is `ok`, and Logos scanned every image and package set that the orchestrator reported for the host. Logos found no armed and no relevant finding. |
+| Unknown | The coverage is not `ok`, or Logos did not scan an image or the package set of the host. |
+| Pending | A finding that the model must rate has no rating yet. This includes a critical finding without a rating, which is also armed. |
 
-An unknown host is never shown as clean. A host with a critical finding stays critical, also when its coverage
-is not `ok`. Critical hosts come first. They are sorted by the number of urgent and unconfirmed findings.
+Clean does not tell that Logos examined the host itself. A host with coverage `ok`, no containers and no
+packages in the inventory is clean. An unknown host is never shown as clean. A host with an armed finding stays
+critical, also if its coverage is not `ok`. Critical hosts come first. They are sorted by the number of armed
+findings, and **critical findings** on a host counts findings in the same way.
 The lists **Image coverage gaps** and **Removed in the last 30 days** show images that Logos did not scan and
 hosts that left the inventory.
 
@@ -1159,9 +1164,9 @@ by kind or by a group of the inventory, for example `cluster`. The page refreshe
 
 ### How ratings work
 
-The model rates each finding that has the severity `CRITICAL` or `HIGH`, and each known exploited
-vulnerability. Findings with a lower severity show their Trivy severity only. A rating applies to one
-advisory, one package and one installed version on all hosts that have it.
+The model always rates each finding that has the severity `CRITICAL`, and each known exploited vulnerability.
+By default, it also rates `HIGH` findings. Other findings show their Trivy severity only. A rating applies to
+one advisory, one package and one installed version on all hosts that have it.
 
 | Rating | Meaning |
 |---|---|
@@ -1171,13 +1176,13 @@ advisory, one package and one installed version on all hosts that have it.
 | Low | The host is affected. The impact as deployed is small. |
 | Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
 
-Missing evidence is never **Not relevant**. A critical finding without a rating counts as
-**Unconfirmed** until the model rates it. This default has the source **Default** in the table. A high finding
-without a rating shows **Pending**.
+Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
+rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
+**Default** in the table. A high finding without a rating shows **Pending**.
 
-An **Unconfirmed** rating is a finding that stays armed until someone disarms it. A disarming question names
-one fact and the hosts it applies to. For example: "Is `http2` enabled in any nginx `listen` directive?"
-The model rates the finding again when the evidence changes.
+An **Unconfirmed** finding stays armed until an answer or an override removes the risk. A question names one
+fact that can remove the risk, and the hosts that it applies to. For example: "Is `http2` enabled in any
+nginx `listen` directive?" The model rates the finding again when the evidence changes.
 
 ### Read a host
 
@@ -1227,24 +1232,26 @@ account.
 4. Set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team. If it is not set, key intake is off.
 5. Restart the agent service.
 
-The orchestrator sends the key in the `logos_key` header. The key must be active and belong to the team. A
-missing or unknown key gets 401. A key of another team gets 403. The key can use only the three routes below.
-If an nginx is in front of the agent service, then set `underscores_in_headers on` in it. Without it, nginx
-drops the header.
+The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
+it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
+nginx drops header names with an underscore. Thus the rate gateway drops `logos_key`.
+
+The key must be active and belong to the team. A blank header counts as no header. A missing or unknown key
+gets 401. A key of another team gets 403. The key can use only the three routes below.
 
 | Setting | Default | Use |
 |---|---|---|
 | `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
-| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | The severities that the model rates. Known exploited vulnerabilities are always rated. |
+| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
 | `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
 
-Each request needs a `Content-Length` header. A request without it gets 411. The agent service refuses
-a body of more than 8 MiB on the inventory route and more than 16 MiB on the scan route, with 413. Set a limit
-in the proxy in front of the agent service too.
+Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
+limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+proxy in front of the agent service too.
 
 ### Intake routes
 
-All three routes accept the `logos_key` header. Use `example.org` names only in examples.
+All three routes accept the `logos-key` header. Use `example.org` names only in examples.
 
 **`POST /security/inventory`** sends one snapshot of the fleet in each run. A source owns its hosts. If
 `complete` is `true`, then the hosts of the source that are not in the request are marked as removed. If
@@ -1315,10 +1322,16 @@ findings for each rating, the number of pending findings, and a list of armed fi
 has `rated`. The value is `false` if the rating is only the default for a critical finding. Alert on armed
 findings with `rated` set to `true`.
 
+The list of armed findings has at most 1000 entries. Rated entries come first, then urgent before
+unconfirmed, then by advisory ID, package and installed version. `armed_total` gives the number of all armed findings. If
+`armed_truncated` is `true`, then the list is not complete.
+
 ```json
 {
   "hosts": {"total": 8, "critical": 3, "relevant": 1, "clean": 2, "unknown": 2},
   "pending": 2,
+  "armed_total": 1,
+  "armed_truncated": false,
   "armed": [{"advisory_id": "CVE-2099-0001", "package": "openssl",
              "installed_version": "3.0.15-1", "rating": "unconfirmed", "rated": true}]
 }
