@@ -545,7 +545,7 @@ async def test_host_with_unscanned_image_is_unknown_not_clean(database):
     gaps = {g["image_id"]: (g["status"], g["hosts"]) for g in view["gaps"]}
     assert gaps == {
         IMG2: ("gap", ["critical.example.org", "gap.example.org"]),
-        IMG3: ("not_listed", ["unlisted.example.org"]),
+        IMG3: ("gap", ["unlisted.example.org"]),
         IMG4: ("not_reported", ["unreported.example.org"]),
     }
     detail = await security_fleet_views.host_detail("gap.example.org")
@@ -600,7 +600,7 @@ async def test_new_host_running_image_requeues_pair_and_clears_override(database
     assert events[0].detail["override"] == override
 
 
-async def test_analyzing_pair_only_gets_the_new_fingerprint(database):
+async def test_analyzing_pair_gets_the_new_fingerprint_and_loses_its_override(database):
     await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
     await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
     await security_fleet.sync_assessments()
@@ -614,7 +614,28 @@ async def test_analyzing_pair_only_gets_the_new_fingerprint(database):
     after = (await assessments(database))["CVE-2026-0001"]
     assert after.evidence_fingerprint != before.evidence_fingerprint
     assert after.rated_fingerprint == before.evidence_fingerprint
-    assert (after.status, after.override) == ("analyzing", override)
+    assert (after.status, after.override) == ("analyzing", None)
+    async with database.connect() as conn:
+        events = (await conn.execute(text("SELECT * FROM security_fleet_assessment_events"))).all()
+    assert [(e.status, e.created_by, e.detail["override"]) for e in events] == [
+        ("override_cleared", "LogosOSSAgent", override)
+    ]
+
+
+async def test_pending_age_survives_requeue(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "HIGH"))
+    await security_fleet.sync_assessments()
+    before = await security_fleet_views.summary()
+    assert before["pending"] == 1 and before["oldest_pending_since"] is not None
+
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.updated_at > row.created_at
+    after = await security_fleet_views.summary()
+    assert after["pending"] == 1 and after["oldest_pending_since"] == before["oldest_pending_since"]
 
 
 async def test_summary_counts_and_rated_flag(database):
@@ -703,32 +724,47 @@ async def test_overview_sort_is_deterministic(database):
 async def test_cleanup_respects_30_and_90_days(database):
     hosts = [
         ok("gone.example.org", IMG, packages={"openssl": "3.0.0"}),
-        ok("live.example.org", IMG2, IMG3),
+        ok("live.example.org", IMG2, IMG3, IMG4),
     ]
     await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2, IMG3)), "t")
     await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
     await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
     await report(IMG3, vuln("CVE-2026-0003", "LOW"))
+    await report(IMG4, vuln("CVE-2026-0005", "LOW"))
     await report("gone.example.org", vuln("CVE-2026-0004", "LOW"), kind="host")
     await security_fleet.sync_assessments()
-    # The live host stops running IMG3 and the other host disappears.
-    await security_fleet.ingest_inventory(snapshot([ok("live.example.org", IMG2)], at=T0 + timedelta(hours=1)), "t")
+    # The live host stops running IMG3 and IMG4, and the other host disappears.
+    later = T0 + timedelta(hours=1)
+    await security_fleet.ingest_inventory(snapshot([ok("live.example.org", IMG2)], at=later), "t")
     async with database.begin() as conn:
         await conn.execute(
             text("UPDATE security_fleet_hosts SET removed_at = :at WHERE removed_at IS NOT NULL"), {"at": T0}
         )
+        used = dict((await conn.execute(text("SELECT image_id, last_used_at FROM security_fleet_images"))).all())
+        # IMG4 was last used on day 20; a fresh report of IMG3 does not count as use.
+        await conn.execute(
+            text("UPDATE security_fleet_images SET last_used_at = :at WHERE image_id = :id"),
+            {"at": T0 + timedelta(days=20), "id": IMG4},
+        )
+    assert used == {IMG: T0, IMG2: later, IMG3: T0, IMG4: T0}
+    await report(IMG3, vuln("CVE-2026-0003", "LOW"), at=T0 + timedelta(days=25))
 
     nothing = {"hosts": 0, "host_findings": 0, "images": 0, "image_findings": 0, "assessments": 0}
     assert await security_fleet.cleanup(T0 + timedelta(days=29)) == nothing
-    assert await count(database, "security_fleet_findings") == 4
+    assert await count(database, "security_fleet_findings") == 5
 
     removed = await security_fleet.cleanup(T0 + timedelta(days=31))
     assert removed == {"hosts": 1, "host_findings": 1, "images": 2, "image_findings": 2, "assessments": 0}
     assert set(await host_rows(database)) == {"live.example.org"}
     assert [r.advisory_id for r in await finding_rows(database, key=IMG2)] == ["CVE-2026-0002"]
+    assert [r.advisory_id for r in await finding_rows(database, key=IMG4)] == ["CVE-2026-0005"]
+    assert await finding_rows(database, key=IMG3) == []
+    async with database.connect() as conn:
+        kept = set((await conn.execute(text("SELECT image_id FROM security_fleet_images"))).scalars())
+    assert kept == {IMG2, IMG4}
     assert set(await assessments(database)) == {"CVE-2026-0001", "CVE-2026-0002"}
 
-    assert await security_fleet.cleanup(T0 + timedelta(days=29 + 89)) == nothing
+    assert await security_fleet.cleanup(T0 + timedelta(days=29 + 89)) == nothing | {"images": 1, "image_findings": 1}
     assert (await security_fleet.cleanup(T0 + timedelta(days=29 + 91)))["assessments"] == 1
     assert set(await assessments(database)) == {"CVE-2026-0002"}
 

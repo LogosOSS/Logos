@@ -206,6 +206,17 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
                 ),
                 [{**i.model_dump(), "repositories": json.dumps(i.repositories)} for i in body.images],
             )
+        used = sorted({c.image_id for host in body.hosts for c in host.containers})
+        if used:
+            # An image a carried container runs but the snapshot does not list still gets a row,
+            # so its last use is recorded; it counts as a gap until it is listed as scanned.
+            await conn.execute(
+                text("""INSERT INTO security_fleet_images (image_id, scan, last_used_at)
+                        SELECT image_id, 'gap', :at FROM unnest(CAST(:ids AS text[])) AS image_id
+                        ON CONFLICT (image_id) DO UPDATE SET last_used_at =
+                            GREATEST(security_fleet_images.last_used_at, EXCLUDED.last_used_at)"""),
+                {"ids": used, "at": body.observed_at},
+            )
 
         await conn.execute(
             text("""UPDATE security_fleet_sources SET last_observed_at = :at,
@@ -368,7 +379,8 @@ TRACKED_CTE = """
         SELECT p.advisory_id, p.package, p.installed_version, p.rank,
                COALESCE(i.known_exploited, false) AS known_exploited,
                (COALESCE(i.known_exploited, false) OR p.rank = ANY(:assess_ranks)) AS assessed,
-               a.id, a.status, a.rating, a.override, a.report, a.answers, a.session_id, a.updated_at
+               a.id, a.status, a.rating, a.override, a.report, a.answers, a.session_id, a.created_at,
+               a.updated_at
         FROM pairs p
         LEFT JOIN security_incidents i ON i.advisory_id = p.advisory_id
         LEFT JOIN security_fleet_assessments a ON a.advisory_id = p.advisory_id AND a.package = p.package
@@ -613,9 +625,10 @@ async def _event(conn, rows: list[dict]) -> None:
 async def sync_assessments() -> int:
     """Create rows for new assessed pairs and track evidence changes; returns the rows (re)queued.
 
-    A changed fingerprint queues the pair again and clears its override, unless a session is
-    analysing it: then only the fingerprint moves, and the session result is compared with it.
-    Pairs without a present finding are left to `cleanup`.
+    A changed fingerprint clears the pair's override (with an `override_cleared` event) and queues
+    the pair again. A pair a session is analysing keeps its status: the session stores the
+    fingerprint it was claimed with as `rated_fingerprint`, so the next sync sees the difference and
+    queues the pair again. Pairs without a present finding are left to `cleanup`.
     """
     async with db.sessionmaker()() as conn:
         tracked = await tracked_pairs(conn)
@@ -650,13 +663,15 @@ async def sync_assessments() -> int:
                 continue
             if row["status"] == "analyzing":
                 moved.append({"id": row["id"], "fp": fingerprint})
-                continue
-            requeued.append({"id": row["id"], "fp": fingerprint})
+            else:
+                requeued.append({"id": row["id"], "fp": fingerprint})
             if row["override"] is not None:
                 cleared.append({"id": row["id"], "status": "override_cleared", "detail": {"override": row["override"]}})
         if moved:
             await conn.execute(
-                text("UPDATE security_fleet_assessments SET evidence_fingerprint = :fp WHERE id = :id"), moved
+                text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :fp, override = NULL,
+                            updated_at = now() WHERE id = :id"""),
+                moved,
             )
         if requeued:
             await conn.execute(
@@ -675,9 +690,9 @@ async def sync_assessments() -> int:
 async def cleanup(now: datetime) -> dict:
     """Delete what retention allows at `now` and return the number of deleted rows per kind.
 
-    Removed hosts go 30 days after removal with their containers and host findings. An image's
-    findings go once no container of a host that is live or removed within 30 days runs it and its
-    last report is older than 30 days. An assessment goes 90 days after it lost its last present
+    Removed hosts go 30 days after removal with their containers and host findings. An image goes
+    with its findings once no container of a non-removed host runs it and it was last used (else
+    last scanned) more than 30 days ago. An assessment goes 90 days after it lost its last present
     finding; `absent` and `present` events record when that happened. A row a session is analysing
     stays until the session ends.
     """
@@ -707,13 +722,14 @@ async def cleanup(now: datetime) -> dict:
 
         unused = """NOT EXISTS (
             SELECT 1 FROM security_fleet_containers c JOIN security_fleet_hosts h ON h.key = c.host_key
-            WHERE c.image_id = {image} AND (h.removed_at IS NULL OR h.removed_at >= :cutoff))"""
+            WHERE c.image_id = {image} AND h.removed_at IS NULL)"""
         images = (
             (
                 await conn.execute(
                     text(f"""DELETE FROM security_fleet_images i
                             WHERE {unused.format(image="i.image_id")}
-                              AND COALESCE(GREATEST(i.scanned_at, i.findings_scanned_at), '-infinity') < :cutoff
+                              AND COALESCE(i.last_used_at, i.scanned_at, i.findings_scanned_at, '-infinity')
+                                  < :cutoff
                             RETURNING image_id"""),
                     {"cutoff": image_cutoff},
                 )

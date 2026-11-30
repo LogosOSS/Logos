@@ -61,7 +61,7 @@ def _pair(row) -> dict[str, Any]:
         "pending": row["assessed"] and not rated,
         "assessment_id": row["id"],
         "status": row["status"],
-        "since": row["updated_at"],
+        "since": row["created_at"],
         "rationale": report.get("rationale"),
         "recommended_action": report.get("recommended_action"),
         "questions": report.get("questions") or [],
