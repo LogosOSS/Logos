@@ -5,9 +5,9 @@ from collections import Counter
 from dataclasses import replace
 
 import pytest
+from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
 from logos.pipeline.scheduler_interface import SchedulingRequest
-from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
 LARGE_CACHE_PEER, COMPACT_PEER, FAST_PEER = 701, 702, 703
 MODEL = 800
