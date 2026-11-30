@@ -3,6 +3,7 @@
 Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 """
 
+import json
 import os
 
 import pytest
@@ -397,3 +398,372 @@ async def test_scan_host_is_normalised_like_inventory_keys(database):
     assert len(await finding_rows(database, "host", "app01.example.org")) == 1
     with pytest.raises(ValueError):
         security_scans.ScanInput.model_validate({"host": "not a host", "scanned_at": T0, "report": {}})
+
+
+# --- pairs, fingerprints, classification, summary, retention ---
+
+import httpx  # noqa: E402
+from app import auth, main, security_fleet_views  # noqa: E402
+
+IMG2 = "sha256:" + "c" * 64
+IMG3 = "sha256:" + "d" * 64
+IMG4 = "sha256:" + "e" * 64
+IMG5 = "sha256:" + "f" * 64
+
+
+def running(*images):
+    return [
+        {"name": f"c{i}", "image_id": image, "image_ref": f"registry.example.org/app{i}:1"}
+        for i, image in enumerate(images)
+    ]
+
+
+def ok(key, *images, **extra):
+    return vm(key, coverage="ok", containers=running(*images), **extra)
+
+
+def scanned(*images):
+    return [{"image_id": image, "scan": "scanned"} for image in images]
+
+
+async def report(image, *vulns, at=T0, kind="image"):
+    await security_fleet.store_findings(kind, image, at, [{"Target": "os", "Vulnerabilities": list(vulns)}], "t")
+
+
+async def known_exploited(conn_engine, advisory_id):
+    async with conn_engine.begin() as conn:
+        await conn.execute(
+            text("""INSERT INTO security_incidents (advisory_id, title, severity, known_exploited, source_url,
+                        summary, importance, created_by)
+                    VALUES (:id, 'KEV', 'high', true, 'https://example.org/kev', 's', 'i', 'feed')"""),
+            {"id": advisory_id},
+        )
+
+
+async def assessments(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(text("SELECT * FROM security_fleet_assessments ORDER BY advisory_id"))
+        return {r.advisory_id: r for r in rows}
+
+
+async def rate(engine, advisory_id, rating, override=None, status="rated"):
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""UPDATE security_fleet_assessments SET rating = :rating, status = :status,
+                        rated_fingerprint = evidence_fingerprint, override = CAST(:override AS jsonb),
+                        report = CAST(:report AS jsonb)
+                    WHERE advisory_id = :id"""),
+            {
+                "id": advisory_id,
+                "rating": rating,
+                "status": status,
+                "override": json.dumps(override) if override else None,
+                "report": json.dumps(
+                    {"rationale": "r" * 40, "recommended_action": "a" * 20, "questions": [], "affected_hosts": []}
+                ),
+            },
+        )
+
+
+async def test_only_assessed_severities_and_kev_get_pairs(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(
+        IMG,
+        vuln("CVE-2026-0001", "MEDIUM"),
+        vuln("CVE-2026-0002", "MEDIUM"),
+        vuln("CVE-2026-0003", "HIGH"),
+        vuln("CVE-2026-0004", "CRITICAL"),
+        vuln("CVE-2026-0005", "LOW"),
+    )
+    await known_exploited(database, "CVE-2026-0001")
+    assert await security_fleet.sync_assessments() == 3
+    rows = await assessments(database)
+    assert set(rows) == {"CVE-2026-0001", "CVE-2026-0003", "CVE-2026-0004"}
+    assert all(r.status == "queued" and len(r.evidence_fingerprint) == 64 for r in rows.values())
+    assert await security_fleet.sync_assessments() == 0
+
+
+async def test_findings_of_removed_hosts_are_not_present(database):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG, IMG2, packages={"openssl": "3.0.0"})]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
+    await report("b.example.org", vuln("CVE-2026-0003", "CRITICAL", package="openssl", installed="3.0.0"), kind="host")
+    await security_fleet.ingest_inventory(snapshot([hosts[0]], at=T0 + timedelta(hours=1)), "t")
+
+    assert await security_fleet.sync_assessments() == 1
+    assert set(await assessments(database)) == {"CVE-2026-0001"}
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    assert [h["key"] for h in evidence["subjects"][0]["hosts"]] == ["a.example.org"]
+
+    view = await security_fleet_views.overview()
+    assert [h["key"] for h in view["hosts"]] == ["a.example.org"]
+    assert [h["key"] for h in view["removed"]] == ["b.example.org"]
+    summary = await security_fleet_views.summary()
+    assert [a["advisory_id"] for a in summary["armed"]] == ["CVE-2026-0001"]
+    assert summary["hosts"]["total"] == 1
+
+
+async def pair_evidence(advisory_id, package, installed_version):
+    from app import db
+
+    async with db.sessionmaker()() as conn:
+        return await security_fleet.pair_evidence(conn, advisory_id, package, installed_version)
+
+
+async def test_host_with_unscanned_image_is_unknown_not_clean(database):
+    hosts = [
+        ok("clean.example.org", IMG),
+        ok("gap.example.org", IMG2),
+        ok("unlisted.example.org", IMG3),
+        ok("unreported.example.org", IMG4),
+        ok("packages.example.org", packages={"openssl": "3.0.0"}),
+        ok("packages-scanned.example.org", packages={"openssl": "3.0.0"}),
+        ok("critical.example.org", IMG2, IMG5),
+        vm("stale.example.org", coverage="stale", containers=running(IMG)),
+    ]
+    images = scanned(IMG, IMG4, IMG5) + [{"image_id": IMG2, "scan": "gap", "gap_reason": "registry unreachable"}]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=images), "t")
+    await report(IMG)
+    await report(IMG5, vuln("CVE-2026-0001", "CRITICAL"))
+    await report("packages-scanned.example.org", kind="host")
+    await security_fleet.sync_assessments()
+
+    view = await security_fleet_views.overview()
+    classes = {h["key"]: h["class"] for h in view["hosts"]}
+    assert classes == {
+        "clean.example.org": "clean",
+        "gap.example.org": "unknown",
+        "unlisted.example.org": "unknown",
+        "unreported.example.org": "unknown",
+        "packages.example.org": "unknown",
+        "packages-scanned.example.org": "clean",
+        "critical.example.org": "critical",
+        "stale.example.org": "unknown",
+    }
+    assert view["counts"] == {"critical": 1, "relevant": 0, "clean": 2, "unknown": 5, "pending": 1}
+    gaps = {g["image_id"]: (g["status"], g["hosts"]) for g in view["gaps"]}
+    assert gaps == {
+        IMG2: ("gap", ["critical.example.org", "gap.example.org"]),
+        IMG3: ("not_listed", ["unlisted.example.org"]),
+        IMG4: ("not_reported", ["unreported.example.org"]),
+    }
+    detail = await security_fleet_views.host_detail("gap.example.org")
+    assert detail["host"]["class"] == "unknown" and detail["host"]["fully_scanned"] is False
+    assert detail["containers"][0]["image_status"] == "gap"
+
+
+async def test_coverage_flap_keeps_fingerprint_and_override(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Overflow"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "Mitigated by the edge proxy configuration.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    before = (await assessments(database))["CVE-2026-0001"]
+
+    later = T0 + timedelta(hours=1)
+    flapped = vm("a.example.org", coverage="stale", coverage_reason="agent offline", containers=running(IMG))
+    await security_fleet.ingest_inventory(
+        snapshot([flapped], at=later, images=[{"image_id": IMG, "scan": "scanned", "scanned_at": later}]), "t"
+    )
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Overflow"), at=later)
+    assert await security_fleet.sync_assessments() == 0
+
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert after.evidence_fingerprint == before.evidence_fingerprint == after.rated_fingerprint
+    assert (after.status, after.rating, after.override) == ("rated", "urgent", override)
+    assert await count(database, "security_fleet_assessment_events") == 0
+    detail = await security_fleet_views.host_detail("a.example.org")
+    assert detail["findings"][0]["effective_rating"] == "low" and detail["findings"][0]["rated"] is True
+
+
+async def test_new_host_running_image_requeues_pair_and_clears_override(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "Mitigated by the edge proxy configuration.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    before = (await assessments(database))["CVE-2026-0001"]
+
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert (after.status, after.override, after.rating) == ("queued", None, "urgent")
+    async with database.connect() as conn:
+        events = (await conn.execute(text("SELECT * FROM security_fleet_assessment_events"))).all()
+    assert [(e.assessment_id, e.status, e.created_by) for e in events] == [
+        (after.id, "override_cleared", "LogosOSSAgent")
+    ]
+    assert events[0].detail["override"] == override
+
+
+async def test_analyzing_pair_only_gets_the_new_fingerprint(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "Mitigated by the edge proxy configuration.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", None, override, status="analyzing")
+    before = (await assessments(database))["CVE-2026-0001"]
+
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert after.rated_fingerprint == before.evidence_fingerprint
+    assert (after.status, after.override) == ("analyzing", override)
+
+
+async def test_summary_counts_and_rated_flag(database):
+    hosts = [
+        ok("a.example.org", IMG),
+        ok("b.example.org", IMG2),
+        ok("c.example.org", IMG3),
+        ok("d.example.org", IMG4),
+        vm("e.example.org", coverage="stale", containers=running(IMG5)),
+    ]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2, IMG3, IMG4, IMG5)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "HIGH"))
+    await report(IMG3, vuln("CVE-2026-0003", "HIGH"), vuln("CVE-2026-0009", "MEDIUM"))
+    await report(IMG4, vuln("CVE-2026-0004", "HIGH"))
+    await report(IMG5, vuln("CVE-2026-0005", "HIGH"))
+    await security_fleet.sync_assessments()
+
+    summary = await security_fleet_views.summary()
+    assert summary["armed"] == [
+        {
+            "advisory_id": "CVE-2026-0001",
+            "package": "libc",
+            "installed_version": "1.0",
+            "rating": "unconfirmed",
+            "rated": False,
+            "since": summary["armed"][0]["since"],
+        }
+    ]
+    assert summary["armed"][0]["since"] is not None
+
+    await rate(database, "CVE-2026-0002", "urgent")
+    await rate(database, "CVE-2026-0004", "relevant")
+    await rate(database, "CVE-2026-0005", None, status="failed")
+    summary = await security_fleet_views.summary()
+    assert summary["hosts"] == {"total": 5, "critical": 2, "relevant": 1, "clean": 1, "unknown": 1}
+    assert summary["ratings"] == {"urgent": 1, "unconfirmed": 1, "relevant": 1, "low": 0, "not_relevant": 0}
+    assert summary["pending"] == 3 and summary["failed"] == 1
+    assert summary["oldest_pending_since"] is not None
+    assert [(a["advisory_id"], a["rating"], a["rated"]) for a in summary["armed"]] == [
+        ("CVE-2026-0001", "unconfirmed", False),
+        ("CVE-2026-0002", "urgent", True),
+    ]
+    assert isinstance(summary["generated_at"], datetime)
+
+    detail = await security_fleet_views.host_detail("c.example.org")
+    findings = {f["advisory_id"]: f for f in detail["findings"]}
+    assert findings["CVE-2026-0003"]["effective_rating"] is None and findings["CVE-2026-0003"]["pending"] is True
+    assert findings["CVE-2026-0009"]["assessment_id"] is None and findings["CVE-2026-0009"]["pending"] is False
+    assert findings["CVE-2026-0009"]["severity"] == "MEDIUM"
+
+
+async def test_overview_sort_is_deterministic(database):
+    hosts = [
+        ok("z-clean.example.org", IMG5),
+        ok("m-crit.example.org", IMG),
+        vm("b-unknown.example.org", coverage="failed"),
+        ok("y-crit.example.org", IMG, IMG2),
+        ok("a-crit.example.org", IMG),
+        ok("c-relevant.example.org", IMG3),
+        ok("a-clean.example.org"),
+    ]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2, IMG3, IMG5)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
+    await report(IMG3, vuln("CVE-2026-0003", "HIGH"))
+    await report(IMG5)
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0003", "relevant")
+
+    view = await security_fleet_views.overview()
+    order = [h["key"] for h in view["hosts"]]
+    assert order == [
+        "y-crit.example.org",
+        "a-crit.example.org",
+        "m-crit.example.org",
+        "c-relevant.example.org",
+        "a-clean.example.org",
+        "z-clean.example.org",
+        "b-unknown.example.org",
+    ]
+    assert view["hosts"][0]["counts"]["unconfirmed"] == 2
+    assert (await security_fleet_views.overview())["hosts"] == view["hosts"]
+
+
+async def test_cleanup_respects_30_and_90_days(database):
+    hosts = [
+        ok("gone.example.org", IMG, packages={"openssl": "3.0.0"}),
+        ok("live.example.org", IMG2, IMG3),
+    ]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2, IMG3)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
+    await report(IMG3, vuln("CVE-2026-0003", "LOW"))
+    await report("gone.example.org", vuln("CVE-2026-0004", "LOW"), kind="host")
+    await security_fleet.sync_assessments()
+    # The live host stops running IMG3 and the other host disappears.
+    await security_fleet.ingest_inventory(snapshot([ok("live.example.org", IMG2)], at=T0 + timedelta(hours=1)), "t")
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_hosts SET removed_at = :at WHERE removed_at IS NOT NULL"), {"at": T0}
+        )
+
+    nothing = {"hosts": 0, "host_findings": 0, "images": 0, "image_findings": 0, "assessments": 0}
+    assert await security_fleet.cleanup(T0 + timedelta(days=29)) == nothing
+    assert await count(database, "security_fleet_findings") == 4
+
+    removed = await security_fleet.cleanup(T0 + timedelta(days=31))
+    assert removed == {"hosts": 1, "host_findings": 1, "images": 2, "image_findings": 2, "assessments": 0}
+    assert set(await host_rows(database)) == {"live.example.org"}
+    assert [r.advisory_id for r in await finding_rows(database, key=IMG2)] == ["CVE-2026-0002"]
+    assert set(await assessments(database)) == {"CVE-2026-0001", "CVE-2026-0002"}
+
+    assert await security_fleet.cleanup(T0 + timedelta(days=29 + 89)) == nothing
+    assert (await security_fleet.cleanup(T0 + timedelta(days=29 + 91)))["assessments"] == 1
+    assert set(await assessments(database)) == {"CVE-2026-0002"}
+
+
+async def test_returning_pair_restarts_the_90_day_clock(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org")], at=T0 + timedelta(hours=1)), "t")
+    await security_fleet.cleanup(T0)
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], at=T0 + timedelta(hours=2)), "t")
+    await security_fleet.cleanup(T0 + timedelta(days=10))
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org")], at=T0 + timedelta(hours=3)), "t")
+    await security_fleet.cleanup(T0 + timedelta(days=20))
+    # Absent since day 20, not day 0: kept at day 100, deleted after day 110.
+    assert (await security_fleet.cleanup(T0 + timedelta(days=100)))["assessments"] == 0
+    assert (await security_fleet.cleanup(T0 + timedelta(days=111)))["assessments"] == 1
+
+
+async def test_fleet_routes(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    main.app.dependency_overrides[auth.current_principal] = lambda: admin
+    main.app.dependency_overrides[auth.require_security_ingest] = lambda: admin
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Overflow"))
+    await security_fleet.sync_assessments()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            view = (await client.get("/security/fleet")).json()
+            assert view["counts"]["critical"] == 1
+            detail = (await client.get("/security/fleet/hosts/a.example.org")).json()
+            assert detail["findings"][0]["title"] == "Overflow"
+            assert detail["host"]["observed_at"].startswith("2026-11-30T10:00:00")
+            assert (await client.get("/security/fleet/hosts/missing.example.org")).status_code == 404
+            summary = (await client.get("/security/fleet/summary")).json()
+            assert summary["armed"][0]["advisory_id"] == "CVE-2026-0001"
+    finally:
+        main.app.dependency_overrides.clear()

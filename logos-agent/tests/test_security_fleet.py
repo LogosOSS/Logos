@@ -1,9 +1,8 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from pydantic import ValidationError
-
 from app.security_fleet_models import InventoryInput
+from pydantic import ValidationError
 
 IMAGE = "sha256:" + "a" * 64
 
@@ -63,7 +62,6 @@ def test_inventory_limits():
 
 async def post(path, headers=None, content=b"{}"):
     import httpx
-
     from app import main
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
@@ -89,3 +87,88 @@ async def test_other_routes_are_not_limited():
     big = {"content-length": str(64 * 1024 * 1024)}
     assert (await post("/security/inventory/other", big)).status_code != 413
     assert (await post("/security/incidents", {"content-length": "2"})).status_code in {401, 403, 422}
+
+
+# --- rating, classification and fingerprint ---
+
+from app.security_fleet import classify_host, effective_rating, evidence_fingerprint  # noqa: E402
+
+OVERRIDE = {"rating": "low", "reason": "Mitigated by the edge proxy configuration."}
+
+
+def test_effective_rating_precedence():
+    assert effective_rating("urgent", OVERRIDE, "CRITICAL", True) == "low"
+    assert effective_rating("not_relevant", None, "CRITICAL", True) == "not_relevant"
+    assert effective_rating("relevant", None, "HIGH", False) == "relevant"
+    assert effective_rating(None, OVERRIDE, "HIGH", False) == "low"
+
+
+def test_unrated_critical_or_kev_is_armed_high_is_pending():
+    assert effective_rating(None, None, "CRITICAL", False) == "unconfirmed"
+    assert effective_rating(None, None, "HIGH", True) == "unconfirmed"
+    assert effective_rating(None, None, "MEDIUM", True) == "unconfirmed"
+    assert effective_rating(None, None, "HIGH", False) is None
+    assert effective_rating(None, None, "MEDIUM", False) is None
+
+
+@pytest.mark.parametrize(
+    "coverage, fully_scanned, ratings, expected",
+    [
+        ("ok", True, ["urgent"], "critical"),
+        ("ok", True, [None, "unconfirmed", "low"], "critical"),
+        ("stale", False, ["unconfirmed"], "critical"),
+        ("failed", True, ["urgent"], "critical"),
+        ("not_covered", False, ["relevant"], "unknown"),
+        ("stale", True, [], "unknown"),
+        ("ok", False, [], "unknown"),
+        ("ok", False, ["relevant"], "unknown"),
+        ("ok", True, ["relevant", "low", None], "relevant"),
+        ("ok", True, ["low", "not_relevant", None], "clean"),
+        ("ok", True, [], "clean"),
+    ],
+)
+def test_classify_host_table(coverage, fully_scanned, ratings, expected):
+    assert classify_host(coverage, fully_scanned, ratings) == expected
+
+
+def test_fingerprint_is_order_independent():
+    first = {
+        "advisory_id": "CVE-2026-1234",
+        "subjects": [
+            {"kind": "image", "key": "sha256:1", "hosts": [{"key": "a.example.org"}, {"key": "b.example.org"}]},
+            {"kind": "host", "key": "c.example.org", "hosts": []},
+        ],
+        "answers": [{"question": "q1", "answer": "a1"}, {"question": "q2", "answer": "a2"}],
+    }
+    second = {
+        "answers": [{"answer": "a2", "question": "q2"}, {"answer": "a1", "question": "q1"}],
+        "subjects": [
+            {"hosts": [], "key": "c.example.org", "kind": "host"},
+            {"hosts": [{"key": "b.example.org"}, {"key": "a.example.org"}], "key": "sha256:1", "kind": "image"},
+        ],
+        "advisory_id": "CVE-2026-1234",
+    }
+    fingerprint = evidence_fingerprint(first)
+    assert len(fingerprint) == 64 and int(fingerprint, 16) >= 0
+    assert evidence_fingerprint(second) == fingerprint
+    assert evidence_fingerprint({**first, "answers": []}) != fingerprint
+
+
+@pytest.mark.parametrize("role", ["app_admin", "app_developer"])
+async def test_fleet_views_reject_non_logos_admins(role, monkeypatch):
+    import httpx
+    from app import auth, main
+
+    principal = auth.Principal("u", "u", frozenset({role}))
+
+    async def non_admin(request):
+        return principal
+
+    main.app.dependency_overrides[auth.current_principal] = lambda: principal
+    monkeypatch.setattr(auth, "current_principal", non_admin)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            for path in ["/security/fleet", "/security/fleet/hosts/a.example.org", "/security/fleet/summary"]:
+                assert (await client.get(path)).status_code == 403, path
+    finally:
+        main.app.dependency_overrides.clear()

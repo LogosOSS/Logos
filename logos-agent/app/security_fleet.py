@@ -1,15 +1,17 @@
-"""Fleet inventory intake; the schema is owned by the webservice's Liquibase."""
+"""Fleet inventory intake, assessment pairs and retention; the schema is owned by the webservice's Liquibase."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from . import db
+from .config import settings
 from .security_fleet_models import FleetHost, InventoryInput
 
 
@@ -323,3 +325,449 @@ async def store_findings(
             )
         await conn.commit()
     return {"stored": len(rows), "unchanged": False}
+
+
+# --- assessment pairs ---------------------------------------------------------
+
+SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+RATINGS = ("urgent", "unconfirmed", "relevant", "low", "not_relevant")
+ARMED = frozenset({"urgent", "unconfirmed"})
+AGENT = "LogosOSSAgent"
+HOST_RETENTION = timedelta(days=30)
+IMAGE_RETENTION = timedelta(days=30)
+ASSESSMENT_RETENTION = timedelta(days=90)
+
+PairKey = tuple[str, str, str]
+
+# A finding is present while its image runs in a container of a non-removed host, or while its
+# host is not removed. `pairs` ranks each (advisory, package, installed version) by the highest
+# severity among its present findings: 1 = UNKNOWN … 5 = CRITICAL.
+PRESENT_CTE = """
+    live_images AS (
+        SELECT DISTINCT c.image_id FROM security_fleet_containers c
+        JOIN security_fleet_hosts h ON h.key = c.host_key
+        WHERE h.removed_at IS NULL
+    ),
+    present AS (
+        SELECT f.* FROM security_fleet_findings f
+        JOIN live_images l ON f.subject_kind = 'image' AND f.subject_key = l.image_id
+        UNION ALL
+        SELECT f.* FROM security_fleet_findings f
+        JOIN security_fleet_hosts h ON f.subject_kind = 'host' AND f.subject_key = h.key AND h.removed_at IS NULL
+    ),
+    pairs AS (
+        SELECT advisory_id, package, installed_version,
+               max(array_position(ARRAY['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], severity)) AS rank
+        FROM present GROUP BY advisory_id, package, installed_version
+    )"""
+
+# Present pairs that are assessed (severity in the configured set, or a known-exploited
+# advisory) or that already have an assessment row. Needs the `assess_ranks` parameter.
+TRACKED_CTE = """
+    tracked AS (
+        SELECT p.advisory_id, p.package, p.installed_version, p.rank,
+               COALESCE(i.known_exploited, false) AS known_exploited,
+               (COALESCE(i.known_exploited, false) OR p.rank = ANY(:assess_ranks)) AS assessed,
+               a.id, a.status, a.rating, a.override, a.report, a.answers, a.session_id, a.updated_at
+        FROM pairs p
+        LEFT JOIN security_incidents i ON i.advisory_id = p.advisory_id
+        LEFT JOIN security_fleet_assessments a ON a.advisory_id = p.advisory_id AND a.package = p.package
+            AND a.installed_version = p.installed_version
+        WHERE a.id IS NOT NULL OR COALESCE(i.known_exploited, false) OR p.rank = ANY(:assess_ranks)
+    )"""
+
+WANTED = """unnest(CAST(:advisories AS text[]), CAST(:packages AS text[]), CAST(:versions AS text[]))
+            AS w(advisory_id, package, installed_version)"""
+
+
+def assess_ranks() -> list[int]:
+    return [SEVERITIES.index(s) + 1 for s in settings.fleet_assess_severities if s in SEVERITIES]
+
+
+def wanted(keys: list[PairKey]) -> dict[str, list[str]]:
+    return {
+        "advisories": [k[0] for k in keys],
+        "packages": [k[1] for k in keys],
+        "versions": [k[2] for k in keys],
+    }
+
+
+def pair_key(row) -> PairKey:
+    return (row["advisory_id"], row["package"], row["installed_version"])
+
+
+def effective_rating(rating: str | None, override: dict | None, severity: str, known_exploited: bool) -> str | None:
+    """Admin override, else model rating, else `unconfirmed` for unrated CRITICAL or KEV pairs."""
+    if override:
+        return override["rating"]
+    if rating:
+        return rating
+    if severity == "CRITICAL" or known_exploited:
+        return "unconfirmed"
+    return None
+
+
+def classify_host(
+    coverage: str, fully_scanned: bool, ratings: list[str | None]
+) -> Literal["critical", "relevant", "unknown", "clean"]:
+    if any(rating in ARMED for rating in ratings):
+        return "critical"
+    if coverage != "ok" or not fully_scanned:
+        return "unknown"
+    if "relevant" in ratings:
+        return "relevant"
+    return "clean"
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def _canonical(value: Any) -> Any:
+    """The value with every list sorted by its items' canonical JSON."""
+    if isinstance(value, dict):
+        return {k: _canonical(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return sorted((_canonical(v) for v in value), key=_canonical_json)
+    return value
+
+
+def evidence_fingerprint(evidence: dict) -> str:
+    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count."""
+    return hashlib.sha256(_canonical_json(_canonical(evidence)).encode()).hexdigest()
+
+
+async def tracked_pairs(conn) -> list:
+    return (
+        (
+            await conn.execute(
+                text(f"WITH {PRESENT_CTE}, {TRACKED_CTE} SELECT * FROM tracked"), {"assess_ranks": assess_ranks()}
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+
+def _answers(stored: list | None) -> list[dict]:
+    items = [{"question": a.get("question"), "answer": a.get("answer")} for a in stored or []]
+    return sorted(items, key=_canonical_json)
+
+
+def _host_evidence(row) -> dict:
+    return {
+        "key": row["key"],
+        "kind": row["kind"],
+        "groups": row["groups"],
+        "os": {"id": row["os_id"], "version_id": row["os_version_id"]},
+        "kernel": row["kernel"],
+        "containers": [],
+    }
+
+
+HOST_EVIDENCE_COLUMNS = """h.key, h.kind, h.groups, h.facts->'os'->>'id' AS os_id,
+    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel"""
+
+
+async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> dict[PairKey, dict]:
+    """Evidence of each pair from its present findings; coverage and timestamps are left out."""
+    if not keys:
+        return {}
+    findings = (
+        (
+            await conn.execute(
+                text(f"""WITH {PRESENT_CTE}
+                        SELECT p.subject_kind, p.subject_key, p.advisory_id, p.package, p.installed_version,
+                               p.target, p.fixed_version, p.severity
+                        FROM present p JOIN {WANTED} ON w.advisory_id = p.advisory_id AND w.package = p.package
+                            AND w.installed_version = p.installed_version"""),
+                wanted(keys),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    images = sorted({f["subject_key"] for f in findings if f["subject_kind"] == "image"})
+    hosts = sorted({f["subject_key"] for f in findings if f["subject_kind"] == "host"})
+    advisories = sorted({k[0] for k in keys})
+
+    image_hosts: dict[str, dict[str, dict]] = {}
+    for row in (
+        (
+            await conn.execute(
+                text(f"""SELECT c.image_id, c.name, c.image_ref, c.compose_project, c.compose_service,
+                                {HOST_EVIDENCE_COLUMNS}
+                         FROM security_fleet_containers c
+                         JOIN security_fleet_hosts h ON h.key = c.host_key AND h.removed_at IS NULL
+                         WHERE c.image_id = ANY(:images)"""),
+                {"images": images},
+            )
+        )
+        .mappings()
+        .all()
+    ):
+        entry = image_hosts.setdefault(row["image_id"], {}).setdefault(row["key"], _host_evidence(row))
+        entry["containers"].append(
+            {
+                "name": row["name"],
+                "image_ref": row["image_ref"],
+                "compose_project": row["compose_project"],
+                "compose_service": row["compose_service"],
+            }
+        )
+    host_facts = {
+        row["key"]: _host_evidence(row)
+        for row in (
+            await conn.execute(
+                text(f"SELECT {HOST_EVIDENCE_COLUMNS} FROM security_fleet_hosts h WHERE h.key = ANY(:hosts)"),
+                {"hosts": hosts},
+            )
+        )
+        .mappings()
+        .all()
+    }
+    kev = set(
+        (
+            await conn.execute(
+                text("SELECT advisory_id FROM security_incidents WHERE known_exploited AND advisory_id = ANY(:ids)"),
+                {"ids": advisories},
+            )
+        )
+        .scalars()
+        .all()
+    )
+    texts = {
+        row["advisory_id"]: {"title": row["title"], "description": row["description"]}
+        for row in (
+            await conn.execute(
+                text("""SELECT advisory_id, title, description FROM security_fleet_advisories
+                        WHERE advisory_id = ANY(:ids)"""),
+                {"ids": advisories},
+            )
+        )
+        .mappings()
+        .all()
+    }
+
+    subjects: dict[PairKey, dict[tuple[str, str], dict]] = {key: {} for key in keys}
+    for f in findings:
+        kind, subject_key = f["subject_kind"], f["subject_key"]
+        subject = subjects[pair_key(f)].get((kind, subject_key))
+        if subject is None:
+            if kind == "image":
+                running = image_hosts.get(subject_key, {}).values()
+            else:
+                running = [host_facts[subject_key]] if subject_key in host_facts else []
+            subject = subjects[pair_key(f)][(kind, subject_key)] = {
+                "kind": kind,
+                "key": subject_key,
+                "findings": [],
+                "hosts": sorted(
+                    ({**h, "containers": sorted(h["containers"], key=_canonical_json)} for h in running),
+                    key=lambda h: h["key"],
+                ),
+            }
+        subject["findings"].append(
+            {"target": f["target"], "fixed_version": f["fixed_version"], "severity": f["severity"]}
+        )
+
+    evidence = {}
+    for key in keys:
+        listed = sorted(subjects[key].values(), key=lambda s: (s["kind"], s["key"]))
+        for subject in listed:
+            subject["findings"].sort(key=_canonical_json)
+        evidence[key] = {
+            "advisory_id": key[0],
+            "package": key[1],
+            "installed_version": key[2],
+            "known_exploited": key[0] in kev,
+            "advisory": texts.get(key[0], {"title": None, "description": None}),
+            "subjects": listed,
+            "answers": _answers(answers.get(key)),
+        }
+    return evidence
+
+
+async def pair_evidence(conn, advisory_id: str, package: str, installed_version: str) -> dict:
+    """The evidence a pair is fingerprinted and rated on: its present subjects and admin answers."""
+    key = (advisory_id, package, installed_version)
+    stored = (
+        await conn.execute(
+            text("""SELECT answers FROM security_fleet_assessments
+                    WHERE advisory_id = :a AND package = :p AND installed_version = :v"""),
+            {"a": advisory_id, "p": package, "v": installed_version},
+        )
+    ).scalar_one_or_none()
+    return (await _evidence(conn, [key], {key: stored or []}))[key]
+
+
+async def _event(conn, rows: list[dict]) -> None:
+    if rows:
+        await conn.execute(
+            text("""INSERT INTO security_fleet_assessment_events (assessment_id, status, detail, created_by, created_at)
+                    VALUES (:id, :status, CAST(:detail AS jsonb), :by, COALESCE(:at, now()))"""),
+            [{"by": AGENT, "at": None, **row, "detail": json.dumps(row.get("detail", {}))} for row in rows],
+        )
+
+
+async def sync_assessments() -> int:
+    """Create rows for new assessed pairs and track evidence changes; returns the rows (re)queued.
+
+    A changed fingerprint queues the pair again and clears its override, unless a session is
+    analysing it: then only the fingerprint moves, and the session result is compared with it.
+    Pairs without a present finding are left to `cleanup`.
+    """
+    async with db.sessionmaker()() as conn:
+        tracked = await tracked_pairs(conn)
+        missing = [pair_key(row) for row in tracked if row["id"] is None]
+        if missing:
+            await conn.execute(
+                text("""INSERT INTO security_fleet_assessments (advisory_id, package, installed_version)
+                        VALUES (:a, :p, :v) ON CONFLICT DO NOTHING"""),
+                [{"a": a, "p": p, "v": v} for a, p, v in missing],
+            )
+        keys = [pair_key(row) for row in tracked]
+        rows = (
+            (
+                await conn.execute(
+                    text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.status, a.override,
+                                   a.answers, a.evidence_fingerprint
+                            FROM security_fleet_assessments a JOIN {WANTED}
+                                ON w.advisory_id = a.advisory_id AND w.package = a.package
+                                AND w.installed_version = a.installed_version
+                            ORDER BY a.id FOR UPDATE OF a"""),
+                    wanted(keys),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        evidence = await _evidence(conn, [pair_key(r) for r in rows], {pair_key(r): r["answers"] for r in rows})
+        moved, requeued, cleared = [], [], []
+        for row in rows:
+            fingerprint = evidence_fingerprint(evidence[pair_key(row)])
+            if fingerprint == row["evidence_fingerprint"]:
+                continue
+            if row["status"] == "analyzing":
+                moved.append({"id": row["id"], "fp": fingerprint})
+                continue
+            requeued.append({"id": row["id"], "fp": fingerprint})
+            if row["override"] is not None:
+                cleared.append({"id": row["id"], "status": "override_cleared", "detail": {"override": row["override"]}})
+        if moved:
+            await conn.execute(
+                text("UPDATE security_fleet_assessments SET evidence_fingerprint = :fp WHERE id = :id"), moved
+            )
+        if requeued:
+            await conn.execute(
+                text("""UPDATE security_fleet_assessments SET evidence_fingerprint = :fp, status = 'queued',
+                            override = NULL, updated_at = now() WHERE id = :id"""),
+                requeued,
+            )
+        await _event(conn, cleared)
+        await conn.commit()
+    return len(requeued)
+
+
+# --- retention ------------------------------------------------------------------
+
+
+async def cleanup(now: datetime) -> dict:
+    """Delete what retention allows at `now` and return the number of deleted rows per kind.
+
+    Removed hosts go 30 days after removal with their containers and host findings. An image's
+    findings go once no container of a host that is live or removed within 30 days runs it and its
+    last report is older than 30 days. An assessment goes 90 days after it lost its last present
+    finding; `absent` and `present` events record when that happened. A row a session is analysing
+    stays until the session ends.
+    """
+    cutoff = now - HOST_RETENTION
+    image_cutoff = now - IMAGE_RETENTION
+    stale = now - ASSESSMENT_RETENTION
+    async with db.sessionmaker()() as conn:
+        gone = (
+            (
+                await conn.execute(
+                    text("SELECT key FROM security_fleet_hosts WHERE removed_at < :cutoff"), {"cutoff": cutoff}
+                )
+            )
+            .scalars()
+            .all()
+        )
+        host_findings = (
+            await conn.execute(
+                text("DELETE FROM security_fleet_findings WHERE subject_kind = 'host' AND subject_key = ANY(:keys)"),
+                {"keys": gone},
+            )
+        ).rowcount
+        await conn.execute(text("DELETE FROM security_fleet_host_scans WHERE host_key = ANY(:keys)"), {"keys": gone})
+        hosts = (
+            await conn.execute(text("DELETE FROM security_fleet_hosts WHERE key = ANY(:keys)"), {"keys": gone})
+        ).rowcount
+
+        unused = """NOT EXISTS (
+            SELECT 1 FROM security_fleet_containers c JOIN security_fleet_hosts h ON h.key = c.host_key
+            WHERE c.image_id = {image} AND (h.removed_at IS NULL OR h.removed_at >= :cutoff))"""
+        images = (
+            (
+                await conn.execute(
+                    text(f"""DELETE FROM security_fleet_images i
+                            WHERE {unused.format(image="i.image_id")}
+                              AND COALESCE(GREATEST(i.scanned_at, i.findings_scanned_at), '-infinity') < :cutoff
+                            RETURNING image_id"""),
+                    {"cutoff": image_cutoff},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        image_findings = (
+            await conn.execute(
+                text(f"""DELETE FROM security_fleet_findings f WHERE f.subject_kind = 'image'
+                          AND (f.subject_key = ANY(:images)
+                               OR (NOT EXISTS (SELECT 1 FROM security_fleet_images i WHERE i.image_id = f.subject_key)
+                                   AND {unused.format(image="f.subject_key")} AND f.scanned_at < :cutoff))"""),
+                {"images": images, "cutoff": image_cutoff},
+            )
+        ).rowcount
+
+        states = (
+            (
+                await conn.execute(
+                    text(f"""WITH {PRESENT_CTE},
+                            marks AS (
+                                SELECT DISTINCT ON (assessment_id) assessment_id, status, created_at
+                                FROM security_fleet_assessment_events WHERE status IN ('absent', 'present')
+                                ORDER BY assessment_id, id DESC
+                            )
+                            SELECT a.id, a.status, p.advisory_id IS NOT NULL AS present, m.status AS mark,
+                                   m.created_at AS marked_at
+                            FROM security_fleet_assessments a
+                            LEFT JOIN pairs p ON p.advisory_id = a.advisory_id AND p.package = a.package
+                                AND p.installed_version = a.installed_version
+                            LEFT JOIN marks m ON m.assessment_id = a.id"""),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        marks, expired = [], []
+        for row in states:
+            if row["present"] and row["mark"] == "absent":
+                marks.append({"id": row["id"], "status": "present", "at": now})
+            elif not row["present"] and row["mark"] != "absent":
+                marks.append({"id": row["id"], "status": "absent", "at": now})
+            elif not row["present"] and row["marked_at"] < stale and row["status"] != "analyzing":
+                expired.append(row["id"])
+        await _event(conn, marks)
+        assessments = (
+            await conn.execute(text("DELETE FROM security_fleet_assessments WHERE id = ANY(:ids)"), {"ids": expired})
+        ).rowcount
+        await conn.commit()
+    return {
+        "hosts": hosts,
+        "host_findings": host_findings,
+        "images": len(images),
+        "image_findings": image_findings,
+        "assessments": assessments,
+    }

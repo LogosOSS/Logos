@@ -32,6 +32,7 @@ from . import (
     pulse,
     repository_context,
     security_fleet,
+    security_fleet_views,
     security_incidents,
     security_scans,
     security_store,
@@ -912,6 +913,24 @@ async def import_security_scan(
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/security/fleet", tags=["security"])
+async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
+    return await security_fleet_views.overview()
+
+
+@app.get("/security/fleet/summary", tags=["security"])
+async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> dict:
+    return await security_fleet_views.summary()
+
+
+@app.get("/security/fleet/hosts/{key}", tags=["security"])
+async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+    detail = await security_fleet_views.host_detail(key.strip().lower())
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
+    return detail
 
 
 @app.post("/security/inventory", tags=["security"])
