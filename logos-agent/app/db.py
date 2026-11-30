@@ -70,6 +70,32 @@ async def active_user_role(subject: str) -> str | None:
         ).scalar_one_or_none()
 
 
+async def _active_key(key_value: str) -> tuple[int, int | None] | None:
+    async with sessionmaker()() as db:
+        row = (
+            await db.execute(
+                text("SELECT id, team_id FROM api_keys WHERE key_value = :v AND is_active"),
+                {"v": key_value},
+            )
+        ).first()
+    return None if row is None else (int(row.id), row.team_id)
+
+
+async def ingest_key_id(key_value: str, team_id: int) -> int | None:
+    """Id of the active API key with this value when it belongs to ``team_id``, else None."""
+    key = await _active_key(key_value)
+    return key[0] if key is not None and key[1] == team_id else None
+
+
+async def active_key_team(key_value: str) -> int | None:
+    """Team of the active API key with this value; None when unknown, inactive or teamless.
+
+    Lets the caller tell another team's key (forbidden) from an unknown one.
+    """
+    key = await _active_key(key_value)
+    return None if key is None else key[1]
+
+
 async def agent_key_id() -> int | None:
     """Stable accounting id; revocation is shared by runner and issuer."""
     async with sessionmaker()() as db:
@@ -1885,7 +1911,7 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                       FROM agent_sessions s
                      WHERE s.status = 'failed'
                        AND COALESCE(s.trigger_ref, '') <> ''
-                       AND COALESCE(s.trigger_kind, '') NOT IN ('security-analysis', 'security-fix')
+                       AND COALESCE(s.trigger_kind, '') NOT IN ('security-analysis', 'security-fix', 'security-fleet')
                        AND (s.trigger_kind IS DISTINCT FROM 'analysis' OR EXISTS (
                              SELECT 1 FROM team_repositories tr
                               WHERE tr.id = s.team_repository_id

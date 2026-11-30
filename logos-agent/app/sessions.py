@@ -1772,7 +1772,12 @@ class SessionManager:
             # screenshot is unreadable to the sandbox otherwise. Analysis
             # tasks embed owner-controlled path text and must not trigger
             # authenticated fetches against the shared bot identity.
-            if str(session.get("trigger_kind") or "") in {"analysis", "security-analysis", "security-fix"}:
+            if str(session.get("trigger_kind") or "") in {
+                "analysis",
+                "security-analysis",
+                "security-fix",
+                "security-fleet",
+            }:
                 images: list[str] = []
             else:
                 images = await self._collect_attachments(sid, str(session.get("task") or ""))
@@ -2379,7 +2384,11 @@ class SessionManager:
                 workspace = {**workspace, "base_branch": branch}
         base_branch = str(workspace["base_branch"])
         is_analysis = str(session.get("trigger_kind") or "") == "analysis"
-        push_env = await self._push_environment(session)
+        # Fleet evidence for an image with no registered repository has
+        # nothing to clone: the helper builds an empty repository and the
+        # session holds no credential at all.
+        no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
         if (
             session.get("no_push")
@@ -2420,6 +2429,10 @@ class SessionManager:
             # the token turns out to be somebody else's.
             "LOGOS_AGENT_GITHUB_LOGIN": settings.github_login,
         }
+        if no_checkout:
+            env["LOGOS_SESSION_NO_CHECKOUT"] = "1"
+            env["LOGOS_REPO_URL"] = ""
+            env["LOGOS_REPO_SLUG"] = ""
         if checkout_fork:
             env["LOGOS_CHECKOUT_FORK_URL"] = f"https://github.com/{checkout_fork}.git"
         # Application analysis must not inherit the shared bot token — even
@@ -2427,13 +2440,15 @@ class SessionManager:
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis:
+        if settings.session_github_token and not is_analysis and not no_checkout:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
         # into trusted helpers, then removed before the agent starts.
         key_runner_path: Path | None = None
-        if is_analysis and team_repo_id is not None:
+        if no_checkout:
+            pass
+        elif is_analysis and team_repo_id is not None:
             from . import repo_credentials
 
             pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
@@ -3063,7 +3078,7 @@ class SessionManager:
         request has had its three goes": the first is worth waiting for, the
         second would keep a settled session owing an answer forever.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return False
         ref = str(session.get("trigger_ref") or "")
         if not ref:
@@ -3094,7 +3109,7 @@ class SessionManager:
         """
         # Security work can target other repositories and owns its assessment
         # lifecycle. The general watcher uses the runner's default repository.
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return
         branch = str(session.get("branch_name") or "")
         if not branch or not session.get("trigger_ref"):
@@ -3226,7 +3241,7 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
         if ref:
