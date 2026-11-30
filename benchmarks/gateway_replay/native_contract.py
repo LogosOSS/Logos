@@ -54,9 +54,10 @@ def provider(handler, body, payload):
             p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in message.iter_parts()
         }
         assert values["model"] == OPENAI_MODEL.encode() and values["file"] == AUDIO
-        reply = encoded(
-            {"text": "transcribed", "checksum": hashlib.sha256(values["file"]).hexdigest(), "usage": CHAT_USAGE}
+        metadata = (
+            {"duration": "3.3596875"} if values.get("response_format") == b"verbose_json" else {"usage": CHAT_USAGE}
         )
+        reply = encoded({"text": "transcribed", "checksum": hashlib.sha256(values["file"]).hexdigest(), **metadata})
     elif native:
         assert path == "/v1/messages" and handler.headers.get("anthropic-version")
         assert payload["model"] == NATIVE_MODEL and "stream_options" not in payload and payload["max_tokens"] > 0
@@ -161,14 +162,23 @@ def probe():
     reply = call("/v1/audio/transcriptions", body, {"Content-Type": "multipart/form-data; boundary=files"})
     assert reply["checksum"] == hashlib.sha256(AUDIO).hexdigest()
     results["multipart"] = reply
+    body = body.replace(
+        b"--files--",
+        b'--files\r\nContent-Disposition: form-data; name="response_format"\r\n\r\nverbose_json\r\n--files--',
+    )
+    reply = call("/v1/audio/transcriptions", body, {"Content-Type": "multipart/form-data; boundary=files"})
+    assert reply["duration"] == "3.3596875" and "usage" not in reply
+    results["multipart-duration"] = reply
     return results
 
 
 def ledger(rows):
-    assert len(rows) == 9, rows
+    assert len(rows) == 10, rows
     for idx, row in enumerate(rows):
         assert row["status"] == "success" and row["finalized"] and row["ordered"] and row["key"] == 501, row
-        if idx in (6, 7):
+        if idx == 9:
+            assert row["usage"] == {"audio_milliseconds": 3360} and row["cost"] == 6720, row
+        elif idx in (6, 7):
             assert row["cost"] == 0 and not row["usage"], row
         else:
             expected = 3590 if idx in (2, 3, 4, 5) else 3440

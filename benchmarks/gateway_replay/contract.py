@@ -600,7 +600,7 @@ else:
                 )
                 for _ in range(50):
                     rows = json.loads(sql(LEDGER_QUERY % mark))
-                    if len(rows) == 9 and all(row["finalized"] for row in rows):
+                    if len(rows) == len(offline["http"]) and all(row["finalized"] for row in rows):
                         break
                     time.sleep(0.1)
                 offline["ledger"] = native_contract.ledger(rows)

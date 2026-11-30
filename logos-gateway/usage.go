@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -19,6 +20,7 @@ type capture struct {
 	counts                                usage
 	tier, providerError, eventType        string
 	eventStream, final, terminal, nothing bool
+	audioDuration                         bool
 	outputChars                           int64
 	responseBody                          []byte
 }
@@ -43,6 +45,30 @@ func putCount(counts usage, key string, raw json.RawMessage) {
 	if json.Unmarshal(raw, &n) == nil && n > counts[key] {
 		counts[key] = n
 	}
+}
+
+// Audio endpoints may report fractional seconds as a usage quantity or a
+// top-level duration. Prefer explicit usage over verbose response metadata.
+func audioCounts(root, reported jsonObject, counts usage) usage {
+	raw := reported["seconds"]
+	if len(reported) == 0 {
+		raw = root["duration"]
+	}
+	value := string(raw)
+	if len(raw) > 0 && raw[0] == '"' {
+		value = strings.TrimSpace(textOf(raw))
+	}
+	seconds, err := strconv.ParseFloat(value, 64)
+	ms := math.Ceil(seconds * 1000)
+	if err != nil || math.IsNaN(ms) || ms < 0 || ms >= float64(math.MaxInt64) {
+		return counts
+	}
+	if counts == nil {
+		counts = usage{}
+	}
+	delete(counts, "seconds")
+	counts["audio_milliseconds"] = int64(ms)
+	return counts
 }
 
 func normalize(raw map[string]json.RawMessage) usage {
@@ -282,6 +308,9 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	counts := normalize(directUsage)
 	if len(counts) == 0 {
 		counts = normalize(nestedUsage)
+	}
+	if c.audioDuration {
+		counts = audioCounts(root, latest, counts)
 	}
 	nativeStream := c.eventStream && (d.dialect == fromMessages || d.dialect == nativeMessages)
 	if nativeStream && typ == "message_start" {

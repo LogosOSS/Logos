@@ -67,4 +67,8 @@ INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(501,660),(651,
 
 UPDATE api_keys SET settings='{"budget_limit_micro_cents":0,"cloud_rpm_limit":1,"cloud_tpm_limit":100000}'::jsonb
 WHERE id=502 AND key_value='lg-bench-gw-budget-0000';
+INSERT INTO token_types(name,description) VALUES('audio_milliseconds','') ON CONFLICT(name) DO NOTHING;
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT id,501,501,'millisecond',0,'default','2020-01-01T00:00:00Z',2000
+FROM token_types WHERE name='audio_milliseconds';
 COMMIT;

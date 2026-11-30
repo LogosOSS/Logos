@@ -271,7 +271,8 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		g.recordCacheMiss(r.Context(), id, k.cacheMiss)
 	}
 	t := timing{}
-	c := capture{}
+	operation := cloudOperation(r.URL.Path, r.Method)
+	c := capture{audioDuration: operation == "audio/transcriptions" || operation == "audio/translations"}
 	failure := ""
 	var finishRelay func()
 	defer func() {

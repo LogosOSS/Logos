@@ -210,7 +210,8 @@ func (s *dialectStream) frame(body []byte, eventType string) {
 				s.function(idx, firstText(item["call_id"], item["id"]), str(item["name"]), str(item["arguments"]))
 			}
 		case "response.function_call_arguments.delta":
-			s.function(idx, str(m["item_id"]), "", str(m["delta"]))
+			// item_id identifies the output item, not the call used by the next tool result.
+			s.function(idx, "", "", str(m["delta"]))
 		case "response.completed", "response.incomplete":
 			if response["status"] == "incomplete" {
 				s.reason = "length"

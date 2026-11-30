@@ -298,3 +298,32 @@ func TestNestedMultipartDeltaCountsOnlyVisibleText(t *testing.T) {
 		t.Errorf("output has %d characters, want 3", n)
 	}
 }
+
+func TestAudioDurationUsage(t *testing.T) {
+	for _, tc := range []struct {
+		body  string
+		audio bool
+		want  int64
+		ok    bool
+	}{
+		{`{"duration":"3.3596875"}`, true, 3360, true},
+		{`{"duration":4,"usage":{"type":"duration","seconds":1.0001}}`, true, 1001, true},
+		{`{"usage":{"seconds":2}}`, true, 2000, true},
+		{`{"usage":{"seconds":0}}`, true, 0, true},
+		{`{"duration":"NaN"}`, true, 0, false}, {`{"duration":-1}`, true, 0, false},
+		{`{"duration":1e16}`, true, 0, false}, {`{"duration":false}`, true, 0, false},
+		{`{"duration":4,"usage":{"input_tokens":10}}`, true, 0, false},
+		{`{"duration":3}`, false, 0, false},
+	} {
+		c := capture{audioDuration: tc.audio}
+		g := Gateway{}
+		g.observe(t.Context(), deployment{}, &c, []byte(tc.body), &timing{}, time.Now())
+		n, ok := c.counts["audio_milliseconds"]
+		if ok != tc.ok || n != tc.want {
+			t.Errorf("%s (audio=%v): usage %v", tc.body, tc.audio, c.counts)
+		}
+		if _, ok := c.counts["seconds"]; ok {
+			t.Errorf("duplicate duration quantity: %v", c.counts)
+		}
+	}
+}

@@ -93,3 +93,34 @@ func TestDialectCompatibilityBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResponsesStreamToolIDRoundTrip(t *testing.T) {
+	w := httptest.NewRecorder()
+	s := newDialectStream(deployment{dialect: fromResponses}, &streamWriter{w: w})
+	for _, event := range []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"id":"item_abc","type":"function_call","name":"lookup","call_id":"call_xyz"}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"item_abc","delta":"{}"}`,
+		`{"type":"response.completed","response":{"status":"completed"}}`,
+	} {
+		s.frame([]byte(event), "")
+	}
+	var toolID string
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		block := obj(decodeDoc([]byte(data))["content_block"])
+		if block["type"] == "tool_use" {
+			toolID = str(block["id"])
+		}
+	}
+	if toolID != "call_xyz" {
+		t.Fatalf("tool_use.id=%q; stream=%s", toolID, w.Body.String())
+	}
+	request := fromMessageRequest(document{"messages": []any{document{"role": "user", "content": []any{document{"type": "tool_result", "tool_use_id": toolID, "content": "result"}}}}}, true, "model", &url.URL{})
+	result := obj(arr(request["input"])[0])
+	if result["type"] != "function_call_output" || result["call_id"] != "call_xyz" {
+		t.Fatalf("tool output = %#v", result)
+	}
+}
