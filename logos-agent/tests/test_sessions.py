@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
+
 from app.config import settings
 from app.schemas import (
     ACTIVE_STATUSES,
@@ -6603,3 +6604,72 @@ async def test_private_manual_session_can_read_but_not_comment_through_github_br
     # Read-only triggered reviews still honor the repository's comment policy.
     await sessions.manager.serve_github_requests([{**session, "trigger_kind": "review-request"}])
     assert process.await_args.kwargs["may_comment"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo_url", [None, "https://github.com/acme/app.git"])
+async def test_fleet_session_without_repository_gets_no_token_and_no_checkout(monkeypatch, tmp_path, repo_url):
+    from dataclasses import replace
+
+    from app import sessions
+
+    captured = {}
+
+    async def fake_run_helper(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(sessions.manager, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(sessions.manager, "_capture_checkout_baseline", lambda _sid: None)
+    monkeypatch.setattr(
+        sessions,
+        "settings",
+        replace(sessions.settings, artifact_root=str(tmp_path), session_github_token="ghp-secret"),
+    )
+
+    await sessions.manager._prepare_checkout(
+        {
+            "id": 98,
+            "trigger_kind": "security-fleet",
+            "team_repository_id": None,
+            "repo_url": repo_url,
+            "repo_slug": "acme/app" if repo_url else None,
+            "no_push": True,
+        },
+        {"base_branch": "main", "volume_name": "vol"},
+        "logos/agent/x",
+        str(tmp_path / "98"),
+    )
+    env = captured["env"]
+    if repo_url is None:
+        assert env["LOGOS_SESSION_NO_CHECKOUT"] == "1"
+        assert env["LOGOS_REPO_URL"] == ""
+        assert "GITHUB_TOKEN" not in env
+        assert "LOGOS_SSH_DEPLOY_KEY" not in env
+    else:
+        assert "LOGOS_SESSION_NO_CHECKOUT" not in env
+        assert env["LOGOS_REPO_URL"] == repo_url
+
+
+def test_checkout_baseline_accepts_the_evidence_only_result(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from app import sessions
+
+    sha = "a" * 40
+    monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
+    monkeypatch.setattr(
+        sessions.manager,
+        "_read_result",
+        lambda _sid: {
+            "checkout_sha": sha,
+            "checkout_branch_sha": "",
+            "checkout_comparison_sha": sha,
+            "checkout_pr_base_branch": "main",
+        },
+    )
+
+    sessions.manager._capture_checkout_baseline(97)
+
+    saved = json.loads((sessions.state_dir(97) / sessions._CHECKOUT_BASELINE_FILE).read_text())
+    assert saved["checkout_sha"] == sha and saved["branch_sha"] == ""

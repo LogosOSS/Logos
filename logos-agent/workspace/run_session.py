@@ -1640,6 +1640,36 @@ def require_checkout_ref(ref: str) -> str:
     return sha
 
 
+def prepare_empty_checkout(base_branch: str, branch: str) -> None:
+    """Give an evidence-only session an empty repository and nothing else.
+
+    No remote, no credential and no network: the commit exists only so the
+    session has a valid HEAD to anchor to.
+    """
+    _reset_agent_home()
+    _forget_conversation()
+    if CHECKOUT.is_symlink() or CHECKOUT.is_file():
+        CHECKOUT.unlink()
+    elif CHECKOUT.exists():
+        shutil.rmtree(CHECKOUT)
+    CHECKOUT.mkdir(parents=True)
+    run(["git", "init", "-b", branch], cwd=CHECKOUT)
+    run(
+        [
+            "git",
+            "-c",
+            "user.name=LogosOSSAgent",
+            "-c",
+            "user.email=agent@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Evidence-only session",
+        ],
+        cwd=CHECKOUT,
+    )
+
+
 def run_prepare(result: Result) -> None:
     """Trusted phase one: bring the working copy to a trusted state.
 
@@ -1649,9 +1679,17 @@ def run_prepare(result: Result) -> None:
     checked out is reported, so a review can be anchored to the code that
     was actually read.
     """
-    repo_url = require_env("LOGOS_REPO_URL")
     base_branch = os.environ.get("LOGOS_SESSION_BASE_BRANCH", "main")
     branch = require_env("LOGOS_SESSION_BRANCH")
+    if _flag("LOGOS_SESSION_NO_CHECKOUT"):
+        prepare_empty_checkout(base_branch, branch)
+        head = _ref_sha("HEAD")
+        result.data["checkout_sha"] = head
+        result.data["checkout_branch_sha"] = ""
+        result.data["checkout_comparison_sha"] = head
+        result.data["checkout_pr_base_branch"] = base_branch
+        return
+    repo_url = require_env("LOGOS_REPO_URL")
     token = os.environ.get("GITHUB_TOKEN", "")
     prepare_checkout(repo_url, base_branch, branch, token)
     result.data["checkout_sha"] = _ref_sha("HEAD")
