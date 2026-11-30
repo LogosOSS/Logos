@@ -3,11 +3,25 @@
   min-width: 0;
 }
 
-.hourly-public-period,
 .hourly-public-note {
   color: rgb(var(--color-typography-700));
   font-size: var(--font-size-sm);
   margin: 0.35rem 0;
+}
+
+.hourly-public-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.85rem;
+  align-items: center;
+  font-size: var(--font-size-sm);
+  margin: 0.45rem 0;
+}
+
+.hourly-public-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
 .hourly-public-plot {
@@ -51,9 +65,6 @@
 
   &.quiet {
     border-bottom: 2px solid rgb(var(--color-typography-700));
-  }
-  &.suppressed {
-    border-bottom: 2px dashed rgb(var(--color-typography-700));
   }
 
   &:hover,

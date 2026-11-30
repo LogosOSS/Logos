@@ -93,10 +93,21 @@ public class StatsService {
         return normalized;
     }
 
-    PublicHourlyRequestLoad publicHourlyRequestLoad(Instant now) {
-        var block = PublicHourlyRequestLoad.block(now);
-        return PublicHourlyRequestLoad.summarize(block, logEntryRepository.findPublicHourlyRequests(
-            Timestamp.from(block.startTime()), Timestamp.from(block.endTime())));
+    /** Read hourly counts once per refresh, even when warming every supported window. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Map<String, PublicLocalRequestArrivals> publicLocalRequestArrivals(Set<String> windows, Instant now) {
+        Instant first = logEntryRepository.firstRecordedRequest();
+        if (first == null) return Map.of();
+        Instant firstHour = first.truncatedTo(ChronoUnit.HOURS);
+        Instant until = PublicLocalRequestArrivals.cutoff(now);
+        var starts = new LinkedHashMap<String, Instant>();
+        for (String days : windows) starts.put(days, PublicLocalRequestArrivals.lowerBound(days, now, firstHour));
+        Instant earliest = starts.values().stream().min(Instant::compareTo).orElseThrow();
+        if (!earliest.isBefore(until)) return Map.of();
+        var rows = logEntryRepository.findPublicLocalRequestArrivals(Timestamp.from(earliest), Timestamp.from(until));
+        var profiles = new LinkedHashMap<String, PublicLocalRequestArrivals>();
+        starts.forEach((days, start) -> profiles.put(days, PublicLocalRequestArrivals.summarize(start, until, rows)));
+        return Map.copyOf(profiles);
     }
 
     /**
