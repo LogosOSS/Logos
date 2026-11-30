@@ -1,4 +1,5 @@
 FROM scratch AS answer-encoder
+WORKDIR /model
 # Same Apache-2.0 embedding model used by the answer_cache seed command.
 ADD --checksum=sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/model.safetensors /model/model.safetensors
 ADD --checksum=sha256:07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/vocab.txt /model/vocab.txt
@@ -18,6 +19,7 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 COPY --from=build /gateway /usr/local/bin/logos-gateway
 COPY --from=answer-encoder /model /usr/share/logos/all-MiniLM-L6-v2
 USER 65532:65532
+RUN test -r /usr/share/logos/all-MiniLM-L6-v2/model.safetensors && test -r /usr/share/logos/all-MiniLM-L6-v2/vocab.txt
 EXPOSE 8081
 HEALTHCHECK --interval=5s --timeout=2s CMD wget -q --spider http://127.0.0.1:8081/health
 ENTRYPOINT ["/usr/local/bin/logos-gateway"]

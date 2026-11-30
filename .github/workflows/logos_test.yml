@@ -324,7 +324,13 @@ jobs:
             -f benchmarks/gateway_replay/fixture.sql -f benchmarks/gateway_replay/contract_fixture.sql
 
       - name: Extract the pinned model for semantic cache tests
-        run: docker buildx build --target answer-encoder --output "type=local,dest=$RUNNER_TEMP/gateway-encoder" logos-gateway
+        run: |
+          model_dir="$RUNNER_TEMP/gateway-encoder/model"
+          mkdir -p "$model_dir"
+          docker buildx build --target answer-encoder --output "type=tar,dest=$RUNNER_TEMP/gateway-encoder.tar" logos-gateway
+          for file in model.safetensors vocab.txt; do
+            tar -xOf "$RUNNER_TEMP/gateway-encoder.tar" "model/$file" > "$model_dir/$file"
+          done
 
       - name: Run gateway tests with the race detector
         run: |
