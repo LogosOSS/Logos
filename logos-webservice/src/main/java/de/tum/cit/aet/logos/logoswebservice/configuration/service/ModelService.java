@@ -65,8 +65,8 @@ public class ModelService {
     }
 
     public List<Map<String, Object>> getModels(AuthContext auth) {
-        // last_used_at is a platform-wide usage figure, so it is only exposed to
-        // Logos admins; everyone else gets the same list without that field.
+        // The catalog is ordered by platform-wide recency for all roles.
+        // Only Logos admins receive the timestamps themselves.
         boolean includeLastUsed = isLogosAdmin(auth);
         List<ModelWithPriceProjection> projections = includeLastUsed
             ? modelRepository.findAllWithPricing()
