@@ -46,14 +46,13 @@ Open **Analysis → Inspect saved runs** to inspect individual saved measurement
 
 ## Model for parameter suggestions
 
-Under **Performance → Overview → Automatic benchmarks**, choose a **Provider** and **Model**, then select **Save**.
-The selection applies to all automatic benchmarks in the current Logos environment.
+Nightly uses the environment's model selection from **Agents → Runner controls → Model inference**.
 
-- **Local** offers models available to the local agent identity. Logos uses an eligible worker already serving the selected model and excludes the worker being benchmarked.
-- **Logos PROD** offers models accessible to the configured PROD service key. Only candidate parameters, aggregate measurements, and GPU limits are sent for a suggestion. Benchmark requests run on the selected benchmark worker.
+- **Local** uses an eligible worker already serving the selected model and excludes the worker being benchmarked. An automatic local Agent selection keeps the built-in Nightly model, `Qwen/Qwen2.5-Coder-14B-Instruct-AWQ`.
+- **Cloud** uses the selected Logos provider and model through the webservice. If the registered provider address changes, confirm the selection again in **Model inference**.
 
+The model receives candidate parameters, aggregate measurements, and GPU limits. The frozen benchmark workload runs on the benchmark worker.
 If a suggestion is unavailable or invalid, Logos chooses the next candidate using its tuning rules.
-See [deployment requirements](../deployment.md#nightly-benchmarks) for setting a DEV or TEST default.
 
 ## Results
 
@@ -552,8 +551,6 @@ require the shared internal secret.
 
 | Webservice endpoint | Request |
 |---|---|
-| `POST /logosdb/model_benchmarks/nightly/proposer` | Returns the current selection and available models. |
-| `POST /logosdb/model_benchmarks/nightly/proposer/configure` | Saves `provider`, `model`, and the last-read `revision`. |
 | `POST /logosdb/model_benchmarks/nightly/overview` | No request body. Returns the next-window candidates and rotation states. |
 | `POST /logosdb/model_benchmarks/nightly/status` | `{ "model_provider_id": 31 }` |
 | `POST /logosdb/model_benchmarks/nightly/configure` | `{ "model_provider_id": 31, "enabled": true, "expected_enabled": false }` |

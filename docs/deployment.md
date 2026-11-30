@@ -276,7 +276,8 @@ To send a deploy request, run this command:
 docker exec logos-node-manager node-manager deploy --id manual-1 --tag latest --wait
 ```
 
-The node manager reserves the tag `previous`. Do not deploy that tag.
+The node manager reserves the tags `previous` and `prefetched`. Do not deploy
+these tags.
 
 To see the latest deployment, run `docker exec logos-node-manager node-manager status`.
 
@@ -458,6 +459,12 @@ A deployment has two stages:
    node first. If the new container fails, the worker starts the previous
    version again.
 
+During stage 1, each worker already downloads the new image. The page
+**Deployments** shows this download in the part **Pull** of the worker. The
+download does not change the worker that runs. Then stage 2 is shorter. The core
+and the node manager of the worker need a version that can do this. If one of
+them is older, the worker downloads the image in stage 2.
+
 If the core fails, the workers do not start. A core deployment has no automatic
 rollback. The new web service changes the database structure when it starts. The
 previous version may not work with the new structure. After a failure, fix the
@@ -632,16 +639,6 @@ Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
 Enabled pairs follow the deployment's 05:00–08:00 Europe/Berlin default until an admin saves a custom window for that pair.
-
-To offer **Logos PROD** for DEV or TEST parameter suggestions, set
-`LOGOS_NIGHTLY_PROD_BASE_URL` to the PROD inference gateway HTTPS URL ending in
-`/v1` and provision the core deployment secret `LOGOS_NIGHTLY_PROD_API_KEY`.
-Use a PROD service key with billing-only logging and access scoped to the intended chat models.
-The gateway lists those models for administrators.
-Set `LOGOS_NIGHTLY_PROD_DEFAULT_MODEL` to an accessible model to use PROD before
-an administrator saves a selection. With no default configured, Logos uses the local
-`Qwen/Qwen2.5-Coder-14B-Instruct-AWQ`. A saved UI selection takes precedence.
-Deploy changelog `109_nightly_proposer_model.xml` with the webservice before enabling this configuration.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.

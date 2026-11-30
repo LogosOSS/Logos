@@ -176,11 +176,10 @@ def _request(model: str, candidates: list[dict], observations: list[dict], limit
     }
 
 
-def _choice(payload: dict, candidate_count: int) -> int | None:
+def _choice(content: str | None, candidate_count: int) -> int | None:
     try:
-        content = payload["choices"][0]["message"]["content"]
         proposal = json.loads(content)
-    except (TypeError, ValueError, KeyError, IndexError):
+    except (TypeError, ValueError):
         return None
     if not isinstance(proposal, dict) or set(proposal) != {"candidate_id"}:
         return None
@@ -214,12 +213,9 @@ async def propose(
             selection = await asyncio.to_thread(nightly_proposer_config.selection)
             model = selection.model
             body = _request(model, options, history, limits or {}, remaining_seconds)
-            if selection.provider == "logos_prod":
-                remote = nightly_proposer_config.LogosProdGateway.from_env()
-                if remote is None:
-                    return None
-                response = await remote.request("POST", "chat/completions", body=body, timeout=deadline)
-                return _choice(response, len(options))
+            if selection.mode == "cloud":
+                content = await nightly_proposer_config.cloud_proposal(body, timeout=deadline)
+                return _choice(content, len(options))
 
             registry = gateway._logosnode_registry
             if registry is None or not _ready_workers(registry, excluded_worker_id, model):
@@ -275,7 +271,8 @@ async def propose(
                     return None
                 if response.status_code != 200:
                     return None
-                return _choice(json.loads(response.body), len(options))
+                content = json.loads(response.body)["choices"][0]["message"]["content"]
+                return _choice(content, len(options))
             except asyncio.CancelledError:
                 expired = timeout.expired()
                 gateway._record_log_failure(

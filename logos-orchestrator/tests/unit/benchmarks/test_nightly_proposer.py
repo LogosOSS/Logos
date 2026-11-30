@@ -230,10 +230,9 @@ async def test_caller_cancellation_settles_usage_log(inference):
 
 async def test_cloud_model_is_used_without_a_local_worker(inference, monkeypatch):
     monkeypatch.setattr(gateway, "_logosnode_registry", None)
-    monkeypatch.setattr(config, "selection", lambda: config.ProposerModel("logos_prod", "prod/model"))
-    endpoint = AsyncMock()
-    endpoint.request.return_value = {"choices": [{"message": {"content": '{"candidate_id": 1}'}}]}
-    monkeypatch.setattr(config.LogosProdGateway, "from_env", lambda: endpoint)
+    monkeypatch.setattr(config, "selection", lambda: config.ProposerModel("cloud", "prod/model"))
+    endpoint = AsyncMock(return_value='{"candidate_id": 1}')
+    monkeypatch.setattr(config, "cloud_proposal", endpoint)
 
     selected = await proposer.propose(
         excluded_worker_id=1,
@@ -243,22 +242,19 @@ async def test_cloud_model_is_used_without_a_local_worker(inference, monkeypatch
     )
 
     assert selected == 1
-    args = endpoint.request.await_args
-    assert args.args == ("POST", "chat/completions")
-    assert args.kwargs["body"]["model"] == "prod/model"
-    assert "private" not in json.dumps(args.kwargs["body"])
+    endpoint.assert_awaited_once()
+    args = endpoint.await_args
+    assert args.args[0]["model"] == "prod/model"
+    assert "private" not in json.dumps(args.args[0])
+    assert args.kwargs["timeout"] == proposer.PROPOSAL_TIMEOUT_SECONDS
     inference.assert_not_awaited()
 
 
-@pytest.mark.parametrize("result", [{"choices": []}, httpx.ConnectError("unreachable")])
+@pytest.mark.parametrize("result", [None, "invalid JSON", httpx.ConnectError("unreachable")])
 async def test_unavailable_cloud_proposal_defers_to_rules(inference, monkeypatch, result):
-    monkeypatch.setattr(config, "selection", lambda: config.ProposerModel("logos_prod", "prod/model"))
-    endpoint = AsyncMock()
-    if isinstance(result, Exception):
-        endpoint.request.side_effect = result
-    else:
-        endpoint.request.return_value = result
-    monkeypatch.setattr(config.LogosProdGateway, "from_env", lambda: endpoint)
+    monkeypatch.setattr(config, "selection", lambda: config.ProposerModel("cloud", "prod/model"))
+    endpoint = AsyncMock(side_effect=result) if isinstance(result, Exception) else AsyncMock(return_value=result)
+    monkeypatch.setattr(config, "cloud_proposal", endpoint)
 
     assert (
         await proposer.propose(excluded_worker_id=1, candidates=OPTIONS, observations=[], remaining_seconds=30) is None
