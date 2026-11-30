@@ -154,6 +154,17 @@ def test_fingerprint_is_order_independent():
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
 
 
+def test_fingerprint_ignores_the_advisory_description_but_not_the_title():
+    evidence = {"advisory_id": "CVE-2026-1234", "advisory": {"title": "Overflow", "description": "Old text."}}
+    fingerprint = evidence_fingerprint(evidence)
+    assert evidence_fingerprint({**evidence, "advisory": {"title": "Overflow", "description": "New text."}}) == (
+        fingerprint
+    )
+    assert evidence_fingerprint({**evidence, "advisory": {"title": "Heap overflow", "description": "Old text."}}) != (
+        fingerprint
+    )
+
+
 def test_critical_is_always_assessed(monkeypatch):
     from dataclasses import replace
 

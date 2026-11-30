@@ -1410,6 +1410,42 @@ async def test_override_sets_effective_rating_until_evidence_changes(database):
     assert [e.status for e in await events_of(database)] == ["override", "override_cleared"]
 
 
+async def test_override_after_an_unsynced_evidence_change_survives_the_next_sync(database):
+    pair = await unconfirmed_pair(database)
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+
+    body = security_fleet_models.OverrideInput(rating="low", reason=REASON)
+    assert await security_fleet.set_override(pair.id, body, "admin") is True
+    row = (await assessments(database))["CVE-2026-0001"]
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    assert row.evidence_fingerprint == security_fleet.evidence_fingerprint(evidence) != pair.evidence_fingerprint
+    assert (row.status, row.override["rating"]) == ("queued", "low")
+
+    assert await security_fleet.sync_assessments() == 0
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.status, row.override["rating"]) == ("queued", "low")
+    assert [e.status for e in await events_of(database)] == ["override"]
+
+
+async def test_description_change_keeps_fingerprint_and_override(database):
+    override = {"rating": "low", "reason": REASON, "by": "admin"}
+    pair = await unconfirmed_pair(database, override=override)
+    later = T0 + timedelta(hours=1)
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Overflow", Description="Reworded text."), at=later)
+    assert await security_fleet.sync_assessments() == 0
+
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.evidence_fingerprint, row.status, row.override) == (pair.evidence_fingerprint, "rated", override)
+    assert await events_of(database) == []
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    assert evidence["advisory"] == {"title": "Overflow", "description": "Reworded text."}
+
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Heap overflow"), at=later + timedelta(hours=1))
+    assert await security_fleet.sync_assessments() == 1
+    assert (await assessments(database))["CVE-2026-0001"].override is None
+
+
 async def test_clear_override_writes_event_and_refuses_when_none(database):
     pair = await unconfirmed_pair(database)
     with pytest.raises(ValueError, match="no override"):

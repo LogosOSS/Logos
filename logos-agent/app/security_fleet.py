@@ -447,8 +447,15 @@ def _canonical(value: Any) -> Any:
 
 
 def evidence_fingerprint(evidence: dict) -> str:
-    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count."""
-    return hashlib.sha256(_canonical_json(_canonical(evidence)).encode()).hexdigest()
+    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count.
+
+    The advisory description is left out: Trivy database updates reword it often, and a new
+    wording alone must not queue every pair again or clear its override. The session task
+    still carries it.
+    """
+    advisory = evidence.get("advisory") or {}
+    hashed = {**evidence, "advisory": {"title": advisory.get("title")}}
+    return hashlib.sha256(_canonical_json(_canonical(hashed)).encode()).hexdigest()
 
 
 async def tracked_pairs(conn) -> list:
@@ -749,9 +756,30 @@ async def answer(assessment_id: int, body: AnswerInput, by: str) -> bool:
 
 
 async def set_override(assessment_id: int, body: OverrideInput, by: str) -> bool:
+    """Store an admin override on the pair's current evidence.
+
+    The fingerprint is refreshed first, with the queue rule of `sync_assessments`, so that a sync
+    after the override sees no evidence change and keeps it. A change that comes later clears it.
+    """
     async with db.sessionmaker()() as conn:
-        if await _locked(conn, assessment_id) is None:
+        row = (
+            (
+                await conn.execute(
+                    text("""SELECT id, advisory_id, package, installed_version, status, evidence_fingerprint
+                            FROM security_fleet_assessments WHERE id = :id FOR UPDATE"""),
+                    {"id": assessment_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
             return False
+        fingerprint, requeue = row["evidence_fingerprint"], False
+        evidence = await pair_evidence(conn, row["advisory_id"], row["package"], row["installed_version"])
+        if evidence["subjects"]:
+            fingerprint = evidence_fingerprint(evidence)
+            requeue = fingerprint != row["evidence_fingerprint"] and row["status"] != "analyzing"
         override = {
             "rating": body.rating,
             "reason": body.reason.strip(),
@@ -759,9 +787,11 @@ async def set_override(assessment_id: int, body: OverrideInput, by: str) -> bool
             "at": datetime.now().astimezone().isoformat(),
         }
         await conn.execute(
-            text("""UPDATE security_fleet_assessments SET override = CAST(:override AS jsonb), updated_at = now()
+            text("""UPDATE security_fleet_assessments SET override = CAST(:override AS jsonb),
+                        evidence_fingerprint = :fp, status = CASE WHEN :requeue THEN 'queued' ELSE status END,
+                        updated_at = now()
                     WHERE id = :id"""),
-            {"id": assessment_id, "override": json.dumps(override)},
+            {"id": assessment_id, "override": json.dumps(override), "fp": fingerprint, "requeue": requeue},
         )
         await record_events(conn, [{"id": assessment_id, "status": "override", "by": by, "detail": override}])
         await conn.commit()
