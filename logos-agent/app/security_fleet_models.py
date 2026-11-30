@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 IMAGE_ID = r"^sha256:[a-f0-9]{64}$"
@@ -186,12 +186,12 @@ class FleetReport(Strict):
 class AnswerInput(Strict):
     """An admin's answer to one of the questions of an `unconfirmed` rating."""
 
-    question: str = Field(min_length=20, max_length=2000)
-    answer: str = Field(min_length=20, max_length=2000)
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
 
 
 class OverrideInput(Strict):
     """An admin's rating of a pair, held until its evidence changes."""
 
     rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
-    reason: str = Field(min_length=20, max_length=2000)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]

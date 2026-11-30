@@ -1448,3 +1448,20 @@ async def test_ingest_key_cannot_answer_or_override(database):
     assert refused.value.status_code == 403
     row = (await assessments(database))["CVE-2026-0001"]
     assert (row.answers, row.override) == ([], None) and await events_of(database) == []
+
+
+async def test_whitespace_only_answer_or_reason_is_rejected(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    pair = await unconfirmed_pair(database)
+    base = f"/security/fleet/assessments/{pair.id}"
+    try:
+        async with await client_as(admin) as client:
+            blank = {"question": QUESTION, "answer": " " * 25}
+            assert (await client.post(f"{base}/answers", json=blank)).status_code == 422
+            assert (
+                await client.post(f"{base}/override", json={"rating": "not_relevant", "reason": " " * 25})
+            ).status_code == 422
+    finally:
+        main.app.dependency_overrides.clear()
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.answers, row.override) == ([], None) and await events_of(database) == []
