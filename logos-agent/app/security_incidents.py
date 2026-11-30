@@ -315,6 +315,7 @@ class SecurityPoller:
         self._task = None
         self._stopping = asyncio.Event()
         self.last_error = ""
+        self._fleet_cleaned_at: datetime | None = None
 
     async def start(self):
         if settings.security_enabled:
@@ -327,8 +328,15 @@ class SecurityPoller:
         self._task = None
 
     async def poll_once(self):
+        # Imported here: the fleet assessment module reads ACTIVE from this module.
+        from . import security_fleet, security_fleet_assess
+
         # Reconcile completed sessions even when the model or feed is down.
         await reconcile()
+        try:
+            await security_fleet_assess.reconcile_fleet()
+        except Exception:
+            logger.exception("Could not reconcile fleet assessments")
         if settings.security_feeds_enabled:
             await security_feeds.poll_feeds()
         await ensure_assessments()
@@ -338,6 +346,28 @@ class SecurityPoller:
             except Exception:
                 logger.exception("Could not queue security assessment %s", row["id"])
                 raise
+        # Fleet work comes after repository work, and its failures never stop it.
+        try:
+            await security_fleet.sync_assessments()
+        except Exception:
+            logger.exception("Could not sync fleet assessments")
+        try:
+            batches = await security_fleet_assess.due_batches()
+        except Exception:
+            logger.exception("Could not select fleet assessment batches")
+            batches = []
+        for batch in batches:
+            try:
+                await security_fleet_assess.queue_batch(batch)
+            except Exception:
+                logger.exception("Could not queue fleet assessment batch %s", batch["assessment_ids"])
+        now = datetime.now(timezone.utc)
+        if self._fleet_cleaned_at is None or now - self._fleet_cleaned_at >= timedelta(hours=1):
+            try:
+                await security_fleet.cleanup(now)
+                self._fleet_cleaned_at = now
+            except Exception:
+                logger.exception("Could not clean up fleet data")
 
     async def _loop(self):
         while not self._stopping.is_set():

@@ -12,6 +12,7 @@ import secrets
 import threading
 import time
 from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Set
 
@@ -57,6 +58,7 @@ from logos.benchmarks.guidellm_runner import (
 from logos.benchmarks.maintenance import MaintenanceCoordinator
 from logos.benchmarks.nightly_scheduler import NightlyScheduler
 from logos.benchmarks.reservations import benchmark_reservations
+from logos.billing import provider_spend
 from logos.billing.budget import check_monthly_budget
 from logos.billing.finalize import finalize_billing_inputs
 from logos.capacity.calibration_orchestrator import CalibrationConfig, CalibrationOrchestrator
@@ -460,6 +462,56 @@ def _materialize_log_id(db, log_ref) -> Optional[int]:
     return int(log_ref) if log_ref else None
 
 
+@dataclass
+class _RoutingSettlement:
+    # A scheduling timestamp is written before context resolution. Once
+    # execution has ownership, however, an outbound request might already
+    # exist even if its provider timestamp is not yet persisted.
+    execution_owns_request: bool = False
+
+
+_routing_settlement: ContextVar[Optional[_RoutingSettlement]] = ContextVar("routing_settlement", default=None)
+
+
+async def _route_with_settlement(settlement: _RoutingSettlement, **kwargs):
+    token = _routing_settlement.set(settlement)
+    try:
+        return await route_and_execute(**kwargs)
+    finally:
+        _routing_settlement.reset(token)
+
+
+def _discard_interrupted_monitoring(request_id: Optional[str]) -> None:
+    pipeline = globals().get("_pipeline")
+    if request_id and pipeline is not None:
+        try:
+            pipeline.take_monitoring_buffer(request_id)
+        except Exception:  # noqa: BLE001 — monitoring must never break a request
+            logger.debug("Failed to drain monitoring buffer for %s", request_id, exc_info=True)
+    _discard_in_flight(request_id, "error")
+
+
+def _close_interrupted_request(
+    log_ref, request_id: Optional[str], settlement: Optional[_RoutingSettlement] = None
+) -> None:
+    """Settle a pre-execution interruption without writing usage or a payload."""
+    if settlement is not None and settlement.execution_owns_request:
+        return
+    if not log_ref:
+        _discard_interrupted_monitoring(request_id)
+        return
+    try:
+        with DBManager() as db:
+            log_id = _materialize_log_id(db, log_ref)
+            closed = log_id is not None and db.close_unforwarded_request_log(
+                log_id, "Request interrupted before it was forwarded."
+            )
+        if closed:
+            _discard_interrupted_monitoring(request_id)
+    except Exception:
+        logger.exception("Failed to close interrupted request %s", request_id)
+
+
 def _insert_pending_log_row(fields: Dict[str, Any]) -> None:
     """Write-behind worker: create the deferred log row for the live feed."""
     try:
@@ -735,26 +787,27 @@ async def lifespan(app: FastAPI):
     # abort loudly instead of scheduling around them.
     _assert_no_ollama_typed_providers()
 
-    # Start Pipeline
-    await start_pipeline()
+    async with provider_spend.refreshing():
+        # Start Pipeline
+        await start_pipeline()
 
-    # Start gRPC server
-    global _grpc_server
-    _grpc_server = grpc.aio.server()
-    model_pb2_grpc.add_LogosServicer_to_server(LogosServicer(_pipeline), _grpc_server)
-    _grpc_server.add_insecure_port("[::]:50051")
-    await _grpc_server.start()
+        # Start gRPC server
+        global _grpc_server
+        _grpc_server = grpc.aio.server()
+        model_pb2_grpc.add_LogosServicer_to_server(LogosServicer(_pipeline), _grpc_server)
+        _grpc_server.add_insecure_port("[::]:50051")
+        await _grpc_server.start()
 
-    # A client may fire a batch and never poll it to completion. Without this
-    # pass its cost would never be booked, so the ledger would understate what
-    # the provider actually charged.
-    global _batch_reconciler_task, _local_batch_runner_task
-    _batch_reconciler_task = asyncio.create_task(batch_reconciler_loop())
-    # Batches Logos runs itself: started here, and picked up again after a
-    # restart that interrupted one mid-file.
-    _local_batch_runner_task = asyncio.create_task(local_batch_runner_loop())
+        # A client may fire a batch and never poll it to completion. Without this
+        # pass its cost would never be booked, so the ledger would understate what
+        # the provider actually charged.
+        global _batch_reconciler_task, _local_batch_runner_task
+        _batch_reconciler_task = asyncio.create_task(batch_reconciler_loop())
+        # Batches Logos runs itself: started here, and picked up again after a
+        # restart that interrupted one mid-file.
+        _local_batch_runner_task = asyncio.create_task(local_batch_runner_loop())
 
-    yield
+        yield
 
     # Shutdown logic: stop every background producer first — cancelling a
     # loop can still enqueue a final write on its way out — and only drain
@@ -1824,6 +1877,11 @@ def _is_effort_rejection_body(chunk: Any) -> bool:
     return text.lstrip().startswith("{") and parse_effort_rejection(text) is not None
 
 
+async def _check_cloud_spend(context, provider_id: int) -> None:
+    if context.provider_type == "cloud":
+        await provider_spend.check(provider_id)
+
+
 async def _streaming_response(
     context,
     payload,
@@ -2054,7 +2112,7 @@ async def _streaming_response(
                                 if chunk and not ttft_recorded:
                                     if log_id:
                                         with DBManager() as db:
-                                            db.set_time_at_first_token(log_id)
+                                            db.set_time_at_first_token(log_id, at=arrival)
                                     _record_ettft_accuracy(scheduling_stats)
                                     ttft_recorded = True
                                 _live_streams.update(request_id, stream_log.streamed_tokens())
@@ -2211,6 +2269,13 @@ async def _streaming_response(
 
     # ── HTTP executor path ────────────────────────────────────────────────
     stream_status = StreamingExecutionStatus()
+    try:
+        await _check_cloud_spend(context, provider_id)
+    except HTTPException as exc:
+        return _pre_stream_error_response(exc.status_code, {"error": exc.detail}, exc.detail)
+    except asyncio.CancelledError:
+        _release()
+        raise
     chunk_iter = _pipeline.executor.execute_streaming(
         context.forward_url,
         headers,
@@ -2252,6 +2317,10 @@ async def _streaming_response(
             prepared_payload = adapted
             _record_sent_effort(request_id, prepared_payload)
             stream_status = StreamingExecutionStatus()
+            try:
+                await _check_cloud_spend(context, provider_id)
+            except HTTPException as limit:
+                return _pre_stream_error_response(limit.status_code, {"error": limit.detail}, limit.detail)
             chunk_iter = _pipeline.executor.execute_streaming(
                 context.forward_url,
                 headers,
@@ -2276,6 +2345,9 @@ async def _streaming_response(
         )
     except StopAsyncIteration:
         first_chunk = None
+    except asyncio.CancelledError:
+        _release()
+        raise
     except Exception as exc:
         logger.error(
             "Pre-stream transport error from upstream (model_id=%s, provider_id=%s): %s: %s",
@@ -2392,16 +2464,26 @@ async def _streaming_response(
                     last_chunk_at = stream_first_byte_at if first_chunk_pending else arrival
                     first_chunk_pending = False
                     stream_log.received_bytes = stream_log.received_bytes or bool(chunk)
+                    # Persist the upstream arrival before enrichment or a client
+                    # closing the generator at its terminal yield.
+                    timing_error = None
+                    if chunk and not ttft_recorded:
+                        if log_id:
+                            try:
+                                with DBManager() as db:
+                                    db.set_time_at_first_token(log_id, at=last_chunk_at)
+                            except Exception as exc:
+                                # Preserve delivery of the received frame before
+                                # the existing stream-error handling runs.
+                                timing_error = exc
+                        _record_ettft_accuracy(scheduling_stats)
+                        ttft_recorded = True
                     for outgoing_chunk in await enriched_chunks(chunk):
                         for client_chunk in client_chunks(outgoing_chunk):
                             yield client_chunk
                     _live_streams.update(request_id, stream_log.streamed_tokens())
-                    if chunk and not ttft_recorded:
-                        if log_id:
-                            with DBManager() as db:
-                                db.set_time_at_first_token(log_id)
-                        _record_ettft_accuracy(scheduling_stats)
-                        ttft_recorded = True
+                    if timing_error is not None:
+                        raise timing_error
             # The upstream stream is exhausted. When the executor recovered from
             # a mid-stream transport failure it set stream_status.error (and
             # error_at) and ended the iterator without raising — so end the exec
@@ -2561,7 +2643,7 @@ def _persist_terminal_response(
     model_id: int,
     provider_id: int,
     service_tier,
-    set_first_token: bool,
+    first_response_at: Optional[datetime.datetime],
     request_id: Optional[str],
     result_status: str,
     error_message: Optional[str],
@@ -2583,7 +2665,7 @@ def _persist_terminal_response(
             model_id=model_id,
             provider_id=provider_id,
             service_tier=service_tier,
-            set_first_token=set_first_token,
+            first_response_at=first_response_at,
             request_id=request_id,
             result_status=result_status,
             error_message=error_message,
@@ -2799,6 +2881,7 @@ async def _sync_response(
                     headers=None,
                 )
         else:
+            await _check_cloud_spend(context, provider_id)
             exec_result = await _pipeline.executor.execute_sync(context.forward_url, headers, prepared_payload)
             # The effort rejection again (see the logosnode branch above): one
             # resend, whose dispatch and response instants are the ones kept.
@@ -2822,6 +2905,7 @@ async def _sync_response(
                 )
                 prepared_payload = adapted
                 _record_sent_effort(request_id, prepared_payload)
+                await _check_cloud_spend(context, provider_id)
                 exec_result = await _pipeline.executor.execute_sync(context.forward_url, headers, prepared_payload)
             # The executor captured both instants where they belong: the
             # dispatch after its request preparation (the multipart decode for
@@ -2923,7 +3007,7 @@ async def _sync_response(
                 model_id,
                 provider_id,
                 extract_service_tier(response_payload),
-                exec_result.success,
+                response_at if exec_result.success else None,
                 scheduling_stats.get("request_id") if scheduling_stats else None,
                 _result_status,
                 _error_message,
@@ -3530,7 +3614,12 @@ async def _execute_resource_mode(
     # dispatch and response points — not here — because payload preparation
     # and, for LogosNode streams, the deferred WebSocket dispatch happen in
     # between. Stamping before them would count that logos-side work as
-    # provider time.
+    # provider time. Transfer settlement ownership before awaiting an
+    # executor; once it can dispatch, the routing wrapper may not close
+    # the row even if that executor has only buffered its timings.
+    settlement = _routing_settlement.get()
+    if settlement is not None:
+        settlement.execution_owns_request = True
     try:
         if is_async_job:
             # Async jobs are always non-streaming - use helper
@@ -3605,6 +3694,9 @@ async def _execute_resource_mode(
         )
 
         if is_async_job:
+            if isinstance(e, HTTPException):
+                _, error_body = coerce_upstream_error(e.status_code, {"error": str(e.detail)})
+                return {"status_code": e.status_code, "data": error_body}
             return {"status_code": 500, "data": {"error": str(e)}}
         else:
             raise e
@@ -4034,12 +4126,19 @@ async def _execute_cancelling_on_disconnect(request: Request, **kwargs):
     over — it listens for the disconnect while the body is consumed and cancels
     the generator, which unwinds the same stream context.
     """
-    work = asyncio.create_task(route_and_execute(**kwargs))
+    settlement = _RoutingSettlement()
+    work = asyncio.create_task(_route_with_settlement(settlement, **kwargs))
     watcher = asyncio.create_task(_wait_for_client_disconnect(request))
     try:
         done, _ = await asyncio.wait({work, watcher}, return_when=asyncio.FIRST_COMPLETED)
     except asyncio.CancelledError:
-        await _settle(work)
+        completed = None
+        try:
+            completed = await _settle(work)
+            await _discard_response(completed)
+        finally:
+            if completed is None:
+                _close_interrupted_request(kwargs.get("log_id"), kwargs.get("request_id"), settlement)
         raise
     finally:
         watcher.cancel()
@@ -4453,9 +4552,22 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
     log_id = execute_kwargs.get("log_id")
     path = execute_kwargs.get("path")
     headers = {"X-Request-ID": request_id} if request_id else None
+    pipeline_finished = False
+    response_closed = False
+    settlement = _RoutingSettlement()
+
+    def close_pending_request() -> None:
+        nonlocal response_closed
+        if response_closed:
+            return
+        response_closed = True
+        if not pipeline_finished:
+            _close_interrupted_request(log_id, request_id, settlement)
+        _live_streams.finish(request_id)
 
     async def gen():
-        work = asyncio.create_task(route_and_execute(**execute_kwargs))
+        nonlocal pipeline_finished
+        work = asyncio.create_task(_route_with_settlement(settlement, **execute_kwargs))
         watcher = asyncio.create_task(_wait_for_client_disconnect(request))
         producer: Optional[asyncio.Task] = None
         inner_iterator = None
@@ -4474,6 +4586,7 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
                     # task wins: streaming into a closed socket would be lost
                     # either way.
                     if watcher in done:
+                        pipeline_finished = True
                         logger.info(
                             "Cancelled request %s: client disconnected before the response was ready", request_id
                         )
@@ -4490,6 +4603,7 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
                         await _discard_response(await _settle(work))
                         return
                     if work in done:
+                        pipeline_finished = True
                         response = work.result()
                         break
                     yield _KEEPALIVE_BYTES
@@ -4557,35 +4671,38 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
                 for frame in _instream_sync_frames(response, path):
                     yield frame
         finally:
-            watcher.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await watcher
-            completed = response
-            if not work.done():
-                work.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                settled = await work
-                if completed is None:
-                    completed = settled
-            if producer is not None:
-                if not producer.done():
-                    producer.cancel()
+            try:
+                watcher.cancel()
                 with suppress(asyncio.CancelledError, Exception):
-                    await producer
-            # Discard transfers prefetched provider work to its usage drain.
-            # A worker stream that never started only releases its reservation.
-            if completed is not None:
-                await _discard_response(completed)
-            elif inner_iterator is not None:
-                with suppress(Exception):
-                    await inner_iterator.aclose()
-            # handle_sync_request hands the live-feed entry to this generator for
-            # StreamingResponse; without finish here a cancel before the body
-            # producer starts (or any path that never enters a streamer finally)
-            # leaves the request registered forever.
-            _live_streams.finish(request_id)
+                    await watcher
+                completed = response
+                if not work.done():
+                    work.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    settled = await work
+                    if completed is None:
+                        completed = settled
+                if producer is not None:
+                    if not producer.done():
+                        producer.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await producer
+                # Discard transfers prefetched provider work to its usage drain.
+                # A worker stream that never started only releases its reservation.
+                if completed is not None:
+                    pipeline_finished = True
+                    await _discard_response(completed)
+                elif inner_iterator is not None:
+                    with suppress(Exception):
+                        await inner_iterator.aclose()
+            finally:
+                # If ASGI closes the body during a keepalive, the watcher may
+                # never have observed the disconnect. Settle after cancelling
+                # upstream work, before handing any later cleanup to recovery.
+                close_pending_request()
 
-    return UsageDrainResponse(gen(), media_type="text/event-stream", headers=headers)
+    # Sending the response headers can fail before the body ever starts.
+    return UsageDrainResponse(gen(), media_type="text/event-stream", headers=headers, on_close=close_pending_request)
 
 
 async def handle_sync_request(path: str, request: Request):
@@ -4610,6 +4727,7 @@ async def handle_sync_request(path: str, request: Request):
 
     log_id: Optional[int] = None
     response = None
+    handed_off = False
     try:
         try:
             # Authenticate with profile-based auth (REQUIRED for v1/openai/jobs
@@ -4689,8 +4807,13 @@ async def handle_sync_request(path: str, request: Request):
         ):
             response = await _keepalive_streaming_response(request, **execute_kwargs)
             return response
+        handed_off = True
         response = await _execute_cancelling_on_disconnect(request, **execute_kwargs)
         return response
+    except asyncio.CancelledError:
+        if not handed_off:
+            _close_interrupted_request(log_id, request_id)
+        raise
     finally:
         # A streaming response hands the live entry to its generator: the
         # streamer drops it when the stream ends. Every other outcome — sync

@@ -375,12 +375,16 @@ def _add_push_remote() -> None:
 
 
 def _base_remote(base_branch: str, branch: str) -> str:
-    """Where the base branch lives: on the fork for continued agent work, else the repository.
+    """Where to fetch the base: a fork for prior agent work, else the repository.
 
     Continued work starts from the session's own branch, or — as the runner
     says — from an earlier agent branch the workspace published; with a fork
     both live there rather than on the repository.
     """
+    checkout_fork = os.environ.get("LOGOS_CHECKOUT_FORK_URL", "").strip()
+    if checkout_fork:
+        # Fetch by URL so a private checkout never configures a fork push remote.
+        return checkout_fork
     if _push_remote() == "push" and (base_branch == branch or _flag("LOGOS_SESSION_BASE_ON_FORK")):
         return "push"
     return "origin"
@@ -512,16 +516,19 @@ def prepare_checkout(repo_url: str, base_branch: str, branch: str, token: str) -
     # There is no remote-tracking branch for such a ref, which is the point:
     # the checkout is the code under discussion and there is nothing here to
     # push back to.
+    pinned = os.environ.get("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "")
+    if pinned and not re.fullmatch(r"[0-9a-f]{40}", pinned):
+        raise RuntimeError("invalid pinned workflow analysis SHA")
     reading = base_branch.startswith("refs/")
     base_remote = _base_remote(base_branch, branch)
-    forked_base = base_remote == "push"
+    forked_base = base_remote != "origin"
     cloned = not (CHECKOUT / ".git").is_dir()
     if cloned:
         log(f"cloning {repo_url} at {base_branch}")
         CHECKOUT.parent.mkdir(parents=True, exist_ok=True)
         _clear_checkout()
         clone = ["git", "clone", "--depth", "50"]
-        if not reading and not forked_base:
+        if not reading and not forked_base and not pinned:
             # A ref is not a branch name; the clone takes the default head
             # and the fetch below moves it to what was asked for.
             clone += ["--branch", base_branch]
@@ -530,13 +537,25 @@ def prepare_checkout(repo_url: str, base_branch: str, branch: str, token: str) -
     else:
         log("reusing existing checkout; rebuilding trusted git metadata")
         _rebuild_git_metadata(repo_url)
-    if reading or not cloned or forked_base:
+    if not pinned and (reading or not cloned or forked_base):
         run(["git", "fetch", "--depth", "50", base_remote, base_branch], cwd=CHECKOUT)
         # Discard whatever a previous session left behind: a session starts
         # from the base it was given, never from another session's leftovers.
         exact = reading or forked_base
         run(["git", "reset", "--hard", "FETCH_HEAD" if exact else f"origin/{base_branch}"], cwd=CHECKOUT)
         run(["git", "clean", "-fdx"], cwd=CHECKOUT, check=False)
+
+    if pinned:
+        # Fetch the commit object itself even if the linked branch or the tag
+        # moved after scheduling. No fallback to the branch tip.
+        run(["git", "fetch", "--depth", "1", "--no-tags", "origin", pinned], cwd=CHECKOUT)
+        if require_checkout_ref("FETCH_HEAD") != pinned:
+            raise RuntimeError("fetched a different commit than the pinned analysis SHA")
+        run(["git", "reset", "--hard", pinned], cwd=CHECKOUT)
+        run(["git", "clean", "-fdx"], cwd=CHECKOUT)
+        _configure_git_identity()
+        run(["git", "checkout", "-B", branch], cwd=CHECKOUT)
+        return
 
     # The task a reviewing agent is given tells it to run
     # `git diff origin/<default>...HEAD` — and that ref is not in every
@@ -806,6 +825,27 @@ _INTERRUPTIONS = (
     "econnreset",
 )
 
+
+def _is_cli_request_timeout(text: str) -> bool:
+    """Recognise the CLI's distinct timeout diagnostic, not generic tool errors."""
+    text = text.strip().lower()
+    return text.startswith("request timed out. if the api is slow to answer,") and "api_timeout_ms" in text
+
+
+def _assistant_reports_cli_request_timeout(event: dict) -> bool:
+    message = event.get("message")
+    if event.get("type") != "assistant" or event.get("parent_tool_use_id") or not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+        and _is_cli_request_timeout(block["text"])
+        for block in content
+    )
+
+
 # What the runner appends to whenever it freezes this session, in the
 # runner's state directory the runner mounts into us read-only. The
 # authoritative signal, and the reason the list above is no longer
@@ -902,10 +942,12 @@ def _drive_agent(cmd: list[str], activity: SessionActivity | None = None) -> tup
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
+            interrupted = interrupted or _is_cli_request_timeout(line)
             print(redact_output(line), flush=True)
             continue
         if not isinstance(event, dict):
             continue
+        interrupted = interrupted or _assistant_reports_cli_request_timeout(event)
         if (
             not root
             and event.get("type") == "system"
@@ -1561,7 +1603,7 @@ def _checkout_comparison(base_branch: str, branch: str, branch_sha: str) -> tupl
     """
     target = ""
     if not branch_sha:
-        if _base_remote(base_branch, branch) != "push":
+        if _base_remote(base_branch, branch) == "origin":
             return require_checkout_ref("HEAD"), base_branch
         # New work started from an earlier agent branch that exists only on
         # the fork: the pull request cannot target that branch on the
@@ -1613,6 +1655,36 @@ def require_checkout_ref(ref: str) -> str:
     return sha
 
 
+def prepare_empty_checkout(base_branch: str, branch: str) -> None:
+    """Give an evidence-only session an empty repository and nothing else.
+
+    No remote, no credential and no network: the commit exists only so the
+    session has a valid HEAD to anchor to.
+    """
+    _reset_agent_home()
+    _forget_conversation()
+    if CHECKOUT.is_symlink() or CHECKOUT.is_file():
+        CHECKOUT.unlink()
+    elif CHECKOUT.exists():
+        shutil.rmtree(CHECKOUT)
+    CHECKOUT.mkdir(parents=True)
+    run(["git", "init", "-b", branch], cwd=CHECKOUT)
+    run(
+        [
+            "git",
+            "-c",
+            "user.name=LogosOSSAgent",
+            "-c",
+            "user.email=agent@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Evidence-only session",
+        ],
+        cwd=CHECKOUT,
+    )
+
+
 def run_prepare(result: Result) -> None:
     """Trusted phase one: bring the working copy to a trusted state.
 
@@ -1622,12 +1694,26 @@ def run_prepare(result: Result) -> None:
     checked out is reported, so a review can be anchored to the code that
     was actually read.
     """
-    repo_url = require_env("LOGOS_REPO_URL")
     base_branch = os.environ.get("LOGOS_SESSION_BASE_BRANCH", "main")
     branch = require_env("LOGOS_SESSION_BRANCH")
+    if _flag("LOGOS_SESSION_NO_CHECKOUT"):
+        prepare_empty_checkout(base_branch, branch)
+        head = _ref_sha("HEAD")
+        result.data["checkout_sha"] = head
+        result.data["checkout_branch_sha"] = ""
+        result.data["checkout_comparison_sha"] = head
+        result.data["checkout_pr_base_branch"] = base_branch
+        return
+    repo_url = require_env("LOGOS_REPO_URL")
     token = os.environ.get("GITHUB_TOKEN", "")
     prepare_checkout(repo_url, base_branch, branch, token)
     result.data["checkout_sha"] = _ref_sha("HEAD")
+    pinned = os.environ.get("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "")
+    if pinned:
+        if result.data["checkout_sha"] != pinned:
+            raise RuntimeError("prepared checkout does not match the pinned analysis SHA")
+        result.data.update(checkout_branch_sha="", checkout_comparison_sha=pinned, checkout_pr_base_branch=base_branch)
+        return
     result.data["checkout_branch_sha"] = _remote_branch_sha(branch)
     if result.data["checkout_branch_sha"] and result.data["checkout_branch_sha"] != result.data["checkout_sha"]:
         raise RuntimeError("the existing session branch differs from the prepared checkout; prepare its current tip")
@@ -1700,6 +1786,8 @@ def run_snapshot(result: Result) -> None:
     )
     result.data["candidate_paths"] = [path for path in process.stdout.split("\0") if path]
     result.data["candidate_tree"] = run(["git", "write-tree"], cwd=CHECKOUT, quiet=True).stdout.strip()
+    if not result.data["candidate_paths"]:
+        result.data["comparison_tree"] = _ref_sha(f"{comparison}^{{tree}}")
 
 
 def _draft_existing_pull_request(branch: str) -> None:

@@ -187,3 +187,26 @@ def test_manual_load_is_a_no_op_when_the_lane_already_exists():
 
     assert asyncio.run(planner.load_lane_manually(1, "org/model-a")) is False
     planner._execute_action_with_confirmation.assert_not_called()
+
+
+def test_manual_kv_uses_exact_points_above_context_floor():
+    from logos.sdi.models import ModelProfile
+
+    model = "org/model-a"
+    profile = ModelProfile(
+        model_name=model,
+        engine="vllm",
+        residency_source="calibrated",
+        max_context_length=131072,
+        min_context_fraction=0.75,
+        kv_cache_to_max_model_len_pairs=[
+            {"kv_mb": 4096, "max_model_len": 65536, "parallelity": 2.0},
+            {"kv_mb": 8192, "max_model_len": 131072, "parallelity": 4.0},
+        ],
+    )
+    planner = _planner(profiles={model: profile})
+    assert planner.manual_kv_context(1, model, 4096) is None
+    assert planner.manual_kv_context(1, model, 6144) is None
+    assert planner.manual_kv_context(1, model, 8192) == 131072
+    profile.calibration_stale = True
+    assert planner.manual_kv_context(1, model, 8192) is None

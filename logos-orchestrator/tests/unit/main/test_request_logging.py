@@ -16,6 +16,7 @@ from logos.terminal_logging import strip_ansi
 def _make_dummy_db(cost_micro_cents=None):
     class DummyDB:
         ttft_calls = []
+        first_token_timestamps = []
         payload_calls = []
         metric_calls = []
         finalize_calls = []
@@ -27,8 +28,9 @@ def _make_dummy_db(cost_micro_cents=None):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def set_time_at_first_token(self, log_id):
+        def set_time_at_first_token(self, log_id, *, at=None):
             self.ttft_calls.append(log_id)
+            self.first_token_timestamps.append(at)
 
         def finalize_billing_row(
             self,
@@ -38,7 +40,7 @@ def _make_dummy_db(cost_micro_cents=None):
             model_id=None,
             provider_id=None,
             service_tier=None,
-            set_first_token=False,
+            first_response_at=None,
             request_id=None,
             result_status=None,
             error_message=None,
@@ -50,7 +52,7 @@ def _make_dummy_db(cost_micro_cents=None):
                     "model_id": model_id,
                     "provider_id": provider_id,
                     "service_tier": service_tier,
-                    "set_first_token": set_first_token,
+                    "first_response_at": first_response_at,
                     "request_id": request_id,
                     "result_status": result_status,
                     "error_message": error_message,
@@ -345,7 +347,8 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatch):
+@pytest.mark.parametrize("single_chunk", [True, False])
+async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatch, single_chunk):
     """A completed stream stamps its response at the last chunk's arrival — a
     real instant captured off the client's pace — not ``None``."""
     provider_response_calls = []
@@ -359,8 +362,14 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
     )
 
     async def fake_send_stream_command(**kwargs):  # noqa: ARG001
-        yield b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
-        yield b"data: [DONE]\n\n"
+        chunk = b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        done = b"data: [DONE]\n\n"
+        if single_chunk:
+            yield chunk + done
+        else:
+            yield chunk
+            await main.asyncio.sleep(0.001)
+            yield done
 
     monkeypatch.setattr(
         main,
@@ -395,6 +404,12 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
     assert at is not None, "a completed stream stamps the last chunk's arrival"
     assert isinstance(at, main.datetime.datetime)
     assert at.tzinfo == main.datetime.timezone.utc
+    assert dummy_db.ttft_calls == [42]
+    (first_at,) = dummy_db.first_token_timestamps
+    if single_chunk:
+        assert first_at == at
+    else:
+        assert first_at < at
 
 
 @pytest.mark.asyncio
@@ -487,8 +502,9 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
         return {"status_code": 200, "body": {"choices": [{"message": {"content": "hi"}}]}, "headers": {}}
 
     class _FakeWriteQueue:
-        def enqueue(self, *args, **kwargs):  # noqa: ARG002
-            return None
+        def enqueue(self, fn, *args, **kwargs):
+            if fn is main._persist_terminal_response:
+                fn(*args, **kwargs)
 
     class _FakeWriteQueueFactory:
         def get_write_queue(self):
@@ -519,7 +535,7 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
     await main._sync_response(
         context,
         {"model": "model", "messages": [{"role": "user", "content": "hi"}]},
-        None,
+        58,
         12,
         27,
         -1,
@@ -543,6 +559,8 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
     # upper bound here would be flaky under CI scheduler jitter; the ordering
     # against the 20 ms merge is what proves the stamp precedes the merge.
     assert at < merge_state["at"]
+    # The first observable signal for a buffered response is its completion.
+    assert dummy_db.finalize_calls[0]["first_response_at"] == at
 
 
 @pytest.mark.asyncio
@@ -804,7 +822,8 @@ async def test_cloud_streaming_stamps_the_call_from_the_executor_dispatch_instan
 
 
 @pytest.mark.asyncio
-async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(monkeypatch):
+@pytest.mark.parametrize("single_chunk", [True, False])
+async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(monkeypatch, single_chunk):
     """Clients that close at the [DONE] yield must still get a provider-response
     stamp. Without it, finalization records success but statistics fall back to
     completion time and include post-provider billing delay."""
@@ -817,11 +836,10 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
         SimpleNamespace(prepare_headers_and_payload=lambda context, payload: ({}, payload)),
         raising=False,
     )
+    chunk = b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+    done = b"data: [DONE]\n\n"
     pipeline, completion_calls, _ = _make_pipeline(
-        stream_chunks=[
-            b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n',
-            b"data: [DONE]\n\n",
-        ],
+        stream_chunks=[chunk + done] if single_chunk else [chunk, done],
         provider_response_calls=provider_response_calls,
     )
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
@@ -836,7 +854,7 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
             messages_upstream=False,
         ),
         {"messages": [{"role": "user", "content": "hi"}]},
-        None,
+        42,
         12,
         27,
         -1,
@@ -850,10 +868,9 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
         },
     )
     body = response.body_iterator
-    # Drain both upstream frames, then close — the GeneratorExit path that
-    # used to skip the post-loop stamp.
-    await body.__anext__()
-    await body.__anext__()
+    # Close at the first yield containing the terminal frame.
+    while b"[DONE]" not in await body.__anext__():
+        pass
     await body.aclose()
     await asyncio.wait_for(body.drain_task, 1)
 
@@ -863,6 +880,12 @@ async def test_cloud_streaming_closing_after_done_preserves_the_response_stamp(m
     assert request_id == "req-close-after-done"
     assert at is not None, "closing after [DONE] must preserve the response stamp"
     assert isinstance(at, main.datetime.datetime)
+    assert dummy_db.ttft_calls == [42]
+    (first_at,) = dummy_db.first_token_timestamps
+    if single_chunk:
+        assert first_at == at
+    else:
+        assert first_at <= at
 
 
 @pytest.mark.asyncio
@@ -1467,7 +1490,7 @@ async def test_http_ndjson_response_preserves_content_type_and_does_not_append_s
     dummy_db = _make_dummy_db()
 
     class TtftFailingDB(dummy_db):
-        def set_time_at_first_token(self, log_id):  # noqa: ARG002
+        def set_time_at_first_token(self, log_id, *, at=None):  # noqa: ARG002
             raise RuntimeError("failed to record first token")
 
     monkeypatch.setattr(main, "DBManager", TtftFailingDB)
@@ -1523,7 +1546,7 @@ async def test_http_sse_response_delimits_recovery_after_partial_first_chunk(mon
     dummy_db = _make_dummy_db()
 
     class TtftFailingDB(dummy_db):
-        def set_time_at_first_token(self, log_id):  # noqa: ARG002
+        def set_time_at_first_token(self, log_id, *, at=None):  # noqa: ARG002
             raise RuntimeError("failed to record first token")
 
     monkeypatch.setattr(main, "DBManager", TtftFailingDB)
@@ -1658,7 +1681,7 @@ async def test_sync_response_error_skips_ttft_and_records_error(monkeypatch):
     assert response.status_code == 500
     assert response.headers["x-request-id"] == "req-sync-error"
     assert dummy_db.ttft_calls == []
-    assert dummy_db.finalize_calls[0]["set_first_token"] is False
+    assert dummy_db.finalize_calls[0]["first_response_at"] is None
     # The terminal status rides the billing UPDATE itself — one write, no
     # follow-up metrics UPDATE on the sync path.
     assert dummy_db.finalize_calls[0]["result_status"] == "error"
@@ -1734,7 +1757,7 @@ async def test_sync_response_async_job_success_logs_usage(monkeypatch):
     # The first-token timestamp merged into the response write , so the
     # sync path no longer issues its own UPDATE for it.
     assert dummy_db.ttft_calls == []
-    assert dummy_db.finalize_calls[0]["set_first_token"] is True
+    assert dummy_db.finalize_calls[0]["first_response_at"] is not None
     assert dummy_db.finalize_calls[0]["usage"] == {
         "prompt_tokens": 11,
         "completion_tokens": 13,
@@ -2269,3 +2292,55 @@ def test_log_request_completion_omits_prefix_hit_when_unreported(monkeypatch, ca
         {"prompt_tokens": 1000, "completion_tokens": 100},
     )
     assert "prefix_hit" not in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("status", [402, 503])
+async def test_provider_spend_denial_never_dispatches(monkeypatch, stream, status):
+    from fastapi import HTTPException
+
+    attempts = []
+    upstream_calls = []
+
+    async def deny(provider_id):
+        attempts.append(provider_id)
+        raise HTTPException(status, "Provider spend admission refused")
+
+    def unexpected_dispatch(*args, **kwargs):
+        upstream_calls.append(args)
+        raise AssertionError("A denied request must not reach the HTTP executor")
+
+    monkeypatch.setattr(main.provider_spend, "check", deny)
+    monkeypatch.setattr(
+        main,
+        "_context_resolver",
+        SimpleNamespace(prepare_headers_and_payload=lambda context, payload: ({}, payload)),
+        raising=False,
+    )
+    pipeline, _, _ = _make_pipeline()
+    pipeline.executor.execute_sync = unexpected_dispatch
+    pipeline.executor.execute_streaming = unexpected_dispatch
+    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
+    url = "https://api.anthropic.com/v1/messages"
+    context = SimpleNamespace(
+        provider_type="cloud",
+        forward_url=url,
+        model_name="claude-haiku-4-5-20251001",
+        anthropic_dialect=None,
+        messages_upstream=False,
+    )
+    payload = {
+        "model": context.model_name,
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 10,
+    }
+    if stream:
+        response = await main._streaming_response(context, payload, None, 12, 27, -1, {}, {})
+        assert response.status_code == status
+    else:
+        with pytest.raises(HTTPException, match="Provider spend admission refused") as exc:
+            await main._sync_response(context, payload, None, 12, 27, -1, {}, {})
+        assert exc.value.status_code == status
+    assert attempts == [12]
+    assert not upstream_calls

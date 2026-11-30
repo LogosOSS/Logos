@@ -3,8 +3,8 @@
   <header class="page-header">
     <h1 class="page-title">Agent Sessions</h1>
     <p class="page-subtitle">
-      Coding agents running in isolated containers on capacity Logos is not otherwise using.
-      Sessions act on the dev environment only, and every change arrives as a pull request.
+      Coding agents running in isolated containers.
+      Sessions can keep results in Logos or publish changes for review. Sessions do not deploy changes.
     </p>
     <div class="page-header__actions">
       <button type="button" class="btn-primary" (click)="openForm()" [disabled]="showForm()">
@@ -20,7 +20,7 @@
   </header>
 
   @if (capacity(); as cap) {
-    @if (!cap.models_local_only) {
+    @if (inference()?.mode === 'local' && !cap.models_local_only) {
       <app-error-message variant="banner" [message]="'No session can start: ' + cap.models_detail" />
     }
   }
@@ -104,39 +104,57 @@
       }
 
       @if (capacity(); as cap) {
-        <div class="tile" [class.tile--warn]="!cap.may_start">
-          <span class="tile__label">Platform capacity</span>
-          <span class="tile__value tile__value--text">
-            <span
-              class="status-dot"
-              [class.status-dot--warn]="!cap.may_start"
-              aria-hidden="true"
-            ></span>
-            {{ cap.may_start ? 'Available' : 'Holding' }}
-            <span class="tile__unit">{{ loadPercent() }}% load</span>
-          </span>
-          @if (slotCells().length > 0) {
-            <div class="slots" role="img" [attr.aria-label]="slotAriaLabel()">
-              @for (slot of slotCells(); track $index) {
-                <span
-                  class="slots__cell"
-                  [class.slots__cell--agent]="slot === 'agent'"
-                  [class.slots__cell--other]="slot === 'other'"
-                  [class.slots__cell--free]="slot === 'free'"
-                ></span>
-              }
-            </div>
-          }
-          <span class="tile__hint">
-            {{ cap.busy_slots }}/{{ cap.total_slots }} slots on the local model
-            @if (cap.total_slots > 0) {
-              · <span class="legend legend--agent">{{ cap.own_slots }} agent</span> ·
-              <span class="legend">{{ cap.other_slots }} other</span> ·
-              <span class="legend">{{ freeSlots() }} free</span>
+        @if (showLocalCapacity()) {
+          <div class="tile" [class.tile--warn]="!cap.may_start">
+            <span class="tile__label">Platform capacity</span>
+            <span class="tile__value tile__value--text">
+              <span
+                class="status-dot"
+                [class.status-dot--warn]="!cap.may_start"
+                aria-hidden="true"
+              ></span>
+              {{ cap.may_start ? 'Available' : 'Holding' }}
+              <span class="tile__unit">{{ loadPercent() }}% load</span>
+            </span>
+            @if (slotCells().length > 0) {
+              <div class="slots" role="img" [attr.aria-label]="slotAriaLabel()">
+                @for (slot of slotCells(); track $index) {
+                  <span
+                    class="slots__cell"
+                    [class.slots__cell--agent]="slot === 'agent'"
+                    [class.slots__cell--other]="slot === 'other'"
+                    [class.slots__cell--free]="slot === 'free'"
+                  ></span>
+                }
+              </div>
             }
-          </span>
-          <span class="tile__hint">{{ cap.reason }}</span>
-        </div>
+            <span class="tile__hint">
+              {{ cap.busy_slots }}/{{ cap.total_slots }} slots on the local model
+              @if (cap.total_slots > 0) {
+                · <span class="legend legend--agent">{{ cap.own_slots }} agent</span> ·
+                <span class="legend">{{ cap.other_slots }} other</span> ·
+                <span class="legend">{{ freeSlots() }} free</span>
+              }
+            </span>
+            <span class="tile__hint">{{ cap.reason }}</span>
+          </div>
+        }
+        @if (showCloudAdmission()) {
+          <div class="tile" [class.tile--warn]="cap.remote_may_start === false">
+            <span class="tile__label">Cloud admission</span>
+            <span class="tile__value tile__value--text">
+              @if (cap.remote_may_start != null) {
+                <span class="status-dot" [class.status-dot--warn]="!cap.remote_may_start" aria-hidden="true"></span>
+              }
+              @switch (cap.remote_may_start) {
+                @case (true) { Available }
+                @case (false) { Holding }
+                @default { Unavailable }
+              }
+            </span>
+            <span class="tile__hint">{{ cap.remote_reason || 'Cloud admission status is unavailable.' }}</span>
+          </div>
+        }
       }
     </section>
   }
@@ -148,8 +166,8 @@
         <div>
           <h2 class="card__title" id="new-session-title">Start a session</h2>
           <p class="card__subtitle">
-            The agent works unattended in the selected workspace and reports back as a pull
-            request.
+            The agent works in the selected workspace. You can keep the result in Logos
+            without publishing it to GitHub.
           </p>
         </div>
         <button
@@ -224,25 +242,34 @@
           ></textarea>
         </label>
 
-        <label class="field">
-          <span class="field__label">Model <span class="field__optional">(optional)</span></span>
-          @if (modelOptions().length > 0) {
-            <app-select
-              [options]="modelOptions()"
-              [value]="formModel()"
-              (valueChange)="selectModel($event ?? '')"
-              ariaLabel="Model"
-            />
-            <span class="field__hint">
-              {{ modelPlaceholder() }} — only models this platform serves itself are offered,
-              because agent work never bills a cloud provider.
-            </span>
+        <div class="field" role="group" aria-labelledby="new-session-model">
+          <span class="field__label" id="new-session-model">
+            Model
+            @if (mayPickSessionModel()) { <span class="field__optional">(optional)</span> }
+          </span>
+          @if (cloudSelectionInvalid()) {
+            <p class="field__hint" role="alert">The saved Cloud target is unavailable. Review it in Runner controls before starting a session.</p>
+          } @else if (inferencePinLabel(); as pinLabel) {
+            <span>{{ pinLabel }}</span>
+            <span class="field__hint">Set in Runner controls.</span>
+          } @else if (mayPickSessionModel()) {
+            @if (modelOptions().length > 0) {
+              <app-select
+                [options]="modelOptions()"
+                [value]="formModel()"
+                (valueChange)="selectModel($event ?? '')"
+                ariaLabel="Model"
+              />
+              <span class="field__hint">{{ modelPlaceholder() }} — only locally served models are offered.</span>
+            } @else {
+              <p class="field__hint">{{ models()?.detail ?? 'No locally served model is available.' }}</p>
+            }
+          } @else if (inferenceLoading()) {
+            <span class="field__hint">Loading the runner model…</span>
           } @else {
-            <p class="field__hint">
-              {{ models()?.detail ?? 'No locally served model is available.' }}
-            </p>
+            <span class="field__hint">The runner will select the model.</span>
           }
-        </label>
+        </div>
 
         <label class="field">
           <span class="field__label"
@@ -254,9 +281,9 @@
             placeholder="/dashboard /models"
             [ngModel]="formScreenshots()"
             (ngModelChange)="formScreenshots.set($event)"
-            [disabled]="linkedRepositorySelected()"
+            [disabled]="linkedRepositorySelected() || formNoPush()"
           />
-          <span class="field__hint">Pages on the dev environment to capture after deploying.</span>
+          <span class="field__hint">Pages on the current Dev instance. Capturing them does not deploy these changes.</span>
         </label>
 
         <label class="field">
@@ -287,24 +314,24 @@
             <label class="checkbox">
               <input
                 type="checkbox"
-                [ngModel]="formOpenPr()"
-                (ngModelChange)="formOpenPr.set($event)"
+                [ngModel]="formNoPush()"
+                (ngModelChange)="formNoPush.set($event)"
               />
-              <span>Open a pull request when finished</span>
+              <span>Private session: no GitHub writes</span>
             </label>
             <label class="checkbox">
               <input
                 type="checkbox"
-                [ngModel]="formDeploy()"
-                (ngModelChange)="formDeploy.set($event)"
-                [disabled]="linkedRepositorySelected()"
+                [ngModel]="!formNoPush() && formOpenPr()"
+                [disabled]="formNoPush()"
+                (ngModelChange)="formOpenPr.set($event)"
               />
-              <span>Deploy to the dev environment afterwards</span>
+              <span>Open a pull request when finished</span>
             </label>
           </div>
           @if (linkedRepositorySelected()) {
             <p class="field__hint">
-              Deploy to dev and screenshots are available only for the platform repository.
+              Dev screenshots are available only for the platform repository.
             </p>
           }
         </div>
@@ -483,6 +510,66 @@
           </span>
         </div>
       </div>
+      <div class="inference" role="group" aria-labelledby="agent-inference-title">
+        <h3 class="field__label" id="agent-inference-title">Model inference</h3>
+        <p class="field__hint">New sessions only.</p>
+        @if (inferenceLoading()) {
+          <p class="field__hint" role="status">Loading inference settings…</p>
+        } @else if (inferenceLoadError()) {
+          <p class="field__hint" role="alert">Could not load inference settings.</p>
+          <button class="btn-secondary" type="button" (click)="loadInferenceSettings()">Retry</button>
+        } @else if (inference(); as settings) {
+          <div class="inference__fields">
+            <div class="control">
+              <label class="field__label" for="agent-inference-location">Inference location</label>
+              <app-select
+                [id]="'agent-inference-location'"
+                ariaLabel="Inference location"
+                [options]="inferenceModeOptions"
+                [value]="inferenceMode()"
+                [disabled]="inferenceBusy()"
+                (valueChange)="selectInferenceMode($event)"
+              />
+            </div>
+            @if (inferenceMode() === 'cloud' && !settings.cloud_options.length) {
+              <p class="field__hint">No compatible Logos providers with connected models.</p>
+            } @else {
+              <div class="control">
+                <label class="field__label" for="agent-inference-model">
+                  {{ inferenceMode() === 'cloud' ? 'Cloud provider and model' : 'Inference model' }}
+                </label>
+                <app-select
+                  [id]="'agent-inference-model'"
+                  [ariaLabel]="inferenceMode() === 'cloud' ? 'Cloud provider and model' : 'Inference model'"
+                  [options]="inferenceModelOptions()"
+                  [value]="inferenceModel()"
+                  [disabled]="inferenceBusy()"
+                  (valueChange)="selectInferenceModel($event)"
+                />
+              </div>
+            }
+            <button type="button" class="btn-primary" [disabled]="!canSaveInference()" (click)="saveInference()">
+              {{ inferenceBusy() ? 'Saving…' : 'Save inference settings' }}
+            </button>
+          </div>
+          @if (inferenceMode() === 'cloud') {
+            <p class="field__hint">
+              Cloud supports Logos providers with the Messages API. Manage their models in <a routerLink="/providers">Providers</a>.
+            </p>
+          }
+          @if (cloudSelectionInvalid()) {
+            <p class="field__hint" role="alert">
+              The saved Cloud target changed or is unavailable. Select an available target and save to confirm it.
+            </p>
+          }
+          @if (inferenceSaveError()) {
+            <p class="field__hint" role="alert">Could not save inference settings. Check the selected target and try again.</p>
+          }
+          @if (inferenceSaved()) {
+            <p class="field__hint" role="status">Inference settings saved.</p>
+          }
+        }
+      </div>
     </section>
   }
 
@@ -571,8 +658,13 @@
               <span class="session__timing" title="Time waiting before the session started">
                 Queued {{ queueDuration(session) }}
               </span>
+              @if (pausedDuration(session); as pausedTime) {
+                <span class="session__timing" title="Total recorded time paused after starting">
+                  Paused {{ pausedTime }}
+                </span>
+              }
               @if (session.started_at) {
-                <span class="session__timing" title="Time from start to finish"
+                <span class="session__timing" title="Time from start to finish, excluding recorded pauses"
                   >Run {{ duration(session) }}</span
                 >
               }
@@ -883,51 +975,13 @@
       </div>
     </section>
 
-    <section class="card" aria-labelledby="workspaces-title">
-      <div class="card__head">
-        <h2 class="card__title" id="workspaces-title">
-          Workspaces <span class="section-count">{{ workspaces().length }}</span>
-        </h2>
-      </div>
-      @if (workspaces().length > 0) {
-        <ul class="workspace-list">
-          @for (workspace of workspaces(); track workspace.id) {
-            <li class="workspace">
-              <i class="pi pi-folder workspace__icon" aria-hidden="true"></i>
-              <span class="workspace__name">{{ workspace.name }}</span>
-              <span class="workspace__branch">from {{ workspace.base_branch }}</span>
-              @if (occupantOf(workspace); as busy) {
-                <!-- Which session is in there, not merely that one is: a
-                     workspace runs one session at a time, and "busy" left the
-                     other half of that sentence to be guessed. -->
-                <button
-                  type="button"
-                  class="link-btn workspace__busy"
-                  (click)="select(busy)"
-                  [title]="busy.task"
-                >
-                  session #{{ busy.id }} · {{ taskPreview(busy.task) }}
-                </button>
-              } @else if (workspace.active_sessions > 0) {
-                <span class="workspace__busy">busy</span>
-              } @else {
-                <button
-                  type="button"
-                  class="btn-icon btn-icon--danger"
-                  (click)="deleteWorkspace(workspace)"
-                  [attr.aria-label]="'Delete workspace ' + workspace.name"
-                  title="Delete"
-                >
-                  <i class="pi pi-trash" aria-hidden="true"></i>
-                </button>
-              }
-            </li>
-          }
-        </ul>
-      } @else {
-        <p class="field__hint">No workspaces yet. Create one in the New session form.</p>
-      }
-    </section>
+    <app-agent-workspaces
+      [workspaces]="workspaces()"
+      [storage]="workspaceStorage()"
+      [occupants]="occupants()"
+      (sessionSelected)="select($event)"
+      (workspaceDeleted)="deleteWorkspace($event)"
+    />
   </div>
 
   <!-- ── What every session is told ────────────────────────────────────────── -->

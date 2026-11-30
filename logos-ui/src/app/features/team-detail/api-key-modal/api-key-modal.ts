@@ -176,7 +176,7 @@ export class ApiKeyModalComponent implements OnChanges {
         this.svc.getApiKeyPermissionCatalog(keyId),
         this.svc.getApiKeyProviderPermissions(keyId),
         this.svc.getApiKeyModelPermissions(keyId),
-        this.svc.getTeamProviderPermissions(this.teamId),
+        this.svc.getTeamProviderPermissions(this.teamId, true),
         this.svc.getTeamModelPermissions(this.teamId),
       ]);
 

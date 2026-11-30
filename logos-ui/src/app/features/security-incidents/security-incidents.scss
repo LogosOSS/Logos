@@ -3,6 +3,7 @@
 a, .text-btn { color: rgb(var(--color-primary-700)); }
 .back { font-size: .85rem; text-decoration: none; }
 .page-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin: 28px 0; }
+.page-header .actions { justify-content: flex-end; } .page-header .actions a { white-space: nowrap; }
 h1 { font-size: clamp(1.8rem, 3vw, 2.4rem); margin: 4px 0 10px; letter-spacing: -.035em; }
 h2 { font-size: 1.2rem; } h3 { font-size: 1.15rem; margin: 12px 0 8px; } h4 { margin: 8px 0; }
 p { line-height: 1.6; margin: 8px 0; } .subtitle, .muted, small { color: rgb(var(--color-text-600)); }
@@ -44,7 +45,7 @@ label { display: grid; gap: 6px; font-size: .8rem; } input, textarea, select { p
 textarea { min-height: 90px; resize: vertical; } .checkbox { display: flex; align-items: center; gap: 8px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 767px) {
-  .security-page { padding: 0 0 24px; } .page-header { align-items: flex-start; } .page-header .btn { margin-top: 20px; }
+  .security-page { padding: 0 0 24px; } .page-header { align-items: flex-start; } .page-header > .btn, .page-header > .actions { margin-top: 20px; }
   .metrics { grid-template-columns: 1fr 1fr; gap: 10px; } .metric { padding: 14px; } .metric strong { font-size: 1.8rem; }
   .monitoring { padding: 16px; } .monitoring > i { display: none; }
   .incident-header, .assessment { padding: 18px 16px; } .attention { padding-left: 13px; }

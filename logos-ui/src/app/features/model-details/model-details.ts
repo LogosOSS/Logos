@@ -1031,7 +1031,7 @@ export class ModelDetails implements OnInit, OnDestroy {
   readonly delayRefresh = signal(0);
 
   /**
-   * The window the delay table covers. Recomputed only when the preset, the
+   * The time range for request measurements. Recomputed only when the preset, the
    * offset or the refresh counter changes, so the table does not refetch on
    * every change detection pass. Each recomputation reads the clock again.
    */
@@ -1041,7 +1041,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     return { start: range.currStart.toISOString(), end: range.currEnd.toISOString() };
   });
 
-  /** The delay table narrowed to this model, across all its local and cloud providers. */
+  /** Request measurements for this model, across all its local and cloud providers. */
   readonly delayScope = computed<RequestLatencyScope>(() => {
     const id = this.modelId();
     return { teamId: null, userId: null, providerId: null, apiKeyId: null, modelIds: id === null ? [] : [id] };

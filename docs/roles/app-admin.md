@@ -74,12 +74,16 @@ This tab shows the application (service) keys of the team. You can create,
 rotate and revoke keys. You can also set limits and model permissions for each
 key.
 
-![Team detail — Application Keys](/img/roles/team-detail-application-keys.png)
+Select **Show permissions** next to a key to see which models it can use and which providers serve each model.
+In **Members**, expand a developer key to see the same list.
+
+![Application Keys with the reachable models and providers expanded](/img/roles/team-detail-application-keys.png)
 
 #### API Key Model Permissions
 
 The model and provider permissions of the team are the default for the API
-keys of the team. Custom grants may include other catalog entries within the team’s privacy setting.
+keys of the team. Defaults also include synced Azure deployments when a [Logos Admin enables automatic access](logos-admin.md#teams) for the team and provider.
+Custom grants may include other catalog entries within the team’s privacy setting.
 
 | **Override Team Permissions** | Models and providers that the key can use |
 |-------------------------------|-------------------------------------------|
@@ -101,7 +105,7 @@ providers serve. The **Models** page shows the models that you can use now.
 This tab shows the GitHub repositories that contain the applications of the
 team. Owners link a repository URL, a branch and optional path filters. For
 private repositories, owners can paste a read-only deploy key. Only one workflow analysis per repository can be in progress at a time.
-**Automatic workflow analysis** is on by default. It includes the repository in the first analysis, nightly checks for new commits, and bulk analyses.
+**Automatic workflow analysis** is on by default. It includes the repository in the first analysis, nightly refresh checks, and bulk analyses. The nightly check analyses a stable GitHub release published after the last successful analysis, if its commit is on the linked branch. Without a new release, it checks a changed linked branch after 30 days since the last successful analysis by default.
 Clear the checkbox to cancel queued automatic analyses. Analyses that already started can finish.
 Use **Queue agent analysis** to request one analysis at any time. The coding agent has a separate setting.
 
@@ -263,13 +267,28 @@ default cloud and local rate limits. An owner can also delete the team here.
 The **Team privacy** section shows where the team’s requests can be processed. A Logos Admin can change it. See [Team privacy](logos-admin.md#team-privacy).
 
 Under **Public stats** you decide whether the team appears on the public
-statistics page (`/stats`). There you can also give the team a **Category**,
+statistics page (`/usage`). There you can also give the team a **Category**,
 for example "Research" or "Teaching". The public page groups teams by this
 label. Select an existing category from the list, explicitly create a new one, or
 select **Uncategorized** to clear it. Apply these choices with **Save Public Stats**
 in the same section; **Save Settings** below only saves the budget and rate limits.
 A confirmation appears after saving. The public page refreshes periodically, so
 changes may take up to 30 minutes to appear with the default cache setting.
+
+The **Average local requests by hour** chart counts arrivals routed to local Logos
+workers, regardless of the response status. It excludes cloud requests and
+requests with no known route. The chart is an exception to the Public Stats
+setting: it counts all teams but does not identify individual teams or workers.
+Other public usage figures still use only published teams.
+
+The page’s time selector controls the chart. Each bar is the average for one
+Berlin clock hour over the selected period. For example, 14:00 averages the
+arrivals between 14:00 and 15:00, including occurrences with no traffic.
+Only complete hours of recorded history at least 24 hours old are included.
+Select **Include Logos Agent** or **Include benchmarks** to add that traffic.
+Both options are off by default. This chart does not show GPU utilization.
+
+![Public stats page with hourly local request arrivals](/img/roles/public-stats-hourly-load.png)
 
 Provider batches do not reserve budget. At batch creation, Logos checks only costs that it already settled.
 A provider batch counts against the budget only after it finishes and Logos settles its costs.
@@ -301,9 +320,15 @@ at the progress of the job and download the result file. For the server-side
 process, see [batch processing](../batch-processing.md). The page is the same
 for every role that can open it (App Admin and Logos Admin).
 
-In **New batch**, select an API key and an input file.
-The form reads the model names from the file and shows an **Estimated cost**.
-Set **Average response length (tokens per request)** to change the estimate.
-The estimate uses standard token prices. It does not reserve budget, and actual costs can differ.
+In **New batch**, select your developer key and an input file. If you need
+help creating the file, select **Copy the batch setup prompt** under the file picker.
+The prompt guides the agent through preparing the file and estimating costs
+without submitting a batch.
 
-![Batches page](/img/roles/batches.png)
+The form counts requests per model and estimates the cost from recent
+successful requests on the selected key. Automatic mode shows separate
+estimates for provider batch and Logos replay. If any model lacks enough
+history for a mode, its estimate is unavailable. Actual cost can be higher:
+the estimate does not set a spending cap or reserve budget.
+
+![Batches page with separate provider batch and Logos replay estimates](/img/roles/batches.png)

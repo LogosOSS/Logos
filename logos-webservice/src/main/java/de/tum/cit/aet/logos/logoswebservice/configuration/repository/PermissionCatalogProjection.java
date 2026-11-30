@@ -8,6 +8,7 @@ package de.tum.cit.aet.logos.logoswebservice.configuration.repository;
 public interface PermissionCatalogProjection {
     Integer getProviderId();
     String getProviderName();
+    boolean getReserved();
     Integer getModelId();
     String getModelName();
 }

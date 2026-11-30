@@ -13,8 +13,8 @@ export const routes: Routes = [
     loadComponent: () => import('./core/auth/pages/login/login').then(m => m.Login),
   },
   {
-    path: 'stats',
-    title: 'Stats · Logos',
+    path: 'usage',
+    title: 'Usage · Logos',
     loadComponent: () => import('./features/public-stats/public-stats').then(m => m.PublicStats),
   },
   {
@@ -37,6 +37,7 @@ export const routes: Routes = [
       { path: 'user-management', title: 'Users · Logos',           data: { roles: ['logos_admin', 'app_admin'] },   canActivate: [roleGuard], loadComponent: () => import('./features/user-management/user-management').then(m => m.UserManagement) },
       { path: 'team-management', title: 'Teams · Logos',           data: { roles: ['logos_admin', 'app_admin'] },   canActivate: [roleGuard], loadComponent: () => import('./features/team-management/team-management').then(m => m.TeamManagement) },
       { path: 'teams/:id',       title: 'Team · Logos',            data: { roles: ['logos_admin', 'app_admin'] },   canActivate: [roleGuard], loadComponent: () => import('./features/team-detail/team-detail').then(m => m.TeamDetail) },
+      { path: 'agents/security/fleet', title: 'Fleet security · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/fleet-security/fleet-security').then(m => m.FleetSecurity) },
       { path: 'agents/security', title: 'Security incidents · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/security-incidents/security-incidents').then(m => m.SecurityIncidents) },
       { path: 'agents',         title: 'Agent Sessions · Logos',   data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/agents/agents').then(m => m.Agents) },
       { path: 'my-workspace',    title: 'My Workspace · Logos',    canActivate: [hasKeysGuard], loadComponent: () => import('./features/my-workspace/my-workspace').then(m => m.MyWorkspace) },

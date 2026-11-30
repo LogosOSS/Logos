@@ -33,6 +33,11 @@ export interface AgentWorkspace {
   active_sessions: number;
 }
 
+export interface AgentWorkspaceStorage {
+  artifact_filesystem: { total_bytes: number; available_bytes: number } | null;
+  workspace_used_bytes: Record<number, number | null>;
+}
+
 export interface AgentSession {
   id: number;
   workspace_id: number;
@@ -40,6 +45,9 @@ export interface AgentSession {
   task: string;
   status: AgentSessionStatus;
   model: string | null;
+  /** The exact remote target pinned when this session was queued, if any. */
+  inference_provider_id?: number | null;
+  inference_model_id?: number | null;
   branch_name: string | null;
   pr_url: string | null;
   created_by: string;
@@ -62,6 +70,8 @@ export interface AgentSession {
   progress_reported_at?: string | null;
   active_seconds?: number;
   active_since?: string | null;
+  paused_seconds?: number;
+  paused_since?: string | null;
   screenshot_count: number;
   /** Set when the runner queued this session itself: 'issue' or 'review'. */
   trigger_kind: string | null;
@@ -117,6 +127,9 @@ export interface AgentCapacity {
   max_parallel: number;
   may_start: boolean;
   reason: string;
+  /** Cloud admission does not depend on local GPU load or slots. */
+  remote_may_start?: boolean | null;
+  remote_reason?: string | null;
   /** False when the agent key could reach a cloud model: nothing starts. */
   models_local_only: boolean;
   models_detail: string;
@@ -159,6 +172,28 @@ export interface AgentModels {
   detail: string;
 }
 
+export type AgentInferenceMode = 'local' | 'cloud';
+
+export interface AgentInferenceTarget {
+  provider_id: number;
+  provider_name: string;
+  model_id: number;
+  model: string;
+}
+
+export interface AgentInferenceSelection {
+  mode: AgentInferenceMode;
+  model: string | null;
+  provider_id: number | null;
+  model_id: number | null;
+}
+
+export interface AgentInferenceSettings extends AgentInferenceSelection {
+  local_models: string[];
+  cloud_options: AgentInferenceTarget[];
+  cloud_selection_valid?: boolean;
+}
+
 /** Whether the runner reacts to the repository, and what it has queued. */
 export interface AgentTriggers {
   enabled: boolean;
@@ -179,7 +214,7 @@ export interface CreateSessionRequest {
   model?: string | null;
   memory_override_mb?: number;
   open_pull_request: boolean;
-  deploy_to_dev: boolean;
+  no_push?: boolean;
   screenshot_paths: string[];
   /** A linked team repository to work on; null works on the platform repository. */
   team_repository_id?: number | null;

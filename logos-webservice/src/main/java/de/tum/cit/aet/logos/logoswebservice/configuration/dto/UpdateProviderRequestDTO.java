@@ -10,5 +10,6 @@ public record UpdateProviderRequestDTO(
     String providerType,
     String cloudProviderType,
     String privacyLevel,
-    Boolean euProcessingVerified
+    Boolean euProcessingVerified,
+    Boolean reserved
 ) {}

@@ -15,6 +15,13 @@
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
  * seed/deployments-running.sql for that one shot and removes the deployment again.
  *
+ * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
+ * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
+ * seed/apply_sql.py. Name them to run them:
+ *
+ *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
+ *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
  * create their example state, and the committed PNG stays in place.
@@ -61,6 +68,7 @@ function lookupIds() {
     team: sql("SELECT id FROM teams WHERE name = 'Logos'"),
     worker: sql("SELECT id FROM providers WHERE name = 'Docs Local Worker'"),
     model,
+    azureModel: sql("SELECT id FROM models WHERE name = 'docs-azure-model' AND description LIKE '%[docs-role-screenshots]'"),
     // Use an earlier variant to show its changed parameters.
     linkedBenchmark: sql(
       `SELECT id FROM model_provider_benchmarks WHERE model_provider_id = ${pair}
@@ -80,6 +88,7 @@ async function login(browser, user, dark = false) {
   });
   await ctx.addInitScript((theme) => localStorage.setItem("logos-theme", theme), dark ? "dark" : "light");
   const page = await ctx.newPage();
+  if (!user) return { ctx, page };
   await page.goto(BASE + "/");
   await page.getByText(/Sign in with TUM/i).first().click({ timeout: 30000 });
   await page.waitForSelector("#username", { timeout: 30000 });
@@ -104,8 +113,8 @@ async function markNotificationsRead(page) {
 }
 
 // Waits for fonts, for skeletons and spinners to disappear, then for paint.
-async function settle(page, extra = 1500) {
-  await page.locator(".shell-layout").waitFor();
+async function settle(page, extra = 1500, readySelector = ".shell-layout") {
+  await page.locator(readySelector).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page
     .waitForFunction(
@@ -160,7 +169,7 @@ async function nodeModel(page, ids, model) {
 // stretch fixed full-viewport layers (dialog backdrops) over the whole page.
 async function unlock(page) {
   await page.addStyleTag({
-    content: `html, body, .main-content { height: auto !important; max-height: none !important; overflow: visible !important; }
+    content: `html, body, .main-content, .public-stats-page { height: auto !important; max-height: none !important; overflow: visible !important; }
       .shell-layout { min-height: 100vh !important; height: auto !important; overflow: visible !important; align-items: stretch !important; }
       .sidebar { align-self: stretch !important; min-height: 100% !important; }`,
   });
@@ -353,6 +362,34 @@ async function deploymentPage(page, number) {
   await page.locator("ol.timeline").first().waitFor();
 }
 
+// The Security incidents page with the status filter set to `filter`.
+async function securityIncidents(page, filter) {
+  await page.goto(BASE + "/agents/security");
+  await page.locator("article.incident").first().waitFor();
+  await page.locator(".toolbar select").selectOption(filter);
+  await page.locator("article.incident").first().waitFor();
+}
+
+// The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
+async function fleetOverview(page) {
+  await page.goto(BASE + "/agents/security/fleet");
+  await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
+  await page.locator(".host-key").first().waitFor();
+}
+
+// Expands a host and waits for its findings table.
+async function openFleetHost(page, host) {
+  await page.locator("button.host-toggle").filter({ hasText: host }).click();
+  await page.locator("table.findings tbody tr").first().waitFor();
+}
+
+// Expands one finding of an expanded host, so the evidence, the question and the override form show.
+async function openFleetFinding(page, host, advisory) {
+  await openFleetHost(page, host);
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  await page.locator(".evidence").waitFor();
+}
+
 // ---------------------------------------------------------------- shot list
 // file: path relative to static/img/; full: full-page shot (else 1440×900).
 
@@ -371,7 +408,28 @@ const SHOTS = [
     after: (p) => p.getByText("Mark all as read").first().evaluate((b) => b.click()),
   },
 
-  { file: "roles/logos-admin-statistics.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/statistics?tab=requests") },
+  {
+    file: "roles/public-stats-hourly-load.png",
+    user: null,
+    needs: "seed/public-hourly-request-load.sql and a public cache refresh",
+    full: true,
+    readySelector: ".public-stats-page",
+    go: async (p) => {
+      await p.goto(BASE + "/usage");
+      await p.getByRole("heading", { name: "Average local requests by hour" }).waitFor();
+      await p.locator(".hourly-public-hour").first().waitFor();
+    },
+  },
+
+  {
+    file: "roles/logos-admin-statistics.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/statistics?tab=requests");
+      await p.locator(".rr-badge--benchmark").waitFor();
+    },
+  },
   {
     file: "roles/logos-admin-statistics-requesters.png",
     user: ADMIN,
@@ -382,6 +440,15 @@ const SHOTS = [
     },
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
+  {
+    file: "roles/logos-admin-model-details-access.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await p.goto(`${BASE}/models/${ids.azureModel}/details?tab=access`);
+      await p.getByText("Azure auto", { exact: true }).waitFor();
+    },
+  },
   {
     file: "roles/model-requests.png",
     user: ADMIN,
@@ -415,11 +482,25 @@ const SHOTS = [
   {
     file: "roles/logos-admin-provider-connections.png",
     user: ADMIN,
+    full: true,
     go: async (p) => {
       await p.goto(BASE + "/providers");
       await settle(p);
-      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).first().click();
+      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).filter({ visible: true }).click();
       await p.locator('[data-testid="batch-support"]').first().waitFor();
+      await button(p, "Edit spend cap").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-provider-spend-cap.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/providers");
+      await settle(p);
+      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).filter({ visible: true }).click();
+      await button(p, "Edit spend cap").click();
+      await p.getByLabel("Monthly maximum (USD)").waitFor();
     },
   },
   {
@@ -623,6 +704,20 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-agent-inference.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      await p.getByText("Cloud admission", { exact: true }).waitFor();
+      const inference = p.getByRole("group", { name: "Model inference" });
+      await inference.locator("select#agent-inference-location").waitFor();
+      await inference.locator("select#agent-inference-model option:checked")
+        .filter({ hasText: "Docs Logos Gateway" }).waitFor({ state: "attached" });
+    },
+  },
+  {
     file: "roles/logos-admin-agents-messages.png",
     user: ADMIN,
     full: true,
@@ -649,7 +744,10 @@ const SHOTS = [
       await p.locator(".form-card textarea").first().fill("Fix the date format in the export of the order list");
       await p.getByRole("textbox", { name: /RAM limit/ }).fill("4096");
       await p.getByRole("textbox", { name: /RAM limit/ }).blur();
-      await p.getByText("Deploy to dev and screenshots are available only for the platform repository.").waitFor();
+      await p.getByText("Dev screenshots are available only for the platform repository.").waitFor();
+      await p.getByRole("checkbox", { name: "Private session: no GitHub writes" }).check();
+      await p.getByRole("checkbox", { name: "Open a pull request when finished" }).and(p.locator(":disabled")).waitFor();
+      await p.getByRole("checkbox", { name: "Deploy to the dev environment afterwards" }).waitFor({ state: "detached" });
     },
   },
   { file: "roles/logos-admin-my-workspace.png", user: ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
@@ -697,7 +795,11 @@ const SHOTS = [
     file: "roles/logos-admin-benchmark-comparison.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => analysisView(p, ids, "Compare parameter values"),
+    go: async (p, ids) => {
+      await analysisView(p, ids, "Compare parameter values");
+      await p.getByRole("combobox", { name: "Parameter", exact: true }).selectOption("speculative_config");
+      await p.getByRole("figure", { name: /N-gram decoding/ }).waitFor();
+    },
   },
   {
     file: "roles/logos-admin-benchmark-configuration.png",
@@ -835,17 +937,23 @@ const SHOTS = [
         await route.fulfill({ json: {
           range: { start: range.start_date, end: range.end_date },
           rows: [
-            { reasoningEffort: "low", requestCount: 60, ttftSamples: 60, upstreamP50Ms: 850, upstreamP95Ms: 1500 },
-            { reasoningEffort: "medium", requestCount: 42, ttftSamples: 38, upstreamP50Ms: 1100, upstreamP95Ms: 2400 },
-          ].map(row => ({
-            modelId: Number(ids.model), modelName: "llama-3.1-8b-instruct",
-            providerId: Number(ids.worker), providerName: "Docs Local Worker", local: true, errorCount: 0,
-            queueP50Ms: 17, queueP95Ms: 55, ttftP50Ms: 135, ttftP95Ms: 420, ...row,
-          })),
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "low", requestCount: 96,
+              timeline: { samples: 92, logosP50Ms: 18, logosP95Ms: 60, providerFirstP50Ms: 210,
+                providerFirstP95Ms: 510, afterFirstP50Ms: 1200, afterFirstP95Ms: 2400 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "low", requestCount: 84,
+              timeline: { samples: 80, logosP50Ms: 22, logosP95Ms: 72, providerFirstP50Ms: 950,
+                providerFirstP95Ms: 2400, afterFirstP50Ms: 1300, afterFirstP95Ms: 2600 } },
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "high", requestCount: 68,
+              timeline: { samples: 66, logosP50Ms: 20, logosP95Ms: 65, providerFirstP50Ms: 800,
+                providerFirstP95Ms: 1800, afterFirstP50Ms: 3100, afterFirstP95Ms: 6900 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "high", requestCount: 72,
+              timeline: { samples: 69, logosP50Ms: 24, logosP95Ms: 76, providerFirstP50Ms: 1900,
+                providerFirstP95Ms: 4200, afterFirstP50Ms: 3400, afterFirstP95Ms: 7300 } },
+          ].map(row => ({ modelId: Number(ids.model), local: true, ...row })),
         } });
       });
       await resultsView(p, ids, ["Request measurements"]);
-      await p.locator(".latency-chart").first().waitFor();
+      await p.getByRole("region", { name: "Provider TTFT" }).getByText("510 ms").waitFor();
       await p.unroute(endpoint);
     },
   },
@@ -887,7 +995,24 @@ const SHOTS = [
   { file: "roles/app-admin-user-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/app-admin-team-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/team-management") },
   { file: "roles/app-admin-my-workspace.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
-  { file: "roles/batches.png", user: APP_ADMIN, full: true, go: (p) => p.goto(BASE + "/batches") },
+  {
+    file: "roles/batches.png",
+    user: APP_ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/batches");
+      await p.getByText("batch_docs_completed", { exact: true }).waitFor();
+      const lines = Array.from({ length: 4 }, (_, i) => JSON.stringify({
+        custom_id: `example-${i + 1}`, method: "POST", url: "/v1/chat/completions",
+        body: { model: "llama-3.1-8b-instruct", messages: [{ role: "user", content: "Hello" }] },
+      }));
+      await p.locator('input[type="file"]').setInputFiles({
+        name: "example-requests.jsonl", mimeType: "application/jsonl", buffer: Buffer.from(lines.join("\n")),
+      });
+      await p.getByText(/Provider batch:\s*\$0\.144/).waitFor();
+      await p.getByText(/Logos replay:\s*\$0\.288/).waitFor();
+    },
+  },
   { file: "roles/team-detail-overview.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Overview") },
   {
     file: "roles/team-members-csv.png",
@@ -911,7 +1036,13 @@ const SHOTS = [
   {
     file: "roles/team-detail-application-keys.png",
     user: APP_ADMIN,
-    go: (p, ids) => teamTab(p, ids, "Application Keys"),
+    full: true,
+    go: async (p, ids) => {
+      await teamTab(p, ids, "Application Keys");
+      await p.locator(".table-row").filter({ hasText: "docs-role-logos-app-key" })
+        .getByRole("button", { name: "Show permissions" }).click();
+      await p.getByText("docs-azure-model", { exact: true }).waitFor();
+    },
   },
   { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
@@ -947,6 +1078,97 @@ const SHOTS = [
       await p.getByRole("heading", { name: "Choose your logging level", exact: true }).waitFor();
     },
   },
+  // The Security incidents and Fleet security pages. They read the agent runner API on /api/agent and call no
+  // docker command: the run needs seed/security-incidents.sql and seed/fleet-security.sql only.
+  {
+    file: "roles/logos-admin-security-incidents.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: (p) => securityIncidents(p, "all"),
+  },
+  {
+    file: "roles/logos-admin-security-repositories.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Monitored repositories");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-intake.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Report an important incident");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-evidence.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "not_affected");
+      await p.getByRole("button", { name: "Evidence & history" }).first().click();
+      await p.getByText("Assessment evidence").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-security-confirm.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "action_required");
+      await p.getByRole("button", { name: "Confirm resolved" }).first().click();
+      await p.getByLabel("Reason and evidence").fill(
+        "Illustrative confirmation: deployed the verified image and checked the running service configuration.",
+      );
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-security.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: fleetOverview,
+  },
+  {
+    file: "roles/logos-admin-fleet-host.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetHost(p, "web02.example.org");
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-question.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetFinding(p, "web02.example.org", "CVE-2099-2001");
+      await p.locator("textarea.answer-input").first().fill(
+        "No. The configuration of web02 does not enable the option. A review of its services confirmed it.",
+      );
+    },
+  },
   {
     file: "roles/ai-tools-step-connect.png",
     user: DEVELOPER,
@@ -964,11 +1186,12 @@ const SHOTS = [
 // ---------------------------------------------------------------- main
 
 (async () => {
-  const ids = lookupIds();
-  console.log("ids", ids);
   // Shots marked `needs` require example data that the seed does not create;
   // they run only when named on the command line.
   const selected = SHOTS.filter((s) => (ONLY.length ? ONLY.includes(s.file) : !s.needs));
+  // Shots marked `noDb` read no ids. If only such shots run, no docker command is called.
+  const ids = selected.every((s) => s.noDb) ? {} : lookupIds();
+  console.log("ids", ids);
   for (const s of SHOTS) if (!ONLY.length && s.needs) console.log("not selected", s.file, "- needs", s.needs);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   let session = null;
@@ -978,12 +1201,12 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (!shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
+      if (shot.user && !shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {
       await shot.go(page, ids);
-      await settle(page);
+      await settle(page, undefined, shot.readySelector);
       if (shot.full) await unlock(page);
       const target = path.join(OUT, shot.file);
       fs.mkdirSync(path.dirname(target), { recursive: true });

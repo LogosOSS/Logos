@@ -1,8 +1,7 @@
 /**
  * Response of GET /api/admin/models/{id}/access — the read-only access
- * matrix of a single model. A grant only counts when both dimensions line
- * up (model grant AND at least one grant for a hosting provider), which the
- * backend pre-computes as effectiveAccess.
+ * matrix of a single model. Manual model and hosting-provider grants are
+ * distinct from effective access, which can also be granted automatically.
  */
 export interface ModelAccessModel {
   id: number;
@@ -21,6 +20,7 @@ export interface HostingProvider {
   name: string;
   provider_type: string;
   privacy_level: string;
+  reserved?: boolean;
   request_count: number;
   last_request_at: string | null;
 }
@@ -28,13 +28,19 @@ export interface HostingProvider {
 export interface ProviderGrant {
   provider_id: number;
   granted: boolean;
+  eligible: boolean;
+  inherited_local: boolean;
+  reserved_blocked?: boolean;
 }
 
 export interface TeamAccess {
   team_id: number;
   team_name: string;
+  privacy_scope: string;
+  all_local_providers: boolean;
   model_grant: boolean;
   provider_grants: ProviderGrant[];
+  automatic_provider_ids: number[];
   effective_access: boolean;
 }
 
@@ -44,6 +50,7 @@ export interface KeyAccess {
   is_active: boolean;
   team_id: number | null;
   team_name: string | null;
+  privacy_scope: string | null;
   model_grant: boolean;
   provider_grants: ProviderGrant[];
   effective_access: boolean;
