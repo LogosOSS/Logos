@@ -1009,8 +1009,24 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
     assert snapshot_json["checkout"] == "example-org/app"
     async with database.connect() as conn:
         expected = await security_fleet.pair_evidence(conn, "CVE-2026-0001", "libc", "1.0")
-    listed = {a["assessment_id"]: a["evidence"] for a in snapshot_json["assessments"]}
-    assert listed[rows["CVE-2026-0001"].id] == json.loads(json.dumps(expected, default=str))
+    listed = {a["assessment_id"]: a for a in snapshot_json["assessments"]}
+    pair = listed[rows["CVE-2026-0001"].id]
+    host_a = expected["subjects"][0]["hosts"][0]
+    assert {k: pair[k] for k in ("advisory_id", "package", "installed_version", "known_exploited", "answers")} == {
+        k: expected[k] for k in ("advisory_id", "package", "installed_version", "known_exploited", "answers")
+    }
+    assert pair["advisory"] == expected["advisory"] and pair["hosts"] == ["a.example.org"]
+    assert pair["subjects"] == [{"subject": f"image:{IMG}", "findings": expected["subjects"][0]["findings"]}]
+    assert snapshot_json["subjects"] == {
+        f"image:{IMG}": {
+            "kind": "image",
+            "key": IMG,
+            "hosts": [{"key": "a.example.org", "containers": host_a["containers"]}],
+        }
+    }
+    assert snapshot_json["hosts"] == {
+        "a.example.org": {k: v for k, v in host_a.items() if k not in ("key", "containers")}
+    }
     assert json.loads(host.task.split("\nEvidence snapshot:\n", 1)[1])["checkout"] is None
 
     after = await by_id(database)
@@ -1100,6 +1116,14 @@ async def test_failed_session_fails_whole_batch_and_retries_later(database, flee
             text("UPDATE security_fleet_assessments SET updated_at = now() - interval '7 hours' WHERE id = ANY(:ids)"),
             {"ids": ids[:2]},
         )
+    # Failed pairs are retried one per session.
+    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [ids[:1], ids[1:2]]
+
+    # Queued again, as after new evidence, they share a session again.
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET status = 'queued' WHERE id = ANY(:ids)"), {"ids": ids[:2]}
+        )
     batches = await security_fleet_assess.due_batches()
     assert [b["assessment_ids"] for b in batches] == [ids[:2]]
     await security_fleet_assess.queue_batch(batches[0])
@@ -1127,8 +1151,9 @@ async def test_failed_session_fails_whole_batch_and_retries_later(database, flee
         await conn.execute(text("DELETE FROM agent_sessions WHERE id = :id"), {"id": gone})
     await security_fleet_assess.reconcile_fleet()
     after = await by_id(database)
-    assert [(after[i].status, after[i].session_id) for i in ids[:2]] == [("failed", None)] * 2
+    assert (after[ids[0]].status, after[ids[0]].session_id) == ("failed", None)
     assert after[ids[0]].error == "Session ended or disappeared without a valid result"
+    assert after[ids[1]].status == "analyzing"
 
 
 async def test_evidence_change_during_session_is_requeued_after_reconcile(database, fleet_settings, tmp_path):
@@ -1155,3 +1180,73 @@ async def test_evidence_change_during_session_is_requeued_after_reconcile(databa
     requeued = (await assessments(database))["CVE-2026-0001"]
     assert (requeued.status, requeued.rating) == ("queued", "urgent")
     assert await security_fleet.sync_assessments() == 0
+
+
+async def test_large_image_batch_is_split_under_the_task_cap(database, fleet_settings):
+    hosts = [ok(f"h{i:02d}.example.org", IMG) for i in range(60)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
+    text_of = "The parser mishandles crafted input and corrupts memory. " * 100
+    await report(
+        IMG,
+        *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}", Description=text_of) for i in range(25)],
+    )
+    await security_fleet.sync_assessments()
+    assert [len(b["assessment_ids"]) for b in await security_fleet_assess.due_batches()] == [25]
+
+    for _ in range(10):
+        batches = await security_fleet_assess.due_batches()
+        if not batches:
+            break
+        for batch in batches:
+            await security_fleet_assess.queue_batch(batch)
+    sessions = await fleet_sessions(database)
+    assert len(sessions) > 1
+    for session in sessions:
+        assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+        listed = json.loads(session.task.split("\nEvidence snapshot:\n", 1)[1])
+        assert len(listed["hosts"]) == 60 and list(listed["subjects"]) == [f"image:{IMG}"]
+    rows = await by_id(database)
+    assert {r.status for r in rows.values()} == {"analyzing"}
+    assert all(len(r.claimed_hosts) == 60 for r in rows.values())
+    assert {r.session_id for r in rows.values()} == {session.id for session in sessions}
+
+
+async def test_single_pair_over_the_task_cap_fails_alone(database, fleet_settings, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(
+        IMG,
+        vuln("CVE-2026-0001", "CRITICAL", Description="d" * 12_000),
+        vuln("CVE-2026-0002", "CRITICAL", package="openssl"),
+        vuln("CVE-2026-0003", "CRITICAL", package="zlib"),
+    )
+    await security_fleet.sync_assessments()
+    monkeypatch.setattr(security_fleet_assess, "TASK_LIMIT", len(security_fleet_assess.FLEET_ANALYZE) + 8_000)
+    await queue_all()
+    rows = await assessments(database)
+    big = rows["CVE-2026-0001"]
+    assert (big.status, big.error, big.session_id) == ("failed", "Evidence exceeds the session task limit", None)
+    assert {rows[a].status for a in ("CVE-2026-0002", "CVE-2026-0003")} == {"analyzing"}
+    assert rows["CVE-2026-0002"].session_id == rows["CVE-2026-0003"].session_id is not None
+    assert (big.id, "failed", {"error": "Evidence exceeds the session task limit"}) in await fleet_events(database)
+    (session,) = await fleet_sessions(database)
+    assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+
+
+async def test_failed_pair_is_retried_alone(database, fleet_settings):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, *[vuln(f"CVE-2026-000{i}", "CRITICAL", package=f"pkg{i}") for i in range(4)])
+    await security_fleet.sync_assessments()
+    ids = sorted(await by_id(database))
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""UPDATE security_fleet_assessments SET status = 'failed', error = 'x',
+                        updated_at = now() - interval '7 hours' WHERE id = ANY(:ids)"""),
+            {"ids": ids[1:3]},
+        )
+    batches = await security_fleet_assess.due_batches()
+    assert [b["assessment_ids"] for b in batches] == [[ids[0], ids[3]], [ids[1]], [ids[2]]]
+    for batch in batches:
+        await security_fleet_assess.queue_batch(batch)
+    rows = await by_id(database)
+    assert rows[ids[0]].session_id == rows[ids[3]].session_id
+    assert len({rows[ids[0]].session_id, rows[ids[1]].session_id, rows[ids[2]].session_id}) == 3
