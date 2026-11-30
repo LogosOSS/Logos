@@ -19,9 +19,9 @@ export function formatDelayMs(ms: number | null | undefined): string {
 
 /**
  * Delay percentiles of finished requests per model, provider and reasoning
- * effort, local and cloud alike: how long a request waited inside Logos before
- * the provider was called, how long the provider took, and the time to the
- * first token. For a local model the effort is the one Logos sent after
+ * effort, local and cloud alike. Each phase measures a distinct interval
+ * within the same set of requests with all four timestamps. For a local
+ * model the effort is the one Logos sent after
  * mapping the client's value onto the levels the model supports.
  *
  * Fetched on its own call whenever the range or the page scope changes, not
@@ -62,19 +62,19 @@ export class RequestLatencyPanel {
   readonly charts = computed(() => this.rows().map(row => {
     const metrics = [
       {
-        label: 'Pre-provider latency',
-        description: 'From arrival at Logos to the provider call, including routing and queueing.',
-        p50: row.queueP50Ms, p95: row.queueP95Ms,
+        label: 'Logos latency',
+        description: 'Request arrival → provider call',
+        p50: row.timeline?.logosP50Ms ?? null, p95: row.timeline?.logosP95Ms ?? null,
       },
       {
-        label: 'TTFT (from arrival)',
-        description: 'From arrival at Logos to the first recorded response event. Local: first stream chunk or the complete non-streaming response. Cloud gateway: first content event when available, or first body byte for non-streaming responses.',
-        p50: row.ttftP50Ms, p95: row.ttftP95Ms,
+        label: 'Provider TTFT',
+        description: 'Provider call → first recorded response event',
+        p50: row.timeline?.providerFirstP50Ms ?? null, p95: row.timeline?.providerFirstP95Ms ?? null,
       },
       {
-        label: 'Provider duration',
-        description: 'From the provider call until Logos receives the complete response. Does not include pre-provider latency.',
-        p50: row.upstreamP50Ms, p95: row.upstreamP95Ms,
+        label: 'Response tail (TTLT − TTFT)',
+        description: 'First recorded response event → complete provider response',
+        p50: row.timeline?.afterFirstP50Ms ?? null, p95: row.timeline?.afterFirstP95Ms ?? null,
       },
     ];
     const valid = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0;
@@ -89,14 +89,13 @@ export class RequestLatencyPanel {
     'PROVIDER',
     'EFFORT',
     'REQUESTS',
-    'PRE-PROVIDER P50',
-    'PRE-PROVIDER P95',
-    'TTFT P50',
-    'TTFT P95',
-    // TTFT only covers requests with a recorded first response event.
-    'TTFT N',
-    'PROVIDER DURATION P50',
-    'PROVIDER DURATION P95',
+    'LOGOS P50',
+    'LOGOS P95',
+    'PROVIDER TTFT P50',
+    'PROVIDER TTFT P95',
+    'TAIL P50',
+    'TAIL P95',
+    'TIMED N',
   ];
   readonly gridCols = '240fr 85fr 110fr 100fr 100fr 100fr 100fr 90fr 90fr 90fr';
   readonly formatDelay = formatDelayMs;

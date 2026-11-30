@@ -1,20 +1,27 @@
 @if (!loading() && charts().length) {
   <section class="latency-charts" aria-label="Request timing measurements">
-    <p>p50: half of requests are at or below this time. p95: 95% are at or below it. Percentiles are shown separately and must not be added.</p>
+    <p>Three sequential phases from the same requests. p50 is the median; p95 is the time 95% stayed at or below. Do not add phase percentiles.</p>
+    <p class="timing-note">TTFT uses the first response signal Logos records, not necessarily a visible token. For non-streaming responses, it may be the full response.</p>
     <div class="chart-legend"><span class="p50">p50</span><span class="p95">p95</span></div>
     @for (chart of charts(); track chart.row.modelId + '|' + chart.row.providerId + '|' + chart.row.reasoningEffort) {
       <article class="latency-chart">
         <h3>{{ chart.row.providerName }} · {{ chart.row.reasoningEffort || 'default effort' }}</h3>
-        <p>{{ chart.row.requestCount }} requests · {{ chart.row.ttftSamples }} first-token measurements</p>
-        @for (metric of chart.metrics; track metric.label) {
-          <div class="timing-metric">
-            <div class="timing-metric-heading">
-              <strong>{{ metric.label }}</strong>
-              <span>{{ metric.description }}</span>
-            </div>
-            <div class="timing-row"><span>p50</span><div class="bar-track"><div class="bar p50" [style.width.%]="metric.p50Width"></div></div><span>{{ formatDelay(metric.p50) }}</span></div>
-            <div class="timing-row"><span>p95</span><div class="bar-track"><div class="bar p95" [style.width.%]="metric.p95Width"></div></div><span>{{ formatDelay(metric.p95) }}</span></div>
-          </div>
+        @if (chart.row.timeline?.samples) {
+          <p>{{ chart.row.timeline?.samples }} of {{ chart.row.requestCount }} requests with complete timing</p>
+          <ol class="timing-timeline">
+            @for (metric of chart.metrics; track metric.label) {
+              <li class="timing-metric">
+                <div class="timing-metric-heading">
+                  <strong>{{ metric.label }}</strong>
+                  <span>{{ metric.description }}</span>
+                </div>
+                <div class="timing-row"><span>p50</span><div class="bar-track"><div class="bar p50" [style.width.%]="metric.p50Width"></div></div><span>{{ formatDelay(metric.p50) }}</span></div>
+                <div class="timing-row"><span>p95</span><div class="bar-track"><div class="bar p95" [style.width.%]="metric.p95Width"></div></div><span>{{ formatDelay(metric.p95) }}</span></div>
+              </li>
+            }
+          </ol>
+        } @else {
+          <p>No requests with complete timing in this group.</p>
         }
       </article>
     }
@@ -52,23 +59,17 @@
           <span class="cell-errors">({{ row.errorCount }} failed)</span>
         }
       </div>
-      <div role="cell" data-label="Pre-provider p50">{{ formatDelay(row.queueP50Ms) }}</div>
-      <div role="cell" data-label="Pre-provider p95" class="cell-strong">
-        {{ formatDelay(row.queueP95Ms) }}
-      </div>
-      <div role="cell" data-label="TTFT p50">{{ formatDelay(row.ttftP50Ms) }}</div>
-      <div role="cell" data-label="TTFT p95" class="cell-strong">
-        {{ formatDelay(row.ttftP95Ms) }}
-      </div>
-      <div role="cell" data-label="TTFT samples">
-        {{ row.ttftSamples }}
-        @if (row.ttftSamples < row.requestCount) {
+      <div role="cell" data-label="Logos p50">{{ formatDelay(row.timeline?.logosP50Ms) }}</div>
+      <div role="cell" data-label="Logos p95" class="cell-strong">{{ formatDelay(row.timeline?.logosP95Ms) }}</div>
+      <div role="cell" data-label="Provider TTFT p50">{{ formatDelay(row.timeline?.providerFirstP50Ms) }}</div>
+      <div role="cell" data-label="Provider TTFT p95" class="cell-strong">{{ formatDelay(row.timeline?.providerFirstP95Ms) }}</div>
+      <div role="cell" data-label="Tail p50">{{ formatDelay(row.timeline?.afterFirstP50Ms) }}</div>
+      <div role="cell" data-label="Tail p95" class="cell-strong">{{ formatDelay(row.timeline?.afterFirstP95Ms) }}</div>
+      <div role="cell" data-label="Timed requests">
+        {{ row.timeline?.samples ?? 0 }}
+        @if ((row.timeline?.samples ?? 0) < row.requestCount) {
           <span class="cell-muted">of {{ row.requestCount }}</span>
         }
-      </div>
-      <div role="cell" data-label="Provider duration p50">{{ formatDelay(row.upstreamP50Ms) }}</div>
-      <div role="cell" data-label="Provider duration p95" class="cell-strong">
-        {{ formatDelay(row.upstreamP95Ms) }}
       </div>
     </div>
   }

@@ -50,7 +50,21 @@
 .latency-charts { margin-bottom: 1.5rem; color: rgb(var(--color-typography-700)); font-size: .875rem; }
 .latency-chart { padding: 1rem 0; border-bottom: 1px solid rgb(var(--color-outline-200)); }
 .latency-chart h3 { color: rgb(var(--color-typography-100)); font-size: 1rem; }
-.timing-metric { margin-top: 1rem; }
+.timing-note { margin-bottom: .75rem; }
+.timing-timeline {
+  margin: .75rem 0 0;
+  padding-left: 1.75rem;
+  list-style: decimal;
+}
+.timing-metric {
+  padding: 0 0 .85rem .35rem;
+  border-left: 1px solid rgb(var(--color-outline-200));
+}
+.timing-metric::marker {
+  color: rgb(var(--color-primary-500));
+  font-weight: var(--font-weight-semibold);
+}
+.timing-metric:last-child { padding-bottom: 0; }
 .timing-metric-heading {
   display: flex;
   flex-wrap: wrap;

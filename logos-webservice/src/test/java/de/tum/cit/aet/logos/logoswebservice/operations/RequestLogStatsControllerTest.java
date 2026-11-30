@@ -197,6 +197,58 @@ class RequestLogStatsControllerTest {
     }
 
     @Test
+    void requestLatencyStats_buildsPhasesBeforeAggregatingPercentiles() throws Exception {
+        jdbc.update("""
+                UPDATE log_entry
+                SET timestamp_provider_call = timestamp_request
+                        + CASE WHEN id = 9001 THEN interval '1 sec' ELSE interval '10 secs' END,
+                    time_at_first_token = timestamp_request
+                        + CASE WHEN id = 9001 THEN interval '7 secs' ELSE interval '11 secs' END,
+                    timestamp_provider_response = timestamp_request
+                        + CASE WHEN id = 9001 THEN interval '8 secs' ELSE interval '21 secs' END
+                WHERE id IN (9001, 9002)
+                """);
+
+        mvc.perform(post("/logosdb/request_latency_stats")
+                .with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.rows[0].timeline.samples").value(2))
+            .andExpect(jsonPath("$.rows[0].timeline.logosP50Ms").value(5500.0))
+            .andExpect(jsonPath("$.rows[0].timeline.logosP95Ms").value(9550.0))
+            .andExpect(jsonPath("$.rows[0].timeline.providerFirstP50Ms").value(3500.0))
+            .andExpect(jsonPath("$.rows[0].timeline.providerFirstP95Ms").value(5750.0))
+            .andExpect(jsonPath("$.rows[0].timeline.afterFirstP50Ms").value(5500.0))
+            .andExpect(jsonPath("$.rows[0].timeline.afterFirstP95Ms").value(9550.0));
+    }
+
+    @Test
+    void requestLatencyStats_excludesMissingOrUnorderedTimelineStampsButKeepsZeroLengthPhases() throws Exception {
+        jdbc.update("""
+                UPDATE log_entry
+                SET timestamp_provider_call = timestamp_request + interval '1 sec',
+                    time_at_first_token = timestamp_request + interval '3 secs',
+                    timestamp_provider_response = CASE WHEN id = 9001 THEN timestamp_request + interval '3 secs'
+                        ELSE timestamp_request + interval '2 secs' END
+                WHERE id IN (9001, 9002)
+                """);
+
+        mvc.perform(post("/logosdb/request_latency_stats")
+                .with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.rows[0].requestCount").value(2))
+            .andExpect(jsonPath("$.rows[0].timeline.samples").value(1))
+            .andExpect(jsonPath("$.rows[0].timeline.providerFirstP95Ms").value(2000.0))
+            .andExpect(jsonPath("$.rows[0].timeline.afterFirstP95Ms").value(0.0));
+
+        jdbc.update("UPDATE log_entry SET time_at_first_token = NULL WHERE id = 9001");
+        mvc.perform(post("/logosdb/request_latency_stats")
+                .with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.rows[0].timeline.samples").value(0))
+            .andExpect(jsonPath("$.rows[0].timeline.logosP50Ms").isEmpty());
+    }
+
+    @Test
     void requestLatencyStats_keepsARenamedModelInOneRowUnderItsCurrentName() throws Exception {
         jdbc.update("UPDATE providers SET privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER' WHERE id = 6001");
         jdbc.update("UPDATE log_entry SET model_name = 'gpt-4-old' WHERE id = 9001");

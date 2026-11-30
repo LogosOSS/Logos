@@ -30,6 +30,18 @@ export interface RequestLatencyRow {
   /** Time to first token, from arrival. */
   ttftP50Ms: number | null;
   ttftP95Ms: number | null;
+  timeline?: RequestPhaseTiming;
+}
+
+/** Non-overlapping phases from the same set of complete, ordered request timestamps. */
+export interface RequestPhaseTiming {
+  samples: number;
+  logosP50Ms: number | null;
+  logosP95Ms: number | null;
+  providerFirstP50Ms: number | null;
+  providerFirstP95Ms: number | null;
+  afterFirstP50Ms: number | null;
+  afterFirstP95Ms: number | null;
 }
 
 export interface RequestLatencyStats {

@@ -212,16 +212,14 @@ provider of the model and for each reasoning effort. A **Local** or **Cloud** ta
 next to the provider name shows the provider type. The row shows these values,
 each as the median (p50) and as the 95th percentile (p95):
 
-- **Pre-provider latency**: the time from request arrival at Logos to the provider call.
-  This includes authentication, rate limits, budget checks, and scheduling.
-- **TTFT (from arrival)**: the time from request arrival at Logos to the first recorded response event.
-  Logos records the first stream chunk or the complete response for a local non-streaming request.
-  For a cloud request, Logos records the first content event when available.
-  For a cloud non-streaming request, Logos records the first body byte.
-  **TTFT N** counts the requests with this timestamp.
-  If the count is less than **Requests**, the cell shows both counts (for example, "5 of 60").
-- **Provider duration**: the time from the provider call to the end of the response.
-  It does not include pre-provider latency or measure when the client receives the last token.
+1. **Logos latency**: request arrival at Logos to the call to the provider.
+2. **Provider TTFT**: provider call to the first response event that Logos records.
+3. **Response tail (TTLT − TTFT)**: first response event to the end of the provider response.
+
+For streaming, the first event can be a chunk without visible text.
+For a non-streaming request, it can be the first body byte or the complete response.
+The three phases use the same requests. Logos excludes failures and missing or out-of-order timestamps.
+**Timed N** shows the number of requests with all four timestamps. A phase of 0 ms is a valid measurement.
 
 The **Effort** column shows the reasoning effort that Logos sent to the
 provider. Some local models accept only some effort levels. For these models,
@@ -229,7 +227,7 @@ Logos changes the effort of the client to the nearest level that the model
 accepts. The column then shows the changed level, not the level of the client.
 The value `default` shows that the request did not contain an effort.
 
-An increase in **Pre-provider latency** shows a larger delay before the provider call.
+An increase in **Logos latency** shows a larger delay before the provider call.
 Use the time range bar to select the period.
 The bar chart shows p50 and p95 separately for each metric. Do not add these percentiles.
 

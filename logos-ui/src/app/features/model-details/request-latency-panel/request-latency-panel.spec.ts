@@ -24,6 +24,15 @@ const row = (over: Partial<RequestLatencyRow> = {}): RequestLatencyRow => ({
   ttftSamples: 10,
   ttftP50Ms: 400,
   ttftP95Ms: 53_000,
+  timeline: {
+    samples: 10,
+    logosP50Ms: 12,
+    logosP95Ms: 52_000,
+    providerFirstP50Ms: 600,
+    providerFirstP95Ms: 900,
+    afterFirstP50Ms: 2_500,
+    afterFirstP95Ms: 55_000,
+  },
   ...over,
 });
 
@@ -100,25 +109,22 @@ describe('RequestLatencyPanel', () => {
 
     expect(fixture.nativeElement.querySelectorAll('.latency-chart')).toHaveLength(2);
     const timings = fixture.nativeElement.querySelectorAll('.latency-chart:first-of-type .timing-metric-heading');
-    expect(timings[0].textContent).toContain('arrival at Logos to the provider call');
-    expect(Array.from(timings as NodeListOf<HTMLElement>, (heading) => heading.querySelector('strong')?.textContent?.trim())).toEqual([
-      'Pre-provider latency',
-      'TTFT (from arrival)',
-      'Provider duration',
-    ]);
-    expect(timings[2].textContent).toContain('until Logos receives the complete response');
-    expect(timings[1].textContent).toContain('complete non-streaming response');
-    expect(timings[1].textContent).toContain('first content event');
-    expect(timings[1].textContent).toContain('first body byte');
-    expect(fixture.componentInstance.charts()[0].metrics.find(metric => metric.label === 'TTFT (from arrival)')?.p95Width).toBe(100);
-    expect(fixture.nativeElement.querySelector('.latency-charts').textContent).toContain('must not be added');
+    expect(Array.from(timings as NodeListOf<HTMLElement>, heading =>
+      heading.querySelector('strong')?.textContent?.trim(),
+    )).toEqual(['Logos latency', 'Provider TTFT', 'Response tail (TTLT − TTFT)']);
+    expect(timings[0].textContent).toContain('Request arrival → provider call');
+    expect(timings[1].textContent).toContain('Provider call → first recorded response event');
+    expect(timings[2].textContent).toContain('complete provider response');
+    expect(fixture.componentInstance.charts()[0].metrics[2].p95Width).toBe(100);
+    expect(fixture.nativeElement.querySelector('.latency-charts').textContent).toContain('Do not add phase percentiles');
     const rows = fixture.nativeElement.querySelectorAll('.table-row');
     expect(rows.length).toBe(2);
     expect(rows[0].textContent).toContain('azure');
     expect(rows[0].textContent).toContain('52.0 s');
     expect(Array.from(rows[0].querySelectorAll('[data-label]') as NodeListOf<HTMLElement>, (cell) => cell.getAttribute('data-label')).slice(3))
-      .toEqual(['Pre-provider p50', 'Pre-provider p95', 'TTFT p50', 'TTFT p95', 'TTFT samples',
-        'Provider duration p50', 'Provider duration p95']);
+      .toEqual(['Logos p50', 'Logos p95', 'Provider TTFT p50', 'Provider TTFT p95', 'Tail p50', 'Tail p95',
+        'Timed requests']);
+    expect(rows[0].querySelector('[data-label="Provider TTFT p95"]').textContent).toContain('900 ms');
     expect(rows[1].textContent).toContain('2 failed');
   });
 
@@ -147,13 +153,16 @@ describe('RequestLatencyPanel', () => {
     expect(kind(rows[2])).toBe('Cloud');
   });
 
-  it('shows how many requests the TTFT figures rest on', async () => {
+  it('shows how many requests have a complete timeline and does not present missing phases as zero', async () => {
     const fixture = create();
     respond({
       range: { start: '', end: '' },
       rows: [
-        row({ requestCount: 60, ttftSamples: 5 }),
-        row({ providerName: 'openai', requestCount: 10, ttftSamples: 10 }),
+        row({ requestCount: 60, ttftSamples: 8, timeline: {
+          samples: 5, logosP50Ms: 20, logosP95Ms: 70, providerFirstP50Ms: 300, providerFirstP95Ms: 500,
+          afterFirstP50Ms: 0, afterFirstP95Ms: 0,
+        } }),
+        row({ providerId: 3, providerName: 'openai', requestCount: 10, timeline: undefined }),
       ],
     });
     await fixture.whenStable();
@@ -161,9 +170,12 @@ describe('RequestLatencyPanel', () => {
 
     const rows = fixture.nativeElement.querySelectorAll('.table-row');
     const samples = (r: Element) =>
-      r.querySelector('[data-label="TTFT samples"]')?.textContent?.replace(/\s+/g, ' ').trim();
+      r.querySelector('[data-label="Timed requests"]')?.textContent?.replace(/\s+/g, ' ').trim();
     expect(samples(rows[0])).toBe('5 of 60');
-    expect(samples(rows[1])).toBe('10');
+    expect(samples(rows[1])).toBe('0 of 10');
+    expect(rows[0].querySelector('[data-label="Tail p50"]').textContent).toContain('0 ms');
+    expect(rows[1].querySelector('[data-label="Tail p50"]').textContent).toContain('—');
+    expect(fixture.nativeElement.textContent).toContain('No requests with complete timing');
   });
 
   it('reloads when the scope changes', async () => {
