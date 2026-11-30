@@ -64,7 +64,7 @@ from .schemas import (
     WorkspaceStorage,
 )
 from .security_fleet import BodyLimitMiddleware, StaleSnapshot
-from .security_fleet_models import InventoryInput
+from .security_fleet_models import AnswerInput, InventoryInput, OverrideInput
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
 from .sessions import reserved_memory_mb as sessions_reserved_memory_mb
@@ -931,6 +931,47 @@ async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
     return detail
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])
+async def answer_fleet_assessment(
+    assessment_id: int, body: AnswerInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    try:
+        found = await security_fleet.answer(assessment_id, body, principal.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def override_fleet_assessment(
+    assessment_id: int, body: OverrideInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    if not await security_fleet.set_override(assessment_id, body, principal.username):
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.delete("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def remove_fleet_override(assessment_id: int, principal: Principal = Depends(require_agent_operator)) -> dict:
+    try:
+        found = await security_fleet.clear_override(assessment_id, principal.username)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.get("/security/fleet/assessments/{assessment_id}/events", tags=["security"])
+async def fleet_assessment_history(assessment_id: int, _: Principal = Depends(require_agent_operator)) -> list[dict]:
+    events = await security_fleet.history(assessment_id)
+    if events is None:
+        raise HTTPException(404, "Assessment not found")
+    return events
 
 
 @app.post("/security/inventory", tags=["security"])

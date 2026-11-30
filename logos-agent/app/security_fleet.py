@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from . import db
 from .config import settings
-from .security_fleet_models import FleetHost, InventoryInput
+from .security_fleet_models import AnswerInput, FleetHost, InventoryInput, OverrideInput
 
 
 class StaleSnapshot(Exception):
@@ -691,6 +691,126 @@ async def sync_assessments() -> int:
         await record_events(conn, cleared)
         await conn.commit()
     return len(requeued) + len(outdated)
+
+
+# --- admin answers and overrides --------------------------------------------------
+
+
+async def _locked(conn, assessment_id: int):
+    return (
+        (
+            await conn.execute(
+                text("""SELECT id, report FROM security_fleet_assessments WHERE id = :id FOR UPDATE"""),
+                {"id": assessment_id},
+            )
+        )
+        .mappings()
+        .first()
+    )
+
+
+async def answer(assessment_id: int, body: AnswerInput, by: str) -> bool:
+    """Store an admin's answer to a current question as evidence, and queue the pair for a new rating.
+
+    Raises ValueError when the question is not one the current rating asks. The status and session of an
+    analysing pair stay untouched; `sync_assessments` applies the new evidence as it does for any change.
+    """
+    async with db.sessionmaker()() as conn:
+        row = await _locked(conn, assessment_id)
+        if row is None:
+            return False
+        questions = {q["question"].strip() for q in ((row["report"] or {}).get("questions") or [])}
+        question = body.question.strip()
+        if question not in questions:
+            raise ValueError("Answer one of the current questions")
+        entry = {"question": question, "answer": body.answer.strip(), "by": by, "at": datetime.now().astimezone()}
+        await conn.execute(
+            text("""UPDATE security_fleet_assessments SET answers = answers || CAST(:entry AS jsonb),
+                        updated_at = now() WHERE id = :id"""),
+            {"id": assessment_id, "entry": json.dumps([{**entry, "at": entry["at"].isoformat()}])},
+        )
+        await record_events(
+            conn,
+            [
+                {
+                    "id": assessment_id,
+                    "status": "answered",
+                    "by": by,
+                    "detail": {"question": question, "answer": entry["answer"]},
+                }
+            ],
+        )
+        await conn.commit()
+    # Set-based and cheap: the same fingerprint, queue and override rules as for any evidence change.
+    await sync_assessments()
+    return True
+
+
+async def set_override(assessment_id: int, body: OverrideInput, by: str) -> bool:
+    async with db.sessionmaker()() as conn:
+        if await _locked(conn, assessment_id) is None:
+            return False
+        override = {
+            "rating": body.rating,
+            "reason": body.reason.strip(),
+            "by": by,
+            "at": datetime.now().astimezone().isoformat(),
+        }
+        await conn.execute(
+            text("""UPDATE security_fleet_assessments SET override = CAST(:override AS jsonb), updated_at = now()
+                    WHERE id = :id"""),
+            {"id": assessment_id, "override": json.dumps(override)},
+        )
+        await record_events(conn, [{"id": assessment_id, "status": "override", "by": by, "detail": override}])
+        await conn.commit()
+    return True
+
+
+async def clear_override(assessment_id: int, by: str) -> bool:
+    """Remove the override; raises ValueError when the pair has none."""
+    async with db.sessionmaker()() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text("SELECT override FROM security_fleet_assessments WHERE id = :id FOR UPDATE"),
+                    {"id": assessment_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return False
+        if row["override"] is None:
+            raise ValueError("The assessment has no override")
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET override = NULL, updated_at = now() WHERE id = :id"),
+            {"id": assessment_id},
+        )
+        await record_events(
+            conn,
+            [{"id": assessment_id, "status": "override_removed", "by": by, "detail": {"override": row["override"]}}],
+        )
+        await conn.commit()
+    return True
+
+
+async def history(assessment_id: int) -> list[dict] | None:
+    """The events of a pair, newest first; None for an unknown pair."""
+    async with db.sessionmaker()() as conn:
+        if await _locked_free(conn, assessment_id) is None:
+            return None
+        rows = await conn.execute(
+            text("SELECT * FROM security_fleet_assessment_events WHERE assessment_id = :id ORDER BY id DESC LIMIT 100"),
+            {"id": assessment_id},
+        )
+        return [dict(r) for r in rows.mappings()]
+
+
+async def _locked_free(conn, assessment_id: int):
+    return (
+        await conn.execute(text("SELECT id FROM security_fleet_assessments WHERE id = :id"), {"id": assessment_id})
+    ).first()
 
 
 # --- retention ------------------------------------------------------------------

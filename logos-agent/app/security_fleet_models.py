@@ -181,3 +181,17 @@ class FleetReport(Strict):
     """The artifact `/artifacts/fleet-assessment.json` of a fleet assessment session."""
 
     items: list[FleetItem] = Field(min_length=1, max_length=MAX_BATCH)
+
+
+class AnswerInput(Strict):
+    """An admin's answer to one of the questions of an `unconfirmed` rating."""
+
+    question: str = Field(min_length=20, max_length=2000)
+    answer: str = Field(min_length=20, max_length=2000)
+
+
+class OverrideInput(Strict):
+    """An admin's rating of a pair, held until its evidence changes."""
+
+    rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
+    reason: str = Field(min_length=20, max_length=2000)

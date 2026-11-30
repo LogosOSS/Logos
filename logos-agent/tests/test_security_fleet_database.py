@@ -807,7 +807,7 @@ async def test_fleet_routes(database):
 
 from dataclasses import replace  # noqa: E402
 
-from app import security_fleet_assess  # noqa: E402
+from app import security_fleet_assess, security_fleet_models  # noqa: E402
 
 
 @pytest.fixture
@@ -1271,3 +1271,180 @@ async def test_host_package_pair_on_300_similar_hosts_fits_the_cap(database, fle
     assert sorted(len(g["hosts"]) for g in listed["host_groups"]) == [100, 100, 100]
     (pair,) = listed["assessments"]
     assert len(pair["subjects"]) == 1 and len(pair["subjects"][0]["refs"]) == 300 and len(pair["hosts"]) == 300
+
+
+# --- admin answers and overrides ---
+
+QUESTION = "Is the vulnerable service reachable from outside the example.org network?"
+ANSWER = "No, it listens on the loopback interface only and the firewall drops the port."
+REASON = "The edge proxy configuration blocks every request to the vulnerable endpoint."
+
+
+async def unconfirmed_pair(engine, status="rated", override=None):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", Title="Overflow"))
+    await security_fleet.sync_assessments()
+    await rate(engine, "CVE-2026-0001", "unconfirmed", override, status=status)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET report = jsonb_set(report, '{questions}', CAST(:q AS jsonb))"),
+            {"q": json.dumps([{"question": QUESTION, "hosts": ["a.example.org"]}])},
+        )
+    return (await assessments(engine))["CVE-2026-0001"]
+
+
+async def events_of(engine):
+    async with engine.connect() as conn:
+        return (await conn.execute(text("SELECT * FROM security_fleet_assessment_events ORDER BY id"))).all()
+
+
+async def test_answer_requeues_and_is_evidence(database):
+    override = {"rating": "low", "reason": REASON, "by": "admin"}
+    before = await unconfirmed_pair(database, override=override)
+    body = security_fleet_models.AnswerInput(question=f" {QUESTION} ", answer=ANSWER)
+    assert await security_fleet.answer(before.id, body, "admin") is True
+
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert (after.status, after.override, after.rating) == ("queued", None, "unconfirmed")
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert [(a["question"], a["answer"], a["by"]) for a in after.answers] == [(QUESTION, ANSWER, "admin")]
+    async with database.connect() as conn:
+        evidence = await security_fleet.pair_evidence(conn, "CVE-2026-0001", "libc", "1.0")
+    assert evidence["answers"] == [{"question": QUESTION, "answer": ANSWER}]
+    assert security_fleet.evidence_fingerprint(evidence) == after.evidence_fingerprint
+    assert [(e.status, e.created_by) for e in await events_of(database)] == [
+        ("answered", "admin"),
+        ("override_cleared", "LogosOSSAgent"),
+    ]
+    assert await security_fleet.sync_assessments() == 0
+
+
+async def test_answer_of_analyzing_pair_keeps_its_claim(database):
+    before = await unconfirmed_pair(database, status="analyzing")
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE security_fleet_assessments SET claimed_fingerprint = evidence_fingerprint"))
+    body = security_fleet_models.AnswerInput(question=QUESTION, answer=ANSWER)
+    assert await security_fleet.answer(before.id, body, "admin") is True
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert (after.status, after.session_id, after.claimed_fingerprint) == (
+        "analyzing",
+        None,
+        before.evidence_fingerprint,
+    )
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert after.rated_fingerprint == before.evidence_fingerprint
+
+
+async def test_answer_must_address_a_current_question(database):
+    before = await unconfirmed_pair(database)
+    other = security_fleet_models.AnswerInput(question="Is some other fact true for example.org?", answer=ANSWER)
+    with pytest.raises(ValueError, match="Answer one of the current questions"):
+        await security_fleet.answer(before.id, other, "admin")
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE security_fleet_assessments SET report = '{}'"))
+    with pytest.raises(ValueError, match="Answer one of the current questions"):
+        await security_fleet.answer(before.id, security_fleet_models.AnswerInput(question=QUESTION, answer=ANSWER), "a")
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert (after.answers, after.status) == ([], "rated") and await events_of(database) == []
+
+
+async def test_override_sets_effective_rating_until_evidence_changes(database):
+    pair = await unconfirmed_pair(database)
+    body = security_fleet_models.OverrideInput(rating="low", reason=REASON)
+    assert await security_fleet.set_override(pair.id, body, "admin") is True
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.status, row.rating) == ("rated", "unconfirmed")
+    assert row.override["rating"] == "low" and row.override["by"] == "admin" and row.override["reason"] == REASON
+    detail = await security_fleet_views.host_detail("a.example.org")
+    assert detail["findings"][0]["effective_rating"] == "low"
+
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+    await security_fleet.sync_assessments()
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.status, row.override) == ("queued", None)
+    assert [e.status for e in await events_of(database)] == ["override", "override_cleared"]
+
+
+async def test_clear_override_writes_event_and_refuses_when_none(database):
+    pair = await unconfirmed_pair(database)
+    with pytest.raises(ValueError, match="no override"):
+        await security_fleet.clear_override(pair.id, "admin")
+    await security_fleet.set_override(
+        pair.id, security_fleet_models.OverrideInput(rating="low", reason=REASON), "admin"
+    )
+    assert await security_fleet.clear_override(pair.id, "admin2") is True
+    assert (await assessments(database))["CVE-2026-0001"].override is None
+    assert [(e.status, e.created_by) for e in await events_of(database)] == [
+        ("override", "admin"),
+        ("override_removed", "admin2"),
+    ]
+
+
+async def test_override_of_analyzing_pair_keeps_status(database):
+    pair = await unconfirmed_pair(database, status="analyzing")
+    await security_fleet.set_override(pair.id, security_fleet_models.OverrideInput(rating="low", reason=REASON), "a")
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.status, row.session_id, row.override["rating"]) == ("analyzing", None, "low")
+
+
+async def client_as(principal):
+    main.app.dependency_overrides[auth.current_principal] = lambda: principal
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+
+
+async def test_fleet_assessment_action_routes(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    pair = await unconfirmed_pair(database)
+    base = f"/security/fleet/assessments/{pair.id}"
+    try:
+        async with await client_as(admin) as client:
+            bad = await client.post(f"{base}/answers", json={"question": "x" * 25, "answer": ANSWER})
+            assert (bad.status_code, bad.json()["detail"]) == (422, "Answer one of the current questions")
+            assert (await client.post(f"{base}/answers", json={"question": QUESTION, "answer": ANSWER})).json() == {
+                "ok": True
+            }
+            body = {"rating": "low", "reason": REASON}
+            assert (await client.post(f"{base}/override", json=body)).status_code == 200
+            assert (await client.post(f"{base}/override", json={**body, "rating": "bogus"})).status_code == 422
+            assert (await client.delete(f"{base}/override")).status_code == 200
+            assert (await client.delete(f"{base}/override")).status_code == 409
+            events = (await client.get(f"{base}/events")).json()
+            assert [e["status"] for e in events] == ["override_removed", "override", "answered"]
+            assert events[0]["created_by"] == "admin" and events[2]["detail"]["answer"] == ANSWER
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+async def test_unknown_assessment_is_404(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    base = "/security/fleet/assessments/999999"
+    try:
+        async with await client_as(admin) as client:
+            answer = {"question": QUESTION, "answer": ANSWER}
+            assert (await client.post(f"{base}/answers", json=answer)).status_code == 404
+            assert (await client.post(f"{base}/override", json={"rating": "low", "reason": REASON})).status_code == 404
+            assert (await client.delete(f"{base}/override")).status_code == 404
+            assert (await client.get(f"{base}/events")).status_code == 404
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+async def test_ingest_key_cannot_answer_or_override(database):
+    key = auth.Principal("key:7", "key:7", frozenset({"security_ingest"}))
+    pair = await unconfirmed_pair(database)
+    base = f"/security/fleet/assessments/{pair.id}"
+    try:
+        async with await client_as(key) as client:
+            answer = {"question": QUESTION, "answer": ANSWER}
+            assert (await client.post(f"{base}/answers", json=answer)).status_code == 403
+            assert (await client.post(f"{base}/override", json={"rating": "low", "reason": REASON})).status_code == 403
+            assert (await client.delete(f"{base}/override")).status_code == 403
+            assert (await client.get(f"{base}/events")).status_code == 403
+    finally:
+        main.app.dependency_overrides.clear()
+    with pytest.raises(auth.HTTPException) as refused:
+        await auth.require_agent_operator(key)
+    assert refused.value.status_code == 403
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert (row.answers, row.override) == ([], None) and await events_of(database) == []
