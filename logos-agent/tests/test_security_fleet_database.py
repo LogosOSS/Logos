@@ -1016,17 +1016,11 @@ async def test_queue_batch_uses_registered_repository_or_none(database, fleet_se
         k: expected[k] for k in ("advisory_id", "package", "installed_version", "known_exploited", "answers")
     }
     assert pair["advisory"] == expected["advisory"] and pair["hosts"] == ["a.example.org"]
-    assert pair["subjects"] == [{"subject": f"image:{IMG}", "findings": expected["subjects"][0]["findings"]}]
-    assert snapshot_json["subjects"] == {
-        f"image:{IMG}": {
-            "kind": "image",
-            "key": IMG,
-            "hosts": [{"key": "a.example.org", "containers": host_a["containers"]}],
-        }
-    }
-    assert snapshot_json["hosts"] == {
-        "a.example.org": {k: v for k, v in host_a.items() if k not in ("key", "containers")}
-    }
+    assert pair["subjects"] == [{"refs": [f"image:{IMG}"], "findings": expected["subjects"][0]["findings"]}]
+    facts = {k: v for k, v in host_a.items() if k not in ("key", "containers")}
+    assert snapshot_json["host_groups"] == [
+        {"hosts": ["a.example.org"], "facts": {**facts, "containers": {f"image:{IMG}": host_a["containers"]}}}
+    ]
     assert json.loads(host.task.split("\nEvidence snapshot:\n", 1)[1])["checkout"] is None
 
     after = await by_id(database)
@@ -1204,7 +1198,8 @@ async def test_large_image_batch_is_split_under_the_task_cap(database, fleet_set
     for session in sessions:
         assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
         listed = json.loads(session.task.split("\nEvidence snapshot:\n", 1)[1])
-        assert len(listed["hosts"]) == 60 and list(listed["subjects"]) == [f"image:{IMG}"]
+        (group,) = listed["host_groups"]
+        assert len(group["hosts"]) == 60 and list(group["facts"]["containers"]) == [f"image:{IMG}"]
     rows = await by_id(database)
     assert {r.status for r in rows.values()} == {"analyzing"}
     assert all(len(r.claimed_hosts) == 60 for r in rows.values())
@@ -1250,3 +1245,29 @@ async def test_failed_pair_is_retried_alone(database, fleet_settings):
     rows = await by_id(database)
     assert rows[ids[0]].session_id == rows[ids[3]].session_id
     assert len({rows[ids[0]].session_id, rows[ids[1]].session_id, rows[ids[2]].session_id}) == 3
+
+
+async def test_host_package_pair_on_300_similar_hosts_fits_the_cap(database, fleet_settings):
+    profiles = [
+        {"groups": {"site": "north"}, "os": {"id": "debian", "version_id": "12"}, "kernel": "6.1.0-28-amd64"},
+        {"groups": {"site": "south"}, "os": {"id": "debian", "version_id": "12"}, "kernel": "6.1.0-28-amd64"},
+        {"groups": {"site": "north"}, "os": {"id": "ubuntu", "version_id": "24.04"}, "kernel": "6.8.0-51-generic"},
+    ]
+    keys = [f"host{i:03d}.example.org" for i in range(300)]
+    hosts = [vm(key, coverage="ok", packages={"openssl": "3.0.0"}, **profiles[i % 3]) for i, key in enumerate(keys)]
+    await security_fleet.ingest_inventory(snapshot(hosts), "t")
+    finding = vuln("CVE-2026-0001", "CRITICAL", package="openssl", installed="3.0.0", FixedVersion="3.0.1")
+    for key in keys:
+        await report(key, finding, kind="host")
+    await security_fleet.sync_assessments()
+
+    await queue_all()
+    (row,) = (await by_id(database)).values()
+    assert (row.status, row.error) == ("analyzing", None)
+    assert len(row.claimed_hosts) == 300
+    (session,) = await fleet_sessions(database)
+    assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+    listed = json.loads(session.task.split("\nEvidence snapshot:\n", 1)[1])
+    assert sorted(len(g["hosts"]) for g in listed["host_groups"]) == [100, 100, 100]
+    (pair,) = listed["assessments"]
+    assert len(pair["subjects"]) == 1 and len(pair["subjects"][0]["refs"]) == 300 and len(pair["hosts"]) == 300
