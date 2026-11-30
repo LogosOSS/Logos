@@ -111,13 +111,17 @@ export class FleetSecurity implements OnInit {
 
   ngOnInit(): void {
     void this.refresh();
-    const timer = setInterval(() => void this.refresh(), 15_000);
+    const timer = setInterval(() => void this.refresh(true, true), 15_000);
     this.destroyRef.onDestroy(() => clearInterval(timer));
   }
 
-  /** Reloads the overview; the manual refresh also reloads the detail of every expanded host. */
-  async refresh(withHosts = false): Promise<void> {
-    const hosts = withHosts ? [...this.expandedHosts()].map(key => this.loadHost(key)) : [];
+  /**
+   * Reloads the overview and, with `withHosts`, the detail of every expanded host. A quiet reload
+   * (the 15 s poll) keeps the current findings on screen until the new ones arrive. Unsent answer
+   * and override drafts live outside the host detail, so a reload keeps them.
+   */
+  async refresh(withHosts = false, quiet = false): Promise<void> {
+    const hosts = withHosts ? [...this.expandedHosts()].map(key => this.loadHost(key, quiet)) : [];
     try { this.data.set(await firstValueFrom(this.http.get<Overview>(BASE))); this.error.set(''); }
     catch (e) { this.error.set(this.message(e)); }
     finally { this.loading.set(false); }
@@ -166,9 +170,9 @@ export class FleetSecurity implements OnInit {
     this.expandedHosts.set(next);
     void this.loadHost(key);
   }
-  private async loadHost(key: string): Promise<void> {
+  private async loadHost(key: string, quiet = false): Promise<void> {
     const previous = this.details()[key]?.data ?? null;
-    this.details.update(d => ({ ...d, [key]: { loading: true, error: '', data: previous } }));
+    if (!quiet || !previous) this.details.update(d => ({ ...d, [key]: { loading: true, error: '', data: previous } }));
     try {
       const data = await firstValueFrom(this.http.get<HostDetail>(`${BASE}/hosts/${encodeURIComponent(key)}`));
       this.details.update(d => ({ ...d, [key]: { loading: false, error: '', data } }));

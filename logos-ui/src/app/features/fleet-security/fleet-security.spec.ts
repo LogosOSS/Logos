@@ -365,6 +365,24 @@ describe('Fleet security page', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('polling reloads expanded hosts quietly and keeps unsent drafts', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await render();
+      await openFinding();
+      await type(el.querySelector<HTMLTextAreaElement>('textarea.answer-input')!, 'Draft answer that is not sent yet.');
+      vi.advanceTimersByTime(15_000);
+      await settle();
+      expect(el.textContent).not.toContain('Loading findings of zeta.example.org');
+      http.expectOne(OVERVIEW).flush(overview());
+      http.expectOne(`${OVERVIEW}/hosts/zeta.example.org`)
+        .flush(detail([finding({ rationale: 'Re-rated: the new host web02 also runs this image.' })]));
+      await settle();
+      expect(el.textContent).toContain('Re-rated: the new host web02 also runs this image.');
+      expect(el.querySelector<HTMLTextAreaElement>('textarea.answer-input')!.value).toBe('Draft answer that is not sent yet.');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('renders API text as text, not HTML', async () => {
     const hostile = '<img src="x" onerror="alert(1)"><b>bold</b>';
     const data = overview();
