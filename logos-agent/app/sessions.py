@@ -1126,7 +1126,11 @@ class SessionManager:
         policy = await model_policy.refresh()
         control = await controls.current()
         running = await db.sessions_in_status(SessionStatus.RUNNING)
-        lane = _sessions_lane(running, policy)
+        # With nothing running, the watch's observations still update the
+        # resume quiet window. Use the scheduler's paused lanes so unrelated
+        # waiters elsewhere in the key's policy cannot keep resetting it.
+        watched = running or await db.sessions_in_status(SessionStatus.PAUSED)
+        lane = _sessions_lane(watched, policy)
         measured, reading = await capacity.read_load_pair(
             lane=lane if lane is not None else policy.lane(),
             ours=_ours_by_model(running, policy),
@@ -1481,8 +1485,7 @@ class SessionManager:
         else:
             await self._detach_from_model_gateway(sid, container_id)
         self._say_it_was_interrupted(sid)
-        if await db.transition_session(sid, SessionStatus.PAUSED):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "pause", "reason": reason})
+        if await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason=reason):
             logger.info("paused session %s: %s", sid, reason)
 
     def _say_it_was_interrupted(self, session_id: int) -> None:
@@ -1602,7 +1605,7 @@ class SessionManager:
         if not attached:
             logger.error("session %s could not be reattached to the session network; leaving it paused", sid)
             return False
-        if remote and not await db.transition_session(sid, SessionStatus.RUNNING):
+        if remote and not await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
             # On remote sessions the relay checks the row before accepting
             # a request. Publish its running state before thaw, while the
             # authenticated container cannot make a request yet.
@@ -1620,12 +1623,11 @@ class SessionManager:
             thawed = False
         if not thawed:
             if remote:
-                await db.transition_session(sid, SessionStatus.PAUSED)
+                await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason="Container could not resume")
                 await self._detach_from_model_gateway(sid, container_id, remote=True)
             logger.info("session %s could not be resumed; its container is not running", sid)
             return False
-        if remote or await db.transition_session(sid, SessionStatus.RUNNING):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "resume", "reason": reason})
+        if remote or await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
             logger.info("resumed session %s: %s", sid, reason)
             return True
         return False
