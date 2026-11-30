@@ -62,7 +62,7 @@ from .schemas import (
     WorkspaceCreate,
     WorkspaceStorage,
 )
-from .security_fleet import StaleSnapshot, body_limit
+from .security_fleet import BodyLimitMiddleware, StaleSnapshot
 from .security_fleet_models import InventoryInput
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
@@ -136,6 +136,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.add_middleware(BodyLimitMiddleware)
 
 
 # --- health ---------------------------------------------------------------
@@ -911,7 +912,7 @@ async def import_security_scan(
         raise HTTPException(422, str(exc)) from exc
 
 
-@app.post("/security/inventory", tags=["security"], dependencies=[Depends(body_limit(8 * 1024 * 1024))])
+@app.post("/security/inventory", tags=["security"])
 async def import_fleet_inventory(body: InventoryInput, principal: Principal = Depends(require_security_ingest)) -> dict:
     try:
         return await security_fleet.ingest_inventory(body, principal.username)

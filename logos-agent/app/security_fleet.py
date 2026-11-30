@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from . import db
@@ -16,24 +16,32 @@ class StaleSnapshot(Exception):
     """The snapshot is older than the source's last accepted one."""
 
 
-async def limit_body(request: Request, max_bytes: int) -> None:
-    """Reject a POST whose declared body exceeds max_bytes or declares none."""
-    declared = request.headers.get("content-length")
-    if declared is None:
-        if request.method == "POST":
-            raise HTTPException(413, "Content-Length is required")
-        return
-    if not declared.isdigit() or int(declared) > max_bytes:
-        raise HTTPException(413, f"Request body exceeds {max_bytes} bytes")
+BODY_LIMITS = {
+    "/security/inventory": 8 * 1024 * 1024,
+    "/security/scans/trivy": 16 * 1024 * 1024,
+}
 
 
-def body_limit(max_bytes: int):
-    """Build a route dependency that applies limit_body with a fixed ceiling."""
+class BodyLimitMiddleware:
+    """Reject oversized or undeclared POST bodies of the intake routes before anything reads them."""
 
-    async def check(request: Request) -> None:
-        await limit_body(request, max_bytes)
+    def __init__(self, app) -> None:
+        self.app = app
 
-    return check
+    async def __call__(self, scope, receive, send) -> None:
+        limit = BODY_LIMITS.get(scope.get("path")) if scope["type"] == "http" and scope["method"] == "POST" else None
+        if limit is None:
+            await self.app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is None or not (declared.isascii() and declared.isdigit()):
+            status, detail = 411, "A valid Content-Length is required"
+        elif int(declared) > limit:
+            status, detail = 413, f"Request body exceeds {limit} bytes"
+        else:
+            await self.app(scope, receive, send)
+            return
+        await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
 
 
 def _facts(host: FleetHost) -> dict[str, Any]:
@@ -43,6 +51,10 @@ def _facts(host: FleetHost) -> dict[str, Any]:
         "packages": host.packages,
         "docker": host.docker.model_dump() if host.docker else None,
     }
+
+
+def _by_name(row: dict) -> str:
+    return row["name"]
 
 
 def _container_rows(host: FleetHost) -> list[dict[str, Any]]:
@@ -58,7 +70,7 @@ def _container_rows(host: FleetHost) -> list[dict[str, Any]]:
             }
             for c in host.containers
         ),
-        key=lambda row: row["name"],
+        key=_by_name,
     )
 
 
@@ -101,7 +113,7 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
             (
                 await conn.execute(
                     text("""SELECT host_key, name, image_id, image_ref, repo_digests, compose_project, compose_service
-                            FROM security_fleet_containers WHERE host_key = ANY(:keys) ORDER BY name"""),
+                            FROM security_fleet_containers WHERE host_key = ANY(:keys)"""),
                     {"keys": keys},
                 )
             )
@@ -109,6 +121,9 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
             .all()
         ):
             stored_containers.setdefault(row["host_key"], []).append({k: v for k, v in row.items() if k != "host_key"})
+
+        for rows in stored_containers.values():
+            rows.sort(key=_by_name)
 
         added = updated = 0
         for host in body.hosts:

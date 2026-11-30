@@ -61,17 +61,31 @@ def test_inventory_limits():
         InventoryInput(**inventory(extra_field=1))
 
 
-async def test_limit_body_rejects_oversized_or_undeclared_posts():
-    from fastapi import HTTPException
-    from starlette.requests import Request
+async def post(path, headers=None, content=b"{}"):
+    import httpx
 
-    from app.security_fleet import limit_body
+    from app import main
 
-    def request(method, headers):
-        return Request({"type": "http", "method": method, "headers": headers})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        return await client.post(path, headers=headers or {}, content=content)
 
-    await limit_body(request("POST", [(b"content-length", b"10")]), 100)
-    for headers in ([(b"content-length", b"101")], []):
-        with pytest.raises(HTTPException) as caught:
-            await limit_body(request("POST", headers), 100)
-        assert caught.value.status_code == 413
+
+async def test_oversized_inventory_is_rejected_before_auth():
+    response = await post("/security/inventory", {"content-length": str(8 * 1024 * 1024 + 1)})
+    assert response.status_code == 413
+    response = await post("/security/scans/trivy", {"content-length": str(16 * 1024 * 1024 + 1)})
+    assert response.status_code == 413
+
+
+async def test_inventory_without_content_length_is_411():
+    async def chunks():
+        yield b"{}"
+
+    assert (await post("/security/inventory", content=chunks())).status_code == 411
+    assert (await post("/security/inventory", {"content-length": "1e3"})).status_code == 411
+
+
+async def test_other_routes_are_not_limited():
+    big = {"content-length": str(64 * 1024 * 1024)}
+    assert (await post("/security/inventory/other", big)).status_code != 413
+    assert (await post("/security/incidents", {"content-length": "2"})).status_code in {401, 403, 422}

@@ -203,3 +203,13 @@ async def test_removed_host_returns_when_seen_again(database):
     result = await security_fleet.ingest_inventory(snapshot([vm("a.example.org")], at=T0 + timedelta(hours=2)), "t")
     assert result["updated"] == 1 and result["added"] == 0
     assert (await host_rows(database))["a.example.org"].removed_at is None
+
+
+async def test_unchanged_host_with_mixed_container_names_is_not_updated(database):
+    names = ["Web", "db", "web-nginx-1", "webapp"]
+    host = vm("a.example.org", containers=[{"name": n, "image_id": IMG} for n in names])
+    await security_fleet.ingest_inventory(snapshot([host]), "t")
+    before = await host_rows(database)
+    result = await security_fleet.ingest_inventory(snapshot([host], at=T0 + timedelta(hours=1)), "t")
+    assert result["updated"] == 0
+    assert (await host_rows(database))["a.example.org"].updated_at == before["a.example.org"].updated_at
