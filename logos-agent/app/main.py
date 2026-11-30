@@ -904,10 +904,12 @@ def _summary_fields(row: dict) -> dict:
 
 @app.post("/security/scans/trivy", tags=["security"])
 async def import_security_scan(
-    body: security_scans.ScanInput, principal: Principal = Depends(require_agent_operator)
+    body: security_scans.ScanInput, principal: Principal = Depends(require_security_ingest)
 ) -> dict:
     try:
         return await security_scans.ingest_scan(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

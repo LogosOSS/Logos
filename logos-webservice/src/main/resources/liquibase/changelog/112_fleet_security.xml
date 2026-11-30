@@ -67,6 +67,10 @@
             CREATE INDEX idx_security_fleet_findings_advisory
                 ON security_fleet_findings(advisory_id, package, installed_version);
             CREATE INDEX idx_security_fleet_findings_subject ON security_fleet_findings(subject_kind, subject_key);
+            CREATE TABLE security_fleet_host_scans (
+                host_key TEXT PRIMARY KEY,
+                scanned_at TIMESTAMPTZ
+            );
             CREATE TABLE security_fleet_assessments (
                 id BIGSERIAL PRIMARY KEY,
                 advisory_id TEXT NOT NULL,
@@ -96,6 +100,7 @@
         <rollback>
             <dropTable tableName="security_fleet_assessment_events"/>
             <dropTable tableName="security_fleet_assessments"/>
+            <dropTable tableName="security_fleet_host_scans"/>
             <dropTable tableName="security_fleet_findings"/>
             <dropTable tableName="security_fleet_advisories"/>
             <dropTable tableName="security_fleet_images"/>

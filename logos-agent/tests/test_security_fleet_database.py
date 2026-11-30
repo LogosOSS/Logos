@@ -6,10 +6,9 @@ Run with SECURITY_TEST_DATABASE_URL=postgresql+asyncpg://... against a test DB.
 import os
 
 import pytest
+from app import db
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-
-from app import db
 from tests.fleet_database import fleet_database
 
 pytestmark = pytest.mark.skipif(
@@ -213,3 +212,147 @@ async def test_unchanged_host_with_mixed_container_names_is_not_updated(database
     result = await security_fleet.ingest_inventory(snapshot([host], at=T0 + timedelta(hours=1)), "t")
     assert result["updated"] == 0
     assert (await host_rows(database))["a.example.org"].updated_at == before["a.example.org"].updated_at
+
+
+# --- findings intake ---
+
+from app import security_scans  # noqa: E402
+
+
+def vuln(vid="CVE-2026-0001", severity="LOW", package="libc", installed="1.0", **extra):
+    return {
+        "VulnerabilityID": vid,
+        "PkgName": package,
+        "InstalledVersion": installed,
+        "Severity": severity,
+        **extra,
+    }
+
+
+def scan(vulns, at=T0, target="os", **extra):
+    base = {
+        "image_digest": IMG,
+        "scanned_at": at,
+        "report": {"Results": [{"Target": target, "Vulnerabilities": vulns}]},
+    }
+    return security_scans.ScanInput.model_validate({**base, **extra})
+
+
+async def finding_rows(engine, kind="image", key=IMG):
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text("""SELECT advisory_id, package, severity, scanned_at FROM security_fleet_findings
+                WHERE subject_kind = :k AND subject_key = :s ORDER BY advisory_id, package"""),
+            {"k": kind, "s": key},
+        )
+        return list(rows)
+
+
+async def count(engine, table):
+    async with engine.connect() as conn:
+        return (await conn.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one()
+
+
+async def test_fleet_image_scan_stores_all_severities_and_creates_no_incident(database):
+    levels = ["UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
+    body = scan([vuln(f"CVE-2026-{i:04d}", s) for i, s in enumerate(levels)])
+    result = await security_scans.ingest_scan(body, "key:1")
+    assert result["stored"] == 5 and result["unchanged"] is False and result["accepted"] == 0
+    assert [r.severity for r in await finding_rows(database)] == levels
+    assert await count(database, "security_incidents") == 0
+    async with database.connect() as conn:
+        image = (
+            await conn.execute(text("SELECT scan, scanned_at, findings_scanned_at FROM security_fleet_images"))
+        ).one()
+    assert (image.scan, image.scanned_at, image.findings_scanned_at) == ("scanned", T0, T0)
+
+
+async def test_legacy_repository_path_runs_in_addition_for_cve_ids_only(database):
+    from app import security_store
+    from app.security_models import RepositoryInput
+
+    repo = await security_store.enroll(RepositoryInput(repo_slug="example/app", verification_command="make"), "admin")
+    body = scan(
+        [vuln("CVE-2026-0001", "CRITICAL"), vuln("DLA-1234-1", "CRITICAL", package="x")], repository_id=repo["id"]
+    )
+    result = await security_scans.ingest_scan(body, "admin")
+    assert result["accepted"] == 1 and result["stored"] == 2
+    assert await count(database, "security_incidents") == 1
+    async with database.connect() as conn:
+        linked = (await conn.execute(text("SELECT repository_id FROM security_fleet_images"))).scalar_one()
+    assert linked == repo["id"]
+
+
+async def test_unknown_repository_is_rejected_before_anything_is_stored(database):
+    with pytest.raises(ValueError, match="Register the repository"):
+        await security_scans.ingest_scan(scan([vuln()], repository_id=999), "admin")
+    assert await count(database, "security_fleet_findings") == 0
+
+
+async def test_host_scan_is_stored_under_the_host_key(database):
+    body = security_scans.ScanInput.model_validate(
+        {
+            "host": "app01.example.org",
+            "scanned_at": T0,
+            "report": {"Results": [{"Target": "pkgs", "Vulnerabilities": [vuln()]}]},
+        }
+    )
+    assert (await security_scans.ingest_scan(body, "key:1"))["stored"] == 1
+    assert len(await finding_rows(database, "host", "app01.example.org")) == 1
+    assert await count(database, "security_fleet_images") == 0
+
+
+async def test_newer_scan_replaces_finding_set(database):
+    await security_scans.ingest_scan(scan([vuln("CVE-2026-0001"), vuln("CVE-2026-0002")]), "t")
+    later = T0 + timedelta(hours=1)
+    result = await security_scans.ingest_scan(scan([vuln("CVE-2026-0002", "HIGH")], at=later), "t")
+    assert result["stored"] == 1
+    rows = await finding_rows(database)
+    assert [(r.advisory_id, r.severity, r.scanned_at) for r in rows] == [("CVE-2026-0002", "HIGH", later)]
+
+
+async def test_older_scan_is_409_equal_is_noop(database):
+    await security_scans.ingest_scan(scan([vuln()]), "t")
+    same = await security_scans.ingest_scan(scan([vuln("CVE-2026-0009")]), "t")
+    assert same["unchanged"] is True and same["stored"] == 0
+    assert [r.advisory_id for r in await finding_rows(database)] == ["CVE-2026-0001"]
+    with pytest.raises(security_fleet.StaleSnapshot):
+        await security_scans.ingest_scan(scan([vuln()], at=T0 - timedelta(minutes=1)), "t")
+
+
+async def test_empty_host_report_is_recorded_and_guards_staleness(database):
+    def host_scan(vulns, at):
+        report = {"Results": [{"Target": "p", "Vulnerabilities": vulns}]}
+        return security_scans.ScanInput.model_validate({"host": "h.example.org", "scanned_at": at, "report": report})
+
+    later = T0 + timedelta(hours=1)
+    await security_scans.ingest_scan(host_scan([vuln()], T0), "t")
+    await security_scans.ingest_scan(host_scan([], later), "t")
+    assert await finding_rows(database, "host", "h.example.org") == []
+    with pytest.raises(security_fleet.StaleSnapshot):
+        await security_scans.ingest_scan(host_scan([vuln()], T0 + timedelta(minutes=5)), "t")
+
+
+async def test_distribution_advisory_ids_are_stored_not_incidents(database):
+    result = await security_scans.ingest_scan(scan([vuln("DLA-1234-1", "CRITICAL")]), "t")
+    assert result["stored"] == 1 and result["incident_ids"] == []
+    assert await count(database, "security_incidents") == 0
+
+
+async def test_duplicate_rows_in_one_request_are_merged_last_wins(database):
+    body = scan([vuln(severity="LOW"), vuln(severity="HIGH", FixedVersion="2.0")])
+    assert (await security_scans.ingest_scan(body, "t"))["stored"] == 1
+    assert [r.severity for r in await finding_rows(database)] == ["HIGH"]
+
+
+async def test_advisory_text_is_upserted_and_blank_text_keeps_the_old(database):
+    await security_scans.ingest_scan(scan([vuln(Title="First", Description="Details")]), "t")
+    later = T0 + timedelta(hours=1)
+    await security_scans.ingest_scan(scan([vuln()], at=later), "t")
+    async with database.connect() as conn:
+        row = (await conn.execute(text("SELECT title, description FROM security_fleet_advisories"))).one()
+    assert (row.title, row.description) == ("First", "Details")
+    await security_scans.ingest_scan(scan([vuln(Title="Second")], at=later + timedelta(hours=1)), "t")
+    async with database.connect() as conn:
+        row = (await conn.execute(text("SELECT title, description FROM security_fleet_advisories"))).one()
+    assert (row.title, row.description) == ("Second", "")

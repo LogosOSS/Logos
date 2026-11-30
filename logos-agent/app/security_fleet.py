@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from datetime import datetime
+from typing import Any, Literal
 
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -212,3 +213,109 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
         )
         await conn.commit()
     return {"added": added, "updated": updated, "removed": removed, "unchanged": False}
+
+
+async def store_findings(
+    subject_kind: Literal["image", "host"],
+    subject_key: str,
+    scanned_at: datetime,
+    results: list[dict],
+    by: str,
+    repository_id: int | None = None,
+) -> dict:
+    """Replace the subject's finding set with a full report.
+
+    `results` are Trivy `Results` dicts keyed by their Trivy names. The staleness marker is
+    `security_fleet_images.findings_scanned_at` for images and `security_fleet_host_scans` for
+    hosts, so an empty report is still recorded. `by` is the authorised caller.
+    """
+    rows: dict[tuple, dict[str, Any]] = {}
+    advisories: dict[str, tuple[str, str]] = {}
+    for result in results:
+        target = result.get("Target") or ""
+        for item in result.get("Vulnerabilities") or []:
+            advisory_id = item["VulnerabilityID"]
+            # Rows colliding on the unique key within one report are merged; the last one wins.
+            rows[(advisory_id, item["PkgName"], item["InstalledVersion"], target)] = {
+                "kind": subject_kind,
+                "key": subject_key,
+                "advisory": advisory_id,
+                "package": item["PkgName"],
+                "installed": item["InstalledVersion"],
+                "fixed": item.get("FixedVersion") or None,
+                "severity": item["Severity"],
+                "target": target,
+                "at": scanned_at,
+            }
+            title, description = item.get("Title") or "", item.get("Description") or ""
+            if title or description:
+                advisories[advisory_id] = (title, description)
+
+    async with db.sessionmaker()() as conn:
+        if subject_kind == "image":
+            await conn.execute(
+                text("""INSERT INTO security_fleet_images (image_id, scan, scanned_at)
+                        VALUES (:key, 'scanned', :at) ON CONFLICT (image_id) DO NOTHING"""),
+                {"key": subject_key, "at": scanned_at},
+            )
+            last = (
+                await conn.execute(
+                    text("SELECT findings_scanned_at FROM security_fleet_images WHERE image_id = :key FOR UPDATE"),
+                    {"key": subject_key},
+                )
+            ).scalar_one()
+        else:
+            await conn.execute(
+                text("INSERT INTO security_fleet_host_scans (host_key) VALUES (:key) ON CONFLICT DO NOTHING"),
+                {"key": subject_key},
+            )
+            last = (
+                await conn.execute(
+                    text("SELECT scanned_at FROM security_fleet_host_scans WHERE host_key = :key FOR UPDATE"),
+                    {"key": subject_key},
+                )
+            ).scalar_one()
+        if last is not None and scanned_at < last:
+            await conn.rollback()
+            raise StaleSnapshot("Scan is older than the last accepted one")
+        if last is not None and scanned_at == last:
+            if subject_kind == "image" and repository_id is not None:
+                await conn.execute(
+                    text("UPDATE security_fleet_images SET repository_id = :repo WHERE image_id = :key"),
+                    {"repo": repository_id, "key": subject_key},
+                )
+            await conn.commit()
+            return {"stored": 0, "unchanged": True}
+
+        await conn.execute(
+            text("DELETE FROM security_fleet_findings WHERE subject_kind = :kind AND subject_key = :key"),
+            {"kind": subject_kind, "key": subject_key},
+        )
+        if rows:
+            await conn.execute(
+                text("""INSERT INTO security_fleet_findings (subject_kind, subject_key, advisory_id, package,
+                            installed_version, fixed_version, severity, target, scanned_at)
+                        VALUES (:kind, :key, :advisory, :package, :installed, :fixed, :severity, :target, :at)"""),
+                list(rows.values()),
+            )
+        if advisories:
+            await conn.execute(
+                text("""INSERT INTO security_fleet_advisories (advisory_id, title, description)
+                        VALUES (:id, :title, :description)
+                        ON CONFLICT (advisory_id) DO UPDATE SET title = EXCLUDED.title,
+                            description = EXCLUDED.description, updated_at = now()"""),
+                [{"id": k, "title": t, "description": d} for k, (t, d) in advisories.items()],
+            )
+        if subject_kind == "image":
+            await conn.execute(
+                text("""UPDATE security_fleet_images SET findings_scanned_at = :at,
+                            repository_id = COALESCE(:repo, repository_id) WHERE image_id = :key"""),
+                {"at": scanned_at, "repo": repository_id, "key": subject_key},
+            )
+        else:
+            await conn.execute(
+                text("UPDATE security_fleet_host_scans SET scanned_at = :at WHERE host_key = :key"),
+                {"at": scanned_at, "key": subject_key},
+            )
+        await conn.commit()
+    return {"stored": len(rows), "unchanged": False}

@@ -1,27 +1,33 @@
-"""Import critical Trivy findings as evidence, including unfixed packages."""
+"""Import Trivy reports: every finding is stored as fleet evidence, critical CVE/GHSA ones also feed repositories."""
 
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 
-from . import db, security_store
+from . import db, security_fleet, security_store
 from .security_models import IncidentInput
 
 
 class TrivyVulnerability(BaseModel):
     vulnerability_id: str = Field(
-        alias="VulnerabilityID", max_length=100, pattern=r"^(CVE-[0-9]{4}-[0-9]+|GHSA-[A-Za-z0-9-]+)$"
+        alias="VulnerabilityID", max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{1,99}$"
     )
     package: str = Field(alias="PkgName", min_length=1, max_length=300)
     installed: str = Field(alias="InstalledVersion", max_length=300)
     fixed: str = Field(alias="FixedVersion", default="", max_length=300)
-    severity: str = Field(alias="Severity", max_length=30)
+    severity: str = Field(alias="Severity", pattern=r"^(?i:unknown|low|medium|high|critical)$")
     title: str = Field(alias="Title", default="", max_length=1000)
     description: str = Field(alias="Description", default="", max_length=16000)
+
+    @field_validator("severity")
+    @classmethod
+    def upper_severity(cls, value: str) -> str:
+        return value.upper()
 
 
 class TrivyResult(BaseModel):
@@ -33,11 +39,26 @@ class TrivyReport(BaseModel):
     results: list[TrivyResult] = Field(alias="Results", default_factory=list, max_length=100)
 
 
+MAX_ROWS = 20000
+LEGACY_ID = re.compile(r"^(CVE-[0-9]{4}-[0-9]+|GHSA-[A-Za-z0-9-]+)$")
+
+
 class ScanInput(BaseModel):
-    repository_id: int = Field(gt=0)
-    image_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    repository_id: int | None = Field(default=None, gt=0)
+    image_digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    host: str | None = Field(default=None, min_length=1, max_length=253)
     scanned_at: datetime
     report: TrivyReport
+
+    @model_validator(mode="after")
+    def one_target(self) -> "ScanInput":
+        if (self.image_digest is None) == (self.host is None):
+            raise ValueError("Provide exactly one of image_digest and host")
+        if self.host is not None and self.repository_id is not None:
+            raise ValueError("A host scan cannot carry a repository_id")
+        if sum(len(r.vulnerabilities) for r in self.report.results) > MAX_ROWS:
+            raise ValueError(f"Send at most {MAX_ROWS} vulnerability rows per request")
+        return self
 
     @field_validator("scanned_at")
     @classmethod
@@ -51,6 +72,8 @@ def important_findings(body: ScanInput) -> dict[str, list[dict]]:
     findings: dict[str, list[dict]] = {}
     for result in body.report.results:
         for item in result.vulnerabilities:
+            if not LEGACY_ID.match(item.vulnerability_id):
+                continue
             # Ordinary high findings are noisy. Known exploited highs arrive
             # through KEV, or an operator supplies material impact at intake.
             if item.severity.upper() != "CRITICAL":
@@ -71,13 +94,27 @@ def important_findings(body: ScanInput) -> dict[str, list[dict]]:
 
 
 async def ingest_scan(body: ScanInput, by: str) -> dict:
+    """Store the full report as fleet findings, then run the repository path when a repository is given."""
     findings = important_findings(body)
-    async with db.sessionmaker()() as conn:
-        exists = (
-            await conn.execute(text("SELECT id FROM security_repositories WHERE id=:id"), {"id": body.repository_id})
-        ).scalar_one_or_none()
-    if exists is None:
-        raise ValueError("Register the repository before importing its scan")
+    if body.repository_id is not None:
+        async with db.sessionmaker()() as conn:
+            exists = (
+                await conn.execute(
+                    text("SELECT id FROM security_repositories WHERE id=:id"), {"id": body.repository_id}
+                )
+            ).scalar_one_or_none()
+        if exists is None:
+            raise ValueError("Register the repository before importing its scan")
+    stored = await security_fleet.store_findings(
+        "image" if body.host is None else "host",
+        body.image_digest or body.host,
+        body.scanned_at,
+        [r.model_dump(by_alias=True) for r in body.report.results],
+        by,
+        body.repository_id,
+    )
+    if body.repository_id is None:
+        return {"incident_ids": [], "accepted": 0, **stored}
     accepted = []
     for advisory_id, evidence in findings.items():
         first = evidence[0]
@@ -134,4 +171,4 @@ async def ingest_scan(body: ScanInput, by: str) -> dict:
                 )
             await conn.commit()
         accepted.append(incident["id"])
-    return {"incident_ids": accepted, "accepted": len(accepted)}
+    return {"incident_ids": accepted, "accepted": len(accepted), **stored}

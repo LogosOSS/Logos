@@ -139,6 +139,17 @@ def test_report_is_bound_to_trusted_checkout(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("role", ["app_admin", "app_developer"])
+async def test_scan_intake_rejects_non_logos_admin_bearers(role, monkeypatch):
+    async def non_admin(request):
+        return auth.Principal("u", "u", frozenset({role}))
+
+    monkeypatch.setattr(auth, "current_principal", non_admin)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        response = await client.post("/security/scans/trivy", json={})
+    assert response.status_code == 403, response.text
+
+
+@pytest.mark.parametrize("role", ["app_admin", "app_developer"])
 async def test_every_security_endpoint_rejects_non_logos_admins(role):
     main.app.dependency_overrides[auth.current_principal] = lambda: auth.Principal("u", "u", frozenset({role}))
     try:
@@ -149,7 +160,6 @@ async def test_every_security_endpoint_rejects_non_logos_admins(role):
                 ("POST", "/security/repositories"),
                 ("POST", "/security/incidents"),
                 ("POST", "/security/assessments/1/actions"),
-                ("POST", "/security/scans/trivy"),
             ]:
                 response = await client.request(method, path, json={} if method == "POST" else None)
                 assert response.status_code == 403, (path, response.text)
@@ -361,3 +371,55 @@ def test_repository_enrollment_normalizes_the_verification_command():
     assert body.repo_slug == "org/repo"
     with pytest.raises(ValidationError):
         RepositoryInput(repo_slug="org/repo")
+
+
+def scan_payload(**extra):
+    return {
+        "image_digest": "sha256:" + "a" * 64,
+        "scanned_at": datetime.now(timezone.utc),
+        "report": {"Results": []},
+        **extra,
+    }
+
+
+def test_host_scan_requires_no_repository():
+    host = ScanInput.model_validate(scan_payload(image_digest=None, host="app01.example.org"))
+    assert host.host == "app01.example.org" and host.repository_id is None
+    with pytest.raises(ValidationError):
+        ScanInput.model_validate(scan_payload(image_digest=None, host="app01.example.org", repository_id=1))
+
+
+@pytest.mark.parametrize("extra", [{"image_digest": None}, {"host": "app01.example.org"}])
+def test_scan_target_is_exactly_one(extra):
+    with pytest.raises(ValidationError):
+        ScanInput.model_validate(scan_payload(**extra))
+
+
+def test_fleet_ids_and_severities_are_accepted_and_bounded():
+    def vuln(**extra):
+        return {"VulnerabilityID": "DLA-1234-1", "PkgName": "p", "InstalledVersion": "1", "Severity": "low", **extra}
+
+    def report(vulns):
+        return scan_payload(report={"Results": [{"Target": "t", "Vulnerabilities": vulns}]})
+
+    parsed = ScanInput.model_validate(report([vuln()]))
+    assert parsed.report.results[0].vulnerabilities[0].severity == "LOW"
+    for bad in ({"VulnerabilityID": "-x"}, {"VulnerabilityID": "a b"}, {"Severity": "BOGUS"}):
+        with pytest.raises(ValidationError):
+            ScanInput.model_validate(report([vuln(**bad)]))
+    many = {"Target": "t", "Vulnerabilities": [vuln(PkgName=f"p{i}") for i in range(5000)]}
+    with pytest.raises(ValidationError):
+        ScanInput.model_validate(scan_payload(report={"Results": [many] * 5}))
+
+
+async def test_ingest_key_may_post_scans_but_not_incidents():
+    principal = auth.Principal("key:7", "key:7", frozenset({"security_ingest"}))
+    main.app.dependency_overrides[auth.require_security_ingest] = lambda: principal
+    main.app.dependency_overrides[auth.current_principal] = lambda: principal
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            scan = await client.post("/security/scans/trivy", json={}, headers={"content-length": "2"})
+            assert scan.status_code == 422
+            assert (await client.post("/security/incidents", json={})).status_code == 403
+    finally:
+        main.app.dependency_overrides.clear()
