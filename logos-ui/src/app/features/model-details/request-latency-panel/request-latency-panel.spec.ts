@@ -93,7 +93,7 @@ describe('RequestLatencyPanel', () => {
 
     respond({
       range: { start: '', end: '' },
-      rows: [row(), row({ providerName: 'openai', errorCount: 2 })],
+      rows: [row(), row({ providerId: 3, providerName: 'openai', errorCount: 2 })],
     });
     await fixture.whenStable();
     fixture.detectChanges();
@@ -101,16 +101,24 @@ describe('RequestLatencyPanel', () => {
     expect(fixture.nativeElement.querySelectorAll('.latency-chart')).toHaveLength(2);
     const timings = fixture.nativeElement.querySelectorAll('.latency-chart:first-of-type .timing-metric-heading');
     expect(timings[0].textContent).toContain('arrival at Logos to the provider call');
-    expect(timings[1].textContent).toContain('until Logos receives the complete response');
-    expect(timings[2].textContent).toContain('complete non-streaming response');
-    expect(timings[2].textContent).toContain('first content event');
-    expect(timings[2].textContent).toContain('first body byte');
-    expect(fixture.componentInstance.charts()[0].metrics[2].p95Width).toBe(100);
+    expect(Array.from(timings as NodeListOf<HTMLElement>, (heading) => heading.querySelector('strong')?.textContent?.trim())).toEqual([
+      'Pre-provider latency',
+      'TTFT (from arrival)',
+      'Provider duration',
+    ]);
+    expect(timings[2].textContent).toContain('until Logos receives the complete response');
+    expect(timings[1].textContent).toContain('complete non-streaming response');
+    expect(timings[1].textContent).toContain('first content event');
+    expect(timings[1].textContent).toContain('first body byte');
+    expect(fixture.componentInstance.charts()[0].metrics.find(metric => metric.label === 'TTFT (from arrival)')?.p95Width).toBe(100);
     expect(fixture.nativeElement.querySelector('.latency-charts').textContent).toContain('must not be added');
     const rows = fixture.nativeElement.querySelectorAll('.table-row');
     expect(rows.length).toBe(2);
     expect(rows[0].textContent).toContain('azure');
     expect(rows[0].textContent).toContain('52.0 s');
+    expect(Array.from(rows[0].querySelectorAll('[data-label]') as NodeListOf<HTMLElement>, (cell) => cell.getAttribute('data-label')).slice(3))
+      .toEqual(['Pre-provider p50', 'Pre-provider p95', 'TTFT p50', 'TTFT p95', 'TTFT samples',
+        'Provider duration p50', 'Provider duration p95']);
     expect(rows[1].textContent).toContain('2 failed');
   });
 

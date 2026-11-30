@@ -62,19 +62,19 @@ export class RequestLatencyPanel {
   readonly charts = computed(() => this.rows().map(row => {
     const metrics = [
       {
-        label: 'Logos wait',
+        label: 'Pre-provider latency',
         description: 'From arrival at Logos to the provider call, including routing and queueing.',
         p50: row.queueP50Ms, p95: row.queueP95Ms,
       },
       {
-        label: 'Provider time',
-        description: 'From the provider call until Logos receives the complete response.',
-        p50: row.upstreamP50Ms, p95: row.upstreamP95Ms,
-      },
-      {
-        label: 'Time to first token',
+        label: 'TTFT (from arrival)',
         description: 'From arrival at Logos to the first recorded response event. Local: first stream chunk or the complete non-streaming response. Cloud gateway: first content event when available, or first body byte for non-streaming responses.',
         p50: row.ttftP50Ms, p95: row.ttftP95Ms,
+      },
+      {
+        label: 'Provider duration',
+        description: 'From the provider call until Logos receives the complete response. Does not include pre-provider latency.',
+        p50: row.upstreamP50Ms, p95: row.upstreamP95Ms,
       },
     ];
     const valid = (value: number | null) => value !== null && Number.isFinite(value) && value >= 0;
@@ -89,15 +89,14 @@ export class RequestLatencyPanel {
     'PROVIDER',
     'EFFORT',
     'REQUESTS',
-    'LOGOS WAIT P50',
-    'LOGOS WAIT P95',
-    'PROVIDER P50',
-    'PROVIDER P95',
+    'PRE-PROVIDER P50',
+    'PRE-PROVIDER P95',
     'TTFT P50',
     'TTFT P95',
-    // The TTFT percentiles cover only the requests that reported a first
-    // token; this column says how many that were.
+    // TTFT only covers requests with a recorded first response event.
     'TTFT N',
+    'PROVIDER DURATION P50',
+    'PROVIDER DURATION P95',
   ];
   readonly gridCols = '240fr 85fr 110fr 100fr 100fr 100fr 100fr 90fr 90fr 90fr';
   readonly formatDelay = formatDelayMs;

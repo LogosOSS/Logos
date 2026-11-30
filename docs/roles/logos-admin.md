@@ -212,16 +212,16 @@ provider of the model and for each reasoning effort. A **Local** or **Cloud** ta
 next to the provider name shows the provider type. The row shows these values,
 each as the median (p50) and as the 95th percentile (p95):
 
-- **Logos wait**: the time from the arrival of the request at Logos until the
-  call to the provider. This includes the authentication, the rate limit, the
-  budget check and the scheduling.
-- **Provider**: the time from the call to the provider until the end of the
-  response.
-- **TTFT**: the time from arrival at Logos to the first response event that Logos records.
-  For a local request, Logos records the first stream chunk or the complete non-streaming response.
-  The cloud gateway records the first content event when available, or the first body byte for a non-streaming response.
-  **TTFT N** counts the requests with this timestamp. If the count is less than **Requests**,
-  the cell shows both counts (for example, "5 of 60").
+- **Pre-provider latency**: the time from request arrival at Logos to the provider call.
+  This includes authentication, rate limits, budget checks, and scheduling.
+- **TTFT (from arrival)**: the time from request arrival at Logos to the first recorded response event.
+  Logos records the first stream chunk or the complete response for a local non-streaming request.
+  For a cloud request, Logos records the first content event when available.
+  For a cloud non-streaming request, Logos records the first body byte.
+  **TTFT N** counts the requests with this timestamp.
+  If the count is less than **Requests**, the cell shows both counts (for example, "5 of 60").
+- **Provider duration**: the time from the provider call to the end of the response.
+  It does not include pre-provider latency or measure when the client receives the last token.
 
 The **Effort** column shows the reasoning effort that Logos sent to the
 provider. Some local models accept only some effort levels. For these models,
@@ -229,7 +229,7 @@ Logos changes the effort of the client to the nearest level that the model
 accepts. The column then shows the changed level, not the level of the client.
 The value `default` shows that the request did not contain an effort.
 
-If the **Logos wait** values increase, Logos itself slows the requests down.
+An increase in **Pre-provider latency** shows a larger delay before the provider call.
 Use the time range bar to select the period.
 The bar chart shows p50 and p95 separately for each metric. Do not add these percentiles.
 

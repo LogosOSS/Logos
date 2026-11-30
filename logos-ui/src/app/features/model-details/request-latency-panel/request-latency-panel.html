@@ -52,13 +52,9 @@
           <span class="cell-errors">({{ row.errorCount }} failed)</span>
         }
       </div>
-      <div role="cell" data-label="Logos wait p50">{{ formatDelay(row.queueP50Ms) }}</div>
-      <div role="cell" data-label="Logos wait p95" class="cell-strong">
+      <div role="cell" data-label="Pre-provider p50">{{ formatDelay(row.queueP50Ms) }}</div>
+      <div role="cell" data-label="Pre-provider p95" class="cell-strong">
         {{ formatDelay(row.queueP95Ms) }}
-      </div>
-      <div role="cell" data-label="Provider p50">{{ formatDelay(row.upstreamP50Ms) }}</div>
-      <div role="cell" data-label="Provider p95" class="cell-strong">
-        {{ formatDelay(row.upstreamP95Ms) }}
       </div>
       <div role="cell" data-label="TTFT p50">{{ formatDelay(row.ttftP50Ms) }}</div>
       <div role="cell" data-label="TTFT p95" class="cell-strong">
@@ -69,6 +65,10 @@
         @if (row.ttftSamples < row.requestCount) {
           <span class="cell-muted">of {{ row.requestCount }}</span>
         }
+      </div>
+      <div role="cell" data-label="Provider duration p50">{{ formatDelay(row.upstreamP50Ms) }}</div>
+      <div role="cell" data-label="Provider duration p95" class="cell-strong">
+        {{ formatDelay(row.upstreamP95Ms) }}
       </div>
     </div>
   }
