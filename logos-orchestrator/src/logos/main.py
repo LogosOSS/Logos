@@ -2112,7 +2112,7 @@ async def _streaming_response(
                                 if chunk and not ttft_recorded:
                                     if log_id:
                                         with DBManager() as db:
-                                            db.set_time_at_first_token(log_id)
+                                            db.set_time_at_first_token(log_id, at=arrival)
                                     _record_ettft_accuracy(scheduling_stats)
                                     ttft_recorded = True
                                 _live_streams.update(request_id, stream_log.streamed_tokens())

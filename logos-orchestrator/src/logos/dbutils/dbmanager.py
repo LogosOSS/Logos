@@ -5068,7 +5068,7 @@ class DBManager:
                 return self.get_log_id_by_request_id(request_id)
             raise
 
-    def set_time_at_first_token(self, log_id: int):
+    def set_time_at_first_token(self, log_id: int, *, at: datetime.datetime | None = None):
         sql = text("""
                    UPDATE log_entry
                    SET time_at_first_token = :timestamp
@@ -5077,7 +5077,7 @@ class DBManager:
         self.session.execute(
             sql,
             {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc),
+                "timestamp": at if at is not None else datetime.datetime.now(datetime.timezone.utc),
                 "log_id": log_id,
             },
         )

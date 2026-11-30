@@ -16,6 +16,7 @@ from logos.terminal_logging import strip_ansi
 def _make_dummy_db(cost_micro_cents=None):
     class DummyDB:
         ttft_calls = []
+        first_token_timestamps = []
         payload_calls = []
         metric_calls = []
         finalize_calls = []
@@ -27,8 +28,9 @@ def _make_dummy_db(cost_micro_cents=None):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def set_time_at_first_token(self, log_id):
+        def set_time_at_first_token(self, log_id, *, at=None):
             self.ttft_calls.append(log_id)
+            self.first_token_timestamps.append(at)
 
         def finalize_billing_row(
             self,
@@ -345,7 +347,8 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatch):
+@pytest.mark.parametrize("single_chunk", [True, False])
+async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatch, single_chunk):
     """A completed stream stamps its response at the last chunk's arrival — a
     real instant captured off the client's pace — not ``None``."""
     provider_response_calls = []
@@ -359,8 +362,14 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
     )
 
     async def fake_send_stream_command(**kwargs):  # noqa: ARG001
-        yield b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
-        yield b"data: [DONE]\n\n"
+        chunk = b'data: {"id":"c1","choices":[{"delta":{"content":"hi"}}]}\n\n'
+        done = b"data: [DONE]\n\n"
+        if single_chunk:
+            yield chunk + done
+        else:
+            yield chunk
+            await main.asyncio.sleep(0.001)
+            yield done
 
     monkeypatch.setattr(
         main,
@@ -395,6 +404,12 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
     assert at is not None, "a completed stream stamps the last chunk's arrival"
     assert isinstance(at, main.datetime.datetime)
     assert at.tzinfo == main.datetime.timezone.utc
+    assert dummy_db.ttft_calls == [42]
+    first_at, = dummy_db.first_token_timestamps
+    if single_chunk:
+        assert first_at == at
+    else:
+        assert first_at < at
 
 
 @pytest.mark.asyncio
@@ -1470,7 +1485,7 @@ async def test_http_ndjson_response_preserves_content_type_and_does_not_append_s
     dummy_db = _make_dummy_db()
 
     class TtftFailingDB(dummy_db):
-        def set_time_at_first_token(self, log_id):  # noqa: ARG002
+        def set_time_at_first_token(self, log_id, *, at=None):  # noqa: ARG002
             raise RuntimeError("failed to record first token")
 
     monkeypatch.setattr(main, "DBManager", TtftFailingDB)
@@ -1526,7 +1541,7 @@ async def test_http_sse_response_delimits_recovery_after_partial_first_chunk(mon
     dummy_db = _make_dummy_db()
 
     class TtftFailingDB(dummy_db):
-        def set_time_at_first_token(self, log_id):  # noqa: ARG002
+        def set_time_at_first_token(self, log_id, *, at=None):  # noqa: ARG002
             raise RuntimeError("failed to record first token")
 
     monkeypatch.setattr(main, "DBManager", TtftFailingDB)
