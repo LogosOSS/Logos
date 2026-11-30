@@ -1,0 +1,211 @@
+<div class="security-page">
+  <a routerLink="/agents/security" class="back">← Security incidents</a>
+  <header class="page-header">
+    <div><p class="eyebrow">LOGOS ADMIN · SECURITY OPERATIONS</p><h1>Fleet security</h1>
+      <p class="subtitle">Which hosts are critically vulnerable right now, and which facts would disarm a finding.</p></div>
+    <button class="btn" (click)="refresh(true)" [disabled]="loading()">Refresh</button>
+  </header>
+  @if (error()) { <p role="alert" class="notice danger">{{ error() }}</p> }
+  @if (loading()) { <p role="status">Loading fleet security…</p> }
+  @if (data(); as overview) {
+    <section class="metrics" aria-label="Fleet totals">
+      <div class="metric urgent"><span>Critical hosts</span><strong>{{ overview.counts.critical }}</strong><small>Urgent or unconfirmed findings</small></div>
+      <div class="metric"><span>Relevant hosts</span><strong>{{ overview.counts.relevant }}</strong><small>Affected, lower impact as deployed</small></div>
+      <div class="metric"><span>Clean hosts</span><strong>{{ overview.counts.clean }}</strong><small>Fully scanned, nothing to act on</small></div>
+      <div class="metric"><span>Unknown hosts</span><strong>{{ overview.counts.unknown }}</strong><small>Stale, failed or not fully scanned</small></div>
+      <div class="metric"><span>Pending</span><strong>{{ overview.counts.pending }}</strong><small>Findings awaiting a rating</small></div>
+    </section>
+
+    <div class="filters" role="group" aria-label="Filter and group hosts">
+      <label>Rating<select name="rating" [ngModel]="ratingFilter()" (ngModelChange)="ratingFilter.set($event)">
+        <option value="all">All ratings</option>
+        @for (r of ratings; track r) { <option [value]="r">{{ label(r) }}</option> }
+        <option value="pending">Pending</option>
+      </select></label>
+      <label>Severity<select name="severity" [ngModel]="severityFilter()" (ngModelChange)="severityFilter.set($event)">
+        <option value="all">All severities</option>
+        @for (s of severities; track s) { <option [value]="s">{{ s }}</option> }
+      </select></label>
+      <label class="search">Host or image<input type="search" name="text" [ngModel]="text()" (ngModelChange)="text.set($event)"
+        placeholder="Host key or image reference" aria-describedby="filter-help"></label>
+      <label>Group<select name="grouping" [ngModel]="grouping()" (ngModelChange)="grouping.set($event)">
+        <option value="none">None</option><option value="kind">Kind</option>
+        @for (k of groupKeys(); track k) { <option [value]="k">{{ k }}</option> }
+      </select></label>
+    </div>
+    <p id="filter-help" class="muted filter-help">Rating selects hosts with such findings. Severity applies to the findings of expanded hosts. Search covers host keys and image references; advisory IDs are listed in each host's findings.</p>
+
+    @let groups = classes();
+    <section class="host-class class-critical" aria-labelledby="critical-heading">
+      <h2 id="critical-heading">Critical hosts <span class="count">({{ groups.sizes.critical }})</span></h2>
+      @if (groups.sizes.critical) {
+        <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.critical }" />
+      } @else {
+        <div class="empty"><i class="pi pi-shield" aria-hidden="true"></i><h3>No critical hosts in this view</h3>
+          <p>No host has an urgent or unconfirmed finding that matches the filters.</p></div>
+      }
+    </section>
+    <section class="setup">
+      <details class="class-relevant"><summary>Relevant <span>({{ groups.sizes.relevant }})</span></summary>
+        <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.relevant }" /></details>
+      <details class="class-clean"><summary>Clean <span>({{ groups.sizes.clean }})</span></summary>
+        <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.clean }" /></details>
+      <details class="class-unknown"><summary>Unknown: stale / failed / not fully scanned <span>({{ groups.sizes.unknown }})</span></summary>
+        <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.unknown }" /></details>
+      <details class="class-gaps"><summary>Image coverage gaps <span>({{ overview.gaps.length }})</span></summary>
+        <ul class="plain">
+          @for (g of overview.gaps; track g.image_id) {
+            <li><strong>{{ g.image_refs.length ? g.image_refs.join(', ') : shortId(g.image_id) }}</strong>
+              <code class="muted">{{ shortId(g.image_id) }}</code><br>
+              <span>{{ words(g.status) }}@if (g.gap_reason) {: {{ g.gap_reason }}}</span>
+              <span class="muted"> · Hosts: {{ g.hosts.join(', ') }}</span></li>
+          } @empty { <li class="muted">Every running image is scanned.</li> }
+        </ul></details>
+      <details class="class-removed"><summary>Removed in the last 30 days <span>({{ overview.removed.length }})</span></summary>
+        <ul class="plain">
+          @for (r of overview.removed; track r.key) {
+            <li><strong>{{ r.key }}</strong> <span class="muted">{{ r.kind }}@for (v of groupValues(r.groups); track $index) { · {{ v }}} · removed {{ r.removed_at | date:'MMM d, HH:mm' }}</span></li>
+          } @empty { <li class="muted">No hosts were removed.</li> }
+        </ul></details>
+    </section>
+  }
+</div>
+
+<ng-template #hostList let-groups>
+  @for (g of asGroups(groups); track g.label) {
+    @if (g.label) { <h3 class="group-label">{{ g.label }} <span class="count">({{ g.hosts.length }})</span></h3> }
+    <ul class="hosts">
+      @for (h of g.hosts; track h.key) {
+        <li class="host" [class.critical]="h.class === 'critical'">
+          <button type="button" class="host-toggle" (click)="toggleHost(h.key)" [attr.aria-expanded]="isExpanded(h.key)" [attr.aria-controls]="'host-' + h.key">
+            <span class="host-main"><span class="dot" aria-hidden="true"></span><strong class="host-key">{{ h.key }}</strong>
+              <span class="host-meta">{{ h.kind }}@for (v of groupValues(h.groups); track $index) { · {{ v }}}</span></span>
+            <span class="host-counts">
+              @if (h.class === 'critical') { <strong class="critical-count">{{ criticalCount(h) }} critical {{ criticalCount(h) === 1 ? 'finding' : 'findings' }}</strong> }
+              <span>{{ countParts(h).join(' · ') }}</span></span>
+          </button>
+          @if (h.class === 'unknown') { <p class="coverage">{{ coverageText(h) }}</p> }
+          @if (isExpanded(h.key)) {
+            <div class="host-detail" [id]="'host-' + h.key">
+              @let state = details()[h.key];
+              @if (state?.loading) { <p role="status" class="muted">Loading findings of {{ h.key }}…</p> }
+              @if (state?.error) { <p role="alert" class="error-text">{{ state?.error }}</p> }
+              @if (state?.data; as d) {
+                <p class="muted">{{ d.host.os?.pretty_name || ((d.host.os?.id ?? '') + ' ' + (d.host.os?.version_id ?? '')) }}@if (d.host.kernel) { · kernel {{ d.host.kernel }}}</p>
+                @if (d.containers.length) {
+                  <ul class="containers" aria-label="Containers">
+                    @for (c of d.containers; track c.name) {
+                      <li><strong>{{ c.name }}</strong> <code>{{ c.image_ref }}</code> <span class="muted">({{ shortId(c.image_id) }})@if (c.image_status !== 'scanned') { · {{ words(c.image_status) }}}</span></li>
+                    }
+                  </ul>
+                }
+                <div class="table-wrap">
+                  <table class="findings">
+                    <caption class="sr-only">Findings on {{ h.key }}</caption>
+                    <thead><tr><th scope="col">Advisory</th><th scope="col">Package</th><th scope="col">Installed → fixed</th>
+                      <th scope="col">Severity</th><th scope="col">Rating</th><th scope="col">Source</th></tr></thead>
+                    <tbody>
+                      @for (f of visibleFindings(d.findings); track findingKey(f)) {
+                        @let fid = findingId(h.key, f);
+                        <tr class="finding-row" [class.open]="expandedFinding() === fid">
+                          <td data-label="Advisory"><button type="button" class="text-btn finding-toggle" (click)="toggleFinding(fid)"
+                            [attr.aria-expanded]="expandedFinding() === fid" [attr.aria-label]="f.advisory_id + ' in ' + f.package + ': show details'">{{ f.advisory_id }}</button>
+                            @if (f.known_exploited) { <span class="exploited">Exploited</span> }</td>
+                          <td data-label="Package">{{ f.package }}</td>
+                          <td data-label="Installed → fixed">{{ f.installed_version }} → {{ f.fixed_version || '—' }}</td>
+                          <td data-label="Severity"><span class="severity">{{ f.severity }}</span></td>
+                          <td data-label="Rating"><span class="rating" [attr.data-rating]="f.effective_rating ?? (f.assessment_id === null ? 'none' : 'pending')">{{ ratingText(f) }}</span></td>
+                          <td data-label="Source">{{ sourceText(f) }}</td>
+                        </tr>
+                        @if (expandedFinding() === fid) {
+                          <tr class="finding-detail"><td colspan="6">
+                            <ng-container *ngTemplateOutlet="findingDetail; context: { $implicit: f, host: h.key }" />
+                          </td></tr>
+                        }
+                      } @empty {
+                        <tr><td colspan="6" class="muted">No findings match the filters.</td></tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              }
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  }
+</ng-template>
+
+<ng-template #findingDetail let-finding let-hostKey="host">
+  @let f = asFinding(finding);
+  <div class="evidence">
+    @if (f.title) { <h4>{{ f.title }}</h4> }
+    <p class="muted">{{ f.target }}@if (f.containers.length) { · {{ f.containers.join(', ') }}} · Trivy {{ f.severity }}</p>
+    @let id = f.assessment_id;
+    @if (id === null) {
+      <p>This severity is not assessed for the fleet. Trivy severity only.</p>
+    } @else {
+      <p><strong>Rating:</strong> {{ ratingText(f) }} · {{ sourceText(f) }}@if (f.status) { · {{ words(f.status) }}}</p>
+      @if (f.rationale) { <h5>Rationale</h5><p class="prose">{{ f.rationale }}</p> }
+      @if (f.recommended_action) {
+        <div class="recommendation"><span class="eyebrow">RECOMMENDED ACTION</span><p class="prose">{{ f.recommended_action }}</p></div>
+      }
+      @if (actionError()?.id === id) { <p role="alert" class="notice danger">{{ actionError()?.message }}</p> }
+      @if (f.questions.length) {
+        <h5>Open questions</h5>
+        @for (q of f.questions; track q.question) {
+          @let draft = draftKey(f, q.question);
+          <form class="action-form" (ngSubmit)="submitAnswer(hostKey, f, q.question)">
+            <p class="question">? {{ q.question }}</p>
+            @if (q.hosts.length) { <p class="muted">Hosts: {{ q.hosts.join(', ') }}</p> }
+            <label>Answer<textarea class="answer-input" name="answer" [(ngModel)]="answerDrafts[draft]" required minlength="20" maxlength="2000"></textarea></label>
+            <div class="actions"><button class="btn answer-submit" [disabled]="busy() || !hasText(answerDrafts[draft])">Submit answer</button>
+              <small>At least {{ minText }} characters</small></div>
+          </form>
+        }
+      }
+      @if (f.answers.length) {
+        <h5>Previous answers</h5>
+        <ul class="plain">
+          @for (a of f.answers; track $index) {
+            <li><p class="muted">{{ a.question }}</p><p class="prose">{{ a.answer }}</p>
+              <small>{{ a.by }}@if (a.at) { · {{ a.at | date:'MMM d, HH:mm' }}}</small></li>
+          }
+        </ul>
+      }
+      @if (f.override; as o) {
+        <div class="recommendation"><span class="eyebrow">ADMIN OVERRIDE</span>
+          <p><strong>{{ label(o.rating) }}</strong> — <span class="prose">{{ o.reason }}</span></p>
+          <small>{{ o.by }}@if (o.at) { · {{ o.at | date:'MMM d, HH:mm' }}}</small>
+          <div class="actions"><button type="button" class="text-btn override-remove" (click)="removeOverride(hostKey, f)" [disabled]="busy()">Remove override</button></div>
+        </div>
+      }
+      <form class="action-form" (ngSubmit)="submitOverride(hostKey, f)">
+        <h5>{{ f.override ? 'Replace the override' : 'Override the rating' }}</h5>
+        <p>Holds until the evidence changes. Record why the rating differs as deployed.</p>
+        <label>Rating<select class="override-rating" name="rating" [(ngModel)]="overrideRating[id]" required>
+          <option value="" disabled>Choose a rating</option>
+          @for (r of ratings; track r) { <option [value]="r">{{ label(r) }}</option> }
+        </select></label>
+        <label>Reason<textarea class="override-reason" name="reason" [(ngModel)]="overrideReason[id]" required minlength="20" maxlength="2000"></textarea></label>
+        <div class="actions"><button class="btn override-submit" [disabled]="busy() || !overrideRating[id] || !hasText(overrideReason[id])">Set override</button>
+          <small>At least {{ minText }} characters</small></div>
+      </form>
+      <div class="actions links">
+        <button type="button" class="text-btn" (click)="toggleEvents(id)" [attr.aria-expanded]="eventState(id) !== undefined">Event history</button>
+        @if (f.session_id) { <a class="session-link" routerLink="/agents" [queryParams]="{ session: f.session_id }">Agent session #{{ f.session_id }}</a> }
+      </div>
+      @let events = eventState(id);
+      @if (events === 'loading') { <p role="status" class="muted">Loading event history…</p> }
+      @else if (events === 'error') { <p role="alert" class="error-text">Could not load the event history.</p> }
+      @else if (events) {
+        <ol class="plain events">
+          @for (e of events; track e.id) {
+            <li>{{ e.created_at | date:'MMM d, HH:mm' }} · <strong>{{ eventLabel(e.status) }}</strong> · {{ e.created_by }}@if (eventText(e)) { — {{ eventText(e) }}}</li>
+          } @empty { <li class="muted">No events yet.</li> }
+        </ol>
+      }
+    }
+  </div>
+</ng-template>
