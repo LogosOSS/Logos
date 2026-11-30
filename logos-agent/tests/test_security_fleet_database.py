@@ -683,9 +683,10 @@ async def test_summary_counts_and_rated_flag(database):
     assert summary["pending"] == 3 and summary["failed"] == 1
     assert summary["oldest_pending_since"] is not None
     assert [(a["advisory_id"], a["rating"], a["rated"]) for a in summary["armed"]] == [
-        ("CVE-2026-0001", "unconfirmed", False),
         ("CVE-2026-0002", "urgent", True),
+        ("CVE-2026-0001", "unconfirmed", False),
     ]
+    assert (summary["armed_total"], summary["armed_truncated"]) == (2, False)
     assert isinstance(summary["generated_at"], datetime)
 
     detail = await security_fleet_views.host_detail("c.example.org")
@@ -693,6 +694,28 @@ async def test_summary_counts_and_rated_flag(database):
     assert findings["CVE-2026-0003"]["effective_rating"] is None and findings["CVE-2026-0003"]["pending"] is True
     assert findings["CVE-2026-0009"]["assessment_id"] is None and findings["CVE-2026-0009"]["pending"] is False
     assert findings["CVE-2026-0009"]["severity"] == "MEDIUM"
+
+
+async def test_armed_truncation_keeps_rated_urgent_pairs(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    defaults = [vuln(f"CVE-2026-{n:05d}", "CRITICAL") for n in range(1002)]
+    rated = [vuln(f"CVE-2099-000{n}", "CRITICAL") for n in (1, 2, 3)]
+    await report(IMG, *defaults, *rated)
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2099-0003", "unconfirmed")
+    await rate(database, "CVE-2099-0002", "urgent")
+    await rate(database, "CVE-2099-0001", "urgent")
+
+    summary = await security_fleet_views.summary()
+    assert (summary["armed_total"], summary["armed_truncated"]) == (1005, True)
+    assert len(summary["armed"]) == security_fleet_views.ARMED_LIMIT
+    assert [(a["advisory_id"], a["rating"], a["rated"]) for a in summary["armed"][:4]] == [
+        ("CVE-2099-0001", "urgent", True),
+        ("CVE-2099-0002", "urgent", True),
+        ("CVE-2099-0003", "unconfirmed", True),
+        ("CVE-2026-00000", "unconfirmed", False),
+    ]
+    assert summary["armed"][-1]["advisory_id"] == "CVE-2026-00996"
 
 
 async def test_critical_is_tracked_when_the_setting_names_only_high(database, monkeypatch):

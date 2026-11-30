@@ -207,12 +207,20 @@ async def overview() -> dict:
 
 
 async def summary() -> dict:
-    """Counts and armed pairs for alerting; armed entries carry whether a rating backs them."""
+    """Counts and armed pairs for alerting; armed entries carry whether a rating backs them.
+
+    The armed list holds at most `ARMED_LIMIT` entries: rated before unrated, urgent before
+    unconfirmed, then by key, so truncation drops the unrated defaults first.
+    """
     async with db.sessionmaker()() as conn:
         hosts, pairs, _ = await _fleet(conn)
+
+    def _armed_order(key: PairKey) -> tuple:
+        return (not pairs[key]["rated"], pairs[key]["effective_rating"] != "urgent", key)
+
     classes = Counter(host["class"] for host in hosts)
     pending = [pair for pair in pairs.values() if pair["pending"]]
-    armed = sorted(key for key, pair in pairs.items() if pair["effective_rating"] in ARMED)[:ARMED_LIMIT]
+    armed = sorted((key for key, pair in pairs.items() if pair["effective_rating"] in ARMED), key=_armed_order)
     return {
         "generated_at": datetime.now(timezone.utc),
         "hosts": {"total": len(hosts)} | {name: classes[name] for name in CLASS_ORDER},
@@ -220,6 +228,8 @@ async def summary() -> dict:
         "pending": len(pending),
         "oldest_pending_since": min((p["since"] for p in pending if p["since"] is not None), default=None),
         "failed": sum(p["status"] == "failed" for p in pairs.values()),
+        "armed_total": len(armed),
+        "armed_truncated": len(armed) > ARMED_LIMIT,
         "armed": [
             {
                 "advisory_id": key[0],
@@ -229,7 +239,7 @@ async def summary() -> dict:
                 "rated": pairs[key]["rated"],
                 "since": pairs[key]["since"],
             }
-            for key in armed
+            for key in armed[:ARMED_LIMIT]
         ],
     }
 
