@@ -1233,8 +1233,12 @@ account.
 1. Create a team in Logos. Make an admin the owner of the team.
 2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
 3. Create one API key for the team. Give this key to the orchestrator.
-4. Set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team. If it is not set, key intake is off.
-5. Restart the agent service.
+4. In the GitHub repository, open **Settings → Environments** and select the deployment environment.
+5. Add the variable `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` with the ID of the team. If it is not set, key intake is off.
+6. Deploy again. The deploy workflow writes the environment variables to the `.env` file on the VM.
+
+Set the other settings in the table below the same way. A deployment without the GitHub workflows sets them
+in the `.env` file next to `docker-compose.yaml`.
 
 The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
 it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
