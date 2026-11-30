@@ -37,12 +37,16 @@ def summarize(directory):
                     if key in group or not row["ok"] or row["variant"] != variant or row["scenario"] != scenario:
                         raise ValueError(f"Invalid sample in {path}")
                     group[key] = row
-                rounds.append({
-                    "round": rep, "percentiles_ms": check["percentiles_ms"],
-                    "cloud_phases_ms": check["stages"]["success_timing_p50_p95_p99"],
-                    "cloud_rows": check["ledger"]["observed_rows"],
-                    "cpu_s_per_1000": check["cpu_s_per_1000"], "rss_mib": check["gateway_rss_mib"],
-                })
+                rounds.append(
+                    {
+                        "round": rep,
+                        "percentiles_ms": check["percentiles_ms"],
+                        "cloud_phases_ms": check["stages"]["success_timing_p50_p95_p99"],
+                        "cloud_rows": check["ledger"]["observed_rows"],
+                        "cpu_s_per_1000": check["cpu_s_per_1000"],
+                        "rss_mib": check["gateway_rss_mib"],
+                    }
+                )
             groups[variant] = group
             results[variant] = {
                 "requests": len(group),

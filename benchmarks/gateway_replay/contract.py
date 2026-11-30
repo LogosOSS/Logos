@@ -23,6 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event
 
+import native_contract
+
 ROOT = Path(__file__).resolve().parent
 PUBLIC_KEY = "lg-bench-gw-0000"
 CLOUD_TOKEN = "bench-upstream-key"
@@ -62,6 +64,8 @@ class Provider(BaseHTTPRequestHandler):
             return
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         payload = json.loads(body) if body and "json" in self.headers.get("Content-Type", "") else {}
+        if native_contract.provider(self, body, payload):
+            return
         azure = self.headers.get("api-key") == "synthetic-azure-model-key"
         cloud = azure or self.headers.get("Authorization") == "Bearer " + CLOUD_TOKEN
         mode = payload.get("contract", "ordinary") if isinstance(payload, dict) else "ordinary"
@@ -79,6 +83,8 @@ class Provider(BaseHTTPRequestHandler):
             "included_usage": payload.get("stream_options", {}).get("include_usage"),
             "raw_sha256": hashlib.sha256(body).hexdigest() if not cloud else None,
         }
+        if payload.get("contract") == "handoff":
+            meta["local_selection"] = self.headers.get("X-Logos-Gateway-Local-Deployment")
         content_type = "application/json"
         status = 200
         if not cloud:
@@ -360,9 +366,17 @@ def call(port, case):
         return {"status": response.status, "body": reply, "headers": selected_headers}
 
 
-def probe(port):
+def shared_cases(legacy):
+    if legacy:
+        return cases()
+    # The Go gateway now owns these operations locally and canonicalizes cloud aliases.
+    moved = {"alias", "replica", "policy", "reuse-context", "messages", "native-dialect", "listing", "job", "multipart"}
+    return [c for c in cases() if c.name not in moved]
+
+
+def probe(port, legacy):
     responses = {}
-    for case in cases():
+    for case in shared_cases(legacy):
         responses[case.name] = call(port, case)
     return responses
 
@@ -383,8 +397,8 @@ SELECT coalesce(json_agg(items ORDER BY id),'[]') FROM (
 """
 
 
-def verify_ledger(rows, responses):
-    expected = [case for case in cases() if case.ledger]
+def verify_ledger(rows, responses, legacy):
+    expected = [case for case in shared_cases(legacy) if case.ledger]
     if len(rows) != len(expected):
         raise AssertionError(f"expected {len(expected)} ledger entries, observed {len(rows)}")
     for row, case in zip(rows, expected):
@@ -421,7 +435,7 @@ def verify_ledger(rows, responses):
     return dict(zip((c.name for c in expected), rows))
 
 
-def run(out):
+def run(out, legacy):
     if out.exists():
         raise FileExistsError(out)
     project = f"logos-gateway-contract-{uuid.uuid4().hex[:10]}"
@@ -546,26 +560,69 @@ else:
                 mark = int(sql("select coalesce(max(id),0) from log_entry"))
                 results[variant] = {
                     "http": json.loads(
-                        compose("exec", "-T", "client", "python", "contract.py", "probe", port, capture=True)
+                        compose(
+                            "exec",
+                            "-T",
+                            "client",
+                            "python",
+                            "contract.py",
+                            "probe",
+                            port,
+                            *(["--legacy"] if legacy else []),
+                            capture=True,
+                        )
                     )
                 }
                 # The public client may disconnect while the gateway is still reading final usage.
                 for _ in range(50):
                     rows = json.loads(sql(LEDGER_QUERY % mark))
-                    if len(rows) == sum(case.ledger is not None for case in cases()) and all(
+                    if len(rows) == sum(case.ledger is not None for case in shared_cases(legacy)) and all(
                         r["finalized"] for r in rows
                     ):
                         break
                     time.sleep(0.1)
-                results[variant]["ledger"] = verify_ledger(rows, results[variant]["http"])
+                results[variant]["ledger"] = verify_ledger(rows, results[variant]["http"], legacy)
+            offline = {}
+            local_handoff = {}
+            if not legacy:
+                local_handoff = json.loads(
+                    compose("exec", "-T", "client", "python", "contract.py", "handoff", capture=True)
+                )
+                config["services"]["go"]["environment"][
+                    "LOGOS_ORCHESTRATOR_URL"
+                ] = f"http://127.0.0.1:{native_contract.OFFLINE_PORT}"
+                composefile.write_text(json.dumps(config))
+                compose("up", "-d", "--no-deps", "--force-recreate", "go")
+                ready("go", 28082, "health")
+                mark = int(sql("select coalesce(max(id),0) from log_entry"))
+                offline["http"] = json.loads(
+                    compose("exec", "-T", "client", "python", "contract.py", "offline", capture=True)
+                )
+                for _ in range(50):
+                    rows = json.loads(sql(LEDGER_QUERY % mark))
+                    if len(rows) == 9 and all(row["finalized"] for row in rows):
+                        break
+                    time.sleep(0.1)
+                offline["ledger"] = native_contract.ledger(rows)
             with war.open("rb") as war_file, binary.open("rb") as go_file:
                 artifacts = {
                     "java_war_sha256": hashlib.file_digest(war_file, "sha256").hexdigest(),
                     "go_sha256": hashlib.file_digest(go_file, "sha256").hexdigest(),
-                    "http_cases_per_gateway": len(cases()),
+                    "http_cases_per_gateway": len(shared_cases(legacy)),
                     "ledger_rows_per_gateway": len(results["go"]["ledger"]),
                 }
-            out.write_text(json.dumps({"artifacts": artifacts, **results}, indent=2) + "\n")
+            out.write_text(
+                json.dumps(
+                    {
+                        "artifacts": artifacts,
+                        "orchestrator_offline": offline,
+                        "local_handoff": local_handoff,
+                        **results,
+                    },
+                    indent=2,
+                )
+                + "\n"
+            )
             if results["go"] != results["java"]:
                 mismatches = [
                     (area, key)
@@ -575,7 +632,8 @@ else:
                 ]
                 raise AssertionError(f"Java/Go differences: {mismatches}, details in {out}")
             print(
-                f"Verified {len(cases())} HTTP cases and {len(results['go']['ledger'])} billing rows per implementation"
+                f"Verified {len(shared_cases(legacy))} HTTP cases and "
+                f"{len(results['go']['ledger'])} billing rows per implementation"
             )
         finally:
             compose("down", "--volumes", "--remove-orphans")
@@ -587,12 +645,20 @@ if __name__ == "__main__":
     subs.add_parser("serve")
     sub = subs.add_parser("probe")
     sub.add_argument("port", type=int)
+    sub.add_argument("--legacy", action="store_true")
+    subs.add_parser("offline")
+    subs.add_parser("handoff")
     sub = subs.add_parser("run")
     sub.add_argument("--out", type=Path, required=True)
+    sub.add_argument("--legacy", action="store_true", help="exercise the earlier Java-compatible prototype")
     args = parser.parse_args()
     if args.cmd == "serve":
         ThreadingHTTPServer(("127.0.0.1", 29100), Provider).serve_forever()
     elif args.cmd == "probe":
-        print(json.dumps(probe(args.port)))
+        print(json.dumps(probe(args.port, args.legacy)))
+    elif args.cmd == "handoff":
+        print(json.dumps(native_contract.handoff()))
+    elif args.cmd == "offline":
+        print(json.dumps(native_contract.probe()))
     else:
-        run(args.out)
+        run(args.out, args.legacy)

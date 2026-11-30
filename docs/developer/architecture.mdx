@@ -34,8 +34,8 @@ Logos has two kinds of machine and one optional add-on:
 | Subsystem | Directory | What it is |
 |---|---|---|
 | **Web service** | `logos-webservice/` | Spring Boot service for identity, billing, statistics, management APIs and Liquibase schema migrations. |
-| **Inference gateway** | `logos-gateway/` | Go service for `/v1`, `/openai` and `/jobs`. It authenticates API keys, checks budgets and sends named cloud requests to their providers. Local and policy-based requests go to the orchestrator. Traefik balances traffic across gateway replicas. |
-| **Orchestrator** | `logos-orchestrator/` | FastAPI service (single instance). It classifies and schedules **local** (logosnode) and mixed requests. It holds the registry of connected worker nodes. It sends each request to the chosen provider. In the default gateway path, pure-cloud named-model traffic does not enter the orchestrator. |
+| **Inference gateway** | `logos-gateway/` | Go service for `/v1`, `/openai` and `/jobs`. It authenticates API keys, checks budgets and sends named cloud requests to their providers. The orchestrator handles automatic model selection and local GPU deployments. Traefik balances traffic across gateway replicas. |
+| **Orchestrator** | `logos-orchestrator/` | FastAPI service (single instance). It selects models for automatic routing and schedules **local** (logosnode) work. It holds the registry of connected worker nodes. It sends each request to the chosen provider. The Go gateway handles requests that name a model and use a cloud deployment. |
 | **UI** | `logos-ui/` | The Angular admin frontend. The same Traefik instance that serves the API also serves the UI. |
 | **Database** | `db/` | PostgreSQL 17 plus `pg_cron`. The Liquibase changelogs of the web service are the source of truth for the schema. |
 | **Keycloak** | `keycloak/` | The OpenID Connect provider for login. The development stack includes its own Keycloak. A production deployment uses the existing identity provider of the organisation. |

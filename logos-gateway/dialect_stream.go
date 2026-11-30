@@ -4,10 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 )
 
+type pendingFunction struct {
+	id, name  string
+	arguments strings.Builder
+}
 type dialectStream struct {
+	pending               map[string]*pendingFunction
+	functionOrder         []string
+	functionBytes         int64
 	d                     deployment
 	dst                   *streamWriter
 	started, closed, tool bool
@@ -45,7 +53,7 @@ func (s *dialectStream) start(m document) {
 	s.model = firstText(m["model"], s.model)
 	if s.d.dialect == fromMessages {
 		s.id = prefixedID(str(m["id"]), "chatcmpl-")
-		s.chat(document{"role": "assistant"}, nil)
+		s.chat(document{"role": "assistant", "content": ""}, nil)
 		return
 	}
 	s.id = prefixedID(str(m["id"]), "msg_")
@@ -70,10 +78,28 @@ func (s *dialectStream) text(value string) {
 }
 func (s *dialectStream) function(key, id, name, fragment string) {
 	s.tool = true
-	idx := s.block("tool-"+key, document{"type": "tool_use", "id": id, "name": name, "input": document{}})
-	if fragment != "" {
-		s.event("content_block_delta", document{"index": idx, "delta": document{"type": "input_json_delta", "partial_json": fragment}})
+	if s.pending == nil {
+		s.pending = make(map[string]*pendingFunction)
 	}
+	p := s.pending[key]
+	if p == nil {
+		p = &pendingFunction{}
+		s.pending[key] = p
+		s.functionOrder = append(s.functionOrder, key)
+	}
+	if id != "" {
+		p.id = id
+	}
+	if name != "" {
+		p.name = name
+	}
+	s.functionBytes += int64(len(fragment))
+	if s.functionBytes > limit {
+		s.closed = true
+		s.event("error", document{"error": document{"type": "api_error", "message": "Provider tool arguments exceed response limit"}})
+		return
+	}
+	p.arguments.WriteString(fragment)
 }
 func (s *dialectStream) finish() {
 	if s.closed || !s.started {
@@ -82,7 +108,7 @@ func (s *dialectStream) finish() {
 	s.closed = true
 	if s.d.dialect == fromMessages {
 		s.chat(document{}, chatReason(s.reason, s.tool))
-		if len(s.usage) > 0 {
+		{
 			s.event("", document{"id": s.id, "model": s.model, "object": "chat.completion.chunk", "created": s.stamp, "choices": []any{}, "usage": completionUsage(s.usage)})
 		}
 		s.dst.write([]byte("data: [DONE]\n\n"), true)
@@ -91,10 +117,18 @@ func (s *dialectStream) finish() {
 	for i := 0; i < len(s.index); i++ {
 		s.event("content_block_stop", document{"index": i})
 	}
+	for _, key := range s.functionOrder {
+		p := s.pending[key]
+		idx := s.block("tool-"+key, document{"type": "tool_use", "id": p.id, "name": p.name, "input": document{}})
+		if p.arguments.Len() > 0 {
+			s.event("content_block_delta", document{"index": idx, "delta": document{"type": "input_json_delta", "partial_json": p.arguments.String()}})
+		}
+		s.event("content_block_stop", document{"index": idx})
+	}
 	s.event("message_delta", document{"delta": document{"stop_reason": endReason(s.reason, s.tool), "stop_sequence": nil}, "usage": messageUsage(s.usage)})
 	s.event("message_stop", document{})
 }
-func (s *dialectStream) frame(body []byte) {
+func (s *dialectStream) frame(body []byte, eventType string) {
 	if s.closed {
 		return
 	}
@@ -102,21 +136,15 @@ func (s *dialectStream) frame(body []byte) {
 	if m == nil {
 		return
 	}
-	typ := str(m["type"])
+	typ := firstText(m["type"], eventType)
 	if typ == "error" || typ == "response.failed" || m["error"] != nil {
 		raw := m
 		if response := obj(m["response"]); response != nil {
 			raw = response
 		}
 		e := obj(raw["error"])
-		msg := firstText(e["message"], raw["message"], "Upstream stream failed")
-		if s.d.dialect == fromMessages {
-			s.event("", document{"error": document{"type": firstText(e["type"], "api_error"), "message": msg}})
-			s.dst.write([]byte("data: [DONE]\n\n"), true)
-		} else {
-			s.event("error", document{"error": document{"type": firstText(e["type"], "api_error"), "message": msg}})
-		}
-		s.closed = true
+		msg := firstText(e["message"], raw["error"], raw["message"], "upstream stream error")
+		s.fail(firstText(e["type"], "api_error"), msg)
 		return
 	}
 	if s.d.dialect == fromMessages {
@@ -150,8 +178,6 @@ func (s *dialectStream) frame(body []byte) {
 			switch delta["type"] {
 			case "text_delta":
 				s.chat(document{"content": delta["text"]}, nil)
-			case "thinking_delta":
-				s.chat(document{"reasoning_content": delta["thinking"]}, nil)
 			case "input_json_delta":
 				if pos, ok := s.index[idx]; ok {
 					s.chat(document{"tool_calls": []any{document{"index": pos, "function": document{"arguments": delta["partial_json"]}}}}, nil)
@@ -213,4 +239,21 @@ func (s *dialectStream) frame(body []byte) {
 			s.function(strconv.FormatInt(number(c["index"]), 10), str(c["id"]), str(f["name"]), str(f["arguments"]))
 		}
 	}
+}
+
+func (s *dialectStream) fail(kind, msg string) {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	e := document{"type": kind, "message": msg}
+	if s.d.dialect == fromMessages {
+		s.event("", document{"error": e})
+		s.dst.write([]byte("data: [DONE]\n\n"), true)
+		return
+	}
+	for i := 0; i < len(s.index); i++ {
+		s.event("content_block_stop", document{"index": i})
+	}
+	s.event("error", document{"error": e})
 }

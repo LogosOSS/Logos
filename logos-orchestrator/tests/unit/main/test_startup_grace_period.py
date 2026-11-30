@@ -400,3 +400,45 @@ async def test_a_drop_longer_ago_no_longer_extends_the_window():
 async def test_a_provider_that_never_connected_has_no_window():
     registry = _registry_with_session()
     assert registry.disconnect_grace_remaining_s(99, 120.0) == 0.0
+
+
+@pytest.mark.parametrize("queued", [False, True], ids=["sync", "jobs"])
+async def test_local_handoff_constrains_execution_and_rerouting(monkeypatch, queued):
+    """The same model is granted on a cloud endpoint and two workers."""
+    from unittest.mock import AsyncMock
+
+    body = {"model": MODEL_NAME}
+    worker = {"model_id": 10, "provider_id": 42, "type": "logosnode", "model_name": MODEL_NAME}
+    cloud = {**worker, "provider_id": 43, "type": "cloud"}
+    other_worker = {**worker, "provider_id": 41}
+    grants = [cloud, other_worker, worker]
+    headers = {"x-logos-gateway-local-deployment": "10/42"}
+    filtered = AsyncMock(side_effect=lambda ds, **kwargs: ds)
+    _stub_sync_path(monkeypatch, body, grants, filtered)
+    auth = MagicMock(api_key_id=88, team_id=None, settings={})
+    if queued:
+        execute = AsyncMock(return_value={"status_code": 200, "data": {}})
+        monkeypatch.setattr(main, "route_and_execute", execute)
+        await main.execute_proxy_job("v1/chat/completions", headers, body, "127.0.0.1", auth, None)
+    else:
+        monkeypatch.setattr(
+            main, "auth_parse_log", AsyncMock(return_value=(headers, auth, body, "127.0.0.1", None, grants))
+        )
+        execute = AsyncMock(return_value="ok")
+        monkeypatch.setattr(main, "_execute_cancelling_on_disconnect", execute)
+        await main.handle_sync_request("v1/chat/completions", _Client())
+    assert filtered.await_args.args[0] == [worker]
+    assert execute.await_args.kwargs["deployments"] == [worker]
+    assert execute.await_args.kwargs["required_provider_id"] == 42
+
+
+def test_local_handoff_cannot_select_cloud_or_restore_a_revoked_grant():
+    from logos.local_handoff import constrain_local_deployment
+
+    cloud = {"model_id": 10, "provider_id": 42, "type": "cloud"}
+    selected = {"x-logos-gateway-local-deployment": "10/42"}
+    for grants in ([cloud], []):
+        with pytest.raises(HTTPException) as failure:
+            constrain_local_deployment(selected, grants)
+        assert failure.value.status_code == 404
+    assert constrain_local_deployment({}, [cloud]) == ([cloud], None)

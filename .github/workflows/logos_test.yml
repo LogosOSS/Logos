@@ -302,11 +302,10 @@ jobs:
       - name: Run gateway tests with the race detector
         run: |
           mkdir -p "$RUNNER_TEMP/gateway-coverage"
-          builder=$(awk '$1=="FROM" && $3=="AS" && $4=="build" {print $2}' logos-gateway/Dockerfile)
           docker run --rm --network host -e LOGOS_GATEWAY_TEST_DSN -e GOTOOLCHAIN=local \
             -v "$PWD/logos-gateway:/src:ro" -w /src \
-            -v "$RUNNER_TEMP/gateway-coverage:/coverage" "$builder" sh -ec '
-              apk add --no-cache gcc musl-dev
+            -v "$RUNNER_TEMP/gateway-coverage:/coverage" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...
               go test -mod=readonly -race -count=1 -coverprofile=/coverage/go.out ./...
             '

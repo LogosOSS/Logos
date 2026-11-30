@@ -30,6 +30,8 @@ const limit = 51 << 20
 const allowedMethods = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
 
 type Gateway struct {
+	encoder answerEncoder
+	jobs    jobRuntime
 	agentState
 	admission                        *admission
 	exactDeployments, allDeployments *sql.Stmt
@@ -140,6 +142,8 @@ func run() error {
 		maxInFlight: int64(maxOwned), drainTimeout: time.Duration(drain) * time.Second, cors: parseOrigins(os.Getenv("LOGOS_CORS_ALLOWED_ORIGINS"))}
 	a.start(life)
 	g.startBatches(life)
+	g.startCloudQueue(life)
+	g.startJobs(life)
 	server := gatewayServer(configured("GO_GATEWAY_LISTEN", ":8081"), g, time.Duration(asyncTimeout)*time.Millisecond)
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.ListenAndServe() }()
@@ -201,6 +205,16 @@ func orchestratorProxy(target string) (*httputil.ReverseProxy, error) {
 		r.Out.Header = make(http.Header)
 		copyHeaders(r.Out.Header, r.In.Header)
 		r.Out.Header.Del("Proxy-Connection")
+		r.Out.Header.Del(localDeploymentHeader)
+		if pin, ok := r.In.Context().Value(localDeploymentKey{}).(string); ok {
+			r.Out.Header.Set(localDeploymentHeader, pin)
+		}
+		r.Out.Header.Del(batchPriorityHeader)
+		if id, ok := r.In.Context().Value(batchPriorityKey{}).(int); ok {
+			if secret := os.Getenv("LOGOS_INTERNAL_SECRET"); secret != "" {
+				r.Out.Header.Set(batchPriorityHeader, batchPrioritySignature(secret, id))
+			}
+		}
 	}, ModifyResponse: func(res *http.Response) error {
 		forwarded := make(http.Header)
 		copyHeaders(forwarded, res.Header)
@@ -225,7 +239,21 @@ func key(h http.Header) string {
 	return strings.TrimSpace(h.Get("X-Api-Key"))
 }
 
+const localDeploymentHeader = "X-Logos-Gateway-Local-Deployment"
+
+type localDeploymentKey struct{}
+
+// The reverse proxy writes this selector after removing fields supplied by the client.
+func (g *Gateway) proxySelectedLocal(w http.ResponseWriter, r *http.Request, d deployment) {
+	pin := strconv.Itoa(d.model) + "/" + strconv.Itoa(d.provider)
+	g.proxyLocal(w, r.WithContext(context.WithValue(r.Context(), localDeploymentKey{}, pin)))
+}
+
 func (g *Gateway) proxyLocal(w http.ResponseWriter, r *http.Request) {
+	if r.Context().Value(cloudJobKey{}) != nil {
+		reject(w, "Selected cloud deployment is no longer available", 409)
+		return
+	}
 	if g.local == nil {
 		reject(w, "logos.orchestrator.url is not configured", 503)
 		return
@@ -235,10 +263,17 @@ func (g *Gateway) proxyLocal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) acquire() bool {
+	if g.tryAcquire() {
+		return true
+	}
+	g.rejected.Add(1)
+	return false
+}
+
+func (g *Gateway) tryAcquire() bool {
 	for {
 		n := g.inFlight.Load()
 		if g.maxInFlight > 0 && n >= g.maxInFlight {
-			g.rejected.Add(1)
 			return false
 		}
 		if g.inFlight.CompareAndSwap(n, n+1) {
@@ -360,10 +395,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.ContentLength = int64(len(body))
 	r.TransferEncoding = nil
 	k.level = effectiveLogLevel(r.Header, k.level)
-	if g.serveBatch(w, r, k, policy, body, arrived) || g.handleJob(w, r, k, body) || g.serveCatalog(w, r, k) {
+	if g.serveBatch(w, r, k, policy, body, arrived) || g.handleJob(w, r, k, body) || g.serveWebSearch(w, r, body) || g.serveCatalog(w, r, k) {
 		return
 	}
-	op := cloudOperation(path, r.Method)
+	g.serveModel(w, r, k, policy, body, arrived)
+}
+
+func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, body []byte, arrived time.Time) {
+	op := cloudOperation(r.URL.EscapedPath(), r.Method)
 	if op == "" {
 		reject(w, "Not found", 404)
 		return
@@ -388,12 +427,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.direct() {
-		g.proxyLocal(w, r)
+		g.proxySelectedLocal(w, r, d)
 		return
 	}
 	if model != d.name {
 		d.requestModel = d.name
 	}
+	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, arrived) {
+		return
+	}
+	g.forwardNamed(w, r, k, policy, d, fields, body, arrived, op)
+}
+
+func (g *Gateway) forwardNamed(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, d deployment, fields object, body []byte, arrived time.Time, op string) {
+	var denied *admissionFailure
 	k.reasoningEffort = reasoningEffort(fields)
 	k.input = body
 	if g.serveCached(w, r, &k, d, fields, op, arrived) {
@@ -410,7 +457,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, denied.message, denied.status)
 		return
 	}
-	err = d.prepare(op, r.URL.RawQuery)
+	err := d.prepare(op, r.URL.RawQuery)
 	if err != nil {
 		denied = &admissionFailure{status: 502, message: "Invalid provider endpoint", cause: err}
 		if err := g.admission.recordRejection(k, d, denied); err != nil {

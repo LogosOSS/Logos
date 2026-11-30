@@ -38,7 +38,7 @@ func copyHeaders(to, from http.Header) {
 		switch key {
 		case "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer",
 			"transfer-encoding", "upgrade", "host", "content-length", "http2-settings", "expect",
-			"x-logos-agent-inference", "x-logos-agent-relay-secret", "x-logos-agent-token":
+			"x-logos-agent-inference", "x-logos-agent-relay-secret", "x-logos-agent-token", "x-logos-gateway-local-deployment":
 			continue
 		}
 		if nominated[key] || (strings.HasPrefix(key, "access-control-") && to.Get(name) != "") {
@@ -174,7 +174,9 @@ func (g *Gateway) stream(ctx context.Context, d deployment, reader *upstreamRead
 		part, err := rd.ReadSlice('\n')
 		if skipping || len(held)+len(bytes.TrimSuffix(part, []byte("\n"))) > sseLineLimit {
 			if translator != nil {
-				return errors.New("provider event exceeds dialect translation limit")
+				c.providerError = "Provider event exceeds dialect translation limit"
+				translator.fail("api_error", c.providerError)
+				return nil
 			}
 			dst.write(held, false)
 			held = nil
@@ -209,7 +211,7 @@ func (g *Gateway) stream(ctx context.Context, d deployment, reader *upstreamRead
 				} else if len(data) > 0 {
 					enriched := g.observe(ctx, d, c, data, t, reader.last)
 					if translator != nil {
-						translator.frame(enriched)
+						translator.frame(enriched, c.eventType)
 					} else if !bytes.Equal(data, enriched) {
 						offset := bytes.Index(line, data)
 						dst.write(line[:offset], false)
@@ -236,6 +238,11 @@ func (g *Gateway) stream(ctx context.Context, d deployment, reader *upstreamRead
 				if translator != nil {
 					translator.finish()
 				}
+				return nil
+			}
+			if translator != nil && (dst.client == nil || dst.client.Err() == nil) {
+				c.providerError = "Provider stream interrupted"
+				translator.fail("api_error", c.providerError)
 				return nil
 			}
 			return err

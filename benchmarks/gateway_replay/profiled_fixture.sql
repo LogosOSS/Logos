@@ -23,7 +23,7 @@ UPDATE api_keys SET key_type='application', use_custom_permissions=false,
     settings='{"budget_limit_micro_cents":80000000000,"cloud_rpm_limit":5000000,"cloud_tpm_limit":100000000}'::jsonb
 WHERE id=501;
 
--- Fanout by provider matches the request-weighted modes in results/production_context.json.
+-- Fanout by provider matches the request-weighted modes in the aggregate production profile.
 -- The two active routes are already attached to provider 501 (cloud) and 503 (local).
 CREATE TEMP TABLE profile_provider(id integer PRIMARY KEY, kind text, wanted integer, existing integer)
     ON COMMIT DROP;

@@ -89,7 +89,7 @@ func TestResolveModelPriorityAndReplicas(t *testing.T) {
 func TestProviderRequestVariants(t *testing.T) {
 	for _, tc := range []struct{ base, endpoint, op, extra, want, rewrite string }{
 		{"https://a.test/v1/", "", "embeddings", "", "https://a.test/v1/embeddings", ""},
-		{"http://private-network/base", "relative", "images/generations", "", "http://private-network/base/v1/images/generations", ""},
+		{"http://127.0.0.1/base", "relative", "images/generations", "", "http://127.0.0.1/base/v1/images/generations", ""},
 		{"https://a.test", "https://other.test/static?keep&b=1&b=2", "audio/speech", "b=3&b=4&x", "https://other.test/static?keep&b=3&b=4&x", ""},
 		{"", "https://a.test/openai/deployments/test/chat/completions?api-version=old&t=s", "responses", "", "https://a.test/openai/responses?api-version=2025-04-01-preview&t=s", "test"},
 		{"", "https://a.test/openai/deployments/voice/audio/transcriptions?api-version=old", "audio/translations", "api-version=custom", "https://a.test/openai/deployments/voice/audio/translations?api-version=custom", ""},
@@ -99,6 +99,19 @@ func TestProviderRequestVariants(t *testing.T) {
 		d := deployment{base: tc.base, endpoint: tc.endpoint, authName: "X-Service", authFormat: "Tag {}", secret: "fake"}
 		if err := d.prepare(tc.op, tc.extra); err != nil || d.target != tc.want || d.azureModel != tc.rewrite || d.headerName != "X-Service" || d.headerValue != "Tag fake" {
 			t.Errorf("%s: %s %v", tc.op, d.target, err)
+		}
+	}
+	for _, tc := range []struct {
+		base, secret string
+		denied       bool
+	}{
+		{"http://private-network", "credential", true},
+		{"http://private-network", "", false},
+		{"http://[::1]", "credential", false},
+	} {
+		d := deployment{base: tc.base, secret: tc.secret}
+		if denied := d.prepare("responses", "") != nil; denied != tc.denied {
+			t.Errorf("unexpected credential transport decision for %s", tc.base)
 		}
 	}
 	obj := []byte(`{"model":"original","stream":true,"stream_options":{"foo":"unchanged"}}`)

@@ -267,7 +267,9 @@ def deployment():
     ]
     for i, (name, sub, dashed) in enumerate(boxes):
         x, y = cols[i % 2], rows[i // 2]
-        s.comp(x, y, 270, 76, None, name, sub or (), dashed=dashed, name_size=f if len(name) > 22 else f + 2, icon=False)
+        s.comp(
+            x, y, 270, 76, None, name, sub or (), dashed=dashed, name_size=f if len(name) > 22 else f + 2, icon=False
+        )
     # GPU worker node
     s.node(1190, 40, 290, 330, "«device»", "GPU worker node")
     s.text(1335, 400, "0 … N per core node", f, 400, MUTED)
@@ -392,7 +394,7 @@ def request_flow():
     s.action(ax - 170, 440, 340, h, "logos-gateway", "checks limits, calls provider")
     s.wire(f"M {ax} {440 + h} V 590", arrow=True)
     s.action(ax - 170, 590, 340, h, "Cloud AI provider", "Azure, OpenAI")
-    # Path B: local or mixed
+    # Path B: local GPU or automatic model selection
     s.wire(f"M {dx} {dy + 60} V 440", arrow=True)
     s.text(dx + 14, 410, "[schedule]", f + 1, 700, SIGNAL, "start")
     s.action(dx - 170, 440, 340, h, "logos-orchestrator", "classifies, schedules")
@@ -424,7 +426,10 @@ def routing():
     s.text(605, 148, "inference", f, 600)
     # A stack represents the independent gateway replicas.
     for offset in (20, 10):
-        s.add(f'<rect x="{675 + offset}" y="{105 - offset}" width="280" height="140" fill="#fff" stroke="{INK}" stroke-width="2"/>')
+        s.add(
+            f'<rect x="{675 + offset}" y="{105 - offset}" width="280" height="140" '
+            f'fill="#fff" stroke="{INK}" stroke-width="2"/>'
+        )
     s.comp(675, 105, 280, 140, "«component»", "logos-gateway", "Go · × N replicas")
     s.wire("M 535 520 H 675", arrow=True)
     s.text(605, 500, "admin API", f, 600)
@@ -433,8 +438,8 @@ def routing():
     s.text(1065, 130, "direct cloud", f, 600)
     s.comp(1155, 90, 295, 120, "«external system»", "Cloud AI provider", icon=False)
     s.wire("M 955 200 H 1000 V 330 H 1155", arrow=True)
-    s.text(1077, 305, "local, mixed,", f, 600)
-    s.text(1077, 326, "jobs", f, 600)
+    s.text(1077, 305, "local GPU or", f, 600)
+    s.text(1077, 326, "auto model", f, 600)
     s.comp(1155, 270, 295, 120, "«component»", "logos-orchestrator", "FastAPI · × 1")
     s.wire("M 775 245 V 318", arrow=True)
     s.comp(655, 318, 240, 90, None, "logos-redis", "shared rate limits", name_size=f + 2)

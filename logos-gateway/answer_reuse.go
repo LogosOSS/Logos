@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/lib/pq"
 )
 
 var placeholders = regexp.MustCompile(`\{\{.*?\}\}`)
@@ -95,18 +97,29 @@ func reusableQuestion(fields object, op string) string {
 	return strings.Join(strings.Fields(placeholders.ReplaceAllString(q, " ")), " ")
 }
 
-// A stored normalized question already has the same MiniLM embedding that
-// produced the other rows in this scope. Rank that vector against the scope
-// using the same top-three intent agreement and similarity threshold.
-const cacheNearestSQL = `WITH query AS MATERIALIZED (
- SELECT embedding FROM answer_cache WHERE context_id=$1 AND question_normalized=$2
-) SELECT e.id,e.answer_template,e.intent,e.source,e.source_model_id,
- (SELECT sum(x*y) FROM unnest(query.embedding,e.embedding) AS v(x,y)) similarity
- FROM query CROSS JOIN answer_cache e WHERE e.context_id=$1
- ORDER BY similarity DESC,e.id LIMIT 3`
+const cacheNearestSQL = `SELECT e.id,e.answer_template,e.intent,e.source,e.source_model_id,
+ (SELECT sum(x::double precision*y::double precision) FROM unnest($2::real[],e.embedding) AS v(x,y)) similarity
+ FROM answer_cache e WHERE e.context_id=$1 ORDER BY similarity DESC,e.id LIMIT 3`
 
 func (g *Gateway) lookupCached(ctx context.Context, scope, question string) (cacheAnswer, error) {
-	rows, err := g.db.QueryContext(ctx, cacheNearestSQL, scope, question)
+	// Reuse a seeded embedding for identical normalized text. New wording
+	// must be encoded in the same vector space as the administrator's seeds.
+	var stored pq.Float32Array
+	var nfd string
+	var populated bool
+	err := g.db.QueryRowContext(ctx, `SELECT
+		(SELECT embedding FROM answer_cache WHERE context_id=$1 AND question_normalized=$2),
+		normalize('query: '||$2,NFD), EXISTS(SELECT FROM answer_cache WHERE context_id=$1)`, scope, question).Scan(&stored, &nfd, &populated)
+	if err != nil || !populated {
+		return cacheAnswer{}, err
+	}
+	if len(stored) == 0 {
+		stored, err = g.encoder.encode(ctx, nfd)
+		if err != nil {
+			return cacheAnswer{}, err
+		}
+	}
+	rows, err := g.db.QueryContext(ctx, cacheNearestSQL, scope, stored)
 	if err != nil {
 		return cacheAnswer{}, err
 	}
@@ -122,11 +135,11 @@ func (g *Gateway) lookupCached(ctx context.Context, scope, question string) (cac
 	if err := rows.Err(); err != nil {
 		return cacheAnswer{}, err
 	}
-	if len(answers) < 3 {
+	if len(answers) == 0 {
 		return cacheAnswer{}, nil
 	}
 	a := answers[0]
-	a.agreed = a.intent == answers[1].intent && a.intent == answers[2].intent
+	a.agreed = len(answers) == 3 && a.intent == answers[1].intent && a.intent == answers[2].intent
 	return a, nil
 }
 func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, k *gatewayKey, d deployment, fields object, op string, start time.Time) bool {
@@ -145,6 +158,7 @@ func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, k *gateway
 	a, err := g.lookupCached(r.Context(), scope, question)
 	if err != nil {
 		log.Printf("answer cache lookup failed: %T", err)
+		k.cacheMiss = &cacheMatch{}
 		return false
 	}
 	if a.score < 0.85 || !a.agreed {
@@ -163,13 +177,17 @@ func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, k *gateway
 	out := map[string]any{"id": cacheID, "object": "chat.completion", "created": time.Now().Unix(), "model": "logos-answer-cache",
 		"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": a.answer}, "finish_reason": "stop"}},
 		"usage":   map[string]int{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}, "logos": map[string]any{"answer_reuse": meta}}
-	_, err = g.db.ExecContext(r.Context(), `WITH hit AS (
+	res, err := g.db.ExecContext(r.Context(), `WITH hit AS (
 	UPDATE answer_cache SET hit_count=hit_count+1,last_hit_at=now() WHERE id=$1 AND context_id=$2 RETURNING id)
 	INSERT INTO log_entry(timestamp_request,timestamp_response,request_id,api_key_id,team_id,user_id,environment,
 	model_id,result_status,cost_finalized,settled_cost_micro_cents,privacy_level,cache_hit,cache_entry_id,cache_similarity,cache_nearest_entry_id,cache_top_k_agreed)
 	SELECT $3,now(),'gw-'||gen_random_uuid(),$4,nullif($5,0),nullif($6,0),$7,$8,'success',true,0,$9::logging_enum,true,id,$10,id,true FROM hit`, a.entry, scope, start, k.id, k.team, k.user, k.environment, d.model, k.level, a.score)
 	if err != nil {
 		log.Printf("record cache hit: %T", err)
+		return false
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Logos-Cache", "hit")

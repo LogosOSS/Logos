@@ -1,5 +1,9 @@
 \set ON_ERROR_STOP on
 BEGIN;
+-- This provider is a loopback-only synthetic endpoint in the isolated contract namespace.
+UPDATE providers SET auth_name='Authorization', auth_format='Bearer {}', api_key='bench-upstream-key',
+       base_url='http://127.0.0.1:29100'
+WHERE id=501 AND name='bench-cloud-upstream';
 INSERT INTO model_aliases(model_id,alias) VALUES (501,'contract-cloud-alias');
 INSERT INTO token_prices(type_id, model_id, provider_id, unit, min_context_tokens, service_tier, valid_from, price_per_k_unit)
 SELECT id,501,501,'token',0,'default','2020-01-01T00:00:00Z',5000
@@ -48,6 +52,15 @@ INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(501,656),(501,
 INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
 SELECT type_id,656,656,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit
 FROM token_prices WHERE model_id=501 AND provider_id=501;
+
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT type_id,658,658,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit
+FROM token_prices WHERE model_id=501 AND provider_id=501;
+
+-- A catalogued name served by both a worker and a cloud provider.
+INSERT INTO models(id,name) VALUES(659,'contract-mixed-handoff');
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(659,659,501),(660,659,503);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,659);
 
 UPDATE api_keys SET settings='{"budget_limit_micro_cents":0,"cloud_rpm_limit":1,"cloud_tpm_limit":100000}'::jsonb
 WHERE id=502 AND key_value='lg-bench-gw-budget-0000';

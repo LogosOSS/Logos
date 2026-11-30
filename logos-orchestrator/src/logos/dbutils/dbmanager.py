@@ -718,6 +718,8 @@ class DBManager:
         at startup before the first request is accepted — after that a NULL
         status is a request that is genuinely still running.
 
+        The gateway reconciles its own reservations across gateway replicas.
+
         Returns the number of rows closed.
         """
         sql = text("""
@@ -727,6 +729,7 @@ class DBManager:
                    error_message = COALESCE(error_message, :error_message)
              WHERE result_status IS NULL
                AND timestamp_response IS NULL
+               AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
             """)
         result = self.session.execute(sql, {"error_message": error_message})
         self.session.commit()

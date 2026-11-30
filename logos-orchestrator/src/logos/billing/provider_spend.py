@@ -30,7 +30,13 @@ async def check(provider_id: int) -> None:
     base = os.getenv("LOGOS_INFERENCE_GATEWAY_URL", "").rstrip("/")
     try:
         url = urlsplit(base)
-        if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None or url.query or url.fragment:
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+        ):
             raise ValueError("Invalid gateway URL")
         if not secret.strip():
             raise ValueError("Missing gateway credential")

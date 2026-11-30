@@ -33,10 +33,20 @@ func arguments(v any) document {
 	if m := obj(v); m != nil {
 		return m
 	}
-	if m := decodeDoc([]byte(str(v))); m != nil {
+	raw := strings.TrimSpace(str(v))
+	if raw == "" {
+		return document{}
+	}
+	var value any
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	if d.Decode(&value) != nil {
+		return document{"_raw": raw}
+	}
+	if m := obj(value); m != nil {
 		return m
 	}
-	return document{}
+	return document{"_raw": value}
 }
 func textPart(text string) document { return document{"type": "text", "text": text} }
 func defaultSchema(v any) any {
@@ -96,7 +106,7 @@ func toMessages(m document) document {
 					blocks = append(blocks, document{"type": "tool_use", "id": c["id"], "name": f["name"], "input": arguments(f["arguments"])})
 				}
 				if fn := obj(msg["function_call"]); fn != nil {
-					blocks = append(blocks, document{"type": "tool_use", "id": firstText(msg["name"], "tool_call"), "name": fn["name"], "input": arguments(fn["arguments"])})
+					blocks = append(blocks, document{"type": "tool_use", "id": firstText(fn["name"], "tool_call"), "name": fn["name"], "input": arguments(fn["arguments"])})
 				}
 			}
 		}
@@ -202,7 +212,7 @@ func fromMessageRequest(m document, responses bool, model string, endpoint *url.
 					results = append(results, document{"role": "tool", "tool_call_id": b["tool_use_id"], "content": output})
 				}
 			case "tool_use":
-				fn := document{"name": b["name"], "arguments": compactValue(arguments(b["input"]))}
+				fn := document{"name": b["name"], "arguments": formattedArguments(b["input"])}
 				if responses {
 					fn["type"] = "function_call"
 					fn["call_id"] = b["id"]
@@ -254,7 +264,7 @@ func fromMessageRequest(m document, responses bool, model string, endpoint *url.
 		out["messages"] = turns
 		key := "max_completion_tokens"
 		version := endpoint.Query().Get("api-version")
-		if len(version) >= 10 && version[:10] < "2024-09-01" {
+		if (strings.HasSuffix(endpoint.Path, "/completions") && !strings.HasSuffix(endpoint.Path, "/chat/completions")) || len(version) >= 10 && version[:10] < "2024-09-01" {
 			key = "max_tokens"
 		}
 		renameParam(out, m, key, "max_tokens")

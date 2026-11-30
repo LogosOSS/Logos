@@ -1,13 +1,19 @@
 package main
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPinnedModelRoutingHonorsPrivacyCostAndProvider(t *testing.T) {
@@ -86,5 +92,153 @@ func TestCloudCatalogWithoutOrchestrator(t *testing.T) {
 	g.ServeHTTP(w, req)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"first_id"`) {
 		t.Fatalf("Anthropic model API returned %s", w.Body.String())
+	}
+}
+
+func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
+	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires migrated gateway test database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var allowed bool
+	err = db.QueryRow(`SELECT current_database() IN ('logos_gateway_test','logos_gateway_selection_test') AND EXISTS(SELECT 1 FROM api_keys WHERE key_value='lg-bench-gw-0000' AND id=501)`).Scan(&allowed)
+	if err != nil || !allowed {
+		t.Fatalf("dedicated gateway fixture required")
+	}
+	g := &Gateway{db: db, admission: newAdmission(db, "")}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatal(err)
+	}
+	suffix := hex.EncodeToString(nonce[:])
+	keyValue := "selection-" + suffix
+	var testKey int
+	if err := db.QueryRow(`INSERT INTO api_keys(key_value,name,key_type,team_id,user_id,environment,log,settings,is_active,use_custom_permissions)
+		VALUES($1,$1,'developer',501,501,'test','BILLING','{}',true,true) RETURNING id`, keyValue).Scan(&testKey); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM log_entry WHERE api_key_id=$1", testKey)
+		_, _ = db.Exec("DELETE FROM api_keys WHERE id=$1", testKey)
+	})
+	scope := "go-selection-" + suffix
+	scoped := "team:501:" + scope
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM answer_cache WHERE context_id=$1`, scoped)
+	})
+	g.admission.keyStatement, err = db.Prepare(quotaQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.admission.keyStatement.Close()
+	g.exactDeployments, err = db.Prepare(deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.exactDeployments.Close()
+	g.allDeployments, err = db.Prepare(deploymentProjection + " ORDER BY p.id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.allDeployments.Close()
+	if err := g.admission.refreshProviderCaps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.admission.caps.blocked.Store(&providerLease{time.Now().Add(time.Minute), map[int]bool{}})
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-provider-token" {
+			t.Errorf("incorrect provider URL or credential")
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1}}`))
+	}))
+	t.Cleanup(provider.Close)
+	var providerID int
+	if err := db.QueryRow(`INSERT INTO providers(name,base_url,provider_type,cloud_provider_type,privacy_level,auth_name,auth_format,api_key)
+		VALUES($1,$2,'cloud','openai','CLOUD_IN_EU_BY_US_PROVIDER','Authorization','Bearer {}','test-provider-token') RETURNING id`, keyValue, provider.URL).Scan(&providerID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DELETE FROM log_entry WHERE api_key_id=$1", testKey)
+		_, _ = db.Exec("DELETE FROM api_key_provider_permissions WHERE api_key_id=$1", testKey)
+		_, _ = db.Exec("DELETE FROM api_key_model_permissions WHERE api_key_id=$1", testKey)
+		_, _ = db.Exec("DELETE FROM model_provider WHERE provider_id=$1", providerID)
+		_, _ = db.Exec("DELETE FROM providers WHERE id=$1", providerID)
+	})
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{"INSERT INTO model_provider(provider_id,model_id) VALUES ($1,501)", []any{providerID}},
+		{"INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES ($1,$2)", []any{testKey, providerID}},
+		{"INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES ($1,501)", []any{testKey}},
+	} {
+		if _, err := db.Exec(stmt.q, stmt.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.client.Transport = provider.Client().Transport
+	server := httptest.NewServer(g)
+	t.Cleanup(server.Close)
+	var private, public int
+	createPolicy := func(privacy string) int {
+		var id int
+		err := db.QueryRow(`INSERT INTO policies(name,api_key_id,threshold_privacy,threshold_cost) VALUES($1,$3,$2::threshold_enum,-1024) RETURNING id`, "selection-"+suffix, privacy, testKey).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.Exec("DELETE FROM policies WHERE id=$1", id) })
+		return id
+	}
+	private = createPolicy("LOCAL")
+	public = createPolicy("CLOUD_NOT_IN_EU_BY_US_PROVIDER")
+	for i := 0; i < 3; i++ {
+		_, err := db.Exec(`INSERT INTO answer_cache(context_id,question_raw,question_normalized,embedding,intent,answer_template,source) VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'customer-help','stored answer','seed')`, scoped, fmt.Sprintf("test question %d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		question, scope, policy string
+		code, calls             int
+		hit                     bool
+	}{
+		{"absent question", scope, strconv.Itoa(public), 200, 1, false},
+		{"test question 0", scope, strconv.Itoa(public), 200, 1, true},
+		{"test question 0", scope + "-other", strconv.Itoa(public), 200, 2, false},
+		{"test question 0", "", strconv.Itoa(private), 404, 2, false},
+		{"invalid policy", "", "not-an-id", 400, 2, false},
+	}
+	for _, tc := range tests {
+		doc, _ := json.Marshal(map[string]any{"model": "bench-cloud-model", "messages": []map[string]string{{"role": "user", "content": tc.question}}})
+		r, err := http.NewRequest("POST", server.URL+"/openai/chat/completions", strings.NewReader(string(doc)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Api-Key", keyValue)
+		r.Header.Set("Policy", tc.policy)
+		if tc.scope != "" {
+			r.Header.Set("Logos-Context", tc.scope)
+		}
+		res, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply object
+		err = json.NewDecoder(res.Body).Decode(&reply)
+		res.Body.Close()
+		if err != nil || res.StatusCode != tc.code || int(calls.Load()) != tc.calls || (res.Header.Get("X-Logos-Cache") == "hit") != tc.hit {
+			t.Fatalf("question=%s, status %d, body %s, provider calls %d", tc.question, res.StatusCode, reply, calls.Load())
+		}
 	}
 }

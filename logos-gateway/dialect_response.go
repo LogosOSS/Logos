@@ -49,7 +49,7 @@ func completionUsage(u document) document {
 }
 func endReason(reason string, tool bool) string {
 	switch reason {
-	case "length", "max_output_tokens", "max_tokens":
+	case "length", "max_output_tokens", "max_tokens", "model_context_window_exceeded":
 		return "max_tokens"
 	case "tool_calls", "function_call", "tool_use":
 		return "tool_use"
@@ -87,30 +87,29 @@ func translateReply(d deployment, m document) document {
 	}
 	model := firstText(m["model"], d.name)
 	if d.dialect == fromMessages {
-		var texts, reasoning []string
+		var texts []string
 		var calls []any
 		for _, v := range arr(m["content"]) {
 			b := obj(v)
 			switch str(b["type"]) {
 			case "text":
 				texts = append(texts, str(b["text"]))
-			case "thinking":
-				reasoning = append(reasoning, str(b["thinking"]))
+			case "tool_result":
+				if text := plain(b["content"], "\n"); text != "" {
+					texts = append(texts, text)
+				}
 			case "tool_use":
-				calls = append(calls, document{"id": b["id"], "type": "function", "function": document{"name": b["name"], "arguments": compactValue(arguments(b["input"]))}})
+				calls = append(calls, document{"id": b["id"], "type": "function", "function": document{"name": b["name"], "arguments": formattedArguments(b["input"])}})
 			}
 		}
-		msg := document{"role": "assistant", "content": strings.Join(texts, "")}
-		if len(texts) == 0 && len(calls) > 0 {
+		msg := document{"role": "assistant", "content": strings.Join(texts, ""), "refusal": nil}
+		if len(texts) == 0 {
 			msg["content"] = nil
-		}
-		if len(reasoning) > 0 {
-			msg["reasoning_content"] = strings.Join(reasoning, "")
 		}
 		if len(calls) > 0 {
 			msg["tool_calls"] = calls
 		}
-		choice := document{"index": 0, "message": msg, "finish_reason": chatReason(str(m["stop_reason"]), len(calls) > 0)}
+		choice := document{"index": 0, "message": msg, "logprobs": nil, "finish_reason": chatReason(str(m["stop_reason"]), len(calls) > 0)}
 		return document{"id": prefixedID(str(m["id"]), "chatcmpl-"), "model": model, "object": "chat.completion", "created": time.Now().Unix(), "choices": []any{choice}, "usage": completionUsage(obj(m["usage"]))}
 	}
 	content := []any{}
@@ -165,4 +164,36 @@ func translatedBody(d deployment, raw []byte) []byte {
 		return raw
 	}
 	return result
+}
+
+// An upstream may return an argument string directly; preserve its original bytes.
+// Object arguments are encoded in the same format as the Messages compatibility API.
+func formattedArguments(value any) string {
+	if raw, ok := value.(string); ok {
+		return raw
+	}
+	if value == nil {
+		value = document{}
+	}
+	raw := compactValue(value)
+	var out strings.Builder
+	quoted, escaped := false, false
+	for _, r := range raw {
+		out.WriteRune(r)
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quoted && r == '\\' {
+			escaped = true
+			continue
+		}
+		if r == '"' {
+			quoted = !quoted
+		}
+		if !quoted && (r == ',' || r == ':') {
+			out.WriteByte(' ')
+		}
+	}
+	return out.String()
 }

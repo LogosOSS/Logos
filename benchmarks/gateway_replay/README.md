@@ -1,0 +1,52 @@
+# Inference gateway replay
+
+The replay runs the publicly routed inference APIs against either the Java gateway on main at `2bb398709ed1eab434132c05d2d784aa03c03e9a` or the standalone Go service. Each gets two CPU cores and 2 GiB RAM under Linux. Both use the same PostgreSQL instance on a Docker volume with synchronous commits, Valkey, prices, deterministic request schedule and synthetic upstream. The runner stops the other gateway and verifies its port is closed in every round.
+
+## Workload
+
+The production profile covers 23–29 November 2026 UTC. It contains 144,489 logged requests after excluding provider benchmarks. Of those, 43,754 used direct cloud billing. The selected one-minute window has 166 direct cloud and 24 other arrivals. The generator replays this window using synthetic text, rounded service times, token counts, per-second arrivals and a deterministically assigned endpoint mix. The other 24 requests go through an HTTP stand-in for local orchestration. Production request content and identifiers are unnecessary. [Weekly aggregates](results/production-profile.json) · [Replay input](results/windows.json)
+
+* The **peak** run reproduces the arrival clock and service delays. The streaming share is set to 20% before assigning operations. Embeddings use ordinary JSON.
+* The **stress** run sends eight copies of the window on an eight-times-compressed clock with minimal provider delay and a 50% streaming setting. Each gateway receives 1,520 requests per repetition.
+* The gateway uses an application key with both shared rate limits, a monthly budget, 39 allowed deployments and 170,000 prior ledger rows. Another key has 25,000 rows. The fixture includes 37 teams, 170 keys, 130 models, 190 deployments and 340 price rows. The production tables were larger.
+* Each fresh gateway first serves an additional 1,520 warm-up requests. The reported results exclude those requests. Both arms exercise durable writes. Status, content, token usage and prices are checked for every response. The verifier independently compares all new cloud ledger rows and their token usage against the expected multiset.
+
+## Interpreting timings
+
+**End-to-end** runs from sending the request to consuming its complete HTTP response. **Outside the provider** is computed for each request by subtracting the service time measured by the synthetic upstream before aggregating percentiles. It includes client, transport, gateway and storage time. **Arrival to forwarding** is a separate database measurement between the gateway's two timestamps. In production Java's p95 for that phase was 346.888 ms. Both implementations perform it in a few milliseconds on the isolated fixture. The replay cannot establish what caused the longer production tail.
+
+PostgreSQL clock phases, client time to first content and the complete response are reported separately for each round. CPU seconds per 1,000 requests include the gateway, PostgreSQL and Valkey cgroups. RSS covers the gateway process. The JVM also hosts the management application during its run. This experiment measures neither WAN TLS nor real provider inference, geographic latency or GPU contention. The tested mix covers Chat Completions, Responses and Embeddings. The functional suite covers additional operations.
+
+## Reproduction
+
+Use a Docker host with enough capacity for the gateway, database, Valkey, workload generator and upstream. Install Git, Go 1.26.11, Java 25, Maven, Python 3 and the PostgreSQL command-line client. From the repository root, export paths to the binaries and the Java reference. The following commands use a new scratch directory.
+
+```sh
+scratch=$(mktemp -d)
+export GATEWAY_REPLAY_BIN="$scratch/bin"
+mkdir -p "$GATEWAY_REPLAY_BIN"
+git worktree add --detach "$scratch/reference" 2bb398709ed1eab434132c05d2d784aa03c03e9a
+mvn -q -f "$scratch/reference/logos-webservice/pom.xml" -DskipTests package
+export GATEWAY_REPLAY_WAR="$scratch/reference/logos-webservice/target/logos-webservice-0.0.1-SNAPSHOT.war"
+export GATEWAY_REPLAY_JRE=eclipse-temurin:25-jre
+
+# Use amd64 instead of arm64 on an x86-64 Docker host.
+export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
+go -C logos-gateway build -trimpath -o "$GATEWAY_REPLAY_BIN/gateway" .
+go -C benchmarks/gateway_replay build -trimpath -o "$GATEWAY_REPLAY_BIN/replay" ./cmd/replay
+go -C benchmarks/gateway_replay build -trimpath -o "$GATEWAY_REPLAY_BIN/upstream" ./cmd/upstream
+
+cd benchmarks/gateway_replay
+python3 contract.py run --out "$scratch/contract.json"
+python3 measure.py setup
+for pair in 'go 1' 'java 1' 'java 2' 'go 2' 'go 3' 'java 3'; do
+  set -- $pair
+  python3 measure.py run --variant "$1" --round "$2" --out "$scratch/samples"
+done
+python3 summarize.py "$scratch/samples" > "$scratch/comparison.json"
+docker compose -f compose.yaml down --volumes
+```
+
+The quantitative project is named `logos-gateway-replay` and uses localhost port 35440. The contract test creates and removes a separate project. Its Go-only cases explicitly verify that the configured orchestrator port refuses connections. The Java comparison uses a reference WAR built before the public gateway moved out of the management service. Its SHA-256 and the measured Go executable's SHA-256 are recorded in the contract output.
+
+The initial three paired rounds and the later integrated build have separate result files. Each raw sample carries the implementation, scenario, round and deterministic request ID. The percentile calculation uses nearest rank. Pairwise differences compare the same request in the same repetition. [Initial comparison](results/initial-comparison.json) · [Initial samples](results/initial-samples.jsonl.gz) · [Integrated HTTP and billing contracts](results/integrated-contract.json)

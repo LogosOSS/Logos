@@ -288,7 +288,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.http.services.logos-gateway-svc.loadbalancer.server.port=8081"
-      - "traefik.http.routers.inference-v1.rule=PathPrefix(`/v1`)"
+      - "traefik.http.routers.inference-v1.rule=PathPrefix(`/v1`) || PathPrefix(`/v2`) || Path(`/pooling`) || Path(`/score`) || Path(`/rerank`) || Path(`/classify`) || Path(`/tokenize`) || Path(`/detokenize`)"
       - "traefik.http.routers.inference-v1.entrypoints=internal8090"
       - "traefik.http.routers.inference-v1.service=logos-gateway-svc"
       - "traefik.http.routers.inference-v1.middlewares=rl-model"

@@ -23,7 +23,7 @@ Applications send inference requests through OpenAI-compatible SDKs or scripts.
 Three services run on the core node:
 
 - The Go **Inference Gateway** checks API keys and forwards requests for named cloud models to their providers.
-- The FastAPI **Orchestrator** registers workers and schedules requests for local models, mixed deployments and routing policies.
+- The FastAPI **Orchestrator** registers workers, selects models for automatic routing and schedules work on GPU nodes.
 - The Spring Boot **Webservice** provides the management API for identity, access, billing and statistics. It also manages the database schema.
 
 The UI uses an external identity provider for login. Inference clients use API keys.
@@ -78,7 +78,7 @@ profiles.
 - **`logos-gateway`** — Traefik distributes inference requests across these replicas.
   Each replica checks the shared cloud rate limits and records usage in PostgreSQL.
 - **`logos-webservice`** — The management service applies schema changes with Liquibase. Liquibase locks each database migration.
-- **`logos-orchestrator`** — One instance holds the live worker registry and schedules local and mixed requests.
+- **`logos-orchestrator`** — One instance holds the live worker registry and schedules GPU work.
 - **Worker nodes** open an **outbound WebSocket** to the orchestrator. The core
   does not connect into a worker. Thus NAT and locked-down GPU networks work
   without inbound ports.
@@ -126,8 +126,12 @@ The gateway authenticates the API key and selects the route.
 
 | Route | Request | Service |
 |---|---|---|
-| Direct cloud | A supported operation names a model with only eligible direct cloud deployments. | The gateway checks rate limits and budgets, calls the cloud provider and records usage. |
-| Orchestrator | Local models, mixed deployments, routing policies, jobs and model listings. | The gateway forwards the request. For inference, the orchestrator selects a deployment, calls it and records usage. |
+| Direct cloud | The client names a model. The gateway selects a cloud deployment that the key and policy permit. | The gateway checks rate limits and budgets, calls the cloud provider and records usage. |
+| Orchestrator | The request needs automatic model selection or a local GPU deployment. | The gateway forwards the request. For inference, the orchestrator selects a deployment, calls it and records usage. |
+
+The gateway also serves model listings and the OpenAI Files and Batch APIs.
+A provider can run the entire batch. The gateway checks each named model and records the provider's final usage.
+For batches that Logos runs, the gateway sends each line through the same model route as an individual request.
 
 <img
   src={useBaseUrl('/img/system-design/request-flow.svg')}

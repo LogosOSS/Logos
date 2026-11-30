@@ -113,7 +113,7 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 
 Public inference traffic passes through the rate gateway and Traefik to `logos-gateway`.
 The Go service authenticates Logos keys, forwards named cloud models to their providers,
-and sends local and policy-based requests to the orchestrator. The webservice owns the
+and sends automatic model selection and local GPU work to the orchestrator. The webservice owns the
 management APIs and database migrations.
 
 <p align="center">

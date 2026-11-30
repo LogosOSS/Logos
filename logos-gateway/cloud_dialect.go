@@ -259,6 +259,10 @@ func multipartModel(ct string, body []byte, model string) ([]byte, error) {
 	if model == "" {
 		return body, nil
 	}
+	return rewriteMultipartField(ct, body, "model", model)
+}
+
+func rewriteMultipartField(ct string, body []byte, field, value string) ([]byte, error) {
 	_, params, err := mime.ParseMediaType(ct)
 	if err != nil {
 		return nil, err
@@ -281,8 +285,8 @@ func multipartModel(ct string, body []byte, model string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if p.FormName() == "model" {
-			_, err = io.WriteString(part, model)
+		if p.FormName() == field && p.FileName() == "" {
+			_, err = io.WriteString(part, value)
 		} else {
 			_, err = io.Copy(part, p)
 		}

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,9 +106,7 @@ func (p batchProvider) authorize(req *http.Request) error {
 		}
 		return nil
 	}
-	host := strings.TrimSuffix(strings.ToLower(req.URL.Hostname()), ".")
-	ip := net.ParseIP(host)
-	if req.URL.Scheme != "https" && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+	if !credentialTransportSecure(req.URL) {
 		return batchFail(502, "batch_upstream_unreachable", "The batch provider requires HTTPS for credentials")
 	}
 	if strings.EqualFold(p.kind, "azure") {
@@ -134,6 +131,10 @@ func (p batchProvider) authorize(req *http.Request) error {
 }
 
 func (g *Gateway) batchCall(ctx context.Context, p batchProvider, method, resource, id, sub, query string, data []byte, media string) (*http.Response, error) {
+	return g.batchCallWithTimeout(ctx, p, method, resource, id, sub, query, data, media, 5*time.Minute)
+}
+
+func (g *Gateway) batchCallWithTimeout(ctx context.Context, p batchProvider, method, resource, id, sub, query string, data []byte, media string, timeout time.Duration) (*http.Response, error) {
 	target, err := p.requestURL(resource, id, sub, query)
 	if err != nil {
 		return nil, err
@@ -150,7 +151,7 @@ func (g *Gateway) batchCall(ctx context.Context, p batchProvider, method, resour
 	}
 	client := g.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Timeout = 5 * time.Minute
+	client.Timeout = timeout
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, batchFail(502, "batch_upstream_unreachable", "Batch API upstream unreachable")

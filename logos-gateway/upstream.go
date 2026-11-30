@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -118,6 +119,24 @@ func alignOperation(endpoint, operation string) string {
 	return match[1] + "/" + operation + "?" + builderPairs(pairs, true)
 }
 
+func credentialTransportSecure(u *url.URL) bool {
+	if u == nil || u.Hostname() == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme != "http" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "localhost" {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
+}
+
 func (d *deployment) prepare(op, extraQuery string) error {
 	endpoint := strings.TrimSpace(d.endpoint)
 	if strings.HasPrefix(endpoint, "http") {
@@ -149,6 +168,9 @@ func (d *deployment) prepare(op, extraQuery string) error {
 	}
 	if strings.TrimSpace(d.secret) == "" {
 		return nil
+	}
+	if !credentialTransportSecure(u) {
+		return errors.New("Provider credentials require HTTPS or loopback HTTP")
 	}
 	name, format := strings.TrimSpace(d.authName), d.authFormat
 	if name == "" {

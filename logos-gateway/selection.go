@@ -54,10 +54,16 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 	}
 	var chosen deployment
 	matched := hint == ""
+	pinnedProvider := 0
+	_, numericHint := strconv.ParseUint(hint, 10, 64)
 	for _, d := range ds {
-		if hint != "" && hint != strconv.Itoa(d.provider) && !strings.EqualFold(hint, d.providerName) {
+		if hint != "" && hint != strconv.Itoa(d.provider) && (numericHint == nil || !strings.EqualFold(hint, d.providerName)) {
 			continue
 		}
+		if hint != "" && pinnedProvider != 0 && pinnedProvider != d.provider {
+			return deployment{}, &admissionFailure{400, "Ambiguous provider name, specify the provider ID", nil}
+		}
+		pinnedProvider = d.provider
 		matched = true
 		if privacyRank(d.privacy, len(privacyLevels)-1) > privacyRank(policy.privacy, 0) {
 			continue
