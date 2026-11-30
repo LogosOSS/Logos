@@ -88,7 +88,9 @@ class LogosNodeDataProvider:
         # through the gate untouched — measured on dev: 60 concurrent
         # requests, zero holds. Counting our own sends closes that window.
         self._forwarded_since_snapshot: Dict[int, int] = {}
-        self._snapshot_marker: Optional[str] = None
+        self._snapshot_marker: tuple[str | None, int | None] | None = None
+        self._active_at_snapshot: dict[int, int] = {}
+        self._fresh_reservations: dict[int, set[str]] = {}
         # Scheduler state memoised per runtime revision : the lane
         # signals and per-model views are pure functions of (latest_runtime,
         # model registration), and the registry replaces latest_runtime and
@@ -99,7 +101,7 @@ class LogosNodeDataProvider:
         # revision-keyed lookup is the only work the hot path still needs.
         # Both read and write happen on the event-loop thread — no locking.
         self._view_cache: Dict[tuple, Optional[ModelSchedulerView]] = {}
-        self._lane_signals_cache: Optional[tuple[int, List[LaneSchedulerSignals]]] = None
+        self._lane_signals_cache: Optional[tuple[tuple[str, int], List[LaneSchedulerSignals]]] = None
         self._lock = threading.RLock()
         self._provider_config = self._load_provider_config()
 
@@ -141,6 +143,8 @@ class LogosNodeDataProvider:
             self._model_id_to_name = desired
             for model_id in removed_ids:
                 self._model_active.pop(model_id, None)
+                self._active_at_snapshot.pop(model_id, None)
+                self._fresh_reservations.pop(model_id, None)
                 self._model_active_by_key.pop(model_id, None)
             for model_id in desired:
                 self._model_active.setdefault(model_id, 0)
@@ -849,6 +853,12 @@ class LogosNodeDataProvider:
         runtime = snap.get("runtime") or {}
         return bool(runtime.get("sleep_mode_disabled"))
 
+    def _record_reservation(self, model_id: int, request_id: Optional[str]) -> None:
+        self._observe_runtime_revision()
+        if request_id:
+            self._active_request_ids[request_id] = model_id
+            self._fresh_reservations.setdefault(model_id, set()).add(request_id)
+
     def _bump_active(self, model_id: int, delta: int, api_key_id: Optional[int] = None) -> None:
         """Move the in-flight count for a model — and for one of its callers.
 
@@ -870,10 +880,10 @@ class LogosNodeDataProvider:
         self, model_id: int, request_id: Optional[str] = None, api_key_id: Optional[int] = None
     ) -> None:
         with self._lock:
+            if request_id and request_id in self._active_request_ids:
+                return
+            self._record_reservation(model_id, request_id)
             if request_id:
-                if request_id in self._active_request_ids:
-                    return
-                self._active_request_ids[request_id] = model_id
                 self._active_request_keys[request_id] = api_key_id
             self._bump_active(model_id, +1, api_key_id)
 
@@ -884,8 +894,9 @@ class LogosNodeDataProvider:
         request_id: Optional[str] = None,
         api_key_id: Optional[int] = None,
     ) -> None:
-        if request_id:
-            with self._lock:
+        with self._lock:
+            self._observe_runtime_revision()
+            if request_id:
                 mapped_model = self._active_request_ids.pop(request_id, None)
                 # The key recorded at the matching increment is the one to
                 # un-count; a completion that arrives without it falls back to
@@ -893,10 +904,10 @@ class LogosNodeDataProvider:
                 api_key_id = self._active_request_keys.pop(request_id, None) or api_key_id
                 if mapped_model is not None:
                     model_id = mapped_model
-        if reuse_slot:
-            return
-        with self._lock:
-            self._bump_active(model_id, -1, api_key_id)
+                if model_id in self._fresh_reservations:
+                    self._fresh_reservations[model_id].discard(request_id)
+            if not reuse_slot:
+                self._bump_active(model_id, -1, api_key_id)
 
     # Engine-side queue_waiting tolerated before we stop forwarding.
     #
@@ -942,7 +953,7 @@ class LogosNodeDataProvider:
         if not ready_lanes:
             return AdmissionDecision(can_admit=False, batch_limit=0, reason="no_ready_lane")
 
-        self._reset_forward_budget_on_new_snapshot(snapshot)
+        self._observe_runtime_revision()
 
         batch_limit = 0
         reasons: List[str] = []
@@ -971,24 +982,32 @@ class LogosNodeDataProvider:
             return None
         return self._runtime_registry.peek_runtime_snapshot(self.provider_id)
 
-    def _reset_forward_budget_on_new_snapshot(self, snapshot: Optional[Dict[str, Any]]) -> None:
-        """Forget what we sent once the worker has reported back.
+    def _observe_runtime_revision(self) -> None:
+        """Start a fresh dispatch budget and record local activity at a new worker report.
 
         The new snapshot already accounts for those requests — in
         ``requests_running`` if the engine started them, in ``queue_waiting``
         if it did not. Either way the measurement supersedes our estimate.
 
-        Keyed on ``runtime_revision``, which the registry bumps once per
-        absorbed status. ``last_heartbeat`` would be wrong here: stream
+        Keyed on the session and its ``runtime_revision``, which the registry
+        bumps once per absorbed status. ``last_heartbeat`` would be wrong here: stream
         chunks and command results bump it too, so under streaming load it
         changes on every chunk and the budget would reset without any new
         measurement behind it — leaving the gate a no-op under exactly the
         load it exists for.
         """
-        marker = str((snapshot or {}).get("runtime_revision") or "")
-        if marker != self._snapshot_marker:
-            self._snapshot_marker = marker
-            self._forwarded_since_snapshot.clear()
+        peek_revision = getattr(self._runtime_registry, "peek_runtime_revision", None)
+        if peek_revision is None:
+            snapshot = self._peek_snapshot()
+            marker = (snapshot.get("session_id"), snapshot.get("runtime_revision")) if snapshot else None
+        else:
+            marker = peek_revision(self.provider_id)
+        with self._lock:
+            if marker != self._snapshot_marker:
+                self._active_at_snapshot = self._model_active.copy()
+                self._fresh_reservations.clear()
+                self._forwarded_since_snapshot.clear()
+                self._snapshot_marker = marker
 
     def _routable_lanes(
         self, model_id: int, snapshot: Optional[Dict[str, Any]] = None
@@ -1097,7 +1116,7 @@ class LogosNodeDataProvider:
 
             if request_id in self._active_request_ids:
                 return True
-            self._active_request_ids[request_id] = model_id
+            self._record_reservation(model_id, request_id)
             self._model_active[model_id] = current_active + 1
             self._forwarded_since_snapshot[model_id] = self._forwarded_since_snapshot.get(model_id, 0) + 1
             return True
@@ -1147,7 +1166,7 @@ class LogosNodeDataProvider:
                     by_key = self._model_active_by_key.setdefault(model_id, {})
                     by_key[api_key_id] = by_key.get(api_key_id, 0) + 1
                 return
-            self._active_request_ids[request_id] = model_id
+            self._record_reservation(model_id, request_id)
             self._active_request_keys[request_id] = api_key_id
             if increment_active:
                 self._bump_active(model_id, +1, api_key_id)
@@ -1155,6 +1174,16 @@ class LogosNodeDataProvider:
     def get_active_count(self, model_id: int) -> int:
         with self._lock:
             return self._model_active.get(model_id, 0)
+
+    def get_peer_occupancy(self, model_id: int, reported: int) -> tuple[int, int]:
+        """Estimate current model load and count outstanding bookings made after the worker report."""
+        with self._lock:
+            self._observe_runtime_revision()
+            active = self._model_active.get(model_id, 0)
+            # The report can include work outside the local ledger. Keep that
+            # excess while accounting immediately for local arrivals and completions.
+            external = max(0, reported - self._active_at_snapshot.get(model_id, 0))
+            return active + external, len(self._fresh_reservations.get(model_id, ()))
 
     @staticmethod
     def _engine_metric(value: Any) -> float | None:

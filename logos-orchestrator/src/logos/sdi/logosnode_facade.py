@@ -170,9 +170,17 @@ class LogosNodeSchedulingDataFacade:
             raise KeyError(f"Provider '{provider_id}' not found")
         return self._providers[int(provider_id)].get_capacity_info()
 
-    def get_active_count(self, model_id: int, provider_id: int) -> int:
-        """Read the exact local reservation ledger without scanning tracked requests."""
-        return self._get_provider_for_model(model_id, provider_id).get_active_count(model_id)
+    def get_ready_peer_lanes(self, view: ModelSchedulerView) -> list[LaneSchedulerSignals]:
+        """Only lanes available to the resolver contribute ready capacity to peer ranking."""
+        if self._runtime_registry is None:
+            return []
+        ready = self._runtime_registry.ready_lanes_for_model(view.provider_id, view.model_name)
+        ids = {str(lane["lane_id"]) for lane in ready}
+        return [lane for lane in view.lanes if lane.lane_id in ids]
+
+    def get_peer_occupancy(self, model_id: int, provider_id: int, reported: int) -> tuple[int, int]:
+        """Reconcile worker-reported load with local bookings since that observation."""
+        return self._get_provider_for_model(model_id, provider_id).get_peer_occupancy(model_id, reported)
 
     def get_parallel_capacity(self, model_id: int, provider_id: int) -> tuple[int, str]:
         """Get a worker's local ledger ceiling, separate from live admission."""
