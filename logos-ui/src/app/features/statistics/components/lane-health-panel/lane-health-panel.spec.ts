@@ -473,6 +473,42 @@ describe('LaneHealthPanel pending-note baseline', () => {
     expect(panel.laneKv()).toBeUndefined();
   });
 
+  it('preselects the numeric worker default without overriding live placement', async () => {
+    panel.pickerOpen.set(true);
+    panel.laneKvInsight.set({
+      manual_lane_default_kv_bytes: 8 * 1024 ** 3,
+      manual_lane_default_context: 131072,
+      calibration: { status: 'calibrated', results: [{ active: true, pairs: [
+        { kv_mb: 4096, max_model_len: 65536, measured: true },
+        { kv_mb: 8192, max_model_len: 131072, measured: true },
+      ] }] },
+    } as NodeModelInsight);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const cache = fixture.nativeElement.querySelector('.lane-load__field:nth-child(2) select') as HTMLSelectElement;
+    expect(cache.value).toBe('8192');
+    expect(cache.selectedOptions[0].textContent).toContain('8 GiB');
+    expect(fixture.nativeElement.textContent).toContain('Worker default: 8 GiB per GPU.');
+    expect(cache.textContent).not.toContain('Auto');
+    const pending = panel.handleAddLane();
+    expect(addLane).toHaveBeenCalledExactlyOnceWith(1, 'foo');
+    resolveAdd?.();
+    await pending;
+  });
+
+  it('shows a worker default that does not match an allowed calibrated point', () => {
+    panel.laneKvInsight.set({
+      manual_lane_default_kv_bytes: 8 * 1024 ** 3,
+      manual_lane_default_context: 65536,
+      calibration: { status: 'calibrated', results: [{ active: true, pairs: [
+        { kv_mb: 8192, max_model_len: 131072, measured: true },
+      ] }] },
+    } as NodeModelInsight);
+    expect(panel.laneKvDefault()?.bytes).toBe(8 * 1024 ** 3);
+    expect(panel.laneKvDefault()?.measured).toBeUndefined();
+    expect(panel.laneKvSelection()).toBe('');
+  });
+
   it('submits a measured cache value and refuses a stale cache override', async () => {
     panel.laneKvInsight.set({
       calibration: { status: 'calibrated', results: [{ active: true, pairs: [
@@ -1198,6 +1234,7 @@ describe('LaneHealthPanel lane locks', () => {
   let lockLane: ReturnType<typeof vi.fn>;
   let unlockLane: ReturnType<typeof vi.fn>;
   let getLaneLocks: ReturnType<typeof vi.fn>;
+  let unloadLane: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
     locks = [];
@@ -1210,9 +1247,12 @@ describe('LaneHealthPanel lane locks', () => {
       locks = locks.filter((l) => !(l.provider_id === pid && l.lane_id === laneId));
       return Promise.resolve({ unlocked: true });
     });
+    unloadLane = vi.fn(async () => {
+      locks = locks.filter((lock) => lock.lane_id !== 'planner-embed');
+    });
     await TestBed.configureTestingModule({
       imports: [LaneHealthPanel],
-      providers: [{ provide: StatisticsService, useValue: { getLaneLocks, lockLane, unlockLane } }],
+      providers: [{ provide: StatisticsService, useValue: { getLaneLocks, lockLane, unlockLane, unloadLane } }],
     }).compileComponents();
     fixture = TestBed.createComponent(LaneHealthPanel);
     panel = fixture.componentInstance;
@@ -1243,6 +1283,15 @@ describe('LaneHealthPanel lane locks', () => {
     expect(unlockLane).toHaveBeenCalledWith(1, 'planner-embed');
     expect(panel.isLocked('planner-embed')).toBe(false);
     expect(panel.lockingLaneId()).toBeNull();
+  });
+
+  it('refreshes the old lane lock after a confirmed manual unload', async () => {
+    await panel.handleToggleLock(row());
+    expect(panel.isLocked('planner-embed')).toBe(true);
+    await panel.handleUnload('planner-embed');
+    expect(unloadLane).toHaveBeenCalledWith(1, 'planner-embed');
+    expect(unlockLane).not.toHaveBeenCalled();
+    expect(panel.isLocked('planner-embed')).toBe(false);
   });
 
   it('does not treat the same lane id on another provider as locked', async () => {

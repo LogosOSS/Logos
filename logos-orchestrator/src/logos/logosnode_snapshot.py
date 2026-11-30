@@ -23,6 +23,7 @@ import datetime
 import re
 from typing import Any, Dict, Optional
 
+from logos.calibrated_context import parse_vllm_cache_bytes
 from logos.dbutils.dbmanager import DBManager, derived_reported_context_length
 from logos.timeouts import _env_int
 
@@ -391,6 +392,15 @@ def _histogram_quantile_seconds(histogram: Any, quantile: float = 0.95) -> Optio
     return last_upper
 
 
+def _lane_kv_cache_bytes(lane: dict) -> int | None:
+    """The cache budget of the running engine, not its utilization or model calibration."""
+    if lane.get("runtime_state") not in {"loaded", "running", "sleeping"}:
+        return None
+    config = lane.get("lane_config")
+    vllm = config.get("vllm_config") if isinstance(config, dict) else None
+    return parse_vllm_cache_bytes(vllm.get("kv_cache_memory_bytes")) if isinstance(vllm, dict) else None
+
+
 def _lane_served_context_window(lane: dict, model_profiles: dict) -> int:
     """Served context window of one lane in tokens, 0 when unknown.
 
@@ -623,6 +633,7 @@ def _build_logosnode_scheduler_signals(runtime: Dict[str, Any]) -> Dict[str, Any
             "host_ram_source": lane.get("host_ram_source"),
             "queue_waiting": _safe_float(backend_metrics.get("queue_waiting")),
             "requests_running": _safe_float(backend_metrics.get("requests_running")),
+            "kv_cache_bytes_per_gpu": _lane_kv_cache_bytes(lane),
             "gpu_cache_usage_percent": _safe_float(backend_metrics.get("gpu_cache_usage_percent")),
             "prefix_cache_hit_rate": _safe_float(backend_metrics.get("prefix_cache_hit_rate")),
             "mtp_acceptance_rate": _safe_float(backend_metrics.get("mtp_acceptance_rate")),

@@ -81,6 +81,8 @@ export interface NodeModelInsight {
   configured_kv?: string | number | null;
   configured_context?: number | string | null;
   min_context_tokens?: number;
+  manual_lane_default_kv_bytes?: number | null;
+  manual_lane_default_context?: number | string | null;
   /** TP, KV cache and context of that placement; null while the worker places the model itself. */
   placement?: Record<string, unknown> | null;
   /** What a lane of the model runs with now; for a model without a placement, what the worker chose. */

@@ -285,10 +285,10 @@ export class StatisticsService {
     }));
   }
 
-  getLaneKvInsights(providerId: number): Promise<NodeInsights> {
+  getLaneKvInsights(providerId: number, model: string): Promise<NodeInsights> {
     return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', {
       provider_id: providerId,
-    }));
+    }, { params: { laneModel: model } }));
   }
 
   /**

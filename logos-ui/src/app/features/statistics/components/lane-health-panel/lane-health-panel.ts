@@ -327,6 +327,16 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
         && (!insight.configured_context || choice.context === Number(insight.configured_context)))
       .sort((first, second) => first.mib - second.mib);
   });
+  readonly laneKvDefault = computed(() => {
+    const insight = this.laneKvInsight();
+    const bytes = insight?.manual_lane_default_kv_bytes;
+    if (bytes == null || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+    const context = Number(insight?.manual_lane_default_context) || null;
+    const measured = this.laneKvOptions().find((choice) => choice.mib * 1024 ** 2 === bytes
+      && choice.context === context);
+    return { bytes, context, measured };
+  });
+  readonly laneKvSelection = computed(() => this.laneKv() ?? this.laneKvDefault()?.measured?.mib ?? '');
   addingLane = signal(false);
   addError = signal<string | null>(null);
   /** Model whose background load was accepted and has not shown up as a lane yet. */
@@ -542,7 +552,10 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     if (this.unloadAttempts.get(key) !== attempt || this.providerId !== pid) return;
     this.unloadAttempts.delete(key);
     this.setUnloading(laneId, false);
-    if (failed === null) return;
+    if (failed === null) {
+      if (this.isLocked(laneId)) await this.refreshLocks();
+      return;
+    }
     const e = failed as { status?: number };
     if (e.status === 404 || e.status === 501 || e.status === 0) {
       this.unloadError.set('Action not available on this server yet.');
@@ -864,7 +877,9 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
 
   selectLaneKv(event: Event): void {
     const value = Number((event.target as HTMLSelectElement).value);
-    this.laneKv.set(this.laneKvOptions().find((choice) => choice.mib === value)?.mib);
+    const option = this.laneKvOptions().find((choice) => choice.mib === value);
+    // Leaving the default selected preserves live planning at dispatch.
+    this.laneKv.set(option?.mib === this.laneKvDefault()?.measured?.mib ? undefined : option?.mib);
   }
 
   private resetLaneKv(): void {
@@ -879,7 +894,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     const request = this.laneKvRequest;
     this.laneKvLoading.set(true);
     try {
-      const insights = await this.statisticsService.getLaneKvInsights(provider);
+      const insights = await this.statisticsService.getLaneKvInsights(provider, model);
       if (request === this.laneKvRequest) {
         this.laneKvInsight.set(insights.models.find((item) => item.model_name === model) ?? null);
       }
@@ -998,7 +1013,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   async handleAddLane(): Promise<void> {
     const pid = this.providerId;
     const model = this.selectedModel();
-    if (pid == null || model == null || this.addingLane()) return;
+    if (pid == null || model == null || this.addingLane() || this.laneKvLoading()) return;
     // Guard against a provider switch between picking and submitting.
     if (this.pickerProviderId !== pid || !this.loadModels().some((m) => m.model_name === model)) {
       this.addError.set('The provider changed — reopen the picker and select a model again.');

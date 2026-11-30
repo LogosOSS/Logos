@@ -213,3 +213,37 @@ async def test_explicit_manual_kv_is_calibrated_and_respects_worker_overrides(
             await internal_mod.internal_logosnode_add_lane(payload, request)
         assert exc_info.value.status_code == status
         planner.load_lane_manually.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_manual_lane_preview_uses_planner_and_honors_fixed_worker_setting(monkeypatch):
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "correct-secret")
+    monkeypatch.setattr(internal_mod, "_load_node_config", lambda provider_id: {})
+    monkeypatch.setattr(
+        internal_mod,
+        "_gather_insights",
+        lambda *_: {
+            "models": [
+                {"model_name": "org/model-a", "configured_kv": None, "configured_context": None},
+                {"model_name": "org/model-pinned", "configured_kv": "4G", "configured_context": 8192},
+            ]
+        },
+    )
+    planner = _planner()
+    planner.manual_lane_default.return_value = {"kv_cache_memory_bytes": "8G", "max_model_len": 16384}
+    monkeypatch.setattr(main_mod, "_capacity_planner", planner)
+    request = _make_request("Bearer correct-secret")
+
+    async def preview(model):
+        data = internal_mod.InternalNodeConfigInsightsRequest(provider_id=1, lane_model=model)
+        return (await internal_mod.internal_logosnode_node_config_insights(data, request))["models"]
+
+    first, other = await preview("org/model-a")
+    assert first["manual_lane_default_kv_bytes"] == 8 * 1024**3
+    assert first["manual_lane_default_context"] == 16384
+    assert "manual_lane_default_kv_bytes" not in other
+    planner.manual_lane_default.assert_called_once_with(1, "org/model-a")
+
+    _, pinned = await preview("org/model-pinned")
+    assert pinned["manual_lane_default_kv_bytes"] == 4 * 1024**3
+    assert pinned["manual_lane_default_context"] == 8192

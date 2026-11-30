@@ -136,11 +136,15 @@ again.
 
 1. Open **Statistics → Local Providers**.
 2. Click **Load lane** and select the model.
-3. Select **Auto**, or select a calibrated size under **KV cache per GPU**.
+3. Keep the preselected worker default or select another calibrated size under **KV cache per GPU**.
 4. Click **Load**.
 
 Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
-The estimate does not show live capacity. A fixed worker KV cache takes priority over this choice.
+The estimate does not show live capacity. The worker default previews the current placement plan and can change before
+the load starts if available GPU memory changes. A fixed worker KV cache takes priority over this choice.
+Once the lane is loaded, its row shows its cache budget per GPU when reported, separately from cache usage.
+Manually unloading a lane clears that lane’s lock; a new load must be locked again if it should stay warm.
+A worker-wide lock is unaffected.
 
 ![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
 

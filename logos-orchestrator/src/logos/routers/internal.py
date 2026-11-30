@@ -45,6 +45,7 @@ from logos.benchmarks.progress import observe_response
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.benchmarks.worker_limits import validate_worker_overrides, worker_limits
 from logos.billing import provider_spend
+from logos.calibrated_context import parse_vllm_cache_bytes
 from logos.capacity.capacity_planner import RestoreRecordError
 from logos.client_tags import cancel as cancel_client_tag
 from logos.dbutils.dbmanager import DBManager
@@ -61,6 +62,7 @@ from logos.dbutils.dbrequest import (
     InternalDeleteLaneRequest,
     InternalDrainLaneRequest,
     InternalLaneLoadStatusRequest,
+    InternalNodeConfigInsightsRequest,
     InternalNodeConfigReplaceRequest,
     InternalNodeConfigRequest,
     InternalNodeSettingsReplaceRequest,
@@ -1144,13 +1146,23 @@ def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]
 
 
 @router.post("/internal/logosnode/node_config/insights", tags=["admin"])
-async def internal_logosnode_node_config_insights(data: InternalNodeConfigRequest, request: Request):
+async def internal_logosnode_node_config_insights(data: InternalNodeConfigInsightsRequest, request: Request):
     """Measured and benchmarked values of a node's models (Spring)."""
     _require_internal_secret(request)
     config = await asyncio.to_thread(_load_node_config, data.provider_id)
     if config is None:
         return admin_error_response(404, f"Provider {data.provider_id} not found")
-    return await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    insights = await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    if data.lane_model:
+        selected = next((model for model in insights["models"] if model["model_name"] == data.lane_model), None)
+        if selected is not None:
+            planner = _main._capacity_planner
+            planned = planner.manual_lane_default(data.provider_id, data.lane_model) if planner is not None else {}
+            selected["manual_lane_default_kv_bytes"] = parse_vllm_cache_bytes(
+                selected["configured_kv"] or planned.get("kv_cache_memory_bytes")
+            )
+            selected["manual_lane_default_context"] = selected["configured_context"] or planned.get("max_model_len")
+    return insights
 
 
 def _why_not_calibrated(model: str, snapshot: Dict[str, Any], needing: List[str], skip_models: List[str]) -> str | None:

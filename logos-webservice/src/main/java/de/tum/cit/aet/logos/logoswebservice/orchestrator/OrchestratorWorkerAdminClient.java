@@ -70,6 +70,10 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/node_config/insights", Map.of("provider_id", providerId));
     }
 
+    public ResponseEntity<Map> nodeConfigInsights(int providerId, String laneModel) {
+        return post("/internal/logosnode/node_config/insights", Map.of("provider_id", providerId, "lane_model", laneModel));
+    }
+
     /** The node-wide settings of a node and the revision of that document. */
     public ResponseEntity<Map> getNodeSettings(int providerId) {
         return post("/internal/logosnode/node_settings/get", Map.of("provider_id", providerId));

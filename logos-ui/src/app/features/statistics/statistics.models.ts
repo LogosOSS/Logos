@@ -148,6 +148,7 @@ export type LaneSignalData = {
    */
   host_ram_mb?: number;
   host_ram_source?: string | null;
+  kv_cache_bytes_per_gpu?: number | null;
   gpu_cache_usage_percent: number | null;
   ttft_p95_seconds: number | null;
   queue_waiting: number | null;
