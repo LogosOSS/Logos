@@ -405,7 +405,7 @@ async def test_a_stream_read_to_the_end_stamps_the_last_chunk_arrival(monkeypatc
     assert isinstance(at, main.datetime.datetime)
     assert at.tzinfo == main.datetime.timezone.utc
     assert dummy_db.ttft_calls == [42]
-    first_at, = dummy_db.first_token_timestamps
+    (first_at,) = dummy_db.first_token_timestamps
     if single_chunk:
         assert first_at == at
     else:
