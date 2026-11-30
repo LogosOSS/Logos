@@ -1,0 +1,339 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"math"
+	"strings"
+	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// Counts use the same names that logos_price_usage and the orchestrator store.
+type usage map[string]int64
+
+type capture struct {
+	counts                                usage
+	tier, providerError, eventType        string
+	eventStream, final, terminal, nothing bool
+	outputChars                           int64
+	responseBody                          []byte
+}
+
+var aliases = map[string]string{
+	"input_tokens": "prompt_tokens", "inputTokens": "prompt_tokens", "promptTokens": "prompt_tokens", "promptTokenCount": "prompt_tokens",
+	"output_tokens": "completion_tokens", "outputTokens": "completion_tokens", "completionTokens": "completion_tokens", "candidatesTokenCount": "completion_tokens",
+	"totalTokens": "total_tokens", "totalTokenCount": "total_tokens",
+	"prompt_cache_hit_tokens": "prompt_cached_tokens", "promptCacheHitTokens": "prompt_cached_tokens", "promptCacheMissTokens": "prompt_cache_miss_tokens",
+	"cache_read_input_tokens": "prompt_cached_tokens", "cacheReadInputTokens": "prompt_cached_tokens",
+	"cache_creation_input_tokens": "prompt_cache_write_tokens", "cacheCreationInputTokens": "prompt_cache_write_tokens", "cacheWriteInputTokens": "prompt_cache_write_tokens",
+	"cachedContentTokenCount": "prompt_cached_tokens", "thoughtsTokenCount": "completion_reasoning_tokens",
+}
+
+var detailPrefixes = map[string]string{
+	"prompt_tokens_details": "prompt_", "input_tokens_details": "prompt_",
+	"completion_tokens_details": "completion_", "output_tokens_details": "completion_",
+}
+
+func putCount(counts usage, key string, raw json.RawMessage) {
+	var n int64
+	if json.Unmarshal(raw, &n) == nil && n > counts[key] {
+		counts[key] = n
+	}
+}
+
+func normalize(raw map[string]json.RawMessage) usage {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := usage{}
+	for name, value := range raw {
+		if prefix, ok := detailPrefixes[name]; ok {
+			for detail, part := range objectOf(value) {
+				putCount(out, prefix+detail, part)
+			}
+			continue
+		}
+		switch name {
+		case "approximate_total", "eval_count", "eval_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration", "total_duration":
+			continue
+		case "cache_read_input_tokens", "cacheReadInputTokens", "cache_creation_input_tokens", "cacheCreationInputTokens", "cacheWriteInputTokens":
+			out["usage_shape_disjoint"] = 1
+		}
+		if strings.Contains(name, "/s") || strings.HasPrefix(name, "billed_") {
+			continue
+		}
+		if mapped, ok := aliases[name]; ok {
+			name = mapped
+		}
+		putCount(out, name, value)
+	}
+	var visible, reasoning int64
+	if json.Unmarshal(raw["candidatesTokenCount"], &visible) == nil && json.Unmarshal(raw["thoughtsTokenCount"], &reasoning) == nil &&
+		visible > 0 && reasoning > 0 && visible <= math.MaxInt64-reasoning {
+		out["completion_tokens"] = visible + reasoning
+	}
+	return out
+}
+
+// Disconnect estimates use UTF-16 code units for the request and Unicode
+// code points for generated output, matching the gateway's billing convention.
+func (c *capture) estimate(request []byte) {
+	if c.final {
+		c.nothing = len(c.counts) == 0
+		return
+	}
+	var units int64
+	for _, char := range string(request) {
+		units += int64(utf16.RuneLen(char))
+	}
+	prompt := (units + 3) / 4
+	completion := (c.outputChars + 3) / 4
+	c.counts = usage{"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion, "usage_estimated": 1}
+}
+
+type jsonObject = map[string]json.RawMessage
+
+func objectOf(raw json.RawMessage) jsonObject {
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var object jsonObject
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil
+	}
+	return object
+}
+
+func textOf(raw json.RawMessage) string {
+	if len(raw) == 0 || raw[0] != '"' {
+		return ""
+	}
+	var value string
+	_ = json.Unmarshal(raw, &value)
+	return value
+}
+
+func arrayOf(raw json.RawMessage) []json.RawMessage {
+	if len(raw) == 0 || raw[0] != '[' {
+		return nil
+	}
+	var parts []json.RawMessage
+	_ = json.Unmarshal(raw, &parts)
+	return parts
+}
+
+func nonEmptyText(raw json.RawMessage) bool {
+	return textOf(raw) != "" || len(arrayOf(raw)) > 0
+}
+
+func textLength(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	if raw[0] == '"' {
+		return int64(utf8.RuneCountInString(textOf(raw)))
+	}
+	if raw[0] != '[' {
+		return 0
+	}
+	// Decode a multipart delta once. Re-decoding each nested RawMessage
+	// would retain a separate copy of every subtree while estimating usage.
+	var parts []any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&parts) != nil {
+		return 0
+	}
+	return partTextLength(parts)
+}
+
+func partTextLength(value any) int64 {
+	switch node := value.(type) {
+	case string:
+		return int64(utf8.RuneCountInString(node))
+	case []any:
+		var count int64
+		for _, part := range node {
+			if object, ok := part.(map[string]any); ok {
+				part = object["text"]
+			}
+			count += partTextLength(part)
+		}
+		return count
+	default:
+		return 0
+	}
+}
+
+// A role-only prelude and a usage-only event don't start TTFT. Empty tool
+// arguments still mark the first token when the tool call itself has arrived.
+func (c *capture) output(root jsonObject, typ string) bool {
+	content := false
+	for _, raw := range arrayOf(root["choices"]) {
+		choice := objectOf(raw)
+		delta := objectOf(choice["delta"])
+		for _, part := range []json.RawMessage{choice["text"], delta["content"], delta["reasoning"], delta["reasoning_content"]} {
+			c.outputChars += textLength(part)
+			content = content || nonEmptyText(part)
+		}
+		tools := arrayOf(delta["tool_calls"])
+		content = content || len(tools) > 0
+		for _, tool := range tools {
+			function := objectOf(objectOf(tool)["function"])
+			c.outputChars += textLength(function["arguments"])
+		}
+	}
+	delta := root["delta"]
+	if strings.HasPrefix(typ, "response.") && strings.HasSuffix(typ, ".delta") {
+		c.outputChars += textLength(delta)
+	}
+	eventType := textOf(root["type"])
+	if strings.HasSuffix(eventType, ".delta") && nonEmptyText(delta) {
+		content = true
+	}
+	if typ == "content_block_delta" {
+		obj := objectOf(delta)
+		for _, field := range []string{"text", "thinking", "partial_json"} {
+			c.outputChars += textLength(obj[field])
+			if eventType == typ && nonEmptyText(obj[field]) {
+				content = true
+			}
+		}
+	}
+	return content
+}
+
+func (c *capture) event(root, nested jsonObject, typ string) {
+	switch typ {
+	case "message_stop", "response.completed", "response.incomplete", "response.failed":
+		c.terminal = true
+	}
+	raw := root["error"]
+	isError := typ == "error" || typ == "response.failed" || typ == "response.error" || c.eventType == "error" || len(objectOf(raw)) > 0 || nonEmptyText(raw)
+	if !isError {
+		return
+	}
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		raw = nested["error"]
+	}
+	message := textOf(raw)
+	if message == "" {
+		message = textOf(objectOf(raw)["message"])
+	}
+	if message == "" {
+		message = textOf(root["message"])
+	}
+	if message == "" {
+		message = "Provider stream reported " + typ
+	}
+	c.providerError = message
+	c.terminal = true
+}
+
+func settled(raw jsonObject) bool {
+	for _, key := range []string{"prompt_tokens", "input_tokens", "inputTokens", "promptTokens", "total_tokens"} {
+		if _, ok := raw[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// The response keeps the provider's usage vocabulary. Only the price lookup
+// and accounting receive canonical names. Unknown payload fields stay opaque,
+// including the floats in a potentially large embedding vector.
+func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []byte, t *timing, arrived time.Time) []byte {
+	if d.dialect == countMessages {
+		c.nothing = true
+		return raw
+	}
+	root := objectOf(bytes.TrimSpace(raw))
+	if root == nil {
+		return raw
+	}
+	nested := objectOf(root["response"])
+	typ := textOf(root["type"])
+	if typ == "" {
+		typ = c.eventType
+	}
+	c.event(root, nested, typ)
+	if content := c.output(root, typ); content && t.first.IsZero() {
+		t.first = arrived
+	}
+	tier := strings.TrimSpace(textOf(root["service_tier"]))
+	if tier == "" {
+		tier = strings.TrimSpace(textOf(nested["service_tier"]))
+	}
+	if tier != "" {
+		c.tier = strings.ToLower(tier)
+	}
+	directUsage, nestedUsage := objectOf(root["usage"]), objectOf(nested["usage"])
+	latest := nestedUsage
+	if latest == nil {
+		latest = directUsage
+	}
+	if len(latest) > 0 && textOf(root["type"]) != "message_start" {
+		c.final = true
+	}
+	counts := normalize(directUsage)
+	if len(counts) == 0 {
+		counts = normalize(nestedUsage)
+	}
+	nativeStream := c.eventStream && (d.dialect == fromMessages || d.dialect == nativeMessages)
+	if nativeStream && typ == "message_start" {
+		c.counts = normalize(objectOf(objectOf(root["message"])["usage"]))
+		return raw
+	}
+	if nativeStream && typ == "message_delta" {
+		if c.counts == nil {
+			c.counts = usage{}
+		}
+		for name, count := range counts {
+			c.counts[name] = count
+		}
+		counts = c.counts
+	}
+	if len(counts) == 0 {
+		return raw
+	}
+	c.counts = counts
+	target, reported := root, directUsage
+	nestedTarget := nested != nil && (c.eventStream || nested["usage"] != nil)
+	if nestedTarget {
+		target, reported = nested, nestedUsage
+	}
+	if (!settled(reported) && !(nativeStream && typ == "message_delta" && len(reported) > 0)) || g.db == nil {
+		return raw
+	}
+
+	billable := usage{}
+	for name, n := range counts {
+		if strings.TrimSpace(name) != "" && name != "usage_estimated" && name != "provider_delivered_nothing" && n >= 0 {
+			billable[name] = n
+		}
+	}
+	if len(billable) == 0 {
+		return raw
+	}
+	canonical, _ := json.Marshal(billable)
+	var cost sql.NullInt64
+	err := g.db.QueryRowContext(ctx, `SELECT logos_price_usage($1,$2,$3,nullif($4,''),$5::jsonb)`, d.model, d.provider, optionalTime(time.Now()), c.tier, string(canonical)).Scan(&cost)
+	if err != nil || !cost.Valid {
+		return raw
+	}
+	reported["cost"], _ = json.Marshal(float64(cost.Int64) / 1e8)
+	reported["cost_currency"] = json.RawMessage(`"USD"`)
+	target["usage"], _ = json.Marshal(reported)
+	if nestedTarget {
+		root["response"], _ = json.Marshal(nested)
+	}
+	out, err := json.Marshal(root)
+	if err != nil {
+		return raw
+	}
+	return out
+}

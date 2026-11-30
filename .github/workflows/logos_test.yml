@@ -269,6 +269,56 @@ jobs:
             logos-webservice/target/site/jacoco/jacoco.xml
           retention-days: 1
 
+  test-gateway:
+    name: Test Go inference gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11-trixie@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_DB: logos_gateway_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - "127.0.0.1:15432:5432"
+        options: --health-cmd "pg_isready -U postgres -d logos_gateway_test" --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      LOGOS_GATEWAY_TEST_DSN: postgresql://postgres@127.0.0.1:15432/logos_gateway_test?sslmode=disable
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Migrate and seed the isolated gateway database
+        run: |
+          docker run --rm --network host \
+            -v "$PWD/logos-webservice/src/main/resources:/resources:ro" \
+            liquibase/liquibase:4.28.0 --search-path=/resources migrate \
+            --changelog-file=liquibase/changelog/master.xml \
+            --url=jdbc:postgresql://127.0.0.1:15432/logos_gateway_test --username=postgres
+          psql "$LOGOS_GATEWAY_TEST_DSN" -X -v ON_ERROR_STOP=1 \
+            -v bench_budget_rows=10 -v bench_budget_unfinalized=0 \
+            -f benchmarks/gateway_concurrency/seed.sql -f benchmarks/gateway_concurrency/seed_budget.sql
+
+      - name: Run gateway tests with the race detector
+        run: |
+          mkdir -p "$RUNNER_TEMP/gateway-coverage"
+          builder=$(awk '$1=="FROM" && $3=="AS" && $4=="build" {print $2}' logos-gateway/Dockerfile)
+          docker run --rm --network host -e LOGOS_GATEWAY_TEST_DSN -e GOTOOLCHAIN=local \
+            -v "$PWD/logos-gateway:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/gateway-coverage:/coverage" "$builder" sh -ec '
+              apk add --no-cache gcc musl-dev
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/coverage/go.out ./...
+            '
+          sed 's#^logos\.local/gateway/#logos-gateway/#' "$RUNNER_TEMP/gateway-coverage/go.out" > "$RUNNER_TEMP/gateway.coverage"
+
+      - name: Upload gateway coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-coverage
+          path: ${{ runner.temp }}/gateway.coverage
+          retention-days: 1
+
   test-posix-wrapper:
     name: Test POSIX wrapper (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -304,7 +354,7 @@ jobs:
 
   quality:
     name: SonarQube Cloud Analysis
-    needs: [test, test-node-manager, test-agent, test-webservice, test-ui-export, test-posix-wrapper, test-windows-wrapper]
+    needs: [test, test-node-manager, test-agent, test-webservice, test-gateway, test-ui-export, test-posix-wrapper, test-windows-wrapper]
     # Pull requests from forks and from Dependabot get no repository secrets,
     # so the analysis cannot authenticate there. Dependency updates change no
     # analysed source; the push to main after the merge is analysed as usual.
@@ -337,6 +387,12 @@ jobs:
         with:
           name: agent-coverage
           path: logos-agent
+
+      - name: Download gateway coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gateway-coverage
+          path: logos-gateway/coverage
 
       - name: Download web service build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

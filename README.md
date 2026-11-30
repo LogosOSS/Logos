@@ -111,14 +111,13 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 
 ## Architecture
 
-Every client request enters through one gateway (`logos-rate-gateway`, then `traefik`), which
-load-balances it onto one of the `logos-webservice` replicas, the only component that runs ×N. The
-web service authenticates the request and checks the budget, then calls the cloud provider directly
-or hands local and mixed requests to `logos-orchestrator`, which schedules them onto GPU worker
-nodes. Workers dial out to the orchestrator over WebSocket, so they need no inbound ports.
+Public inference traffic passes through the rate gateway and Traefik to `logos-gateway`.
+The Go service authenticates Logos keys, forwards named cloud models to their providers,
+and sends local and policy-based requests to the orchestrator. The webservice owns the
+management APIs and database migrations.
 
 <p align="center">
-  <img src="docs/static/img/system-design/top-level.svg" alt="UML component diagram of Logos: every client request enters through the Gateway to the Webservice replicas" width="820">
+  <img src="docs/static/img/system-design/top-level.svg" alt="The edge proxies route inference to the Go gateway and management requests to the webservice. The gateway calls cloud providers or the orchestrator." width="820">
 </p>
 
 The [system design](https://logososs.github.io/Logos/developer/system-design) covers the deployment
@@ -131,7 +130,8 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 | Directory | Stack | Contents |
 | --- | --- | --- |
 | [`logos-orchestrator/`](logos-orchestrator) | Python 3.13, FastAPI, uv | Core proxy: authentication, classification, scheduling, provider routing, request logging |
-| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and public inference gateway (`/v1`, `/openai`, `/jobs`); owns the PostgreSQL schema (Liquibase) |
+| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and PostgreSQL schema migrations (Liquibase) |
+| [`logos-gateway/`](logos-gateway) | Go | Public inference, cloud streaming, admission and billing |
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
 | [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
 | [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |

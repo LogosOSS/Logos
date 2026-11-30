@@ -787,7 +787,7 @@ async def lifespan(app: FastAPI):
     # abort loudly instead of scheduling around them.
     _assert_no_ollama_typed_providers()
 
-    async with provider_spend.refreshing():
+    async with provider_spend.admission_client():
         # Start Pipeline
         await start_pipeline()
 

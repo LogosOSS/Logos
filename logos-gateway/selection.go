@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+var privacyLevels = []string{"LOCAL", "CLOUD_IN_EU_BY_EU_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "THIRD_PARTY_HARDWARE"}
+
+type namedPolicy struct {
+	privacy string
+	cost    int
+}
+
+func (g *Gateway) requestedPolicy(ctx context.Context, k gatewayKey, h http.Header) (namedPolicy, *admissionFailure) {
+	p := namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
+	values := h.Values("Policy")
+	if len(values) == 0 {
+		return p, nil
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(values[0]), 10, 64)
+	if len(values) != 1 || err != nil {
+		return p, &admissionFailure{400, "policy header must be an integer", nil}
+	}
+	err = g.db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0)
+		FROM policies p JOIN api_keys ak ON ak.id=$1 LEFT JOIN users u ON u.id=ak.user_id
+		WHERE p.id=$2 AND ak.is_active AND (p.api_key_id=ak.id OR p.team_id=ak.team_id OR u.role='logos_admin')`, k.id, id).Scan(&p.privacy, &p.cost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, &admissionFailure{404, "Policy not found for this process", nil}
+	}
+	if err != nil {
+		return p, &admissionFailure{503, "Policy lookup unavailable", err}
+	}
+	return p, nil
+}
+
+func privacyRank(value string, unknown int) int {
+	for i, level := range privacyLevels {
+		if level == value {
+			return i
+		}
+	}
+	return unknown
+}
+
+func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployment, *admissionFailure) {
+	const noModel = "No permitted deployment for this model"
+	if len(ds) == 0 {
+		return deployment{}, &admissionFailure{404, noModel, nil}
+	}
+	var chosen deployment
+	matched := hint == ""
+	for _, d := range ds {
+		if hint != "" && hint != strconv.Itoa(d.provider) && !strings.EqualFold(hint, d.providerName) {
+			continue
+		}
+		matched = true
+		if privacyRank(d.privacy, len(privacyLevels)-1) > privacyRank(policy.privacy, 0) {
+			continue
+		}
+		// +/-1024 mean the best/worst weight among eligible models. On a pinned
+		// model these are both its own weight. The remaining policy scores rank models.
+		if policy.cost != 1024 && policy.cost != -1024 && d.weightCost < policy.cost {
+			continue
+		}
+		if strings.HasPrefix(op, "images/") && !d.direct() {
+			continue
+		}
+		if chosen.provider == 0 || (d.direct() && !chosen.direct()) || (chosen.direct() == d.direct() && d.provider < chosen.provider) {
+			chosen = d
+		}
+	}
+	if !matched {
+		return deployment{}, &admissionFailure{403, "This provider is not permitted for the requested model", nil}
+	}
+	if chosen.provider == 0 {
+		return deployment{}, &admissionFailure{404, noModel, nil}
+	}
+	return chosen, nil
+}
+
+func (g *Gateway) namedDeployment(ctx context.Context, k gatewayKey, h http.Header, model, op string) (deployment, *admissionFailure) {
+	ds, err := g.deployments(ctx, k.id, model)
+	if err != nil {
+		return deployment{}, &admissionFailure{503, "Gateway database unavailable", err}
+	}
+	policy, failed := g.requestedPolicy(ctx, k, h)
+	if failed != nil {
+		return deployment{}, failed
+	}
+	hints := h.Values("X-Logos-Provider")
+	if len(hints) > 1 {
+		return deployment{}, &admissionFailure{400, "Specify one provider", nil}
+	}
+	hint := strings.TrimSpace(h.Get("X-Logos-Provider"))
+	// Worker-affinity credentials are validated against the active job and live
+	// worker session by the local scheduler. They can only select a granted GPU deployment.
+	if h.Get("X-Logos-Benchmark-Job-Id") != "" || h.Get("X-Logos-Benchmark-Provider-Id") != "" || h.Get("X-Logos-Benchmark-Token") != "" {
+		pin := h.Get("X-Logos-Benchmark-Provider-Id")
+		for _, d := range ds {
+			if !d.direct() && pin == strconv.Itoa(d.provider) && (hint == "" || hint == pin || strings.EqualFold(hint, d.providerName)) {
+				return chooseNamed([]deployment{d}, policy, pin, op)
+			}
+		}
+		return deployment{}, &admissionFailure{401, "Invalid benchmark worker affinity", nil}
+	}
+	return chooseNamed(ds, policy, hint, op)
+}

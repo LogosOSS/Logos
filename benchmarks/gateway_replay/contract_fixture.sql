@@ -1,0 +1,54 @@
+\set ON_ERROR_STOP on
+BEGIN;
+INSERT INTO model_aliases(model_id,alias) VALUES (501,'contract-cloud-alias');
+INSERT INTO token_prices(type_id, model_id, provider_id, unit, min_context_tokens, service_tier, valid_from, price_per_k_unit)
+SELECT id,501,501,'token',0,'default','2020-01-01T00:00:00Z',5000
+FROM token_types WHERE name='billed_input_cache_read';
+
+INSERT INTO teams(id,name,privacy_scope) VALUES(651,'contract-local-only','LOCAL');
+INSERT INTO team_members(user_id,team_id,is_owner) VALUES(501,651,true);
+INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,default_priority,is_active,use_custom_permissions)
+VALUES(651,'lg-contract-local','contract-local','developer',651,501,'test','BILLING','{}',1,true,false),
+      (652,'lg-contract-custom','contract-custom','application',651,NULL,'test','FULL','{}',1,true,true);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(651,503),(651,501);
+INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(651,503),(651,501);
+INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES(652,503);
+INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES(652,503);
+
+-- Explicit grants on an application key can exceed its team's defaults.
+INSERT INTO teams(id,name,privacy_scope) VALUES(653,'contract-custom-grants','WORLDWIDE');
+INSERT INTO team_members(user_id,team_id,is_owner) VALUES(501,653,true);
+INSERT INTO api_keys(id,key_value,name,key_type,team_id,user_id,environment,log,settings,default_priority,is_active,use_custom_permissions)
+VALUES(653,'lg-contract-granted','granted','application',653,NULL,'test','FULL','{}',1,true,true),
+      (655,'lg-contract-inherited','inherited','developer',653,501,'test','BILLING','{}',1,true,false);
+INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES(653,501);
+INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES(653,501);
+
+INSERT INTO models(id,name) VALUES(654,'contract-capped-model');
+INSERT INTO providers(id,name,provider_type,cloud_provider_type,base_url,privacy_level,auth_name,auth_format,api_key)
+VALUES(654,'contract-capped-provider','cloud','openai','http://127.0.0.1:29100','CLOUD_IN_EU_BY_US_PROVIDER',
+       'Authorization','Bearer {}','bench-upstream-key');
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(654,654,654);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,654);
+INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(501,654);
+INSERT INTO provider_spend_policies(provider_id,effective_month,limit_micro_cents)
+VALUES(654,date_trunc('month',current_timestamp AT TIME ZONE 'UTC')::date,0);
+INSERT INTO models(id,name) VALUES(656,'contract-azure-chat'),(657,'contract-image'),(658,'contract-native-messages');
+INSERT INTO providers(id,name,provider_type,cloud_provider_type,base_url,privacy_level,auth_name,auth_format,api_key)
+VALUES(656,'contract-azure','cloud','azure','http://127.0.0.1:29100','CLOUD_IN_EU_BY_US_PROVIDER',
+       'api-key','{}','synthetic-provider-wide'),
+      (658,'contract-anthropic','cloud','anthropic','http://127.0.0.1:29100','CLOUD_IN_EU_BY_US_PROVIDER',
+       'x-api-key','{}','synthetic-native');
+INSERT INTO model_provider(id,model_id,provider_id,endpoint,api_key) VALUES
+ (656,656,656,'http://127.0.0.1:29100/openai/deployments/chat-unit/chat/completions?api-version=old','synthetic-azure-model-key'),
+ (657,657,656,'http://127.0.0.1:29100/openai/deployments/image-unit/images/generations',NULL),
+ (658,658,658,NULL,NULL);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,656),(501,657),(501,658);
+INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(501,656),(501,658);
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT type_id,656,656,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit
+FROM token_prices WHERE model_id=501 AND provider_id=501;
+
+UPDATE api_keys SET settings='{"budget_limit_micro_cents":0,"cloud_rpm_limit":1,"cloud_tpm_limit":100000}'::jsonb
+WHERE id=502 AND key_value='lg-bench-gw-budget-0000';
+COMMIT;

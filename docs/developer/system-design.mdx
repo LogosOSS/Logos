@@ -17,22 +17,21 @@ page. To change a diagram, edit the script and run it again (see
 
 ## Top-Level Design
 
-Logos has three main parts. The first part is the **application client**
-(the Angular Logos UI in the browser). The second part is the **API clients**
-(OpenAI-compatible SDKs and scripts). The third part is the **application
-server** on the **core node**. The server has two services. The Spring Boot
-**Webservice** does identity, billing, the admin API, and the public
-**inference gateway**. The FastAPI **Orchestrator** does local and mixed
-scheduling and holds the worker registry.
+The **core node** serves two types of clients. Users access the **Logos UI** in a browser.
+Applications send inference requests through OpenAI-compatible SDKs or scripts.
 
-UI authentication uses an external **user management** system (Keycloak or the
-IdP of the organisation). Inference clients authenticate with **API keys**.
-Self-hosted models run on separate **worker nodes**. Configured **cloud
-providers** serve the cloud models.
+Three services run on the core node:
+
+- The Go **Inference Gateway** checks API keys and forwards requests for named cloud models to their providers.
+- The FastAPI **Orchestrator** registers workers and schedules requests for local models, mixed deployments and routing policies.
+- The Spring Boot **Webservice** provides the management API for identity, access, billing and statistics. It also manages the database schema.
+
+The UI uses an external identity provider for login. Inference clients use API keys.
+Worker nodes run self-hosted models. Cloud providers run cloud models.
 
 <img
   src={useBaseUrl('/img/system-design/top-level.svg')}
-  alt="UML component diagram of Logos — every client request enters through the Gateway (nginx, Traefik) to the Webservice replicas, which call the cloud AI provider or the Orchestrator and its GPU nodes"
+  alt="The edge proxies send application requests to the Go inference gateway and management requests to the Webservice. The gateway calls cloud providers or the Orchestrator."
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
@@ -45,7 +44,8 @@ instance. The second line of a component names its technology. The table below g
 | Component | Container |
 |---|---|
 | Identity Provider | `keycloak` (development only) |
-| Gateway | `logos-rate-gateway` (nginx), `traefik` |
+| Edge proxies | `logos-rate-gateway` (nginx), `traefik` |
+| Inference Gateway | `logos-gateway` |
 | Webservice | `logos-webservice` |
 | Orchestrator | `logos-orchestrator` |
 | Shared State | Valkey (`logos-redis`) |
@@ -53,17 +53,12 @@ instance. The second line of a component names its technology. The table below g
 | Worker Node | `logos-workernode` (on each GPU node) |
 | Inference Process | one vLLM process of the worker node for one model, also called a lane |
 
-Each request from a client goes through the gateway: first
-`logos-rate-gateway`, then `traefik`. Traefik sends the request to one of the
-`logos-webservice` replicas. On the core node, only `logos-webservice` runs
-as more than one replica (×N). One orchestrator can control many GPU worker
-nodes. The replicas share two things in Valkey: the sliding window
-of the cloud rate limits, and a pub/sub channel for notifications. The web service sends cloud requests directly to the cloud
-provider. It sends local and mixed requests to `logos-orchestrator`.
+Traefik accepts public HTTPS traffic. It sends each request through the nginx rate limit for its source IP address.
+Traefik then selects the service from the request path.
+Inference requests go to a gateway replica. Management requests go to the Webservice.
+The gateway replicas share the cloud rate limits in Valkey.
 
-The optional agent runner (`logos-agent`) is not in the diagram. Its
-`logos-agent-gateway` sends the requests of the agent sessions directly to
-`logos-orchestrator`. These requests do not go through the gateway.
+The optional agent runner starts isolated session containers. Their nginx bridges send model requests to the inference gateway on the internal network.
 
 ## Deployment
 
@@ -80,12 +75,10 @@ profiles.
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
-- **`logos-webservice` ×N** — Traefik balances the load between the replicas.
-  The replicas share their cloud rate limits in Valkey. It is safe to
-  scale the web service for traffic with many cloud requests. Liquibase takes a
-  DB lock when it migrates.
-- **`logos-orchestrator` ×1** — it holds the live worker registry and schedules
-  local and mixed work. Keep a single instance.
+- **`logos-gateway`** — Traefik distributes inference requests across these replicas.
+  Each replica checks the shared cloud rate limits and records usage in PostgreSQL.
+- **`logos-webservice`** — The management service applies schema changes with Liquibase. Liquibase locks each database migration.
+- **`logos-orchestrator`** — One instance holds the live worker registry and schedules local and mixed requests.
 - **Worker nodes** open an **outbound WebSocket** to the orchestrator. The core
   does not connect into a worker. Thus NAT and locked-down GPU networks work
   without inbound ports.
@@ -128,18 +121,17 @@ Read the diagram from left to right:
 
 ## Inference Request Flow
 
-All public inference enters the **inference gateway** on the Webservice
-(`/v1`, `/openai`, `/jobs`). The gateway does API-key authentication and budget
-checks. Then the traffic goes on one of two paths:
+The public paths `/v1`, `/openai` and `/jobs` enter the Go inference gateway.
+The gateway authenticates the API key and selects the route.
 
-| Path | When | What happens |
+| Route | Request | Service |
 |---|---|---|
-| **A — Pure cloud** | Named model with only cloud deployments | The Webservice sends the HTTP request **directly** to the cloud provider and logs the result. The Orchestrator does not take part. |
-| **B — Local / mixed** | Local models, mixed routing, policies, jobs, listings, … | The Webservice sends the request through a **proxy** to the Orchestrator. The Orchestrator classifies and schedules the request and communicates with workers (and optionally with the cloud). |
+| Direct cloud | A supported operation names a model with only eligible direct cloud deployments. | The gateway checks rate limits and budgets, calls the cloud provider and records usage. |
+| Orchestrator | Local models, mixed deployments, routing policies, jobs and model listings. | The gateway forwards the request. For inference, the orchestrator selects a deployment, calls it and records usage. |
 
 <img
   src={useBaseUrl('/img/system-design/request-flow.svg')}
-  alt="UML activity diagram of an inference request — rate-limit gateway, traefik and logos-webservice, then the cloud-only path or the local and mixed path, then usage settlement in logos-db"
+  alt="The Go gateway sends direct cloud requests to their provider. The orchestrator selects a worker or cloud deployment for scheduled requests. Both services record usage in PostgreSQL."
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
@@ -147,12 +139,11 @@ This design has two properties:
 
 - **Workers are outbound-only.** Control messages (sleep, wake, calibrate, lane
   changes) and inference RPC use the WebSocket that the worker opened.
-- **Clients see one domain.** Traefik routes by path. Inference and `/api` go
-  to the Webservice. A small set of worker-control routes need the live
-  registry, so they stay on the Orchestrator. The UI serves all other paths.
+- **Clients see one domain.** Traefik routes public inference to the gateway and management API requests to the Webservice.
+  Worker control routes that need the live registry go to the Orchestrator. The UI serves the other paths.
 
-To scale the cloud capacity, set `LOGOS_WEBSERVICE_REPLICAS` on the core node
-([deployment — inference gateway replicas](../deployment.md#inference-gateway-replicas)).
+Set `LOGOS_GATEWAY_REPLICAS` on the core node to change the number of inference gateway replicas.
+See [inference gateway replicas](../deployment.md#inference-gateway-replicas).
 
 ## Related Reading
 

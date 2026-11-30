@@ -92,12 +92,26 @@ services:
       LOGOS_DOCS_ENABLED: "true"
       LOGOS_PUBLIC_ENDPOINT_RPM: "60"
       LOGOS_AUTH_FAILURE_RPM: "20"
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-doks-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-doks-webservice:8081"
       LOGOS_DB_URL: "postgresql://postgres:root@logos-doks-db:5432/logosdb"
     ports:
       - "127.0.0.1:19080:8080"
     networks:
       - doks-internal
+
+  logos-doks-gateway:
+    build: ./logos-gateway
+    restart: unless-stopped
+    depends_on:
+      logos-doks-db:
+        condition: service_healthy
+    environment:
+      DB_HOST: logos-doks-db
+      DB_PASSWORD: root
+      LOGOS_ORCHESTRATOR_URL: http://logos-doks-orchestrator:8080
+      LOGOS_INTERNAL_SECRET: logos-local-internal-secret
+    networks: [doks-internal]
 
   logos-doks-webservice:
     build:
@@ -111,6 +125,7 @@ services:
       logos-doks-keycloak:
         condition: service_healthy
     environment:
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-doks-gateway:8081"
       DB_HOST: logos-doks-db
       DB_PORT: 5432
       DB_NAME: logosdb
