@@ -79,7 +79,7 @@
           <h2 class="chart-title" id="hourly-public-title">Average local requests by hour</h2>
           <p class="chart-hint">
             Average arrivals at local workers for each hour of the day (Europe/Berlin) over the selected period.
-            Counts all teams, including quiet hours. Cloud traffic and the most recent 24 hours are excluded.
+            Counts all teams.
           </p>
           <app-public-stats-hourly [load]="stats()!.local_request_arrivals ?? null" />
         </section>
