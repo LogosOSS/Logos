@@ -243,7 +243,7 @@ async function setNightly(page, enabled) {
   } else {
     await openNightlyDisable(page);
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
-    await button(dialog, "Disable automatic benchmarks").evaluate(b => b.click());
+    await button(dialog, "Disable").evaluate(b => b.click());
   }
   await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
   await page.waitForTimeout(600);
@@ -252,7 +252,7 @@ async function setNightly(page, enabled) {
 async function openNightlyDisable(page) {
   await button(page, "Edit schedule").click();
   const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
-  await button(editor, "Disable automatic benchmarks").click();
+  await button(editor, "Disable").click();
 }
 
 async function performance(page, ids, view, query = "") {

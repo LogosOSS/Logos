@@ -91,6 +91,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .nightly-editor {
   display: grid;
   gap: 16px;
+  padding-inline: 8px;
 
   p { margin: 0; }
   [role="alert"] { color: rgb(var(--color-error)); font-size: var(--font-size-sm); }
@@ -138,31 +139,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 }
 
 .nightly-editor__footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  width: 100%;
-
-  button { justify-content: center; min-height: 44px; }
-}
-
-.nightly-editor__actions {
-  display: flex;
-  gap: 8px;
-  margin-inline-start: auto;
+  padding: 8px;
 }
 
 .nightly-editor__disable {
-  border-color: transparent;
-  padding-inline: 8px;
-
   &:hover:not(:disabled) { background: rgb(var(--color-error) / var(--opacity-faint)); }
-}
-
-@media (max-width: 520px) {
-  .nightly-editor__footer { flex-direction: column; align-items: stretch; }
-  .nightly-editor__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
 }
 
 @media (max-width: 350px) {

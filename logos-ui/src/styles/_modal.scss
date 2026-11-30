@@ -38,3 +38,22 @@
     }
   }
 }
+
+.dialog-actions {
+  box-sizing: border-box;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+
+  > button {
+    min-width: 0;
+    min-height: 44px;
+    height: auto;
+    padding: 8px;
+    border-radius: 8px;
+    justify-content: center;
+    text-align: center;
+  }
+}

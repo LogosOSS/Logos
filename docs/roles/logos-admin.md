@@ -401,7 +401,7 @@ Close the dialog to return to the same worker and timeline position.
 
 Select the worker tile to see the workload and maintenance window.
 Select **Edit schedule** to set the daily start and end time for this model and worker.
-The default is 05:00–08:00 in Europe/Berlin. Select **Save window** to apply the change to future rounds.
+The default is 05:00–08:00 in Europe/Berlin. Select **Save** to apply the change to future rounds.
 
 ![Editor with the daily start and end time for the selected worker](../static/img/roles/logos-admin-nightly-edit.png)
 
@@ -421,8 +421,8 @@ See [deployment-specific request sources](../admin/nightly-benchmarks.md#deploym
 To remove the pair from the nightly rotation:
 
 1. Under **Automatic benchmarks**, select the tile for the worker.
-2. Select **Edit schedule**, then **Disable automatic benchmarks**.
-3. Read the dialog and select **Disable automatic benchmarks**.
+2. Select **Edit schedule**, then **Disable**.
+3. Read the dialog and select **Disable**.
 4. Check for **Disabled** and a gray dot on the worker tile.
 
 Select **Cancel** to keep the schedule active.
