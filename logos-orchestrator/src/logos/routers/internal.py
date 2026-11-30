@@ -1406,6 +1406,24 @@ async def internal_logosnode_add_lane(data: InternalAddLaneRequest, request: Req
     if rejection is not None:
         raise HTTPException(status_code=409, detail=rejection)
 
+    kv_cache_mib = data.lane.get("kv_cache_mib")
+    if kv_cache_mib is not None:
+        if isinstance(kv_cache_mib, bool) or not isinstance(kv_cache_mib, int) or kv_cache_mib <= 0:
+            raise HTTPException(status_code=422, detail="KV cache must be a positive integer in MiB.")
+        from logos.node_config_insights import configured_engine_value
+
+        config = await asyncio.to_thread(_load_node_config, data.provider_id)
+        if config is None:
+            raise HTTPException(status_code=404, detail="Worker model configuration is unavailable.")
+        entry = next((entry for entry in config.get("entries", []) if entry.get("model_name") == model), None)
+        if configured_engine_value(entry, "kv_cache_memory_bytes") not in (None, ""):
+            raise HTTPException(status_code=409, detail="This model has a fixed node KV cache. Clear it first.")
+        context = _main._capacity_planner.manual_kv_context(data.provider_id, model, kv_cache_mib)
+        if context is None:
+            raise HTTPException(status_code=422, detail="Select a calibrated KV cache point for this worker and model.")
+        if configured_engine_value(entry, "max_model_len") not in (None, "", context, str(context)):
+            raise HTTPException(status_code=409, detail="The selected KV point does not match the fixed node context.")
+
     # Admit before answering 202: the check-and-claim is atomic on the event
     # loop, so a second click for the same model — or a load the planner is
     # already bringing up — meets the marker now and gets a 409 the operator
@@ -1428,7 +1446,8 @@ async def internal_logosnode_add_lane(data: InternalAddLaneRequest, request: Req
     # open that long per load is its own problem. So kick it off and return: the
     # lane appears in the lane-status stream the statistics page already
     # subscribes to, which is where the operator watches it come up.
-    task = asyncio.create_task(_main._capacity_planner.load_lane_manually(data.provider_id, model))
+    load_options = {} if kv_cache_mib is None else {"kv_cache_mib": kv_cache_mib}
+    task = asyncio.create_task(_main._capacity_planner.load_lane_manually(data.provider_id, model, **load_options))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     # 202, not 200: the lane is not loaded when this returns, only scheduled.

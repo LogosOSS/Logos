@@ -132,6 +132,18 @@ The **Sleep** action on a locked lane still puts the lane to sleep. Use it only
 if you must make memory free at once. The planner then wakes the locked lane
 again.
 
+### Load a lane with a calibrated KV cache
+
+1. Open **Statistics → Local Providers**.
+2. Click **Load lane** and select the model.
+3. Select **Auto**, or select a calibrated size under **KV cache per GPU**.
+4. Click **Load**.
+
+Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
+The estimate does not show live capacity. A fixed worker KV cache takes priority over this choice.
+
+![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
+
 ### Worker Locks
 
 To keep all lanes of a worker as they are, lock the worker. Above the lane list
