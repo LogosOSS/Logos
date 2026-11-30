@@ -38,7 +38,7 @@ def _make_dummy_db(cost_micro_cents=None):
             model_id=None,
             provider_id=None,
             service_tier=None,
-            set_first_token=False,
+            first_response_at=None,
             request_id=None,
             result_status=None,
             error_message=None,
@@ -50,7 +50,7 @@ def _make_dummy_db(cost_micro_cents=None):
                     "model_id": model_id,
                     "provider_id": provider_id,
                     "service_tier": service_tier,
-                    "set_first_token": set_first_token,
+                    "first_response_at": first_response_at,
                     "request_id": request_id,
                     "result_status": result_status,
                     "error_message": error_message,
@@ -487,8 +487,9 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
         return {"status_code": 200, "body": {"choices": [{"message": {"content": "hi"}}]}, "headers": {}}
 
     class _FakeWriteQueue:
-        def enqueue(self, *args, **kwargs):  # noqa: ARG002
-            return None
+        def enqueue(self, fn, *args, **kwargs):
+            if fn is main._persist_terminal_response:
+                fn(*args, **kwargs)
 
     class _FakeWriteQueueFactory:
         def get_write_queue(self):
@@ -519,7 +520,7 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
     await main._sync_response(
         context,
         {"model": "model", "messages": [{"role": "user", "content": "hi"}]},
-        None,
+        58,
         12,
         27,
         -1,
@@ -543,6 +544,8 @@ async def test_logosnode_sync_stamps_the_response_before_post_provider_processin
     # upper bound here would be flaky under CI scheduler jitter; the ordering
     # against the 20 ms merge is what proves the stamp precedes the merge.
     assert at < merge_state["at"]
+    # The first observable signal for a buffered response is its completion.
+    assert dummy_db.finalize_calls[0]["first_response_at"] == at
 
 
 @pytest.mark.asyncio
@@ -1658,7 +1661,7 @@ async def test_sync_response_error_skips_ttft_and_records_error(monkeypatch):
     assert response.status_code == 500
     assert response.headers["x-request-id"] == "req-sync-error"
     assert dummy_db.ttft_calls == []
-    assert dummy_db.finalize_calls[0]["set_first_token"] is False
+    assert dummy_db.finalize_calls[0]["first_response_at"] is None
     # The terminal status rides the billing UPDATE itself — one write, no
     # follow-up metrics UPDATE on the sync path.
     assert dummy_db.finalize_calls[0]["result_status"] == "error"
@@ -1734,7 +1737,7 @@ async def test_sync_response_async_job_success_logs_usage(monkeypatch):
     # The first-token timestamp merged into the response write , so the
     # sync path no longer issues its own UPDATE for it.
     assert dummy_db.ttft_calls == []
-    assert dummy_db.finalize_calls[0]["set_first_token"] is True
+    assert dummy_db.finalize_calls[0]["first_response_at"] is not None
     assert dummy_db.finalize_calls[0]["usage"] == {
         "prompt_tokens": 11,
         "completion_tokens": 13,

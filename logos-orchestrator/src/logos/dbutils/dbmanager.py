@@ -5178,7 +5178,7 @@ class DBManager:
         model_id=None,
         provider_id=None,
         service_tier=None,
-        set_first_token: bool = False,
+        first_response_at: datetime.datetime | None = None,
         request_id=None,
         result_status=None,
         error_message=None,
@@ -5223,7 +5223,7 @@ class DBManager:
             "timestamp": datetime.datetime.now(datetime.timezone.utc),
             "log_id": log_id,
             "request_id": request_id,
-            "first_token": datetime.datetime.now(datetime.timezone.utc) if set_first_token else None,
+            "first_token": first_response_at,
         }
         if status_value is not None:
             assignments.append("result_status     = :result_status")

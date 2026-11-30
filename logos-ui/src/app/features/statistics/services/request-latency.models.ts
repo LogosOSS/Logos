@@ -9,7 +9,7 @@ export interface RequestLatencyRow {
   modelId: number | null;
   modelName: string;
   providerId: number | null;
-  providerName: string;
+  providerName: string | null;
   /** Whether the provider is a local worker rather than a cloud provider. */
   local: boolean;
   /**

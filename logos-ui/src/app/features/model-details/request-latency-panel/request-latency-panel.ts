@@ -24,8 +24,12 @@ function compareLabels(a: string, b: string, dimension: Dimension): number {
   return a.localeCompare(b, undefined, { numeric: true });
 }
 
+function providerName(row: RequestLatencyRow): string {
+  return row.providerName ?? 'Unknown provider';
+}
+
 function providerKey(row: RequestLatencyRow): string {
-  return row.providerId == null ? 'name:' + row.providerName : String(row.providerId);
+  return row.providerId == null ? 'name:' + providerName(row) : String(row.providerId);
 }
 
 function timing(row: RequestLatencyRow, key: PercentileKey): number | null {
@@ -102,7 +106,7 @@ export class RequestLatencyPanel {
     for (const row of this.rows()) {
       const effort = row.reasoningEffort || 'default';
       const key = byProvider ? 'effort:' + effort : 'provider:' + providerKey(row);
-      const group = groups.get(key) ?? { key, label: byProvider ? effort : row.providerName, rows: [] };
+      const group = groups.get(key) ?? { key, label: byProvider ? effort : providerName(row), rows: [] };
       group.rows.push(row);
       groups.set(key, group);
     }
@@ -135,7 +139,7 @@ export class RequestLatencyPanel {
   });
 
   rowLabel(row: RequestLatencyRow): string {
-    return this.dimension() === 'provider' ? row.providerName : row.reasoningEffort || 'default';
+    return this.dimension() === 'provider' ? providerName(row) : row.reasoningEffort || 'default';
   }
 
   readonly formatDelay = formatDelayMs;

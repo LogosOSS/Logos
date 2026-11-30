@@ -102,6 +102,14 @@ describe('RequestLatencyPanel', () => {
     return fixture;
   }
 
+  it('retains a deleted provider alongside an active provider in both comparisons', async () => {
+    const fixture = await render([row(), row({ providerId: null, providerName: null })]);
+    expect(fixture.nativeElement.textContent).toContain('Unknown provider');
+    fixture.componentInstance.chosenDimension.set('effort');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.groups().map(group => group.label)).toEqual(['Example Worker A', 'Unknown provider']);
+  });
+
   it('shows both percentiles on a shared scale for each phase and reports the timed sample', async () => {
     const timeline = { ...row().timeline!, samples: 8, logosP50Ms: 20, logosP95Ms: 80 };
     const fixture = await render([
