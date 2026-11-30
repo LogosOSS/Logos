@@ -15,7 +15,7 @@ WITH samples AS (
     SELECT bucket,
            EXTRACT(HOUR FROM bucket AT TIME ZONE 'Europe/Berlin')::int AS local_hour,
            g, t.id AS team_id, p.id AS provider_id
-    FROM generate_series(date_trunc('hour', now(), 'UTC') - interval '8 days',
+    FROM generate_series(date_trunc('hour', now(), 'UTC') - interval '18 days',
                          date_trunc('hour', now(), 'UTC') - interval '25 hours', interval '1 hour') AS v(bucket)
     CROSS JOIN generate_series(1, 93) g
     CROSS JOIN teams t
@@ -33,5 +33,6 @@ SELECT 'docs-public-hourly-' || team_id || '-' || EXTRACT(EPOCH FROM bucket)::bi
     CASE WHEN g % 17 = 0 THEN 998 END, 'docs-role-screenshots'
 FROM samples
 WHERE g <= CASE WHEN local_hour BETWEEN 8 AND 19 THEN 92 - 7 * abs(13 - local_hour)
-                ELSE (local_hour * 3) % 13 END;
+                ELSE (local_hour * 3) % 13 END
+    / CASE WHEN bucket < now() - interval '7 days' THEN 2 ELSE 1 END;
 COMMIT;

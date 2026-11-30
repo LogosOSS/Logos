@@ -76,10 +76,10 @@
 
       <div class="trends-grid">
         <section class="chart-panel" aria-labelledby="hourly-public-title">
-          <h2 class="chart-title" id="hourly-public-title">Local requests per hour</h2>
+          <h2 class="chart-title" id="hourly-public-title">Average local requests by hour</h2>
           <p class="chart-hint">
-            Requests routed to local Logos workers, counted by arrival time across all teams.
-            Cloud requests are not included. Data is delayed by at least 24 hours.
+            Average arrivals at local workers for each hour of the day (Europe/Berlin) over the selected period.
+            Counts all teams, including quiet hours. Cloud traffic and the most recent 24 hours are excluded.
           </p>
           <app-public-stats-hourly [load]="stats()!.local_request_arrivals ?? null" />
         </section>

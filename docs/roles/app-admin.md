@@ -275,14 +275,16 @@ in the same section; **Save Settings** below only saves the budget and rate limi
 A confirmation appears after saving. The public page refreshes periodically, so
 changes may take up to 30 minutes to appear with the default cache setting.
 
-The **Local requests per hour** chart counts arrivals routed to local Logos
+The **Average local requests by hour** chart counts arrivals routed to local Logos
 workers, regardless of the response status. It excludes cloud requests and
 requests with no known route. The chart is an exception to the Public Stats
 setting: it counts all teams but does not identify individual teams or workers.
 Other public usage figures still use only published teams.
 
-The chart shows the last 7 days with at least a 24-hour delay, in 1-hour
-intervals. Use **Earlier 24h** or **Later 24h** to change the displayed period.
+The page’s time selector controls the chart. Each bar is the average for one
+Berlin clock hour over the selected period. For example, 14:00 averages the
+arrivals between 14:00 and 15:00, including occurrences with no traffic.
+Only complete hours of recorded history at least 24 hours old are included.
 Select **Include Logos Agent** or **Include benchmarks** to add that traffic.
 Both options are off by default. This chart does not show GPU utilization.
 

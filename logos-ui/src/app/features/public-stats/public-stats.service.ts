@@ -23,15 +23,13 @@ export const PUBLIC_STATS_DAY_OPTIONS: { value: PublicStatsDays; label: string }
 export const DEFAULT_PUBLIC_STATS_DAYS: PublicStatsDays = '30';
 
 export interface PublicLocalArrivalHour {
-  start: string;
+  hour: number;
   regular: number;
   agent: number;
   benchmark: number;
 }
 
 export interface PublicLocalRequestArrivals {
-  from: string;
-  until: string;
   hours: PublicLocalArrivalHour[];
 }
 

@@ -1,39 +1,52 @@
 package de.tum.cit.aet.logos.logoswebservice.operations.service;
 
-import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.PublicLocalRequestArrivalsProjection;
 
-/** Approximation of local demand as recorded arrivals, not GPU utilization. */
-public record PublicLocalRequestArrivals(Instant from, Instant until, List<Hour> hours) {
+/** Mean arrivals per occurrence of a Berlin clock hour; never publishes individual dated buckets. */
+public record PublicLocalRequestArrivals(List<Hour> hours) {
+    private static final ZoneId ZONE = ZoneId.of("Europe/Berlin");
+    public record Hour(int hour, double regular, double agent, double benchmark) {}
 
-    private static final int WINDOW_DAYS = 7;
-    private static final int PUBLICATION_DELAY_HOURS = 24;
-
-    public record Hour(Instant start, long regular, long agent, long benchmark) {}
-
-    record Window(Instant from, Instant until) {}
-
-    static Window window(Instant now) {
-        Instant end = now.truncatedTo(ChronoUnit.HOURS).minus(Duration.ofHours(PUBLICATION_DELAY_HOURS));
-        return new Window(end.minus(Duration.ofDays(WINDOW_DAYS)), end);
+    /** Only complete hours within the selected window are eligible, and never its most recent 24h. */
+    static Instant cutoff(Instant now) {
+        return now.truncatedTo(ChronoUnit.HOURS).minus(24, ChronoUnit.HOURS);
     }
 
-    static PublicLocalRequestArrivals summarize(Window window, List<PublicLocalRequestArrivalsProjection> rows) {
-        var counts = new HashMap<Instant, PublicLocalRequestArrivalsProjection>();
-        for (var row : rows) counts.put(row.getBucket(), row);
+    static Instant lowerBound(String days, Instant now, Instant firstLoggedHour) {
+        if ("all".equals(days)) return firstLoggedHour;
+        Instant start = now.minus(Integer.parseInt(days), ChronoUnit.DAYS);
+        Instant wholeHour = start.truncatedTo(ChronoUnit.HOURS);
+        if (!wholeHour.equals(start)) wholeHour = wholeHour.plus(1, ChronoUnit.HOURS);
+        return wholeHour.isAfter(firstLoggedHour) ? wholeHour : firstLoggedHour;
+    }
 
-        var hours = new ArrayList<Hour>();
-        for (Instant bucket = window.from(); bucket.isBefore(window.until()); bucket = bucket.plus(1, ChronoUnit.HOURS)) {
-            var row = counts.get(bucket);
-            hours.add(row == null ? new Hour(bucket, 0, 0, 0)
-                : new Hour(bucket, row.getRegular(), row.getAgent(), row.getBenchmark()));
+    static PublicLocalRequestArrivals summarize(Instant from, Instant until, List<PublicLocalRequestArrivalsProjection> rows) {
+        if (!from.isBefore(until)) return new PublicLocalRequestArrivals(List.of());
+        long[][] totals = new long[24][3];
+        int[] occurrences = new int[24];
+        // Iterate real elapsed hours: both autumn 02:00 occurrences count; spring's missing 02:00 does not.
+        for (Instant t = from; t.isBefore(until); t = t.plus(1, ChronoUnit.HOURS)) {
+            occurrences[t.atZone(ZONE).getHour()]++;
         }
-        return new PublicLocalRequestArrivals(window.from(), window.until(), List.copyOf(hours));
+        for (var row : rows) {
+            Instant bucket = row.getBucket();
+            if (bucket.isBefore(from) || !bucket.isBefore(until)) continue;
+            var sums = totals[bucket.atZone(ZONE).getHour()];
+            sums[0] += row.getRegular();
+            sums[1] += row.getAgent();
+            sums[2] += row.getBenchmark();
+        }
+        var result = new ArrayList<Hour>();
+        for (int h = 0; h < 24; h++) {
+            double n = occurrences[h];
+            if (n > 0) result.add(new Hour(h, totals[h][0] / n, totals[h][1] / n, totals[h][2] / n));
+        }
+        return new PublicLocalRequestArrivals(List.copyOf(result));
     }
 }

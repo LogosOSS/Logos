@@ -1,6 +1,13 @@
 package de.tum.cit.aet.logos.logoswebservice.operations;
 
+import java.util.ArrayList;
+
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.data.Offset.offset;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -77,13 +84,16 @@ class PublicStatsControllerTest {
                            (2201, NULL, 'error', false, false, 26),
                            (2202, 6201, 'success', false, false, 27),
                            (2201, 6201, 'success', false, false, 24),
-                           (2201, 6201, 'success', false, false, 193)
+                           (2201, 6201, 'success', false, false, 362)
                 )
                 INSERT INTO log_entry (request_id, team_id, provider_id, api_key_id, timestamp_request,
                                        timestamp_response, result_status, benchmark_job_id)
                 SELECT 'public-hourly-test-' || nextval('log_entry_id_seq'), s.team_id, s.provider_id,
                     CASE WHEN s.agent THEN (SELECT id FROM api_keys WHERE internal_service = 'agent') END,
-                    date_trunc('hour', now(), 'UTC') + interval '59 minutes' - s.hours_ago * interval '1 hour',
+                    CASE WHEN s.hours_ago = 362 THEN
+                        ((date_trunc('hour', now(), 'UTC') - interval '26 hours' + interval '59 minutes')
+                          AT TIME ZONE 'Europe/Berlin' - interval '14 days') AT TIME ZONE 'Europe/Berlin'
+                        ELSE date_trunc('hour', now(), 'UTC') + interval '59 minutes' - s.hours_ago * interval '1 hour' END,
                     CASE WHEN s.status IS NOT NULL THEN
                         date_trunc('hour', now(), 'UTC') + interval '62 minutes' - s.hours_ago * interval '1 hour' END,
                     s.status::result_status_enum, CASE WHEN s.benchmark THEN 123 END
@@ -93,21 +103,31 @@ class PublicStatsControllerTest {
                 mvc.perform(get("/public/stats").param("days", window))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.successful_requests").value("all".equals(window) ? 4 : 3))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours.length()").value(168))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[164].regular").value(0))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[165].regular").value(1))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[166].regular").value(3))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[166].agent").value(1))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[166].benchmark").value(1))
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[166].team").doesNotExist())
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[166].provider").doesNotExist())
-                    .andExpect(jsonPath("$.local_request_arrivals.hours[167].regular").value(0));
+                    .andExpect(jsonPath("$.local_request_arrivals.hours.length()").value(24))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].hour").value(0))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[23].hour").value(23))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].start").doesNotExist())
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].team").doesNotExist())
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].provider").doesNotExist())
+                    .andExpect(result -> assertHourlyMeans(result.getResponse().getContentAsString(), window));
             }
         } finally {
             jdbc.update("DELETE FROM log_entry WHERE request_id LIKE 'public-hourly-test-%'");
             jdbc.update("DELETE FROM providers WHERE id = 6201");
             jdbc.update("DELETE FROM teams WHERE id BETWEEN 2201 AND 2202");
         }
+    }
+
+    private static void assertHourlyMeans(String json, String window) {
+        var hours = new ObjectMapper().readTree(json).at("/local_request_arrivals/hours");
+        var sources = new ArrayList<JsonNode>();
+        hours.forEach(hour -> { if (hour.get("agent").asDouble() > 0) sources.add(hour); });
+        assertThat(sources).hasSize(1);
+        var peak = sources.getFirst();
+        double agents = peak.get("agent").asDouble();
+        assertThat(peak.get("benchmark").asDouble()).isEqualTo(agents);
+        assertThat(peak.get("regular").asDouble())
+            .isCloseTo(("all".equals(window) ? 4 : 3) * agents, offset(1e-8));
     }
 
     @Test

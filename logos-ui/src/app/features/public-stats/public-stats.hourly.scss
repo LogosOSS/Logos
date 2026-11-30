@@ -3,15 +3,13 @@
   min-width: 0;
 }
 
-.hourly-public-period,
 .hourly-public-note {
   color: rgb(var(--color-typography-700));
   font-size: var(--font-size-sm);
   margin: 0.35rem 0;
 }
 
-.hourly-public-options,
-.hourly-public-navigation {
+.hourly-public-options {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem 0.85rem;
@@ -24,20 +22,6 @@
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-}
-
-.hourly-public-navigation button {
-  border: 1px solid rgb(var(--color-outline-100));
-  border-radius: 0.35rem;
-  padding: 0.15rem 0.4rem;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.hourly-public-navigation button:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .hourly-public-plot {

@@ -51,15 +51,14 @@ class PublicStatsCacheTest {
     }
 
     @Test
-    void publicHourlyChartIsComputedOnceAndIdenticalAcrossAllRollingWindows() {
-        var series = new PublicLocalRequestArrivals(java.time.Instant.parse("2026-01-05T00:00:00Z"),
-            java.time.Instant.parse("2026-01-12T00:00:00Z"), List.of());
-        when(statsService.publicLocalRequestArrivals(any())).thenReturn(series);
+    void servesTheProfileForTheSelectedWindowAndReadsHistoryOncePerWarmup() {
+        var seven = new PublicLocalRequestArrivals(List.of(new PublicLocalRequestArrivals.Hour(14, 2.5, 1, 0)));
+        var month = new PublicLocalRequestArrivals(List.of(new PublicLocalRequestArrivals.Hour(14, 8, 1, 0)));
+        when(statsService.publicLocalRequestArrivals(any(), any())).thenReturn(Map.of("7", seven, "30", month));
         var cache = new PublicStatsCache(statsService, Duration.ofMinutes(30), now::get);
-        for (String window : windows) {
-            assertThat(cache.get(window)).containsEntry("local_request_arrivals", series);
-        }
-        verify(statsService, times(1)).publicLocalRequestArrivals(any());
+        assertThat(cache.get("7")).containsEntry("local_request_arrivals", seven);
+        assertThat(cache.get("30")).containsEntry("local_request_arrivals", month);
+        verify(statsService, times(1)).publicLocalRequestArrivals(any(), any());
     }
 
     @Test

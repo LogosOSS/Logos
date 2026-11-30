@@ -2,59 +2,53 @@ import { TestBed } from '@angular/core/testing';
 import { PublicStatsHourly } from './public-stats.hourly';
 
 describe('Public local request arrivals', () => {
-  it('shows exact hourly totals and includes Agent and benchmarks independently', () => {
+  it('shows hourly means and includes Agent and benchmarks independently', () => {
     const fixture = TestBed.createComponent(PublicStatsHourly);
     fixture.componentRef.setInput('load', {
       hours: [
-        { start: '2026-10-25T00:00:00Z', regular: 1, agent: 2, benchmark: 4 },
-        { start: '2026-10-25T01:00:00Z', regular: 0, agent: 0, benchmark: 0 },
+        { hour: 2, regular: 1.5, agent: 2, benchmark: 4 },
+        { hour: 3, regular: 0, agent: 0, benchmark: 0 },
       ],
     });
     fixture.detectChanges();
     const root: HTMLElement = fixture.nativeElement;
     const slots = [...root.querySelectorAll<HTMLButtonElement>('.hourly-public-hour')];
     const [agent, benchmark] = [...root.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
-    expect(slots[0].getAttribute('aria-label')).toContain('02:00 GMT+2: 1 requests');
-    expect(slots[1].getAttribute('aria-label')).toContain('02:00 GMT+1: 0 requests');
+    expect(slots[0].getAttribute('aria-label')).toContain('02:00: 1.5 requests');
+    expect(slots[1].getAttribute('aria-label')).toContain('03:00: 0 requests');
     expect(slots[1].classList.contains('quiet')).toBe(true);
     slots[0].click();
     const output = () => {
       fixture.detectChanges();
       return root.querySelector('output')?.textContent;
     };
-    expect(output()).toContain('1 requests');
+    expect(output()).toContain('1.5 requests');
     agent.click();
-    expect(output()).toContain('3 requests');
+    expect(output()).toContain('3.5 requests');
     benchmark.click();
-    expect(output()).toContain('7 requests');
+    expect(output()).toContain('7.5 requests');
     agent.click();
-    expect(output()).toContain('5 requests');
+    expect(output()).toContain('5.5 requests');
   });
 
-  it('paginates actual hours without grouping and starts with the newest hours', () => {
+  it('renders only the profile for the supplied window without paging controls', () => {
     const fixture = TestBed.createComponent(PublicStatsHourly);
-    const start = Date.parse('2026-11-22T00:00:00Z');
-    fixture.componentRef.setInput('load', {
-      hours: Array.from({ length: 48 }, (_, i) => ({
-        start: new Date(start + 3_600_000 * i).toISOString(), regular: i, agent: 0, benchmark: 0,
-      })),
-    });
+    const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, regular: hour, agent: 0, benchmark: 0 }));
+    fixture.componentRef.setInput('load', { hours });
     fixture.detectChanges();
     const root: HTMLElement = fixture.nativeElement;
     expect(root.querySelectorAll('.hourly-public-hour')).toHaveLength(24);
-    const first = () => root.querySelector('.hourly-public-hour')?.getAttribute('aria-label');
-    expect(first()).toContain('24 requests');
-    root.querySelector<HTMLButtonElement>('.hourly-public-navigation button')!.click();
+    expect(root.querySelector('.hourly-public-navigation')).toBeNull();
+    fixture.componentRef.setInput('load', { hours: hours.map(h => ({ ...h, regular: 0.25 })) });
     fixture.detectChanges();
-    expect(root.querySelectorAll('.hourly-public-hour')).toHaveLength(24);
-    expect(first()).toContain('0 requests');
+    expect(root.querySelector('.hourly-public-hour')?.getAttribute('aria-label')).toContain('0.25 requests');
   });
 
   it('reports missing data without drawing zeros', () => {
     const fixture = TestBed.createComponent(PublicStatsHourly);
     fixture.detectChanges();
     const root: HTMLElement = fixture.nativeElement;
-    expect(root.textContent).toContain('currently unavailable');
+    expect(root.textContent).toContain('No hourly average');
     expect(root.querySelectorAll('.hourly-public-hour')).toHaveLength(0);
   });
 });

@@ -1,6 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.operations.repository;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -170,6 +171,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
         """, nativeQuery = true)
     List<PublicUsageRowProjection> findPublicUsageRows(@Param("since") Timestamp since);
+
+    @Query(value = "SELECT MIN(timestamp_request) FROM log_entry WHERE request_id IS NOT NULL", nativeQuery = true)
+    Instant firstRecordedRequest();
 
     /** Fleet-wide local arrivals only; no team, user, worker or model dimensions are returned. */
     @Transactional(readOnly = true, timeout = 10)
