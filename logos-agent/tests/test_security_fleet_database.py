@@ -44,6 +44,13 @@ async def test_fleet_schema_applies_and_enforces_enums(database):
         await insert_host(conn)
         await conn.execute(text("""INSERT INTO security_fleet_containers (host_key, name, image_id)
                     VALUES ('host-a', 'web', 'sha256:abc')"""))
+        assert await conn.scalar(text("SELECT groups FROM security_fleet_hosts WHERE key = 'host-a'")) == {}
+        indexes = await conn.execute(
+            text("SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()")
+        )
+        definitions = {name: definition for name, definition in indexes}
+    assert "(assessment_id, id)" in definitions["idx_security_fleet_assessment_events_assessment"]
+    assert "(session_id)" in definitions["idx_security_fleet_assessments_session"]
 
     await rejected(
         database,

@@ -14,7 +14,7 @@
                 source TEXT NOT NULL REFERENCES security_fleet_sources(source),
                 kind TEXT NOT NULL CHECK (kind IN ('vm', 'physical')),
                 display_name TEXT NOT NULL,
-                groups JSONB NOT NULL DEFAULT '[]',
+                groups JSONB NOT NULL DEFAULT '{}',
                 inventory_ref TEXT,
                 coverage TEXT NOT NULL DEFAULT 'not_covered'
                     CHECK (coverage IN ('ok', 'stale', 'failed', 'not_covered')),
@@ -99,7 +99,10 @@
                 detail JSONB NOT NULL DEFAULT '{}',
                 created_by TEXT NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
+            );
+            CREATE INDEX idx_security_fleet_assessment_events_assessment
+                ON security_fleet_assessment_events(assessment_id, id);
+            CREATE INDEX idx_security_fleet_assessments_session ON security_fleet_assessments(session_id)
         ]]></sql>
         <rollback>
             <dropTable tableName="security_fleet_assessment_events"/>
