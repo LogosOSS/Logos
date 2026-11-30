@@ -885,15 +885,17 @@ Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
 
 ## Inference Gateway Replicas
 
-Traefik routes `/v1`, `/openai`, and `/jobs` to the Go service `logos-gateway`.
+Traefik sends public inference traffic to the Go service `logos-gateway`, including
+`/v1`, `/v2`, `/openai`, `/jobs` and the unversioned pooling, scoring, classification
+and tokenization paths.
 A running gateway needs PostgreSQL with the Liquibase schema already applied. Rate-limited
-cloud traffic also uses Valkey. Local and policy-based requests require the orchestrator.
+cloud traffic also uses Valkey. Local inference and automatic model selection require the orchestrator.
 
 Set `LOGOS_GATEWAY_REPLICAS=2` in the core node's `.env` and run
-`docker compose --env-file .env up -d`. Existing installations inherit
-`LOGOS_WEBSERVICE_REPLICAS` until a separate gateway count is configured.
-The default count is one. Open streams and short-lived budget snapshots belong to
-individual gateway instances. All replicas share the sliding rate-limit window in Valkey.
+`docker compose --env-file .env up -d`. `LOGOS_GATEWAY_REPLICAS` and
+`LOGOS_WEBSERVICE_REPLICAS` independently default to one. The gateway can serve named
+cloud models while the Java management service is stopped. Open streams and short-lived
+budget snapshots belong to individual gateway instances. All replicas share the sliding rate-limit window in Valkey.
 
 Gateway settings include the following.
 
@@ -902,9 +904,6 @@ Gateway settings include the following.
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
   limit is set and Valkey is not reachable, then cloud admission fails closed
   (503).
-- `LOGOS_GATEWAY_ENABLED` (default `true`) — if the value is `false`, the gateway
-  still accepts the public paths. It proxies every request to the orchestrator
-  after the API-key authentication.
 - `LOGOS_GATEWAY_MAX_IN_FLIGHT` (default `0`) — the concurrent request limit for
   each gateway replica. The value `0` disables this limit. A positive value
   includes provider work after a client disconnects. Excess requests receive

@@ -1,7 +1,7 @@
 {
   "artifacts": {
     "java_war_sha256": "04574fae062bb0f4bef1bda1cba70404e6360522bb111b06203526acff49cf8b",
-    "go_sha256": "e6e0db5850eee4a65aba04632910db8a6832cb9d9f1f89bd2a7b2df4f5dd4711",
+    "go_sha256": "78302dc708c73aff568bc04ac8a123825afd710c1b2fda2109446ec8c5480001",
     "http_cases_per_gateway": 32,
     "ledger_rows_per_gateway": 21
   },
@@ -100,7 +100,7 @@
             }
           }
         ],
-        "created": 1796045331,
+        "created": 1796046144,
         "id": "chatcmpl-unit",
         "model": "contract-native-messages",
         "object": "chat.completion",
@@ -127,7 +127,7 @@
               "index": 0
             }
           ],
-          "created": 1796045331,
+          "created": 1796046144,
           "id": "chatcmpl-unit",
           "model": "contract-native-messages",
           "object": "chat.completion.chunk"
@@ -142,7 +142,7 @@
               "index": 0
             }
           ],
-          "created": 1796045331,
+          "created": 1796046144,
           "id": "chatcmpl-unit",
           "model": "contract-native-messages",
           "object": "chat.completion.chunk"
@@ -155,14 +155,14 @@
               "index": 0
             }
           ],
-          "created": 1796045331,
+          "created": 1796046144,
           "id": "chatcmpl-unit",
           "model": "contract-native-messages",
           "object": "chat.completion.chunk"
         },
         {
           "choices": [],
-          "created": 1796045331,
+          "created": 1796046144,
           "id": "chatcmpl-unit",
           "model": "contract-native-messages",
           "object": "chat.completion.chunk",
@@ -468,6 +468,78 @@
         }
       }
     ]
+  },
+  "local_handoff": {
+    "pinned /v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/503"
+    },
+    "all-local /v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/~503,660"
+    },
+    "pinned /jobs/v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/jobs/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/503"
+    },
+    "all-local /jobs/v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/jobs/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/~503,660"
+    },
+    "automatic": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": null,
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "329b6eadd6f98b157eccb88d92c0fcbe4b570d7bf1704a28d8df4e1baa53c31b",
+      "local_selection": null
+    }
   },
   "java": {
     "http": {

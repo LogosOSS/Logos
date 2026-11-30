@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -41,5 +42,24 @@ func TestNamedWorkerHandoffAndAutomaticSelection(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPolicyRestrictsWorkerCandidatesWithoutPinningTheScheduler(t *testing.T) {
+	const model = 99
+	rows := []deployment{
+		{model: model, provider: 11, kind: "logosnode", privacy: "LOCAL"},
+		{model: model, provider: 12, kind: "logosnode", privacy: "THIRD_PARTY_HARDWARE"},
+		{model: model, provider: 13, kind: "cloud", privacy: "CLOUD_IN_EU_BY_EU_PROVIDER"},
+		{model: model, provider: 14, kind: "logosnode", privacy: "LOCAL"},
+	}
+	policy := namedPolicy{privacy: "LOCAL", cost: -1024}
+	d, err := chooseNamed(rows, policy, "", "chat/completions")
+	if err != nil || !slices.Equal(d.localCandidates, []int{11, 14}) {
+		t.Fatalf("wrong local scheduling candidates: %v, error %v", d.localCandidates, err)
+	}
+	d, err = chooseNamed(rows, policy, "14", "chat/completions")
+	if err != nil || d.provider != 14 || len(d.localCandidates) != 0 {
+		t.Fatalf("worker pin lost: %v, error %v", d, err)
 	}
 }

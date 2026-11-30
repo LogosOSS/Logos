@@ -138,7 +138,8 @@ func (g *Gateway) batchModels(ctx context.Context, k gatewayKey) ([]batchModel, 
 	rows, err := g.db.QueryContext(ctx, `SELECT m.id,ed.provider_id,m.name,coalesce(be.batch_deployment,''),be.eligible
  FROM allowed_key_model_deployments ed JOIN models m ON m.id=ed.model_id
  LEFT JOIN provider_model_batch_eligibility be ON be.model_id=m.id AND be.provider_id=ed.provider_id
- WHERE ed.api_key_id=$1 ORDER BY m.name,ed.provider_id`, k.id)
+ AND (be.source='probe' OR be.checked_at > now()-make_interval(days => $2))
+ WHERE ed.api_key_id=$1 ORDER BY m.name,ed.provider_id`, k.id, batchSetting("LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS", 90))
 	if err != nil {
 		return nil, err
 	}

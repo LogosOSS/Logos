@@ -256,6 +256,8 @@ services:
 
   logos-gateway:
     build: ./logos-gateway
+    deploy:
+      replicas: ${LOGOS_GATEWAY_REPLICAS:-1}
     extra_hosts: ["host.docker.internal:host-gateway"]
     stop_grace_period: ${LOGOS_GATEWAY_STOP_GRACE_PERIOD:-150s}
     restart: unless-stopped
@@ -276,7 +278,6 @@ services:
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}"
-      LOGOS_GATEWAY_ENABLED: "${LOGOS_GATEWAY_ENABLED:-true}"
       LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
       LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
       LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
@@ -285,6 +286,25 @@ services:
       LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
       LOGOS_CORS_ALLOWED_ORIGINS: "${LOGOS_CORS_ALLOWED_ORIGINS:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081},http://localhost:4200}"
       GO_GATEWAY_DB_POOL_SIZE: "${LOGOS_GATEWAY_DB_POOL_SIZE:-10}"
+      LOGOS_STREAM_DRAIN_TIMEOUT_SECONDS:
+      LOGOS_ANTHROPIC_VERSION:
+      LOGOS_AZURE_CHAT_API_VERSION:
+      LOGOS_AZURE_RESPONSES_API_VERSION:
+      LOGOS_AZURE_AUDIO_API_VERSION:
+      LOGOS_AZURE_BATCH_API_VERSION:
+      LOGOS_MAX_BATCH_REQUEST_BYTES:
+      LOGOS_MAX_BATCH_FILE_BYTES:
+      LOGOS_MAX_BATCH_REQUESTS:
+      LOGOS_BATCH_LOCAL_CONCURRENCY:
+      LOGOS_BATCH_LOCAL_POLL_INTERVAL_S:
+      LOGOS_BATCH_LEASE_TTL_S:
+      LOGOS_BATCH_RECONCILE_INTERVAL_S:
+      LOGOS_BATCH_SETTLEMENT_LEASE_TTL_S:
+      LOGOS_BATCH_CREDENTIAL_TTL_S:
+      LOGOS_BATCH_CAPABILITY_TTL_HOURS:
+      LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS:
+      LOGOS_GATEWAY_MAX_ASYNC_JOBS:
+      LOGOS_GATEWAY_ASYNC_TIMEOUT_MS:
     labels:
       - "traefik.enable=true"
       - "traefik.http.services.logos-gateway-svc.loadbalancer.server.port=8081"
@@ -306,6 +326,8 @@ services:
     networks: [internal]
 
   logos-webservice:
+    deploy:
+      replicas: ${LOGOS_WEBSERVICE_REPLICAS:-1}
     build:
       context: ./logos-webservice
       dockerfile: Dockerfile

@@ -17,7 +17,7 @@ type catalogEntry struct {
 	deployment
 	description               string
 	minimum, current, overall int
-	cloud, local              bool
+	cloud, local, allGranted  bool
 }
 
 // Scope context measurements to the same deployments a key can use. The
@@ -35,6 +35,8 @@ const catalogSQL = `WITH granted AS MATERIALIZED (
 	LEFT JOIN model_profiles h ON h.provider_id=g.provider_id AND h.model_name=g.name GROUP BY g.model_id
 )
 SELECT m.id,m.name,coalesce(m.description,''),w.cloud,w.local,
+ NOT EXISTS(SELECT FROM model_provider mp WHERE mp.model_id=m.id AND NOT EXISTS(
+ SELECT FROM granted g WHERE g.model_id=mp.model_id AND g.provider_id=mp.provider_id)),
  coalesce(w.min_window,0),coalesce(w.max_window,w.min_window,0),
  greatest(coalesce(w.overall,w.max_window,w.min_window,0),coalesce(w.historic,0)),
  coalesce((SELECT min(max_input_tokens) FROM model_capabilities WHERE model_id=m.id AND max_input_tokens>0),0),
@@ -52,7 +54,7 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 		var m catalogEntry
 		var aliases []byte
 		var fallback int
-		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.minimum, &m.current, &m.overall, &fallback, &aliases); err != nil {
+		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases); err != nil {
 			return nil, err
 		}
 		if m.cloud && m.minimum == 0 && m.current == 0 && m.overall == 0 {
@@ -95,6 +97,9 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if path == "/v1/models" {
+		for i := range items {
+			g.gpuWindows.overlay(&items[i])
+		}
 		if len(r.Header.Values("Anthropic-Version")) > 0 {
 			_ = json.NewEncoder(w).Encode(anthropicCatalog(items, all, r.URL.Query()))
 		} else {
@@ -131,9 +136,12 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 		if m.model != match[0].model {
 			continue
 		}
-		if warm && m.local {
+		if warm && m.local && !m.cloud {
 			g.proxyLocal(w, r)
 			return true
+		}
+		if !warm {
+			g.gpuWindows.overlay(&m)
 		}
 		out := m.openAI(m.name)
 		if warm {

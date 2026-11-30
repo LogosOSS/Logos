@@ -55,6 +55,7 @@ func TestCloudDialectEndpointsAndPayload(t *testing.T) {
 	for _, tc := range []struct{ name, kind, endpoint, op, target, dialect string }{
 		{"openai-messages", "openai", "", "messages", "/v1/chat/completions", fromChat},
 		{"openai-count", "openai", "", "messages/count_tokens", "/v1/responses/input_tokens", countMessages},
+		{"pinned-chat-count", "openai", "https://unit.test/custom/chat/completions", "messages/count_tokens", "/custom/responses/input_tokens", countMessages},
 		{"native-count", "anthropic", "", "messages/count_tokens", "/v1/messages/count_tokens", countMessages},
 		{"native-chat", "anthropic", "", "chat/completions", "/v1/messages", fromMessages},
 		{"azure-native", "azure", "https://unit.test/openai/deployments/claude-unit/anthropic/v1/messages", "chat/completions", "/anthropic/v1/messages", fromMessages},

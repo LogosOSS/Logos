@@ -30,8 +30,9 @@ const limit = 51 << 20
 const allowedMethods = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
 
 type Gateway struct {
-	encoder answerEncoder
-	jobs    jobRuntime
+	gpuWindows *gpuWindows
+	encoder    answerEncoder
+	jobs       jobRuntime
 	agentState
 	admission                        *admission
 	exactDeployments, allDeployments *sql.Stmt
@@ -131,7 +132,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	local, err := orchestratorProxy(configured("LOGOS_ORCHESTRATOR_URL", os.Getenv("GO_GATEWAY_ORCHESTRATOR_URL")))
+	localURL := configured("LOGOS_ORCHESTRATOR_URL", os.Getenv("GO_GATEWAY_ORCHESTRATOR_URL"))
+	local, err := orchestratorProxy(localURL)
 	if err != nil {
 		return err
 	}
@@ -141,6 +143,9 @@ func run() error {
 		client:      http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		maxInFlight: int64(maxOwned), drainTimeout: time.Duration(drain) * time.Second, cors: parseOrigins(os.Getenv("LOGOS_CORS_ALLOWED_ORIGINS"))}
 	a.start(life)
+	if local != nil {
+		g.gpuWindows = newGPUWindows(life, localURL, os.Getenv("LOGOS_INTERNAL_SECRET"), local.Transport)
+	}
 	g.startBatches(life)
 	g.startCloudQueue(life)
 	g.startJobs(life)
@@ -245,7 +250,15 @@ type localDeploymentKey struct{}
 
 // The reverse proxy writes this selector after removing fields supplied by the client.
 func (g *Gateway) proxySelectedLocal(w http.ResponseWriter, r *http.Request, d deployment) {
-	pin := strconv.Itoa(d.model) + "/" + strconv.Itoa(d.provider)
+	selector := strconv.Itoa(d.provider)
+	if len(d.localCandidates) != 0 {
+		ids := make([]string, len(d.localCandidates))
+		for i, id := range d.localCandidates {
+			ids[i] = strconv.Itoa(id)
+		}
+		selector = "~" + strings.Join(ids, ",")
+	}
+	pin := strconv.Itoa(d.model) + "/" + selector
 	g.proxyLocal(w, r.WithContext(context.WithValue(r.Context(), localDeploymentKey{}, pin)))
 }
 
@@ -379,13 +392,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, "Gateway database unavailable", 503)
 		return
 	}
-	reader := http.MaxBytesReader(w, r.Body, limit)
+	bodyLimit := int64(limit)
+	if r.Method == http.MethodPost && batchPath(path) == "files" {
+		bodyLimit = int64(batchSetting("LOGOS_MAX_BATCH_REQUEST_BYTES", limit))
+	}
+	reader := http.MaxBytesReader(w, r.Body, bodyLimit)
 	body, err := io.ReadAll(reader)
 	reader.Close()
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			reject(w, "Request body exceeds 53477376 bytes", 413)
+			reject(w, fmt.Sprintf("Request body exceeds %d bytes", bodyLimit), 413)
 		} else {
 			reject(w, "Could not read request body", 400)
 		}

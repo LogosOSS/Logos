@@ -403,7 +403,8 @@ async def test_a_provider_that_never_connected_has_no_window():
 
 
 @pytest.mark.parametrize("queued", [False, True], ids=["sync", "jobs"])
-async def test_local_handoff_constrains_execution_and_rerouting(monkeypatch, queued):
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_local_handoff_constrains_execution_and_rerouting(monkeypatch, queued, pinned):
     """The same model is granted on a cloud endpoint and two workers."""
     from unittest.mock import AsyncMock
 
@@ -411,8 +412,10 @@ async def test_local_handoff_constrains_execution_and_rerouting(monkeypatch, que
     worker = {"model_id": 10, "provider_id": 42, "type": "logosnode", "model_name": MODEL_NAME}
     cloud = {**worker, "provider_id": 43, "type": "cloud"}
     other_worker = {**worker, "provider_id": 41}
-    grants = [cloud, other_worker, worker]
-    headers = {"x-logos-gateway-local-deployment": "10/42"}
+    excluded_by_policy = {**worker, "provider_id": 45}
+    grants = [cloud, other_worker, excluded_by_policy, worker]
+    headers = {"x-logos-gateway-local-deployment": "10/42" if pinned else "10/~41,42"}
+    expected = [worker] if pinned else [other_worker, worker]
     filtered = AsyncMock(side_effect=lambda ds, **kwargs: ds)
     _stub_sync_path(monkeypatch, body, grants, filtered)
     auth = MagicMock(api_key_id=88, team_id=None, settings={})
@@ -427,9 +430,9 @@ async def test_local_handoff_constrains_execution_and_rerouting(monkeypatch, que
         execute = AsyncMock(return_value="ok")
         monkeypatch.setattr(main, "_execute_cancelling_on_disconnect", execute)
         await main.handle_sync_request("v1/chat/completions", _Client())
-    assert filtered.await_args.args[0] == [worker]
-    assert execute.await_args.kwargs["deployments"] == [worker]
-    assert execute.await_args.kwargs["required_provider_id"] == 42
+    assert filtered.await_args.args[0] == expected
+    assert execute.await_args.kwargs["deployments"] == expected
+    assert execute.await_args.kwargs["required_provider_id"] == (42 if pinned else None)
 
 
 def test_local_handoff_cannot_select_cloud_or_restore_a_revoked_grant():

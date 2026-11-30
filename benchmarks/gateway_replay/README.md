@@ -17,6 +17,21 @@ The production profile covers 23–29 November 2026 UTC. It contains 144,489 log
 
 PostgreSQL clock phases, client time to first content and the complete response are reported separately for each round. CPU seconds per 1,000 requests include the gateway, PostgreSQL and Valkey cgroups. RSS covers the gateway process. The JVM also hosts the management application during its run. This experiment measures neither WAN TLS nor real provider inference, geographic latency or GPU contention. The tested mix covers Chat Completions, Responses and Embeddings. The functional suite covers additional operations.
 
+## Measured results
+
+The integrated Linux ARM64 executable had SHA-256 `e6e0db5850eee4a65aba04632910db8a6832cb9d9f1f89bd2a7b2df4f5dd4711`. Each arm served 570 peak requests and 4,560 stress requests across three paired rounds. All 4,482 expected cloud ledger entries per arm matched. The first integrated warm-up started after ledger ID 218,406. The database retained earlier synthetic runs, so both arms also saw more traffic history with each round.
+
+| Metric | Java | Go |
+|---|---:|---:|
+| Peak end-to-end p50 | 521.63 ms | 515.11 ms |
+| Peak end-to-end p95 | 6,324.26 ms | 6,313.74 ms |
+| Peak p95 outside the provider | 28.74 ms | 16.34 ms |
+| Stress p95 end-to-end, median of the three round p95s | 10.63 ms | 5.55 ms |
+| Stress CPU seconds per 1,000 requests | 7.13 | 2.75 |
+| Stress gateway process RSS, median of three snapshots | 481.93 MiB | 16.49 MiB |
+
+The median *paired* peak request finished 6.40 ms earlier on Go. The complete peak replay spent most of its time in the upstream. Java stress round 2 was an outlier. Its p95 was 199.95 ms, compared with 10.63 and 9.19 ms in rounds 1 and 3. Go's corresponding p95s were 4.92, 5.55 and 6.06 ms. The pooled stress p95s were 70.71 ms and 5.54 ms. Round 3's p99 favored Java at 13.19 ms versus 14.29 ms. The recommendation to move to Go for this workload rests on the paired peak savings and the consistent direction of the stress p95 and CPU results. [Per-round metrics](results/integrated-comparison.json) · [Verified request samples](results/integrated-samples.jsonl.gz) · [Billing checks and database phase timings](results/integrated-verification.jsonl)
+
 ## Reproduction
 
 Use a Docker host with enough capacity for the gateway, database, Valkey, workload generator and upstream. Install Git, Go 1.26.11, Java 25, Maven, Python 3 and the PostgreSQL command-line client. From the repository root, export paths to the binaries and the Java reference. The following commands use a new scratch directory.

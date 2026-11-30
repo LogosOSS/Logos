@@ -57,10 +57,13 @@ INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,se
 SELECT type_id,658,658,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit
 FROM token_prices WHERE model_id=501 AND provider_id=501;
 
--- A catalogued name served by both a worker and a cloud provider.
+-- The same model is served by one cloud provider and two eligible workers.
 INSERT INTO models(id,name) VALUES(659,'contract-mixed-handoff');
-INSERT INTO model_provider(id,model_id,provider_id) VALUES(659,659,501),(660,659,503);
-INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,659);
+INSERT INTO providers(id,name,provider_type,base_url,privacy_level,auth_name,auth_format)
+VALUES(660,'contract-second-worker','logosnode','http://127.0.0.1:29100','LOCAL','','');
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(659,659,501),(660,659,503),(661,659,660);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,659),(651,659);
+INSERT INTO team_provider_permissions(team_id,provider_id) VALUES(501,660),(651,660);
 
 UPDATE api_keys SET settings='{"budget_limit_micro_cents":0,"cloud_rpm_limit":1,"cloud_tpm_limit":100000}'::jsonb
 WHERE id=502 AND key_value='lg-bench-gw-budget-0000';

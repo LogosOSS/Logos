@@ -19,6 +19,7 @@ type deployment struct {
 	aliases                                       []string
 	target, azureModel, headerName, headerValue   string
 	extraHeaders                                  http.Header
+	localCandidates                               []int
 }
 
 const deploymentProjection = `SELECT m.id,m.name,p.id,p.provider_type,p.cloud_provider_type,p.base_url,

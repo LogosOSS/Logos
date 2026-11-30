@@ -182,14 +182,18 @@ def ledger(rows):
 
 
 def handoff():
-    """The model exists on two providers. Force the worker and inspect the real outgoing request."""
-    headers = {"X-Logos-Provider": "503", "X-Logos-Gateway-Local-Deployment": "659/501"}
+    """Inspect the real scheduler handoff for a model registered on cloud and two GPU workers."""
+    spoof = {"X-Logos-Gateway-Local-Deployment": "659/501"}
     results = {}
     for path in ("/v1/chat/completions", "/jobs/v1/chat/completions"):
-        reply = call(path, {"model": "contract-mixed-handoff", "contract": "handoff"}, headers)
-        assert reply["route"] == "orchestrator" and reply["local_selection"] == "659/503", reply
-        results[path] = reply
-    reply = call("/v1/chat/completions", {"messages": [], "contract": "handoff"}, headers)
+        for name, headers, want in (
+            ("pinned", {"X-Logos-Provider": "503"}, "659/503"),
+            ("all-local", {"x-api-key": "lg-contract-local"}, "659/~503,660"),
+        ):
+            reply = call(path, {"model": "contract-mixed-handoff", "contract": "handoff"}, {**headers, **spoof})
+            assert reply["route"] == "orchestrator" and reply["local_selection"] == want, reply
+            results[f"{name} {path}"] = reply
+    reply = call("/v1/chat/completions", {"messages": [], "contract": "handoff"}, spoof)
     assert reply["route"] == "orchestrator" and reply["local_selection"] is None, reply
     results["automatic"] = reply
     return results

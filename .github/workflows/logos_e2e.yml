@@ -90,7 +90,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and export webservice and migration images
+      - name: Build and export gateway, webservice and migration images
         run: bash e2e/harness/stack/ci_images.sh build
 
       - name: Upload migration image
@@ -98,6 +98,17 @@ jobs:
         with:
           name: e2e-ci-migrate-image
           path: ${{ runner.temp }}/e2e-ci-images/migrate/
+          if-no-files-found: error
+          compression-level: 0
+          # Re-run all replaces the artifact; re-run failed jobs can reuse it.
+          overwrite: true
+          retention-days: 30
+
+      - name: Upload gateway image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ci-gateway-image
+          path: ${{ runner.temp }}/e2e-ci-images/gateway/
           if-no-files-found: error
           compression-level: 0
           # Re-run all replaces the artifact; re-run failed jobs can reuse it.
@@ -155,9 +166,16 @@ jobs:
           name: e2e-ci-migrate-image
           path: ${{ runner.temp }}/e2e-ci-images/migrate/
 
+      - name: Download gateway image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-ci-gateway-image
+          path: ${{ runner.temp }}/e2e-ci-images/gateway/
+
       - name: Load shared E2E images
         run: |
           bash e2e/harness/stack/ci_images.sh load migrate
+          bash e2e/harness/stack/ci_images.sh load gateway
 
       - name: Start the stack
         run: .venv/bin/python -m harness.stack.compose up
@@ -177,7 +195,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/e2e-logs
-          for service in logos-db migrate seed logos-orchestrator node-l40s node-2080ti; do
+          for service in logos-db migrate seed logos-gateway logos-orchestrator node-l40s node-2080ti; do
             .venv/bin/python -m harness.stack.compose logs "$service" > "/tmp/e2e-logs/$service.log" 2>&1 || true
           done
         working-directory: e2e
@@ -267,9 +285,16 @@ jobs:
           name: e2e-ci-webservice-image
           path: ${{ runner.temp }}/e2e-ci-images/webservice/
 
+      - name: Download gateway image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-ci-gateway-image
+          path: ${{ runner.temp }}/e2e-ci-images/gateway/
+
       - name: Load shared E2E images
         run: |
           bash e2e/harness/stack/ci_images.sh load migrate
+          bash e2e/harness/stack/ci_images.sh load gateway
           bash e2e/harness/stack/ci_images.sh load webservice
 
       - name: Start the stack with the UI profile
@@ -284,7 +309,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/e2e-ui-logs
-          for service in logos-orchestrator logos-webservice keycloak logos-ui traefik node-l40s; do
+          for service in logos-gateway logos-orchestrator logos-webservice keycloak logos-ui traefik node-l40s; do
             .venv/bin/python -m harness.stack.compose logs "$service" > "/tmp/e2e-ui-logs/$service.log" 2>&1 || true
           done
         working-directory: e2e

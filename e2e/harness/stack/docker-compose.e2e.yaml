@@ -240,6 +240,8 @@ services:
 
   logos-gateway:
     build: ../../../logos-gateway
+    ports:
+      - "127.0.0.1::8081"
     depends_on:
       seed:
         condition: service_completed_successfully
@@ -255,7 +257,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.http.services.gw-svc.loadbalancer.server.port=8081"
-      - "traefik.http.routers.inference.rule=PathPrefix(`/v1`) || PathPrefix(`/openai`) || PathPrefix(`/jobs`)"
+      - "traefik.http.routers.inference.rule=PathPrefix(`/v1`) || PathPrefix(`/v2`) || PathPrefix(`/openai`) || PathPrefix(`/jobs`) || Path(`/pooling`) || Path(`/score`) || Path(`/rerank`) || Path(`/classify`) || Path(`/tokenize`) || Path(`/detokenize`)"
       - "traefik.http.routers.inference.entrypoints=web8080"
       - "traefik.http.routers.inference.service=gw-svc"
       - "traefik.http.routers.inference.priority=100"
@@ -284,7 +286,6 @@ services:
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
-      LOGOS_GATEWAY_ENABLED: "true"
       JDK_JAVA_OPTIONS: "-XX:MaxRAMPercentage=70.0"
       KEYCLOAK_ISSUER_URI: "http://localhost:${E2E_KEYCLOAK_PORT:-18095}/realms/tum"
       KEYCLOAK_JWKS_URI: "http://keycloak:8080/realms/tum/protocol/openid-connect/certs"

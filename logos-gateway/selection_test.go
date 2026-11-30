@@ -93,6 +93,20 @@ func TestCloudCatalogWithoutOrchestrator(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"first_id"`) {
 		t.Fatalf("Anthropic model API returned %s", w.Body.String())
 	}
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/v1/web-search", 405}, {"POST", "/v1/web-search", 422}, {"POST", "/openai/web-search", 422},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer lg-bench-gw-0000")
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, req)
+		if w.Code != tc.code {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {

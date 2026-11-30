@@ -47,6 +47,14 @@ func privacyRank(value string, unknown int) int {
 	return unknown
 }
 
+func eligibleNamed(d deployment, policy namedPolicy, op string) bool {
+	// +/-1024 refer to the best/worst cost weight among eligible models.
+	// For a named model both extremes resolve to its own weight.
+	return privacyRank(d.privacy, len(privacyLevels)-1) <= privacyRank(policy.privacy, 0) &&
+		(policy.cost == 1024 || policy.cost == -1024 || d.weightCost >= policy.cost) &&
+		(!strings.HasPrefix(op, "images/") || d.direct())
+}
+
 func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployment, *admissionFailure) {
 	const noModel = "No permitted deployment for this model"
 	if len(ds) == 0 {
@@ -65,15 +73,7 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 		}
 		pinnedProvider = d.provider
 		matched = true
-		if privacyRank(d.privacy, len(privacyLevels)-1) > privacyRank(policy.privacy, 0) {
-			continue
-		}
-		// +/-1024 mean the best/worst weight among eligible models. On a pinned
-		// model these are both its own weight. The remaining policy scores rank models.
-		if policy.cost != 1024 && policy.cost != -1024 && d.weightCost < policy.cost {
-			continue
-		}
-		if strings.HasPrefix(op, "images/") && !d.direct() {
+		if !eligibleNamed(d, policy, op) {
 			continue
 		}
 		if chosen.provider == 0 || (d.direct() && !chosen.direct()) || (chosen.direct() == d.direct() && d.provider < chosen.provider) {
@@ -85,6 +85,15 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 	}
 	if chosen.provider == 0 {
 		return deployment{}, &admissionFailure{404, noModel, nil}
+	}
+	if !chosen.direct() && hint == "" {
+		// Let the scheduler choose among the permitted workers using its live queue.
+		// The fresh ACL and the policy must still hold when it executes the request.
+		for _, d := range ds {
+			if !d.direct() && d.model == chosen.model && eligibleNamed(d, policy, op) {
+				chosen.localCandidates = append(chosen.localCandidates, d.provider)
+			}
+		}
 	}
 	return chosen, nil
 }

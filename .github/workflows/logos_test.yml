@@ -290,6 +290,9 @@ jobs:
 
       - name: Migrate and seed the isolated gateway database
         run: |
+          # Changelog 000 also sets the owner of the database named logosdb.
+          # The integration tests guard writes by checking their own database name.
+          psql "$LOGOS_GATEWAY_TEST_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE logosdb'
           docker run --rm --network host \
             -v "$PWD/logos-webservice/src/main/resources:/resources:ro" \
             liquibase/liquibase:4.28.0 --search-path=/resources migrate \

@@ -255,6 +255,16 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if err := db.QueryRowContext(ctx, "SELECT NOT eligible AND source='refusal' FROM provider_model_batch_eligibility WHERE provider_id=$1 AND model_id=$1", id).Scan(&ineligible); err != nil || !ineligible {
 		t.Fatalf("missing capability update: %v", err)
 	}
+	exec("UPDATE provider_model_batch_eligibility SET checked_at=now()-interval '100 days' WHERE provider_id=$1", id)
+	models, err := g.batchModels(ctx, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range models {
+		if model.provider == id && model.eligible.Valid {
+			t.Fatal("expired provider refusal still controls routing")
+		}
+	}
 	mu.Lock()
 	sent := calls["POST /v1/chat/completions"]
 	mu.Unlock()

@@ -31,7 +31,7 @@ The Postgres schema is owned by `logos-webservice` and migrated via Liquibase ch
 
 ### Cloud requests stay in the gateway
 
-An explicitly named cloud model must work with the orchestrator stopped. The public Go gateway owns the cloud request, including provider selection among authorized deployments, spend limits, forwarding, streaming and settlement. The orchestrator owns local GPU scheduling. When a caller deliberately asks Logos to select the model (for example a virtual `logos-v*` model), the orchestrator may select and invoke a cloud deployment. This is the deliberate exception. It checks admission for that specific provider only on selection. An idle orchestrator and local inference must not poll cloud limits.
+An explicitly named cloud model must work with the orchestrator stopped. The public Go gateway owns the cloud request, including provider selection among authorized deployments, spend limits, forwarding, streaming and settlement. The orchestrator owns local GPU scheduling. When the caller leaves the model unspecified or requests a virtual `logos-v*` model, the orchestrator may select and invoke a cloud deployment. This is the deliberate exception. It checks admission for that specific provider only on selection. An idle orchestrator and local inference must not poll cloud limits.
 
 ### Entity hierarchy
 

@@ -230,7 +230,11 @@ func cloudRequest(r *http.Request, op string, fields object, body []byte, d *dep
 		m = fromMessageRequest(m, toResponses, d.name, u)
 		if op == "messages/count_tokens" {
 			d.dialect = countMessages
-			u.Path = strings.TrimRight(u.Path, "/") + "/input_tokens"
+			path := strings.TrimRight(u.Path, "/")
+			if prefix, chat := strings.CutSuffix(path, "/chat/completions"); chat {
+				path = prefix + "/responses"
+			}
+			u.Path = path + "/input_tokens"
 			for _, k := range []string{"max_output_tokens", "stream", "temperature", "top_p", "tool_choice", "reasoning"} {
 				delete(m, k)
 			}
