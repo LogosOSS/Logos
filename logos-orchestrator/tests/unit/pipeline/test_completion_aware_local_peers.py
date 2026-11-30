@@ -1,16 +1,16 @@
-"""Routing replay of one large-cache worker and two smaller Mellum peers."""
+"""Synthetic routing replay with unequal cache sizes and service times."""
 
 import random
 from collections import Counter
 from dataclasses import replace
 
 import pytest
-from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
 from logos.pipeline.scheduler_interface import SchedulingRequest
+from tests.unit.pipeline.test_correcting_scheduler import MockLogosNodeFacade, _make_scheduler, _make_view
 
-OMA, MAMA, PAPA = 22, 15, 16
-MODEL = 207
+LARGE_CACHE_PEER, COMPACT_PEER, FAST_PEER = 701, 702, 703
+MODEL = 800
 
 
 class ReplayNodes(MockLogosNodeFacade):
@@ -30,11 +30,16 @@ class ReplayNodes(MockLogosNodeFacade):
         return True
 
 
-def replay_fixture(order=(OMA, MAMA, PAPA), *, comparable=False):
+def replay_fixture(order=(LARGE_CACHE_PEER, COMPACT_PEER, FAST_PEER), *, comparable=False):
     nodes = ReplayNodes()
     # Deliberately hold the worker telemetry at the initial idle observation:
     # a burst can arrive entirely between two status updates.
-    for pid, lanes, full_context, service in ((OMA, 2, 21, 31.4), (MAMA, 1, 2, 19.9), (PAPA, 2, 2, 18.2)):
+    fixtures = (
+        (LARGE_CACHE_PEER, 2, 24, 32.0),
+        (COMPACT_PEER, 1, 2, 20.0),
+        (FAST_PEER, 2, 2, 18.0),
+    )
+    for pid, lanes, full_context, service in fixtures:
         view = _make_view(model_id=MODEL, provider_id=pid)
         lane = view.lanes[0]
         view.aggregate_active_requests = 0
@@ -44,7 +49,7 @@ def replay_fixture(order=(OMA, MAMA, PAPA), *, comparable=False):
             for i in range(lanes)
         ]
         nodes.set_view(MODEL, pid, view)
-    nodes.set_gpu_performance_score(OMA, 200)
+    nodes.set_gpu_performance_score(LARGE_CACHE_PEER, 200)
     deployments = [{"model_id": MODEL, "provider_id": p, "type": "logosnode"} for p in order]
     return nodes, _make_scheduler(logosnode=nodes), deployments
 
@@ -66,7 +71,7 @@ async def choose(scheduler, deployments, request_id, **options):
 @pytest.mark.asyncio
 async def test_bursts_spread_without_a_fixed_worker_share():
     rng = random.Random(314)
-    providers = [OMA, MAMA, PAPA]
+    providers = [LARGE_CACHE_PEER, COMPACT_PEER, FAST_PEER]
     for iteration in range(8):
         rng.shuffle(providers)
         nodes, scheduler, deployments = replay_fixture(providers)
@@ -80,8 +85,8 @@ async def test_bursts_spread_without_a_fixed_worker_share():
         assert set(assigned[:5]) == set(providers)  # warm idle nodes take work in the first wave
         counts = Counter(assigned)
         assert len(counts) == 3
-        assert counts[PAPA] > counts[OMA]  # more completions where the learned service time is lower
-        assert counts[OMA] > 0  # a slower worker still contributes when it has slack
+        assert counts[FAST_PEER] > counts[LARGE_CACHE_PEER]  # more completions where the learned service time is lower
+        assert counts[LARGE_CACHE_PEER] > 0  # a slower worker still contributes when it has slack
 
 
 @pytest.mark.asyncio
@@ -93,31 +98,31 @@ async def test_equal_completion_forecasts_rotate_and_affinity_stays_pinned():
         seeds.append(await choose(scheduler, deployments, f"tie-{i}"))
     assert all(len(set(seeds[i : i + 3])) == 3 for i in (0, 3, 6))
 
-    assert await choose(scheduler, deployments, "pinned", required_provider_id=OMA) == OMA
+    assert await choose(scheduler, deployments, "pinned", required_provider_id=LARGE_CACHE_PEER) == LARGE_CACHE_PEER
 
 
 @pytest.mark.asyncio
 async def test_busy_node_with_free_kv_is_not_preferred_over_idle_peers_and_admission_still_wins():
     nodes, scheduler, deployments = replay_fixture()
-    nodes.active[OMA] = 8  # well below its KV-backed limit
+    nodes.active[LARGE_CACHE_PEER] = 8  # well below its KV-backed limit
     # A gap outside the near-tie band exercises fallback from the faster peer.
-    nodes.get_model_scheduler_view(MODEL, MAMA).warmest_e2e_latency_p50_seconds = 24
-    nodes.set_reserve(MODEL, PAPA, False)  # expected fastest idle candidate cannot admit
-    assert await choose(scheduler, deployments, "refusal") == MAMA
-    assert nodes.reserve_calls[:2] == [PAPA, MAMA]
+    nodes.get_model_scheduler_view(MODEL, COMPACT_PEER).warmest_e2e_latency_p50_seconds = 24
+    nodes.set_reserve(MODEL, FAST_PEER, False)  # expected fastest idle candidate cannot admit
+    assert await choose(scheduler, deployments, "refusal") == COMPACT_PEER
+    assert nodes.reserve_calls[:2] == [FAST_PEER, COMPACT_PEER]
 
 
 @pytest.mark.asyncio
 async def test_idle_sibling_survives_uneven_occupancy_but_unreported_reservation_can_fill_it():
-    nodes, scheduler, deployments = replay_fixture((OMA, MAMA), comparable=True)
-    oma = nodes.get_model_scheduler_view(MODEL, OMA)
-    mama = nodes.get_model_scheduler_view(MODEL, MAMA)
-    oma.lanes[0] = replace(oma.lanes[0], active_requests=4, requests_running=4)
-    oma.aggregate_active_requests = 4
-    mama.lanes[0] = replace(mama.lanes[0], active_requests=1, requests_running=1)
-    mama.aggregate_active_requests = 1
-    nodes.active.update({OMA: 4, MAMA: 1})
-    # It is worth using the idle sibling instead of co-scheduling on Mama.
-    assert await choose(scheduler, deployments, "has-idle-sibling") == OMA
+    nodes, scheduler, deployments = replay_fixture((LARGE_CACHE_PEER, COMPACT_PEER), comparable=True)
+    large_peer = nodes.get_model_scheduler_view(MODEL, LARGE_CACHE_PEER)
+    compact_peer = nodes.get_model_scheduler_view(MODEL, COMPACT_PEER)
+    large_peer.lanes[0] = replace(large_peer.lanes[0], active_requests=4, requests_running=4)
+    large_peer.aggregate_active_requests = 4
+    compact_peer.lanes[0] = replace(compact_peer.lanes[0], active_requests=1, requests_running=1)
+    compact_peer.aggregate_active_requests = 1
+    nodes.active.update({LARGE_CACHE_PEER: 4, COMPACT_PEER: 1})
+    # It is worth using the idle sibling instead of co-scheduling on the compact peer.
+    assert await choose(scheduler, deployments, "has-idle-sibling") == LARGE_CACHE_PEER
     # The booking now fills that idle lane, even though telemetry is identical.
-    assert await choose(scheduler, deployments, "booking-fills-sibling") == MAMA
+    assert await choose(scheduler, deployments, "booking-fills-sibling") == COMPACT_PEER
