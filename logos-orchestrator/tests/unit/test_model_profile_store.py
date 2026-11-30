@@ -326,10 +326,12 @@ def test_a_restored_profile_regains_the_measured_base_once_the_override_is_gone(
 def test_only_a_known_source_is_stored():
     assert known_residency_source("calibrated") == "calibrated"
     assert known_residency_source("hf") == "hf"
-    for label in ("override", "cached", "measured", "", None):
+    for label in ("override", "cached", "measured", "", None, ["calibrated"], {"source": "hf"}):
         assert known_residency_source(label) is None
     assert persistable_profile({"residency_source": "cached"})["residency_source"] is None
     assert persistable_profile({"residency_source": "hf"})["residency_source"] == "hf"
+    assert persistable_profile({"residency_source": ["hf"]})["residency_source"] is None
+    assert persistable_profile({"residency_source": {"a": 1}})["residency_source"] is None
 
 
 def test_a_recalibration_under_an_override_replaces_an_older_stored_base():

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
-    logicalFilePath="liquibase/changelog/107_model_profile_source_cleanup.xml"
+    logicalFilePath="liquibase/changelog/122_model_profile_source_cleanup.xml"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
@@ -13,7 +13,7 @@
          estimate) is dropped. sync_revision is bumped so no worker echo
          restores a label; rows the central store does not own yet (empty
          profile, revision 0) keep their revision. -->
-    <changeSet id="107-model-profile-source-cleanup" author="logos">
+    <changeSet id="122-model-profile-source-cleanup" author="logos">
         <sql><![CDATA[
             UPDATE model_profiles mp
                SET residency_source = 'calibrated',

@@ -128,7 +128,7 @@ RESIDENCY_SOURCES = frozenset({"calibrated", "hf"})
 
 def known_residency_source(value: Any) -> str | None:
     """The source as stored; a worker echo may carry any label."""
-    return value if value in RESIDENCY_SOURCES else None
+    return value if isinstance(value, str) and value in RESIDENCY_SOURCES else None
 
 
 def persistable_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
