@@ -475,7 +475,10 @@ async def tracked_pairs(conn) -> list:
 
 
 def _answers(stored: list | None) -> list[dict]:
-    items = [{"question": a.get("question"), "answer": a.get("answer")} for a in stored or []]
+    items = [
+        {"question": a.get("question"), "answer": a.get("answer"), "hosts": sorted(a.get("hosts") or [])}
+        for a in stored or []
+    ]
     return sorted(items, key=_canonical_json)
 
 
@@ -732,11 +735,19 @@ async def answer(assessment_id: int, body: AnswerInput, by: str) -> bool:
         row = await _locked(conn, assessment_id)
         if row is None:
             return False
-        questions = {q["question"].strip() for q in ((row["report"] or {}).get("questions") or [])}
+        # An answer keeps the hosts its question covered: when more hosts run the image later, it is
+        # still evidence for those hosts only.
+        questions = {q["question"].strip(): q for q in ((row["report"] or {}).get("questions") or [])}
         question = body.question.strip()
         if question not in questions:
             raise ValueError("Answer one of the current questions")
-        entry = {"question": question, "answer": body.answer.strip(), "by": by, "at": datetime.now().astimezone()}
+        entry = {
+            "question": question,
+            "hosts": sorted(questions[question].get("hosts") or []),
+            "answer": body.answer.strip(),
+            "by": by,
+            "at": datetime.now().astimezone(),
+        }
         await conn.execute(
             text("""UPDATE security_fleet_assessments SET answers = answers || CAST(:entry AS jsonb),
                         updated_at = now() WHERE id = :id"""),

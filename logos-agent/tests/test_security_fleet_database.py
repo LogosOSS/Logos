@@ -1430,13 +1430,29 @@ async def test_answer_requeues_and_is_evidence(database):
     assert [(a["question"], a["answer"], a["by"]) for a in after.answers] == [(QUESTION, ANSWER, "admin")]
     async with database.connect() as conn:
         evidence = await security_fleet.pair_evidence(conn, "CVE-2026-0001", "libc", "1.0")
-    assert evidence["answers"] == [{"question": QUESTION, "answer": ANSWER}]
+    assert evidence["answers"] == [{"question": QUESTION, "answer": ANSWER, "hosts": ["a.example.org"]}]
     assert security_fleet.evidence_fingerprint(evidence) == after.evidence_fingerprint
     assert [(e.status, e.created_by) for e in await events_of(database)] == [
         ("answered", "admin"),
         ("override_cleared", "LogosOSSAgent"),
     ]
     assert await security_fleet.sync_assessments() == 0
+
+
+async def test_answer_keeps_its_host_scope_when_another_host_joins(database):
+    before = await unconfirmed_pair(database)
+    body = security_fleet_models.AnswerInput(question=QUESTION, answer=ANSWER)
+    assert await security_fleet.answer(before.id, body, "admin") is True
+    assert [a["hosts"] for a in (await assessments(database))["CVE-2026-0001"].answers] == [["a.example.org"]]
+
+    later = snapshot([ok("a.example.org", IMG), ok("b.example.org", IMG)], at=T0 + timedelta(hours=1))
+    await security_fleet.ingest_inventory(later, "t")
+    await security_fleet.sync_assessments()
+    async with database.connect() as conn:
+        evidence = await security_fleet.pair_evidence(conn, "CVE-2026-0001", "libc", "1.0")
+    hosts = {h["key"] for subject in evidence["subjects"] for h in subject["hosts"]}
+    assert hosts == {"a.example.org", "b.example.org"}
+    assert evidence["answers"] == [{"question": QUESTION, "answer": ANSWER, "hosts": ["a.example.org"]}]
 
 
 async def test_answer_of_analyzing_pair_keeps_its_claim(database):
