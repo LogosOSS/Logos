@@ -15,9 +15,25 @@ The production profile covers 23–29 November 2026 UTC. It contains 144,489 log
 
 **End-to-end** runs from sending the request to consuming its complete HTTP response. **Outside the provider** is computed for each request by subtracting the service time measured by the synthetic upstream before aggregating percentiles. It includes client, transport, gateway and storage time. **Arrival to forwarding** is a separate database measurement between the gateway's two timestamps. In production Java's p95 for that phase was 346.888 ms. Both implementations perform it in a few milliseconds on the isolated fixture. The replay cannot establish what caused the longer production tail.
 
-PostgreSQL clock phases, client time to first content and the complete response are reported separately for each round. CPU seconds per 1,000 requests include the gateway, PostgreSQL and Valkey cgroups. RSS covers the gateway process. The JVM also hosts the management application during its run. This experiment measures neither WAN TLS nor real provider inference, geographic latency or GPU contention. The tested mix covers Chat Completions, Responses and Embeddings. The functional suite covers additional operations.
+PostgreSQL clock phases, client time to first content and the complete response are reported separately for each round. CPU seconds per 1,000 requests include the gateway, PostgreSQL and Valkey cgroups. RSS covers the gateway process. The JVM also hosts the management application during its run. The Go process has a dedicated inference role. The timed workload does not load the optional MiniLM semantic cache weights. Production continues to run the separate management service. This experiment measures neither WAN TLS nor real provider inference, geographic latency or GPU contention. The tested mix covers Chat Completions, Responses and Embeddings. The functional suite covers additional operations.
 
-## Measured results
+## Decision benchmark
+
+The Go service at `c311db30` and the Java control were compared using the two executables recorded in [the HTTP contract](results/integrated-contract.json). This run used a freshly migrated database with 195,000 seeded history rows. Local builds, tests and the contract replay had finished before the timing rounds started. The order was Java/Go, Go/Java, then Java/Go. Both services received a fresh process and a 1,520-request warm-up for each round.
+
+| Three paired rounds | Java | Go |
+|---|---:|---:|
+| Peak end-to-end p50 | 523.17 ms | 516.29 ms |
+| Peak end-to-end p95 | 6,323.90 ms | 6,318.53 ms |
+| Peak p95 outside the provider | 26.39 ms | 16.44 ms |
+| Stress end-to-end p95 | 8.79 ms | 6.75 ms |
+| Stress end-to-end p99 | 16.83 ms | 19.44 ms |
+| Stress CPU seconds per 1,000 requests | 6.17 | 3.03 |
+| Stress gateway RSS, median snapshot | 525.08 MiB | 17.33 MiB |
+
+On the peak replay 520 of 570 matched requests finished earlier in Go. The median paired saving was 6.29 ms. Across the three burst rounds, individual p95s were 10.38, 8.59, 8.45 ms for Java and 5.52, 6.69, 8.88 ms for Go. Each arm returned the expected responses for 5,130 measured requests and produced exactly 4,482 matching cloud ledger rows. The other 648 went to the local-service stand-in. [Per-round metrics](results/comparison.json) · [Every measured response](results/samples.jsonl.gz) · [Ledger verification and phase timings](results/verification.jsonl)
+
+## Earlier integrated build
 
 The integrated Linux ARM64 executable had SHA-256 `e6e0db5850eee4a65aba04632910db8a6832cb9d9f1f89bd2a7b2df4f5dd4711`. Each arm served 570 peak requests and 4,560 stress requests across three paired rounds. All 4,482 expected cloud ledger entries per arm matched. The first integrated warm-up started after ledger ID 218,406. The database retained earlier synthetic runs, so both arms also saw more traffic history with each round.
 
@@ -54,7 +70,7 @@ go -C benchmarks/gateway_replay build -trimpath -o "$GATEWAY_REPLAY_BIN/upstream
 cd benchmarks/gateway_replay
 python3 contract.py run --out "$scratch/contract.json"
 python3 measure.py setup
-for pair in 'go 1' 'java 1' 'java 2' 'go 2' 'go 3' 'java 3'; do
+for pair in 'java 1' 'go 1' 'go 2' 'java 2' 'java 3' 'go 3'; do
   set -- $pair
   python3 measure.py run --variant "$1" --round "$2" --out "$scratch/samples"
 done
@@ -64,4 +80,4 @@ docker compose -f compose.yaml down --volumes
 
 The quantitative project is named `logos-gateway-replay` and uses localhost port 35440. The contract test creates and removes a separate project. Its Go-only cases explicitly verify that the configured orchestrator port refuses connections. The Java comparison uses a reference WAR built before the public gateway moved out of the management service. Its SHA-256 and the measured Go executable's SHA-256 are recorded in the contract output.
 
-The initial three paired rounds and the later integrated build have separate result files. Each raw sample carries the implementation, scenario, round and deterministic request ID. The percentile calculation uses nearest rank. Pairwise differences compare the same request in the same repetition. [Initial comparison](results/initial-comparison.json) · [Initial samples](results/initial-samples.jsonl.gz) · [Integrated HTTP and billing contracts](results/integrated-contract.json)
+Each of the three six-run series has separate result files. Each raw sample carries the implementation, scenario, round and deterministic request ID. The percentile calculation uses nearest rank. Pairwise differences compare the same request in the same repetition. [Initial comparison](results/initial-comparison.json) · [Initial samples](results/initial-samples.jsonl.gz) · [Integrated HTTP and billing contracts](results/integrated-contract.json)

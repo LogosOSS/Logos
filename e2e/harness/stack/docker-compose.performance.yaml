@@ -4,6 +4,8 @@ services:
     image: ${E2E_PERF_DB_IMAGE}
   migrate:
     image: ${E2E_PERF_MIGRATE_IMAGE}
+  logos-gateway:
+    image: ${E2E_PERF_GATEWAY_IMAGE}
   logos-orchestrator:
     image: ${E2E_PERF_ORCHESTRATOR_IMAGE}
     volumes:
