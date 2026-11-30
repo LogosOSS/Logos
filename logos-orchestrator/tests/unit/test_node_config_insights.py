@@ -438,3 +438,19 @@ def test_a_profile_without_the_list_still_shows_the_size_it_has():
         calibration_view({"residency_source": "calibrated", "calibrations_by_tp": [{"tp": "x"}]})["results"][0]["tp"]
         == 1
     )
+
+
+def test_node_insight_exposes_the_workers_effective_context_floor():
+    model = "org/example"
+    result = build_insights(
+        provider_id=1,
+        config={"revision": 1, "entries": [{"model_name": model}]},
+        sources={},
+        profiles={model: {"max_context_length": 131072}},
+        calibrated_at={},
+        snapshot={"runtime": {"model_profiles": {model: {"min_context_fraction": 0.75}}}},
+        supports={},
+        calibrating=False,
+        benchmarks={},
+    )
+    assert result["models"][0]["min_context_tokens"] == 98304

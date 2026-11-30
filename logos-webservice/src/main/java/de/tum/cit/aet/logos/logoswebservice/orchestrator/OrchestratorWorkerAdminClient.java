@@ -194,7 +194,8 @@ public class OrchestratorWorkerAdminClient {
 
     private ResponseEntity<Map> get(String path) {
         try {
-            return restTemplate.exchange(orchestratorUrl + path, HttpMethod.GET, new HttpEntity<>(headers()), Map.class);
+            return reencodedJson(restTemplate.exchange(orchestratorUrl + path, HttpMethod.GET,
+                new HttpEntity<>(headers()), Map.class));
         } catch (HttpClientErrorException | HttpServerErrorException e) {
             log.warn("Orchestrator worker admin call to {} failed: {} {}", path, e.getStatusCode(), e.getResponseBodyAsString());
             throw e;
@@ -205,15 +206,21 @@ public class OrchestratorWorkerAdminClient {
         HttpHeaders headers = headers();
         headers.set("Content-Type", "application/json");
         try {
-            return restTemplate.postForEntity(
+            return reencodedJson(restTemplate.postForEntity(
                 orchestratorUrl + path,
                 new HttpEntity<>(body, headers),
                 Map.class
-            );
+            ));
         } catch (HttpClientErrorException | HttpServerErrorException e) {
             log.warn("Orchestrator worker admin call to {} failed: {} {}", path, e.getStatusCode(), e.getResponseBodyAsString());
             throw e;
         }
+    }
+
+    private static <T> ResponseEntity<T> reencodedJson(ResponseEntity<T> upstream) {
+        // MVC serializes this decoded body again, so the upstream length, encoding and
+        // transfer framing must not describe the bytes sent to our caller.
+        return ResponseEntity.status(upstream.getStatusCode()).body(upstream.getBody());
     }
 
     private HttpHeaders headers() {

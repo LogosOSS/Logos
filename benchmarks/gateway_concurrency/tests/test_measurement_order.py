@@ -60,7 +60,8 @@ class BudgetWarmupTest(unittest.IsolatedAsyncioTestCase):
 
         async def worker(client, url, headers, start, deadline, rows, *, start_delay_s):
             phase = "warmup" if len(calls) < 2 else "measured"
-            calls.append((phase, start_delay_s, deadline - start))
+            self.assertAlmostEqual(deadline - start, 15 if phase == "warmup" else 40)
+            calls.append((phase, start_delay_s))
             rows.append(
                 {
                     "sent_at_s": 0,
@@ -71,13 +72,8 @@ class BudgetWarmupTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
 
-        def assert_phase(recorded_calls, phase, duration):
-            self.assertEqual([(name, delay) for name, delay, _ in recorded_calls], [(phase, 0), (phase, 0.6)])
-            for _, _, elapsed in recorded_calls:
-                self.assertAlmostEqual(elapsed, duration)
-
         def clock():
-            assert_phase(calls, "warmup", 15)
+            self.assertEqual(calls, [("warmup", 0), ("warmup", 0.6)])
             return "2026-01-01T00:00:00Z"
 
         with ExitStack() as stack:
@@ -113,7 +109,7 @@ class BudgetWarmupTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["worker_start_interval_ms"], 600)
         self.assertEqual(result["load"]["max_ms"], 2)
         self.assertTrue(result["threshold"]["exceeded"])
-        assert_phase(calls[2:], "measured", 40)
+        self.assertEqual(calls[2:], [("measured", 0), ("measured", 0.6)])
 
 
 if __name__ == "__main__":
