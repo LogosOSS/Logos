@@ -31,6 +31,7 @@ from . import (
     model_policy,
     pulse,
     repository_context,
+    security_fleet,
     security_incidents,
     security_scans,
     security_store,
@@ -38,7 +39,7 @@ from . import (
     workspace_storage,
 )
 from .artifacts import read_artifact
-from .auth import Principal, require_agent_operator
+from .auth import Principal, require_agent_operator, require_security_ingest
 from .config import settings
 from .schemas import (
     TERMINAL_STATUSES,
@@ -61,6 +62,8 @@ from .schemas import (
     WorkspaceCreate,
     WorkspaceStorage,
 )
+from .security_fleet import StaleSnapshot, body_limit
+from .security_fleet_models import InventoryInput
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
 from .sessions import reserved_memory_mb as sessions_reserved_memory_mb
@@ -904,5 +907,15 @@ async def import_security_scan(
 ) -> dict:
     try:
         return await security_scans.ingest_scan(body, principal.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/security/inventory", tags=["security"], dependencies=[Depends(body_limit(8 * 1024 * 1024))])
+async def import_fleet_inventory(body: InventoryInput, principal: Principal = Depends(require_security_ingest)) -> dict:
+    try:
+        return await security_fleet.ingest_inventory(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
