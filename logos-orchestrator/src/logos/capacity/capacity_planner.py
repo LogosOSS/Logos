@@ -21,6 +21,7 @@ from logos.asyncio_tasks import cancel_and_wait
 from logos.background_refresh import BackgroundRefreshedValue
 from logos.benchmarks.nightly import NIGHTLY_CONTEXT
 from logos.benchmarks.reservations import benchmark_reservations
+from logos.calibrated_context import minimum_context_tokens, parse_kv_context_pairs
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeRuntimeRegistry
 from logos.monitoring import prometheus_metrics as prom
 from logos.pipeline.latency_store import LatencyStore
@@ -8227,18 +8228,40 @@ class CapacityPlanner:
                 )
         return None
 
-    async def load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    def manual_kv_context(self, provider_id: int, model_name: str, kv_cache_mib: int) -> Optional[int]:
+        """Use a real calibrated point, never interpolate a deployment setting."""
+        profile = self._safe_get_profiles(provider_id).get(model_name)
+        if (
+            profile is None
+            or profile.engine != "vllm"
+            or profile.residency_source != "calibrated"
+            or profile.calibration_stale
+            or profile.calibration_unsupported
+        ):
+            return None
+        floor = self._min_context_tokens(profile)
+        return max(
+            (ctx for kv, ctx in self._parse_kv_max_model_len_pairs(profile) if kv == kv_cache_mib and ctx >= floor),
+            default=None,
+        )
+
+    async def load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """The endpoint-facing wrapper: releases the admission marker when the
         attempt settles, whatever its outcome, so a retry is admitted again.
         The marker is what a second click for the same model meets while this
         runs (see manual_load_admission_rejection).
         """
         try:
-            return await self._load_lane_manually(provider_id, model_name)
+            options = {} if kv_cache_mib is None else {"kv_cache_mib": kv_cache_mib}
+            return await self._load_lane_manually(provider_id, model_name, **options)
         finally:
             self._release_manual_load_admission(provider_id, model_name)
 
-    async def _load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    async def _load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """Operator-initiated load ("Load lane" in the statistics UI).
 
         Runs on the planner's own execution path rather than dispatching
@@ -8416,14 +8439,31 @@ class CapacityPlanner:
                         return False
 
                     profile = self._safe_get_profiles(provider_id).get(model_name)
+                    params = self._build_load_params(model_name, lane_id, profile, capacity, provider_id)
+                    if kv_cache_mib is not None:
+                        context = self.manual_kv_context(provider_id, model_name, kv_cache_mib)
+                        if context is None or "vllm_config" not in params:
+                            self.record_manual_load_outcome(
+                                provider_id,
+                                model_name,
+                                "failed",
+                                lane_id=lane_id,
+                                reason="The selected KV cache is no longer calibrated for this worker.",
+                            )
+                            return False
+                        params["vllm_config"].update(
+                            kv_cache_memory_bytes=self._format_bytes_human(kv_cache_mib * 1024**2),
+                            max_model_len=context,
+                        )
                     action = CapacityPlanAction(
                         action="load",
                         provider_id=provider_id,
                         lane_id=lane_id,
                         model_name=model_name,
-                        params=self._build_load_params(model_name, lane_id, profile, capacity, provider_id),
+                        params=params,
                         reason="Manual load requested by an operator",
                         operator_initiated=True,
+                        manual_kv_cache_mib=kv_cache_mib,
                     )
                     self.clear_lane_action_failure(provider_id, lane_id)
                     self.record_manual_load_outcome(provider_id, model_name, "running", lane_id=lane_id)
@@ -8915,72 +8955,17 @@ class CapacityPlanner:
         return self._format_bytes_human(int(kv_mb * 1024 * 1024))
 
     @staticmethod
-    def _native_context_length(profile: Optional[ModelProfile]) -> int:
-        """The model's own context length, 0 when the profile does not say.
-
-        ``max_context_length`` when calibration recorded it, otherwise the
-        widest window any calibrated KV point reached — which is the best
-        available proxy for "all the context this model has".
-        """
+    def _min_context_tokens(profile: Optional[ModelProfile]) -> int:
+        """Narrowest window a lane may offer; 0 if the worker sets no floor."""
         if profile is None:
             return 0
-        native = 0
-        try:
-            if profile.max_context_length:
-                native = int(profile.max_context_length)
-        except (TypeError, ValueError):
-            native = 0
-        for _kv_mb, max_model_len in CapacityPlanner._parse_kv_max_model_len_pairs(profile):
-            native = max(native, max_model_len)
-        return native if native > 0 else 0
-
-    @classmethod
-    def _min_context_tokens(cls, profile: Optional[ModelProfile]) -> int:
-        """Narrowest window a lane for this model may be placed with.
-
-        The share comes from ``min_context_fraction`` on the profile, which the
-        operator sets per model under ``logos.capabilities_models`` in the
-        worker's config.yml — the worker's hardware decides which windows are
-        reachable, so that is where the floor belongs.
-
-        0 means "no floor": either the worker sets none, or the profile does not
-        report a context length to take a share of. A model whose context length
-        is unknown is never blocked by this gate — the floor exists to stop the
-        planner from *choosing* a narrow window, not to stop uncalibrated models
-        from loading.
-        """
-        if profile is None:
-            return 0
-        try:
-            fraction = float(profile.min_context_fraction or 0.0)
-        except (TypeError, ValueError):
-            return 0
-        fraction = max(0.0, min(1.0, fraction))
-        if fraction <= 0:
-            return 0
-        native = cls._native_context_length(profile)
-        if native <= 0:
-            return 0
-        return int(native * fraction)
+        return minimum_context_tokens(
+            profile.min_context_fraction, profile.max_context_length, profile.kv_cache_to_max_model_len_pairs
+        )
 
     @staticmethod
     def _parse_kv_max_model_len_pairs(profile: ModelProfile) -> List[tuple[float, int]]:
-        """Parse and normalize ``kv_cache_to_max_model_len_pairs`` from profile."""
-        raw_pairs = profile.kv_cache_to_max_model_len_pairs or []
-        parsed: List[tuple[float, int]] = []
-        for item in raw_pairs:
-            if not isinstance(item, dict):
-                continue
-            try:
-                kv_mb = float(item.get("kv_mb"))
-                max_model_len = int(item.get("max_model_len"))
-            except (TypeError, ValueError):
-                continue
-            if kv_mb <= 0 or max_model_len <= 0:
-                continue
-            parsed.append((kv_mb, max_model_len))
-        parsed.sort(key=lambda pair: pair[0])
-        return parsed
+        return parse_kv_context_pairs(profile.kv_cache_to_max_model_len_pairs)
 
     # Minimum achievable concurrency (parallelity factor = kv_cache_tokens /
     # max_model_len) we try to give a lane when GPU memory allows. Serving a
@@ -9320,6 +9305,13 @@ class CapacityPlanner:
                 # min(base, observed) so wake/load costs reflect what the lane
                 # actually occupies. TP overhead is baked into both measurements.
                 loaded_vram = self._estimate_model_loaded_vram(profile)
+                if action.manual_kv_cache_mib is not None:
+                    tp = self._profile_tp(profile)
+                    # Never subtract an assumed KV size from a measured footprint.
+                    # Legacy profiles without an allocation record stay conservative.
+                    measured_kv = profile.calibrated_kv_mb or 0.0
+                    non_kv = max(0.0, base_residency - measured_kv * tp)
+                    loaded_vram = non_kv + action.manual_kv_cache_mib * tp
             else:
                 # Uncalibrated: base_residency is weights only — add KV estimate
                 # and apply ESTIMATION_SLACK_RATIO for disk → memory spread.

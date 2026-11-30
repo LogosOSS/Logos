@@ -729,6 +729,7 @@ class LogosNodeRuntimeRegistry:
                     f"provider '{ticket.worker_id}' is already connected as worker '{old.worker_id}'"
                 )
             self._sessions[ticket.provider_id] = session
+            self._peek_cache.pop(ticket.provider_id, None)
         if old is not None:
             body_lines = [
                 f"provider={paint(ticket.worker_id, BOLD)} status={paint('reconnected', YELLOW, BOLD)}",
@@ -1712,8 +1713,8 @@ class LogosNodeRuntimeRegistry:
         """Provider ids with a registered session (live or recently seen)."""
         return list(self._sessions.keys())
 
-    def peek_runtime_revision(self, provider_id: int) -> int | None:
-        """The session's runtime revision without building a snapshot dict.
+    def peek_runtime_revision(self, provider_id: int) -> tuple[str, int] | None:
+        """The session and its runtime revision without building a snapshot dict.
 
         ``update_runtime`` replaces ``latest_runtime`` and bumps this counter
         in one step, so a derived structure the providers memoise per
@@ -1721,7 +1722,7 @@ class LogosNodeRuntimeRegistry:
         worker status pushes. Returns None when the session is gone.
         """
         session = self._sessions.get(int(provider_id))
-        return session.runtime_revision if session is not None else None
+        return (session.session_id, session.runtime_revision) if session is not None else None
 
     def peek_runtime_snapshot(self, provider_id: int) -> dict[str, Any] | None:
         """The session's latest state as a read-only snapshot dict.
@@ -1963,10 +1964,12 @@ class LogosNodeRuntimeRegistry:
         """Supply the same eligible lanes to admission and physical placement."""
         if getattr(self, "_residency_policy", DEFAULT_RESIDENCY_POLICY) != "simple":
             return None
+        return self.ready_lanes_for_model(provider_id, model_name)
+
+    def ready_lanes_for_model(self, provider_id: int, model_name: str) -> list[dict]:
+        """Return warm lanes currently eligible for physical placement."""
         session = self._sessions.get(provider_id)
-        if session is None:
-            return []
-        return list(self._warm_lanes(session, model_name))
+        return list(self._warm_lanes(session, model_name)) if session else []
 
     def _warm_lanes(self, session: ProviderSession, model_name: str):
         return (

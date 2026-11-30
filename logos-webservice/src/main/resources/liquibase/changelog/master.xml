@@ -110,5 +110,7 @@
     <include file="liquibase/changelog/107_azure_team_model_availability.xml"/>
     <include file="liquibase/changelog/108_log_entry_benchmark_source.xml"/>
     <include file="liquibase/changelog/110_provider_monthly_spend_cap.xml"/>
-    <include file="liquibase/changelog/111_workflow_analysis_cadence.xml"/>
+    <include file="liquibase/changelog/111_agent_inference_settings.xml"/>
+    <include file="liquibase/changelog/112_fleet_security.xml"/>
+    <include file="liquibase/changelog/113_workflow_analysis_cadence.xml"/>
 </databaseChangeLog>

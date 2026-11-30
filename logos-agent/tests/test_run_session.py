@@ -421,6 +421,45 @@ class TestPreparingTheRefTheTaskPointsAt:
 
         assert result.data["checkout_sha"] == tip
 
+    def test_prepare_without_checkout_creates_empty_repository(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        _patch_workspace(monkeypatch, workspace)
+        # A leftover link from an earlier attempt must be replaced, not followed.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (workspace / "repo").symlink_to(elsewhere)
+        monkeypatch.setenv("LOGOS_SESSION_NO_CHECKOUT", "1")
+        monkeypatch.setenv("LOGOS_REPO_URL", "")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/fleet-1")
+        calls = []
+        real_run = run_session.run
+
+        def recording_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr(run_session, "run", recording_run)
+        monkeypatch.setattr(run_session, "prepare_checkout", lambda *a, **k: pytest.fail("no checkout must not clone"))
+        result = run_session.Result()
+
+        run_session.run_prepare(result)
+
+        checkout = workspace / "repo"
+        assert not checkout.is_symlink()
+        assert list(elsewhere.iterdir()) == []
+        head = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        assert len(head) in (40, 64) and set(head) <= set("0123456789abcdef")
+        assert result.data["checkout_sha"] == head
+        assert result.data["checkout_branch_sha"] == ""
+        assert result.data["checkout_comparison_sha"] == head
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=checkout).stdout.strip() == "agent/fleet-1"
+        assert _git("rev-list", "--count", "HEAD", cwd=checkout).stdout.strip() == "1"
+        assert _git("remote", cwd=checkout).stdout.strip() == ""
+        assert not any(c[:2] == ["git", "clone"] or "fetch" in c or "ls-remote" in c for c in calls)
+
     def test_a_merge_base_beyond_the_shallow_history_is_deepened_into_view(self, tmp_path, monkeypatch):
         # A pull request that branched from an old main and has sat since is
         # older than the shallow history the preparation starts from: its
@@ -1585,6 +1624,59 @@ class TestKnowingItWasFrozen:
         code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
 
         assert code == 1
+        assert not interrupted and not frozen
+
+
+class TestClientRequestTimeout:
+    _TIMEOUT = (
+        "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, "
+        "set API_TIMEOUT_MS above the limit in force (600000 by default)."
+    )
+
+    @pytest.mark.parametrize("stream_json", [False, True])
+    def test_exact_cli_timeout_continues_the_existing_conversation(self, tmp_path, monkeypatch, stream_json):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        monkeypatch.setenv("LOGOS_SESSION_ENVIRONMENT_NOTES", "notes")
+        monkeypatch.delenv("LOGOS_SESSION_CONTINUE", raising=False)
+        calls = []
+        failure = self._TIMEOUT
+        if stream_json:
+            failure = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": failure}]}})
+
+        def popen(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeProcess(failure, 1) if len(calls) == 1 else FakeProcess("", 0)
+
+        class FakeProcess:
+            def __init__(self, line, code):
+                self.stdout = iter([line])
+                self.code = code
+
+            def wait(self):
+                return self.code
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", popen)
+
+        run_session.run_agent("Check one Lean lemma.")
+
+        assert len(calls) == 2
+        assert "--continue" not in calls[0]
+        assert "--continue" in calls[1]
+
+    def test_tool_output_containing_the_timeout_is_not_an_interruption(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": self._TIMEOUT}]}}
+
+        class FakeProcess:
+            stdout = iter([json.dumps(event)])
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", lambda *a, **k: FakeProcess())
+
+        _code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
+
         assert not interrupted and not frozen
 
 

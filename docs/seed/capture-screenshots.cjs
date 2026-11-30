@@ -15,6 +15,13 @@
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
  * seed/deployments-running.sql for that one shot and removes the deployment again.
  *
+ * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
+ * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
+ * seed/apply_sql.py. Name them to run them:
+ *
+ *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
+ *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
  * create their example state, and the committed PNG stays in place.
@@ -355,6 +362,34 @@ async function deploymentPage(page, number) {
   await page.locator("ol.timeline").first().waitFor();
 }
 
+// The Security incidents page with the status filter set to `filter`.
+async function securityIncidents(page, filter) {
+  await page.goto(BASE + "/agents/security");
+  await page.locator("article.incident").first().waitFor();
+  await page.locator(".toolbar select").selectOption(filter);
+  await page.locator("article.incident").first().waitFor();
+}
+
+// The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
+async function fleetOverview(page) {
+  await page.goto(BASE + "/agents/security/fleet");
+  await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
+  await page.locator(".host-key").first().waitFor();
+}
+
+// Expands a host and waits for its findings table.
+async function openFleetHost(page, host) {
+  await page.locator("button.host-toggle").filter({ hasText: host }).click();
+  await page.locator("table.findings tbody tr").first().waitFor();
+}
+
+// Expands one finding of an expanded host, so the evidence, the question and the override form show.
+async function openFleetFinding(page, host, advisory) {
+  await openFleetHost(page, host);
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  await page.locator(".evidence").waitFor();
+}
+
 // ---------------------------------------------------------------- shot list
 // file: path relative to static/img/; full: full-page shot (else 1440×900).
 
@@ -666,6 +701,20 @@ const SHOTS = [
     go: async (p) => {
       await p.goto(BASE + "/agents");
       await p.getByText("Add input validation to the signup form").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-agent-inference.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      await p.getByText("Cloud admission", { exact: true }).waitFor();
+      const inference = p.getByRole("group", { name: "Model inference" });
+      await inference.locator("select#agent-inference-location").waitFor();
+      await inference.locator("select#agent-inference-model option:checked")
+        .filter({ hasText: "Docs Logos Gateway" }).waitFor({ state: "attached" });
     },
   },
   {
@@ -1023,6 +1072,97 @@ const SHOTS = [
       await p.getByRole("heading", { name: "Choose your logging level", exact: true }).waitFor();
     },
   },
+  // The Security incidents and Fleet security pages. They read the agent runner API on /api/agent and call no
+  // docker command: the run needs seed/security-incidents.sql and seed/fleet-security.sql only.
+  {
+    file: "roles/logos-admin-security-incidents.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: (p) => securityIncidents(p, "all"),
+  },
+  {
+    file: "roles/logos-admin-security-repositories.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Monitored repositories");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-intake.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Report an important incident");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-evidence.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "not_affected");
+      await p.getByRole("button", { name: "Evidence & history" }).first().click();
+      await p.getByText("Assessment evidence").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-security-confirm.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "action_required");
+      await p.getByRole("button", { name: "Confirm resolved" }).first().click();
+      await p.getByLabel("Reason and evidence").fill(
+        "Illustrative confirmation: deployed the verified image and checked the running service configuration.",
+      );
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-security.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: fleetOverview,
+  },
+  {
+    file: "roles/logos-admin-fleet-host.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetHost(p, "web02.example.org");
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-question.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetFinding(p, "web02.example.org", "CVE-2099-2001");
+      await p.locator("textarea.answer-input").first().fill(
+        "No. The configuration of web02 does not enable the option. A review of its services confirmed it.",
+      );
+    },
+  },
   {
     file: "roles/ai-tools-step-connect.png",
     user: DEVELOPER,
@@ -1040,11 +1180,12 @@ const SHOTS = [
 // ---------------------------------------------------------------- main
 
 (async () => {
-  const ids = lookupIds();
-  console.log("ids", ids);
   // Shots marked `needs` require example data that the seed does not create;
   // they run only when named on the command line.
   const selected = SHOTS.filter((s) => (ONLY.length ? ONLY.includes(s.file) : !s.needs));
+  // Shots marked `noDb` read no ids. If only such shots run, no docker command is called.
+  const ids = selected.every((s) => s.noDb) ? {} : lookupIds();
+  console.log("ids", ids);
   for (const s of SHOTS) if (!ONLY.length && s.needs) console.log("not selected", s.file, "- needs", s.needs);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   let session = null;

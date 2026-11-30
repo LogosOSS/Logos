@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
-from . import controls, db, github, model_policy
+from . import controls, db, github, inference_settings
 from .analysis_cadence import MAX_TARGET_ATTEMPTS, commit_sha, link_scope
 from .asyncio_tasks import cancel_and_wait
 from .config import settings
@@ -141,9 +141,9 @@ class AnalysisPoller:
         blocked = control.admission_block()
         if blocked:
             logger.debug("analysis poll queueing while stopped: %s", blocked)
-        policy = model_policy.current()
-        if not policy.ok:
-            logger.debug("analysis poll skipped: %s", policy.detail)
+        selected = await inference_settings.automation_selection()
+        if selected is None:
+            logger.debug("analysis poll skipped: no permitted Agent inference selection")
             self._last_pass = now
             return []
 
@@ -153,11 +153,11 @@ class AnalysisPoller:
 
         queued: list[int] = []
         for link in links:
-            session_id = await self._queue(link)
+            session_id = await self._queue(link, selected=selected)
             if session_id is not None:
                 queued.append(session_id)
         if self._nightly_due(now):
-            queued.extend(await self._nightly_pass())
+            queued.extend(await self._nightly_pass(selected=selected))
             # Only a pass that got through counts: one that raised is retried
             # by the next poll within the same hour.
             self._nightly_done_for = now.date()
@@ -174,7 +174,7 @@ class AnalysisPoller:
         hour = settings.analysis_nightly_hour_utc
         return 0 <= hour <= 23 and now.hour == hour and self._nightly_done_for != now.date()
 
-    async def _nightly_pass(self) -> list[int]:
+    async def _nightly_pass(self, *, selected: dict[str, Any] | None = None) -> list[int]:
         """Refresh proven targets without treating an unreadable branch as changed."""
         now = datetime.now(timezone.utc)
         queued: list[int] = []
@@ -261,7 +261,7 @@ class AnalysisPoller:
                 request = {"sha": target, "scope": scope, "cycle": cycle}
                 if target_kind == "branch":
                     request["kind"] = "branch"
-                session_id = await self._queue(link, target=request)
+                session_id = await self._queue(link, target=request, selected=selected)
                 if session_id is not None:
                     queued.append(session_id)
         self._skipped_unchanged_total += skipped
@@ -465,7 +465,9 @@ class AnalysisPoller:
             )
         return [dict(r) for r in rows]
 
-    async def _queue(self, link: dict[str, Any], *, target: dict[str, str] | None = None) -> int | None:
+    async def _queue(
+        self, link: dict[str, Any], *, target: dict[str, str] | None = None, selected: dict[str, Any] | None = None
+    ) -> int | None:
         link_id = int(link["id"])
         team_id = int(link["team_id"])
         repo_url = str(link["repo_url"])
@@ -479,6 +481,14 @@ class AnalysisPoller:
             if target.get("kind") == "branch":
                 # The general retry runner also groups attempts by trigger_ref.
                 trigger_ref += f":branch-cycle:{target['cycle']}"
+
+        if selected is None:
+            selected = await inference_settings.automation_selection()
+        if selected is None or not await inference_settings.permits_automation_repository(
+            selected, link_id, repo_slug, workflow_analysis=True
+        ):
+            logger.info("not queueing analysis for team_repository %s: no permitted Agent inference selection", link_id)
+            return None
 
         workspace_id = await self._ensure_workspace(team_id, link_id, branch)
         if workspace_id is None:
@@ -511,6 +521,7 @@ class AnalysisPoller:
                 repo_base_branch=branch if target else None,
                 workflow_analysis_target=target,
                 automatic_analysis=True,
+                expected_inference=selected,
             )
         except ValueError as exc:
             logger.warning("could not queue analysis for team_repository %s: %s", link_id, exc)
