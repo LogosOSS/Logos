@@ -1124,3 +1124,202 @@ Image scanners can send critical Trivy findings through the admin API. The impor
 retains the image digest, scan time and findings without a fix. See the
 [agent service guide](https://github.com/LogosOSS/Logos/tree/main/logos-agent#scanner-evidence)
 for the request format and other source options.
+
+## Fleet security
+
+Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+examples below are illustrative. They use `example.org` names and do not show a real fleet.
+
+The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
+list of hosts and the Trivy findings of all severities. The model rates each important finding for this
+fleet. A Trivy severity alone does not show if a finding matters on your hosts.
+
+![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+
+### Host classes
+
+The five totals at the top count hosts, except **Pending**, which counts findings. Each host is in exactly
+one class.
+
+| Class | Meaning |
+|---|---|
+| Critical | The host has a finding with the rating **Urgent** or **Unconfirmed**. This includes a critical finding that has no rating yet. |
+| Relevant | The host has no critical finding. It has a finding that the model rated **Relevant**. |
+| Clean | The host has no critical or relevant finding. Logos read and scanned the host and all its images. |
+| Unknown | Logos did not fully read or scan the host. The coverage is not `ok`, or an image is not scanned. |
+| Pending | A finding of an assessed severity has no rating yet. |
+
+An unknown host is never shown as clean. A host with a critical finding stays critical, also when its coverage
+is not `ok`. Critical hosts come first. They are sorted by the number of urgent and unconfirmed findings.
+The lists **Image coverage gaps** and **Removed in the last 30 days** show images that Logos did not scan and
+hosts that left the inventory.
+
+Use **Rating**, **Severity** and the search field to filter the page. Use **Group** to group the hosts
+by kind or by a group of the inventory, for example `cluster`. The page refreshes every 15 seconds.
+
+### How ratings work
+
+The model rates each finding that has the severity `CRITICAL` or `HIGH`, and each known exploited
+vulnerability. Findings with a lower severity show their Trivy severity only. A rating applies to one
+advisory, one package and one installed version on all hosts that have it.
+
+| Rating | Meaning |
+|---|---|
+| Urgent | The host is affected as deployed. Act now. |
+| Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
+| Relevant | The host is affected. The impact as deployed is lower. |
+| Low | The host is affected. The impact as deployed is small. |
+| Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+Missing evidence is never **Not relevant**. A critical finding without a rating counts as
+**Unconfirmed** until the model rates it. This default has the source **Default** in the table. A high finding
+without a rating shows **Pending**.
+
+An **Unconfirmed** rating is a finding that stays armed until someone disarms it. A disarming question names
+one fact and the hosts it applies to. For example: "Is `http2` enabled in any nginx `listen` directive?"
+The model rates the finding again when the evidence changes.
+
+### Read a host
+
+Select a host. The page shows the operating system, the kernel, the containers with their images, and the
+findings of all severities.
+
+![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+
+Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
+the recommended action. They also show open questions, earlier answers, the override and the event history.
+If an agent session rated the finding, a link opens that session on the **Agents** page.
+
+### Answer a question
+
+1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+2. Read the question and the hosts it applies to.
+3. Check the fact on the hosts. Do not guess.
+4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
+5. Select **Submit answer**.
+
+![An open question with an answer and the override form](/img/roles/logos-admin-fleet-question.png)
+
+Logos stores the answer with your name and the time. The answer is evidence. The model rates the finding
+again, and the new rating can remove the risk. You can answer only a question that the current rating asks.
+
+### Override a rating
+
+Use an override when you know the right rating for your hosts. Do not use an override when an answer to a
+question is enough.
+
+1. Open the finding.
+2. In **Override the rating**, select a rating.
+3. Enter the reason. Use at least 20 characters. Select **Set override**.
+
+The override replaces the model rating on the page and in the summary. It holds until the evidence of the
+finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
+the override and records an event. Select **Remove override** to clear it earlier.
+
+### Set up the intake
+
+The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
+account.
+
+1. Create a team in Logos. Make an admin the owner of the team.
+2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
+3. Create one API key for the team. Give this key to the orchestrator.
+4. Set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team. If it is not set, key intake is off.
+5. Restart the agent service.
+
+The orchestrator sends the key in the `logos_key` header. The key must be active and belong to the team. A
+missing or unknown key gets 401. A key of another team gets 403. The key can use only the three routes below.
+If an nginx is in front of the agent service, then set `underscores_in_headers on` in it. Without it, nginx
+drops the header.
+
+| Setting | Default | Use |
+|---|---|---|
+| `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
+| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | The severities that the model rates. Known exploited vulnerabilities are always rated. |
+| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
+
+Each request needs a `Content-Length` header. A request without it gets 411. The agent service refuses
+a body of more than 8 MiB on the inventory route and more than 16 MiB on the scan route, with 413. Set a limit
+in the proxy in front of the agent service too.
+
+### Intake routes
+
+All three routes accept the `logos_key` header. Use `example.org` names only in examples.
+
+**`POST /security/inventory`** sends one snapshot of the fleet in each run. A source owns its hosts. If
+`complete` is `true`, then the hosts of the source that are not in the request are marked as removed. If
+`complete` is `false`, then nothing is removed. A request with an older `observed_at` gets 409. A request with
+the same `observed_at` changes nothing.
+
+```json
+{
+  "source": "fleet-orchestrator",
+  "observed_at": "2026-11-30T10:00:00Z",
+  "complete": true,
+  "hosts": [{
+    "key": "app01.example.org",
+    "kind": "vm",
+    "display_name": "app01",
+    "groups": {"cluster": "cluster-a", "system": "web"},
+    "coverage": "ok",
+    "os": {"id": "debian", "version_id": "12"},
+    "kernel": "6.1.0-28-amd64",
+    "packages": {"openssl": "3.0.15-1"},
+    "containers": [{
+      "name": "web-nginx-1",
+      "image_ref": "registry.example.org/web/nginx:1.27",
+      "image_id": "sha256:<64 hexadecimal characters>"
+    }]
+  }],
+  "images": [{
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "repositories": ["registry.example.org/web/nginx"],
+    "scan": "scanned",
+    "scanned_at": "2026-11-30T09:55:00Z"
+  }]
+}
+```
+
+The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
+`ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most
+2000 hosts, 300 containers for each host, 300 packages for each host and 5000 images.
+
+The orchestrator must list every image that its containers reference in the `images` array. Logos has no scan
+status for an image that is not listed. Such an image stays a coverage gap, and its hosts stay unknown. Use
+`"scan": "gap"` and a `gap_reason` for an image that the orchestrator cannot scan.
+
+**`POST /security/scans/trivy`** sends the full Trivy report of one target. It replaces the stored findings
+of that target. Send exactly one of `image_digest` (the image ID) and `host`. All severities are stored.
+
+```json
+{
+  "host": "app01.example.org",
+  "scanned_at": "2026-11-30T09:58:00Z",
+  "report": {"Results": [{
+    "Target": "debian",
+    "Vulnerabilities": [{
+      "VulnerabilityID": "CVE-2099-0001",
+      "PkgName": "openssl",
+      "InstalledVersion": "3.0.15-1",
+      "FixedVersion": "3.0.16-1",
+      "Severity": "HIGH"
+    }]
+  }]}
+}
+```
+
+A report has at most 100 results and 20 000 rows. A scan with an older `scanned_at` gets 409.
+
+**`GET /security/fleet/summary`** returns counts for alerts. It returns the host classes, the number of
+findings for each rating, the number of pending findings, and a list of armed findings. Each armed finding
+has `rated`. The value is `false` if the rating is only the default for a critical finding. Alert on armed
+findings with `rated` set to `true`.
+
+```json
+{
+  "hosts": {"total": 8, "critical": 3, "relevant": 1, "clean": 2, "unknown": 2},
+  "pending": 2,
+  "armed": [{"advisory_id": "CVE-2099-0001", "package": "openssl",
+             "installed_version": "3.0.15-1", "rating": "unconfirmed", "rated": true}]
+}
+```
