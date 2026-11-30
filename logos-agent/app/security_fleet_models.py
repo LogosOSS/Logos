@@ -1,4 +1,4 @@
-"""Validated intake contract for the fleet inventory snapshot."""
+"""Validated contracts of the fleet inventory snapshot and of the fleet assessment artifact."""
 
 from __future__ import annotations
 
@@ -142,3 +142,42 @@ class InventoryInput(Strict):
         if len(set(ids)) != len(ids):
             raise ValueError("Image IDs must be unique in a request")
         return self
+
+
+# --- fleet assessment artifact ---------------------------------------------------
+
+MAX_BATCH = 25
+MAX_QUESTIONS = 20
+
+
+class FleetQuestion(Strict):
+    """A fact the evidence lacks that would disarm the finding, and the hosts it concerns."""
+
+    question: str = Field(min_length=20, max_length=2000)
+    hosts: list[str] = Field(min_length=1, max_length=MAX_HOSTS)
+
+
+class FleetItem(Strict):
+    """The model's rating of one assessment pair of its batch."""
+
+    assessment_id: int
+    rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
+    rationale: str = Field(min_length=40, max_length=8000)
+    recommended_action: str = Field(min_length=20, max_length=6000)
+    affected_hosts: list[str] = Field(max_length=MAX_HOSTS)
+    questions: list[FleetQuestion] = Field(default_factory=list, max_length=MAX_QUESTIONS)
+    commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40,64}$")
+
+    @model_validator(mode="after")
+    def questions_only_when_unconfirmed(self) -> "FleetItem":
+        if self.rating == "unconfirmed" and not self.questions:
+            raise ValueError("An unconfirmed rating must ask at least one question")
+        if self.rating != "unconfirmed" and self.questions:
+            raise ValueError("Only an unconfirmed rating asks questions")
+        return self
+
+
+class FleetReport(Strict):
+    """The artifact `/artifacts/fleet-assessment.json` of a fleet assessment session."""
+
+    items: list[FleetItem] = Field(min_length=1, max_length=MAX_BATCH)

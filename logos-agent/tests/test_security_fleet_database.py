@@ -803,3 +803,355 @@ async def test_fleet_routes(database):
             assert summary["armed"][0]["advisory_id"] == "CVE-2026-0001"
     finally:
         main.app.dependency_overrides.clear()
+
+
+from dataclasses import replace  # noqa: E402
+
+from app import security_fleet_assess  # noqa: E402
+
+
+@pytest.fixture
+def fleet_settings(monkeypatch, tmp_path):
+    def apply(**values):
+        base = {
+            "fleet_max_active": 10,
+            "artifact_root": str(tmp_path / "artifacts"),
+            "state_root": str(tmp_path / "state"),
+        }
+        monkeypatch.setattr(
+            security_fleet_assess, "settings", replace(security_fleet_assess.settings, **{**base, **values})
+        )
+
+    apply()
+    return apply
+
+
+async def register_repository(engine, image, slug="example-org/app", branch="main", command="make test"):
+    async with engine.begin() as conn:
+        repository = (
+            await conn.execute(
+                text("""INSERT INTO security_repositories (repo_slug, branch, verification_command, created_by)
+                        VALUES (:slug, :branch, :command, 't') RETURNING id"""),
+                {"slug": slug, "branch": branch, "command": command},
+            )
+        ).scalar_one()
+        await conn.execute(
+            text("UPDATE security_fleet_images SET repository_id = :r WHERE image_id = :i"),
+            {"r": repository, "i": image},
+        )
+
+
+async def by_id(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(text("SELECT * FROM security_fleet_assessments ORDER BY id"))
+        return {r.id: r for r in rows}
+
+
+async def fleet_sessions(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text("""SELECT s.*, w.name AS workspace_name, w.base_branch, w.ephemeral, w.created_by AS workspace_by
+                    FROM agent_sessions s JOIN agent_workspaces w ON w.id = s.workspace_id ORDER BY s.id""")
+        )
+        return list(rows)
+
+
+async def fleet_events(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(text("SELECT * FROM security_fleet_assessment_events ORDER BY id"))
+        return [(r.assessment_id, r.status, r.detail) for r in rows]
+
+
+async def finish(engine, session_id, status="succeeded", error=None):
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE agent_sessions SET status = :s, error = :e WHERE id = :id"),
+            {"s": status, "e": error, "id": session_id},
+        )
+
+
+def artifact(tmp_path, session_id, *items):
+    directory = tmp_path / "artifacts" / str(session_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "fleet-assessment.json").write_text(json.dumps({"items": list(items)}))
+    state = tmp_path / "state" / str(session_id)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "checkout_baseline.json").write_text(json.dumps({"checkout_sha": "a" * 40}))
+
+
+def rated_item(assessment_id, rating="urgent", hosts=("a.example.org",), questions=()):
+    return {
+        "assessment_id": assessment_id,
+        "rating": rating,
+        "rationale": "The exposed service runs the vulnerable library version as deployed.",
+        "recommended_action": "Upgrade the package to the fixed release and redeploy.",
+        "affected_hosts": list(hosts),
+        "questions": list(questions),
+        "commit_sha": None,
+    }
+
+
+async def queue_all():
+    for batch in await security_fleet_assess.due_batches():
+        await security_fleet_assess.queue_batch(batch)
+
+
+async def test_batches_share_one_subject_and_respect_max_active(database, fleet_settings):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    await report(IMG, *[vuln(f"CVE-2026-{i:04d}", "CRITICAL", package=f"pkg{i:02d}") for i in range(27)])
+    await report(IMG2, vuln("CVE-2026-0100", "HIGH"), vuln("CVE-2026-0200", "CRITICAL", package="zlib"))
+    await report(
+        "c.example.org",
+        vuln("CVE-2026-0200", "CRITICAL", package="zlib"),
+        vuln("CVE-2026-0300", "HIGH", package="zlib"),
+        kind="host",
+    )
+    await security_fleet.sync_assessments()
+    rows = await assessments(database)
+    img = sorted(rows[f"CVE-2026-{i:04d}"].id for i in range(27))
+    img2 = sorted([rows["CVE-2026-0100"].id, rows["CVE-2026-0200"].id])
+    host = [rows["CVE-2026-0300"].id]
+
+    batches = await security_fleet_assess.due_batches()
+    # The pair on IMG2 and host c belongs to IMG2: image subjects come first.
+    assert [(b["subject_kind"], b["subject_key"], b["assessment_ids"]) for b in batches] == [
+        ("image", IMG, img[:25]),
+        ("image", IMG, img[25:]),
+        ("image", IMG2, img2),
+        ("host", "c.example.org", host),
+    ]
+
+    fleet_settings(fleet_max_active=2)
+    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25], img[25:]]
+    async with database.begin() as conn:
+        workspace = (
+            await conn.execute(text("INSERT INTO agent_workspaces (name) VALUES ('w') RETURNING id"))
+        ).scalar_one()
+        for kind, status in [
+            ("security-fleet", "running"),
+            ("security-fleet", "succeeded"),
+            ("security-analysis", "running"),
+        ]:
+            await conn.execute(
+                text("INSERT INTO agent_sessions (workspace_id, status, trigger_kind) VALUES (:w, :s, :k)"),
+                {"w": workspace, "s": status, "k": kind},
+            )
+    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img[:25]]
+
+    # Only queued rows and rows that failed more than six hours ago are due.
+    fleet_settings(fleet_max_active=20)
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET status = 'rated' WHERE id = ANY(:ids)"), {"ids": img}
+        )
+        await conn.execute(
+            text(
+                "UPDATE security_fleet_assessments SET status = 'failed', updated_at = now() - interval '7 hours'"
+                " WHERE id = :id"
+            ),
+            {"id": img2[0]},
+        )
+        await conn.execute(
+            text(
+                "UPDATE security_fleet_assessments SET status = 'failed', updated_at = now() - interval '5 hours'"
+                " WHERE id = :id"
+            ),
+            {"id": img2[1]},
+        )
+    assert [b["assessment_ids"] for b in await security_fleet_assess.due_batches()] == [img2[:1], host]
+    fleet_settings(fleet_max_active=0)
+    assert await security_fleet_assess.due_batches() == []
+
+
+async def test_queue_batch_uses_registered_repository_or_none(database, fleet_settings):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2), ok("c.example.org", packages={"zlib": "1.0"})]
+    images = [{"image_id": IMG, "scan": "scanned", "repositories": ["registry.example.org/other/app"]}]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=images + scanned(IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await report(IMG2, vuln("CVE-2026-0003", "CRITICAL"))
+    await report("c.example.org", vuln("CVE-2026-0004", "CRITICAL", package="zlib"), kind="host")
+    await register_repository(database, IMG, branch="stable", command="make check")
+    await security_fleet.sync_assessments()
+    rows = await assessments(database)
+
+    batches = await security_fleet_assess.due_batches()
+    assert len(batches) == 3
+    for batch in batches:
+        await security_fleet_assess.queue_batch(batch)
+    sessions = await fleet_sessions(database)
+    assert len(sessions) == 3
+    for session in sessions:
+        assert (session.trigger_kind, session.status, session.no_push, session.open_pull_request) == (
+            "security-fleet",
+            "queued",
+            True,
+            False,
+        )
+        assert (session.priority, session.priority_reason) == (75, "Fleet security assessment")
+        assert session.created_by == session.workspace_by == "LogosOSSAgent (security)"
+        assert session.workspace_name == f"security-fleet-{session.id}" and session.ephemeral
+        assert session.task.startswith(security_fleet_assess.FLEET_ANALYZE + "\nEvidence snapshot:\n")
+    with_repository, without, host = sessions
+    assert (with_repository.repo_url, with_repository.repo_slug, with_repository.verification_command) == (
+        "https://github.com/example-org/app.git",
+        "example-org/app",
+        "make check",
+    )
+    assert with_repository.base_branch == "stable"
+    for session in (without, host):
+        assert (session.repo_url, session.repo_slug, session.verification_command) == (None, None, None)
+
+    first = sorted([rows["CVE-2026-0001"].id, rows["CVE-2026-0002"].id])
+    assert with_repository.trigger_ref == f"security-fleet:{first[0]}:{with_repository.id}"
+    snapshot_json = json.loads(with_repository.task.split("\nEvidence snapshot:\n", 1)[1])
+    assert snapshot_json["assessment_ids"] == first
+    assert snapshot_json["checkout"] == "example-org/app"
+    async with database.connect() as conn:
+        expected = await security_fleet.pair_evidence(conn, "CVE-2026-0001", "libc", "1.0")
+    listed = {a["assessment_id"]: a["evidence"] for a in snapshot_json["assessments"]}
+    assert listed[rows["CVE-2026-0001"].id] == json.loads(json.dumps(expected, default=str))
+    assert json.loads(host.task.split("\nEvidence snapshot:\n", 1)[1])["checkout"] is None
+
+    after = await by_id(database)
+    for advisory in ("CVE-2026-0001", "CVE-2026-0002"):
+        row = after[rows[advisory].id]
+        assert (row.status, row.session_id, row.error) == ("analyzing", with_repository.id, None)
+        assert row.claimed_fingerprint == row.evidence_fingerprint
+        assert row.claimed_hosts == ["a.example.org"]
+    assert after[rows["CVE-2026-0004"].id].claimed_hosts == ["c.example.org"]
+    events = await fleet_events(database)
+    assert sorted((e[0], e[1]) for e in events) == sorted((i, "analyzing") for i in after)
+    assert all(e[2]["session_id"] == after[e[0]].session_id for e in events)
+
+    # A batch that a concurrent poller already claimed is not claimed twice.
+    for batch in batches:
+        await security_fleet_assess.queue_batch(batch)
+    assert len(await fleet_sessions(database)) == 3
+    assert await security_fleet_assess.due_batches() == []
+
+
+async def test_reconcile_records_rating_and_fingerprint(database, fleet_settings, tmp_path):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"), vuln("CVE-2026-0002", "HIGH", package="openssl"))
+    await security_fleet.sync_assessments()
+    await queue_all()
+    rows = await assessments(database)
+    first, second = rows["CVE-2026-0001"], rows["CVE-2026-0002"]
+    session_id = first.session_id
+    unconfirmed = rated_item(
+        second.id,
+        "unconfirmed",
+        hosts=["a.example.org", "b.example.org"],
+        questions=[{"question": "Is the openssl CLI reachable from any container?", "hosts": ["b.example.org"]}],
+    )
+    artifact(tmp_path, session_id, rated_item(first.id), unconfirmed)
+
+    # A session that is still running is left alone.
+    await security_fleet_assess.reconcile_fleet()
+    assert {r.status for r in (await by_id(database)).values()} == {"analyzing"}
+
+    await finish(database, session_id)
+    await security_fleet_assess.reconcile_fleet()
+    after = await by_id(database)
+    assert (after[first.id].status, after[first.id].rating, after[first.id].error) == ("rated", "urgent", None)
+    assert after[second.id].rating == "unconfirmed"
+    expected = dict(unconfirmed)
+    del expected["assessment_id"]
+    assert after[second.id].report == expected
+    for row in after.values():
+        assert row.rated_fingerprint == row.claimed_fingerprint == row.evidence_fingerprint
+    rated = [(e[0], e[1], e[2]) for e in await fleet_events(database) if e[1] == "rated"]
+    assert sorted(rated) == [
+        (first.id, "rated", {"session_id": session_id, "rating": "urgent"}),
+        (second.id, "rated", {"session_id": session_id, "rating": "unconfirmed"}),
+    ]
+    assert await security_fleet.sync_assessments() == 0
+    await security_fleet_assess.reconcile_fleet()
+    assert len(await fleet_events(database)) == 4
+
+
+async def test_failed_session_fails_whole_batch_and_retries_later(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, *[vuln(f"CVE-2026-000{i}", "CRITICAL", package=f"pkg{i}") for i in range(3)])
+    await security_fleet.sync_assessments()
+    await queue_all()
+    rows = await by_id(database)
+    ids = sorted(rows)
+    session_id = rows[ids[0]].session_id
+    # A concurrent change moved one row out of the session; reconcile must not clobber it.
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET status = 'rated' WHERE id = :id"), {"id": ids[2]}
+        )
+    await finish(database, session_id, "failed", "Model provider unavailable")
+    await security_fleet_assess.reconcile_fleet()
+    after = await by_id(database)
+    assert [(after[i].status, after[i].error) for i in ids[:2]] == [("failed", "Model provider unavailable")] * 2
+    assert after[ids[2]].status == "rated" and after[ids[2]].error is None
+    failed = [e for e in await fleet_events(database) if e[1] == "failed"]
+    assert sorted(e[0] for e in failed) == ids[:2]
+    assert failed[0][2] == {"session_id": session_id, "error": "Model provider unavailable"}
+
+    assert await security_fleet_assess.due_batches() == []
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET updated_at = now() - interval '7 hours' WHERE id = ANY(:ids)"),
+            {"ids": ids[:2]},
+        )
+    batches = await security_fleet_assess.due_batches()
+    assert [b["assessment_ids"] for b in batches] == [ids[:2]]
+    await security_fleet_assess.queue_batch(batches[0])
+    retry = (await by_id(database))[ids[0]].session_id
+    assert retry != session_id
+
+    # An artifact naming a host outside the batch fails every item; nothing is stored.
+    artifact(tmp_path, retry, rated_item(ids[0]), rated_item(ids[1], hosts=["z.example.org"]))
+    await finish(database, retry)
+    await security_fleet_assess.reconcile_fleet()
+    after = await by_id(database)
+    for i in ids[:2]:
+        assert (after[i].status, after[i].rating) == ("failed", None)
+        assert after[i].error.startswith("Invalid fleet assessment:") and len(after[i].error) <= 2000
+
+    # A session that disappeared fails its rows too.
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE security_fleet_assessments SET updated_at = now() - interval '7 hours' WHERE id = ANY(:ids)"),
+            {"ids": ids[:2]},
+        )
+    await queue_all()
+    gone = (await by_id(database))[ids[0]].session_id
+    async with database.begin() as conn:
+        await conn.execute(text("DELETE FROM agent_sessions WHERE id = :id"), {"id": gone})
+    await security_fleet_assess.reconcile_fleet()
+    after = await by_id(database)
+    assert [(after[i].status, after[i].session_id) for i in ids[:2]] == [("failed", None)] * 2
+    assert after[ids[0]].error == "Session ended or disappeared without a valid result"
+
+
+async def test_evidence_change_during_session_is_requeued_after_reconcile(database, fleet_settings, tmp_path):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await queue_all()
+    claimed = (await assessments(database))["CVE-2026-0001"]
+
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG)]
+    await security_fleet.ingest_inventory(snapshot(hosts, at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 0
+    moved = (await assessments(database))["CVE-2026-0001"]
+    assert moved.status == "analyzing" and moved.evidence_fingerprint != claimed.claimed_fingerprint
+
+    artifact(tmp_path, claimed.session_id, rated_item(claimed.id))
+    await finish(database, claimed.session_id)
+    await security_fleet_assess.reconcile_fleet()
+    rated = (await assessments(database))["CVE-2026-0001"]
+    assert (rated.status, rated.rating) == ("rated", "urgent")
+    assert rated.rated_fingerprint == claimed.claimed_fingerprint != rated.evidence_fingerprint
+
+    assert await security_fleet.sync_assessments() == 1
+    requeued = (await assessments(database))["CVE-2026-0001"]
+    assert (requeued.status, requeued.rating) == ("queued", "urgent")
+    assert await security_fleet.sync_assessments() == 0

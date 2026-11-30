@@ -613,7 +613,7 @@ async def pair_evidence(conn, advisory_id: str, package: str, installed_version:
     return (await _evidence(conn, [key], {key: stored or []}))[key]
 
 
-async def _event(conn, rows: list[dict]) -> None:
+async def record_events(conn, rows: list[dict]) -> None:
     if rows:
         await conn.execute(
             text("""INSERT INTO security_fleet_assessment_events (assessment_id, status, detail, created_by, created_at)
@@ -644,7 +644,7 @@ async def sync_assessments() -> int:
             (
                 await conn.execute(
                     text(f"""SELECT a.id, a.advisory_id, a.package, a.installed_version, a.status, a.override,
-                                   a.answers, a.evidence_fingerprint
+                                   a.answers, a.evidence_fingerprint, a.rated_fingerprint
                             FROM security_fleet_assessments a JOIN {WANTED}
                                 ON w.advisory_id = a.advisory_id AND w.package = a.package
                                 AND w.installed_version = a.installed_version
@@ -656,10 +656,14 @@ async def sync_assessments() -> int:
             .all()
         )
         evidence = await _evidence(conn, [pair_key(r) for r in rows], {pair_key(r): r["answers"] for r in rows})
-        moved, requeued, cleared = [], [], []
+        moved, requeued, outdated, cleared = [], [], [], []
         for row in rows:
             fingerprint = evidence_fingerprint(evidence[pair_key(row)])
             if fingerprint == row["evidence_fingerprint"]:
+                # The evidence changed while a session rated the pair: rate it again, and keep an
+                # override set since that change.
+                if row["status"] == "rated" and row["rated_fingerprint"] != fingerprint:
+                    outdated.append({"id": row["id"]})
                 continue
             if row["status"] == "analyzing":
                 moved.append({"id": row["id"], "fp": fingerprint})
@@ -679,9 +683,14 @@ async def sync_assessments() -> int:
                             override = NULL, updated_at = now() WHERE id = :id"""),
                 requeued,
             )
-        await _event(conn, cleared)
+        if outdated:
+            await conn.execute(
+                text("UPDATE security_fleet_assessments SET status = 'queued', updated_at = now() WHERE id = :id"),
+                outdated,
+            )
+        await record_events(conn, cleared)
         await conn.commit()
-    return len(requeued)
+    return len(requeued) + len(outdated)
 
 
 # --- retention ------------------------------------------------------------------
@@ -775,7 +784,7 @@ async def cleanup(now: datetime) -> dict:
                 marks.append({"id": row["id"], "status": "absent", "at": now})
             elif not row["present"] and row["marked_at"] < stale and row["status"] != "analyzing":
                 expired.append(row["id"])
-        await _event(conn, marks)
+        await record_events(conn, marks)
         assessments = (
             await conn.execute(text("DELETE FROM security_fleet_assessments WHERE id = ANY(:ids)"), {"ids": expired})
         ).rowcount

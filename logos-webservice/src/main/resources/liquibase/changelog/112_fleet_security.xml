@@ -84,6 +84,8 @@
                 override JSONB,
                 evidence_fingerprint TEXT,
                 rated_fingerprint TEXT,
+                claimed_fingerprint TEXT,
+                claimed_hosts JSONB NOT NULL DEFAULT '[]',
                 session_id BIGINT REFERENCES agent_sessions(id) ON DELETE SET NULL,
                 error TEXT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

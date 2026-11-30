@@ -1772,7 +1772,12 @@ class SessionManager:
             # screenshot is unreadable to the sandbox otherwise. Analysis
             # tasks embed owner-controlled path text and must not trigger
             # authenticated fetches against the shared bot identity.
-            if str(session.get("trigger_kind") or "") in {"analysis", "security-analysis", "security-fix"}:
+            if str(session.get("trigger_kind") or "") in {
+                "analysis",
+                "security-analysis",
+                "security-fix",
+                "security-fleet",
+            }:
                 images: list[str] = []
             else:
                 images = await self._collect_attachments(sid, str(session.get("task") or ""))
@@ -3073,7 +3078,7 @@ class SessionManager:
         request has had its three goes": the first is worth waiting for, the
         second would keep a settled session owing an answer forever.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return False
         ref = str(session.get("trigger_ref") or "")
         if not ref:
@@ -3104,7 +3109,7 @@ class SessionManager:
         """
         # Security work can target other repositories and owns its assessment
         # lifecycle. The general watcher uses the runner's default repository.
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return
         branch = str(session.get("branch_name") or "")
         if not branch or not session.get("trigger_ref"):
@@ -3236,7 +3241,7 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
         if ref:

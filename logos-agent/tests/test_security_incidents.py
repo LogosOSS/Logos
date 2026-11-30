@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from app import auth, main
+from app import auth, main, security_fleet, security_fleet_assess
 from app import security_incidents as incidents
 from app import security_store
 from app.security_models import AssessmentReport, IncidentInput, RepositoryInput
@@ -237,7 +237,7 @@ async def test_failed_verification_preserves_draft_without_claiming_success(monk
     assert conn.writes[0][1]["pr"].endswith("/pull/4")
 
 
-@pytest.mark.parametrize("kind", ["security-analysis", "security-fix"])
+@pytest.mark.parametrize("kind", ["security-analysis", "security-fix", "security-fleet"])
 async def test_general_session_retries_cannot_detach_security_work(monkeypatch, kind):
     from app import sessions
 
@@ -320,9 +320,23 @@ async def test_poller_reconciles_before_feed_updates_and_queues_due_work(monkeyp
     monkeypatch.setattr(incidents, "ensure_assessments", step("ensure"))
     monkeypatch.setattr(incidents, "due_assessments", step("due", [{"id": 1}]))
     monkeypatch.setattr(incidents, "queue_assessment", step("queue"))
+    monkeypatch.setattr(security_fleet_assess, "reconcile_fleet", step("reconcile_fleet"))
+    monkeypatch.setattr(security_fleet, "sync_assessments", step("sync", 0))
+    monkeypatch.setattr(security_fleet_assess, "due_batches", step("due_batches", []))
+    monkeypatch.setattr(security_fleet, "cleanup", step("cleanup", {}))
     poller = incidents.SecurityPoller()
     await poller.poll_once()
-    assert calls == ["reconcile", *(["feeds"] if feeds_enabled else []), "ensure", "due", "queue"]
+    assert calls == [
+        "reconcile",
+        "reconcile_fleet",
+        *(["feeds"] if feeds_enabled else []),
+        "ensure",
+        "due",
+        "queue",
+        "sync",
+        "due_batches",
+        "cleanup",
+    ]
     monkeypatch.setattr(incidents, "queue_assessment", AsyncMock(side_effect=RuntimeError("database down")))
     with pytest.raises(RuntimeError, match="database down"):
         await poller.poll_once()

@@ -1911,7 +1911,7 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                       FROM agent_sessions s
                      WHERE s.status = 'failed'
                        AND COALESCE(s.trigger_ref, '') <> ''
-                       AND COALESCE(s.trigger_kind, '') NOT IN ('security-analysis', 'security-fix')
+                       AND COALESCE(s.trigger_kind, '') NOT IN ('security-analysis', 'security-fix', 'security-fleet')
                        AND (s.trigger_kind IS DISTINCT FROM 'analysis' OR EXISTS (
                              SELECT 1 FROM team_repositories tr
                               WHERE tr.id = s.team_repository_id

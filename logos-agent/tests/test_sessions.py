@@ -6259,8 +6259,9 @@ async def test_orphaned_analysis_prepare_omits_shared_github_token(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path):
-    """Analysis tasks must not call authenticated attachment collection."""
+@pytest.mark.parametrize("kind", ["analysis", "security-fleet"])
+async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path, kind):
+    """Analysis and fleet tasks embed untrusted text and must not call authenticated attachment collection."""
     from dataclasses import replace
 
     from app import sessions
@@ -6318,7 +6319,7 @@ async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path
         "status": "starting",
         "workspace_id": 1,
         "task": "paths: ![img](https://github.com/other-team/private/assets/1)",
-        "trigger_kind": "analysis",
+        "trigger_kind": kind,
         "team_repository_id": 5,
         "repo_url": "https://github.com/acme/app.git",
         "repo_slug": "acme/app",
