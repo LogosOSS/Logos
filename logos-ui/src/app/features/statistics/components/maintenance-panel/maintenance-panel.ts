@@ -12,6 +12,7 @@ import { CommonModule } from '@angular/common';
 import {
   MaintenanceBenchmark,
   MaintenanceCalibration,
+  MaintenanceLaneRestore,
   MaintenanceRecovery,
   MaintenanceNode,
   MaintenanceStatus,
@@ -132,6 +133,40 @@ export function recoveryRow(r: MaintenanceRecovery): MaintenanceHolderRow {
   };
 }
 
+/** A lane to restore as the panel lists it. */
+export interface LaneRestoreRow {
+  key: string;
+  providerId: number;
+  laneId: string;
+  provider: string;
+  details: string[];
+  warning: string | null;
+  since: string | null;
+  /** Given up, or failed before: trying it now is worth offering. */
+  canRetry: boolean;
+}
+
+export function laneRestoreRow(l: MaintenanceLaneRestore): LaneRestoreRow {
+  const details = [l.model_name, l.lane_id];
+  if (l.gpu_devices) details.push(`GPU ${l.gpu_devices}`);
+  details.push(l.reason === 'calibration' ? 'Stopped for a calibration' : `Stopped for ${l.reason}`);
+  if (l.locked) details.push('Locked: Logos keeps trying');
+  else if (l.status === 'failed') details.push('Given up');
+  else if (l.attempts > 0) details.push(`Attempt ${l.attempts} failed, trying again`);
+  else details.push('Loads again automatically');
+  if (l.sleeping) details.push('Goes back to sleep');
+  return {
+    key: `lane-restore:${l.provider_id}:${l.lane_id}`,
+    providerId: l.provider_id,
+    laneId: l.lane_id,
+    provider: providerLabel(l.provider_name, l.provider_id),
+    details,
+    warning: l.last_error,
+    since: l.since,
+    canRetry: l.status === 'failed' || l.attempts > 0,
+  };
+}
+
 export function nodeRow(node: MaintenanceNode): MaintenanceHolderRow {
   return {
     key: `node:${node.provider_id}:${node.deployment_id}`,
@@ -192,6 +227,10 @@ export class MaintenancePanel implements OnChanges {
   readonly status = signal<MaintenanceStatus | null>(null);
   readonly loadError = signal<string | null>(null);
   readonly rows = computed(() => holderRows(this.status()));
+  /** Lanes still to come back. They do not hold the slot. */
+  readonly laneRestores = computed(() => (this.status()?.lane_restores ?? []).map(laneRestoreRow));
+  readonly dismissTarget = signal<LaneRestoreRow | null>(null);
+  readonly dismissError = signal<string | null>(null);
   /** Key of the row whose action is in flight; one action at a time. */
   readonly busyKey = signal<string | null>(null);
   readonly notice = signal<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -357,6 +396,51 @@ export class MaintenancePanel implements OnChanges {
       await this.refresh();
     } catch (err: unknown) {
       this.forceError.set(failureDetail(err));
+    } finally {
+      this.busyKey.set(null);
+    }
+  }
+
+  async retryRestore(item: LaneRestoreRow): Promise<void> {
+    if (this.busyKey() !== null) return;
+    this.busyKey.set(item.key);
+    this.notice.set(null);
+    try {
+      await this.statisticsService.retryLaneRestore(item.providerId, item.laneId);
+      this.notice.set({ kind: 'success', text: `Lane ${item.laneId} on ${item.provider} is tried again.` });
+      await this.refresh();
+    } catch (err: unknown) {
+      this.notice.set({
+        kind: 'error',
+        text: `Retrying lane ${item.laneId} on ${item.provider} failed: ${failureDetail(err)}`,
+      });
+      if ((err as { status?: number })?.status === 404) await this.refresh();
+    } finally {
+      this.busyKey.set(null);
+    }
+  }
+
+  askDismiss(item: LaneRestoreRow): void {
+    this.dismissError.set(null);
+    this.dismissTarget.set(item);
+  }
+
+  closeDismiss(visible: boolean): void {
+    if (!visible && this.busyKey() === null) this.dismissTarget.set(null);
+  }
+
+  async confirmDismiss(): Promise<void> {
+    const item = this.dismissTarget();
+    if (!item || this.busyKey() !== null) return;
+    this.busyKey.set(item.key);
+    this.dismissError.set(null);
+    try {
+      await this.statisticsService.dismissLaneRestore(item.providerId, item.laneId);
+      this.dismissTarget.set(null);
+      this.notice.set({ kind: 'success', text: `Lane ${item.laneId} on ${item.provider} is not restored.` });
+      await this.refresh();
+    } catch (err: unknown) {
+      this.dismissError.set(failureDetail(err));
     } finally {
       this.busyKey.set(null);
     }

@@ -87,10 +87,67 @@
         }
       </ul>
     }
+    @if (laneRestores().length) {
+      <div class="maintenance__restores" role="group" aria-labelledby="lane-restores-title">
+        <span id="lane-restores-title" class="maintenance__subtitle">Lanes to restore</span>
+        <span class="maintenance__hint">
+          A calibration stopped these lanes. They load again automatically and do not hold the slot.
+        </span>
+        <ul class="maintenance__list">
+          @for (item of laneRestores(); track item.key) {
+            <li class="maintenance__row" data-kind="lane-restore">
+              <div class="maintenance__info">
+                <div class="maintenance__top">
+                  <span class="maintenance__kind">Lane not back</span>
+                  <span class="maintenance__provider">{{ item.provider }}</span>
+                  @if (item.since) {
+                    <span class="maintenance__since" [title]="item.since | date: 'medium'">
+                      since {{ item.since | date: 'shortTime' }} · {{ formatTimeAgo(item.since, now) }}
+                    </span>
+                  }
+                </div>
+                <div class="maintenance__details">{{ item.details.join(' · ') }}</div>
+                @if (item.warning) {
+                  <div class="maintenance__warning">
+                    <i class="pi pi-exclamation-triangle" aria-hidden="true"></i> {{ item.warning }}
+                  </div>
+                }
+              </div>
+              <div class="maintenance__actions">
+                @if (item.canRetry) {
+                  <button type="button" class="maintenance__btn" [disabled]="busyKey() !== null"
+                          (click)="retryRestore(item)">
+                    {{ busyKey() === item.key && !dismissTarget() ? 'Retrying…' : 'Retry now' }}
+                  </button>
+                }
+                <button type="button" class="maintenance__btn maintenance__btn--danger"
+                        [disabled]="busyKey() !== null" (click)="askDismiss(item)">
+                  Do not restore
+                </button>
+              </div>
+            </li>
+          }
+        </ul>
+      </div>
+    }
   } @else if (!loadError()) {
     <p class="maintenance__free">Reading maintenance status…</p>
   }
 </section>
+
+<app-modal-confirm
+  [visible]="dismissTarget() !== null"
+  (visibleChange)="closeDismiss($event)"
+  title="Do not restore this lane?"
+  [message]="'Logos stops loading lane ' + (dismissTarget()?.laneId ?? '') + ' on ' + (dismissTarget()?.provider ?? 'the provider')
+    + ' again. The lane stays off until someone loads it. This does not touch lanes that are running.'"
+  confirmLabel="Do not restore"
+  icon="pi-times"
+  [loading]="busyKey() !== null"
+  (confirmed)="confirmDismiss()"
+>
+  @if (dismissError(); as error) { <p modal-error role="alert">{{ error }}</p> }
+</app-modal-confirm>
 
 <app-modal-confirm
   [visible]="releaseTarget() !== null"

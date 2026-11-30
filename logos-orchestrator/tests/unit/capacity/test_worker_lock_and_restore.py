@@ -822,3 +822,25 @@ def test_a_refusal_whose_write_failed_is_retried_until_it_lands():
     assert not _unloading_marked(planner)
     registry.lanes = []
     assert [a.lane_id for a in _restore(planner)] == [LANE]
+
+
+# ── Lanes a calibration stopped ──────────────────────────────────────────────
+
+
+def test_an_operator_unload_also_drops_the_lane_from_the_calibration_journal():
+    from unittest.mock import MagicMock
+
+    planner = _planner(_Registry([_runtime_lane(LANE, MODEL, "0,1")]), _Table([]))
+    planner.lane_restore = MagicMock()
+    asyncio.run(planner.forget_restored_lane(PROVIDER, LANE))
+    planner.lane_restore.forget.assert_called_once_with(PROVIDER, LANE)
+
+
+def test_the_gpus_of_a_locked_lane_still_to_come_back_are_claimed_for_the_cycle():
+    from unittest.mock import MagicMock
+
+    planner = _planner(_Registry([]), _Table([]))
+    assert planner._restoring_gpu_claims() == {}
+    planner.lane_restore = MagicMock()
+    planner.lane_restore.reserved_gpus.return_value = {PROVIDER: {0, 1}}
+    assert planner._restoring_gpu_claims() == {PROVIDER: {0, 1}}

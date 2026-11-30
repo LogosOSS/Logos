@@ -801,3 +801,26 @@ def test_a_worker_with_a_benchmark_or_a_calibration_claim_is_busy(coordinator):
     state["claim"] = {"provider_id": 2, "token": "t", "confirmed": True}
     assert service.busy_reason(2) == "calibration_claimed"
     assert service.busy_reason(1) is None
+
+
+async def test_lanes_are_journaled_before_the_start_goes_out(coordinator):
+    service, _state = coordinator
+    order = []
+    service.lane_restore = MagicMock()
+    service.lane_restore.journal_lanes.side_effect = lambda pid: order.append(("journal", pid))
+
+    async def send(callback):
+        order.append(("send", None))
+        return await dispatch(callback)
+
+    await service.start_calibration(1, send)
+    assert order == [("journal", 1), ("send", None)]
+
+
+async def test_reconcile_starts_the_lane_restore_without_waiting_for_the_slot(coordinator):
+    service, state = coordinator
+    state["locked"] = True  # another command holds the maintenance slot
+    service.lane_restore = MagicMock()
+    service.lane_restore.kick = AsyncMock()
+    await service.reconcile()
+    service.lane_restore.kick.assert_awaited_once()

@@ -350,6 +350,8 @@ class CapacityPlanner:
         # Writes locks' restore records, all or none: a list of (provider_id,
         # lane_id, revision, record) -> whether every lock still held its revision.
         self._lane_restore_writer = lane_restore_writer
+        # Journal of lanes a calibration stopped; set by the application.
+        self.lane_restore = None
         self._lane_idle_since: dict[tuple[int, str], float] = {}
         # Simple removes scheduling strategy, while ledgers, placement, pinned KV,
         # failure cooldowns and tenure retain the same correctness guarantees.
@@ -1178,6 +1180,11 @@ class CapacityPlanner:
         for pid, lane_id, attempt in [key for key in self._unsettled_refusals() if key[0] == int(provider_id)]:
             await self.unload_refused(pid, lane_id, attempt)
 
+    def _restoring_gpu_claims(self) -> dict[int, set[int]]:
+        """GPUs of locked lanes a calibration stopped; no load takes them."""
+        restore = getattr(self, "lane_restore", None)
+        return restore.reserved_gpus() if restore is not None else {}
+
     async def forget_restored_lane(self, provider_id: int, lane_id: str) -> float:
         """Mark a lane an operator unloads on purpose: it is not put back.
 
@@ -1189,6 +1196,9 @@ class CapacityPlanner:
         put back. Returns the attempt, which names this unload to unload_refused.
         """
         self._restore_sleep_pending().discard((int(provider_id), lane_id))
+        restore = getattr(self, "lane_restore", None)
+        if restore is not None:
+            await asyncio.to_thread(restore.forget, int(provider_id), lane_id)
         attempt = time.time()
         # The write runs to its end even when the caller is cancelled: it may
         # already be committing, and a mark nobody knows of would keep the
@@ -1626,7 +1636,7 @@ class CapacityPlanner:
         # keyed by provider. Demand, capability-seed, and replication passes
         # share this so later free-VRAM speculation cannot treat the pre-plan
         # snapshot as still available on those devices.
-        cycle_claimed_gpus_by_provider: dict[int, set[int]] = {}
+        cycle_claimed_gpus_by_provider = self._restoring_gpu_claims()
 
         provider_ids = list(self._facade.provider_ids())
         # Sort providers by current queue pressure so the worker most under

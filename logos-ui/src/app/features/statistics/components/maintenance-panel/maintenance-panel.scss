@@ -161,3 +161,16 @@
     background: rgb(var(--color-error) / var(--opacity-soft));
   }
 }
+
+.maintenance__restores {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.maintenance__subtitle {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: rgb(var(--color-typography-300));
+}
