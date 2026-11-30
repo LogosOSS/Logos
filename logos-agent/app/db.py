@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from . import pulse
+from .analysis_cadence import MAX_TARGET_ATTEMPTS, commit_sha, link_scope
 from .config import settings
 from .schemas import ACTIVE_STATUSES, TERMINAL_STATUSES, EventKind, SessionStatus
 
@@ -879,6 +880,7 @@ async def create_session(
     point_workspace_at: str | None = None,
     automatic_analysis: bool | None = None,
     retry_analysis_session_id: int | None = None,
+    workflow_analysis_target: dict[str, str] | None = None,
     retry_inference_session_id: int | None = None,
     expected_inference: dict[str, Any] | None = None,
 ) -> int:
@@ -892,6 +894,23 @@ async def create_session(
     also covers the insert, so concurrent requests cannot both find the
     workspace idle — whichever path inserts the session.
     """
+    if workflow_analysis_target is not None and (
+        trigger_kind != "analysis"
+        or not no_push
+        or not commit_sha(workflow_analysis_target.get("sha"))
+        or workflow_analysis_target.get("kind") not in (None, "branch")
+        or not workflow_analysis_target.get("cycle")
+        or (automatic_analysis is None and retry_analysis_session_id is None)
+    ):
+        raise ValueError("a pinned target belongs to a read-only linked analysis")
+    if workflow_analysis_target:
+        # Preserve the immutable checkout and per-target retry identity in
+        # the existing internal trigger reference; no additional schema.
+        target = workflow_analysis_target
+        kind = target.get("kind") or "release"
+        trigger_ref = (
+            f"workflow-analysis:{team_repository_id}:{target['scope']}:{target['sha']}:{kind}:{target['cycle']}"
+        )
     async with sessionmaker()() as db:
         if automatic_analysis is not None or retry_analysis_session_id is not None:
             # Every producer takes the link before the workspace or in-flight slot.
@@ -899,7 +918,8 @@ async def create_session(
                 (
                     await db.execute(
                         text(
-                            "SELECT team_id, automatic_workflow_analysis FROM team_repositories "
+                            "SELECT team_id, automatic_workflow_analysis, repo_slug, branch, paths "
+                            "FROM team_repositories "
                             "WHERE id = :id FOR UPDATE"
                         ),
                         {"id": team_repository_id},
@@ -922,6 +942,68 @@ async def create_session(
                     raise ValueError("the parent analysis session does not belong to this repository")
             if automatic_analysis and not link["automatic_workflow_analysis"]:
                 raise ValueError("automatic workflow analysis is disabled")
+            if workflow_analysis_target is not None:
+                if workflow_analysis_target.get("scope") != link_scope(link):
+                    raise ValueError("the workflow analysis scope changed")
+                if automatic_analysis:
+                    sha = workflow_analysis_target["sha"]
+                    observed = workflow_analysis_target["cycle"]
+                    branch_refresh = workflow_analysis_target.get("kind") == "branch"
+                    params = {"repo": team_repository_id, "sha": sha, "scope": workflow_analysis_target["scope"]}
+                    # The poller resolves GitHub ancestry outside the link
+                    # lock. Reject stale work, including automatic retries,
+                    # if another analysis succeeded before we acquired it.
+                    latest = (
+                        (
+                            await db.execute(
+                                text("""
+                                SELECT id::text AS cycle, commit_sha,
+                                       finished_at <= now() - make_interval(days => :days) AS refresh_due
+                                  FROM ai_workflow_analyses
+                                 WHERE team_repository_id = :repo AND status = 'succeeded'
+                                 ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT 1
+                                """),
+                                {"repo": team_repository_id, "days": settings.analysis_refresh_days},
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                    if latest is None or latest["cycle"] != observed:
+                        raise ValueError("the latest successful workflow analysis changed")
+                    if branch_refresh:
+                        eligible = (
+                            latest["commit_sha"] is not None and latest["commit_sha"] != sha and latest["refresh_due"]
+                        )
+                    else:
+                        eligible = not await db.scalar(
+                            text("""
+                                SELECT EXISTS (SELECT 1 FROM ai_workflow_analyses
+                                               WHERE team_repository_id = :repo AND status = 'succeeded'
+                                                 AND commit_sha = :sha)
+                                """),
+                            params,
+                        )
+                    # Release protection remains historical. Branch work
+                    # has its own budget after each later successful scan.
+                    attempts = await db.scalar(
+                        text("""
+                            SELECT COUNT(*) FROM ai_workflow_analyses a
+                              JOIN agent_sessions s ON s.id = a.agent_session_id
+                             WHERE a.team_repository_id = :repo AND a.automatically_queued
+                               AND s.trigger_ref LIKE 'workflow-analysis:%'
+                               AND split_part(s.trigger_ref, ':', 4) = :sha
+                               AND split_part(s.trigger_ref, ':', 3) = :scope
+                               AND (CAST(:cycle AS text) IS NULL OR
+                                    (split_part(s.trigger_ref, ':', 5) = 'branch'
+                                     AND split_part(s.trigger_ref, ':', 6) = CAST(:cycle AS text)))
+                            """),
+                        {**params, "cycle": observed if branch_refresh else None},
+                    )
+                    if not eligible or attempts >= MAX_TARGET_ATTEMPTS:
+                        raise ValueError(
+                            "this workflow analysis target is already covered, not due, or out of attempts"
+                        )
             if retry_analysis_session_id is not None:
                 await db.execute(
                     text("""
@@ -1307,7 +1389,18 @@ async def count_active_trigger_sessions() -> int:
     return int(count or 0)
 
 
-_SESSION_SELECT = """
+_ANALYSIS_TARGET_FROM_REF = """
+    CASE WHEN s.trigger_kind = 'analysis' AND s.no_push
+              AND s.trigger_ref ~ '^workflow-analysis:[0-9]+:[0-9a-f]{64}:[0-9a-f]{40}:(release|branch):[0-9]+$'
+         THEN jsonb_strip_nulls(jsonb_build_object(
+              'scope', split_part(s.trigger_ref, ':', 3),
+              'sha', split_part(s.trigger_ref, ':', 4),
+              'kind', NULLIF(split_part(s.trigger_ref, ':', 5), 'release'),
+              'cycle', split_part(s.trigger_ref, ':', 6)))
+    END
+"""
+
+_SESSION_SELECT = f"""
     SELECT s.id, s.workspace_id, w.name AS workspace_name, s.task, s.status,
            s.model, s.inference_provider_id, s.inference_model_id, s.inference_base_url,
            s.branch_name, s.pr_url, s.created_by, s.created_at,
@@ -1317,6 +1410,7 @@ _SESSION_SELECT = """
            s.reply_target, s.reaction_target,
            s.priority, s.priority_reason, s.environment_notes,
            s.repo_url, s.repo_slug, s.team_repository_id, s.verification_command, s.repo_base_branch,
+           {_ANALYSIS_TARGET_FROM_REF} AS workflow_analysis_target,
            s.push_repo_slug, s.memory_mb, s.memory_override_mb, s.memory_peak_bytes,
            s.subagent_count, s.progress_percent,
            s.progress_active_s, s.progress_reported_at, s.active_seconds, s.active_since,
@@ -1942,7 +2036,8 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                            s.trigger_kind, s.trigger_ref, s.reply_target, s.reaction_target,
                            s.priority, s.priority_reason, s.open_pull_request, s.error,
                            s.finished_at, s.repo_url, s.repo_slug, s.team_repository_id,
-                           s.verification_command, s.repo_base_branch, s.no_push
+                           s.verification_command, s.repo_base_branch, s.no_push,
+                           {_ANALYSIS_TARGET_FROM_REF} AS workflow_analysis_target
                       FROM agent_sessions s
                      WHERE s.status = 'failed'
                        AND COALESCE(s.trigger_ref, '') <> ''

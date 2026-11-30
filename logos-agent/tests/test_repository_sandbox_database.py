@@ -8,6 +8,7 @@ import asyncio
 import os
 import uuid
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -367,8 +368,8 @@ async def test_automatic_pollers_admit_only_the_selected_permitted_inference(
             await conn.execute(text("UPDATE providers SET base_url = 'https://different.example' WHERE id = 3"))
         if scenario == "cloud-nightly":
             await conn.execute(text("""
-                INSERT INTO ai_workflow_analyses (team_id, team_repository_id, status, commit_sha)
-                VALUES (1, 1, 'succeeded', 'old-head')
+                INSERT INTO ai_workflow_analyses (team_id, team_repository_id, status, commit_sha, finished_at)
+                VALUES (1, 1, 'succeeded', repeat('a', 40), now() - interval '31 days')
                 """))
         if scenario == "invalid-credential":
             await conn.execute(text("UPDATE providers SET auth_name = 'x-api-key' WHERE id = 3"))
@@ -395,7 +396,8 @@ async def test_automatic_pollers_admit_only_the_selected_permitted_inference(
     monkeypatch.setattr(coding, "_acknowledge", AsyncMock())
     if scenario == "cloud-nightly":
         monkeypatch.setattr(analysis, "_nightly_due", lambda _now: True)
-        monkeypatch.setattr(analysis_triggers.github, "branch_head", AsyncMock(return_value="new-head"))
+        monkeypatch.setattr(analysis_triggers.github, "branch_head", AsyncMock(return_value="b" * 40))
+        monkeypatch.setattr(analysis_triggers.github, "stable_releases", AsyncMock(return_value=[]))
     changed_after_preflight = []
     if scenario == "settings-changed":
         free_workspace = coding._free_workspace
@@ -450,6 +452,9 @@ async def test_automatic_pollers_admit_only_the_selected_permitted_inference(
         assert row["team_repository_id"] == (None if platform_issue else 1)
         assert row["status"] == "queued"
         if row["trigger_kind"] == "analysis":
+            if scenario == "cloud-nightly":
+                assert row["workflow_analysis_target"]["sha"] == "b" * 40
+                assert row["workflow_analysis_target"]["kind"] == "branch"
             assert row["no_push"]
             async with database.begin() as conn:
                 assert await conn.scalar(
@@ -768,6 +773,281 @@ async def test_activity_clock_freezes_and_metadata_survives_reread_and_out_of_or
     row = (await db.list_sessions())[0]
     assert (row["subagent_count"], row["progress_percent"], row["progress_active_s"]) == (2, 40, 1200)
     assert row["active_since"] is None
+
+
+async def test_nightly_entry_point_pins_published_release_per_link_session(database, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import github
+    from app.analysis_cadence import link_scope
+
+    last, branch, release = "a" * 40, "b" * 40, "c" * 40
+    async with database.begin() as conn:
+        cycle = await conn.scalar(
+            text("""
+            INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
+            VALUES (1, 1, 'succeeded', :last, now() - interval '1 day') RETURNING id
+            """),
+            {"last": last},
+        )
+
+    older = {"id": 1, "tag_name": "v1", "draft": False, "prerelease": False, "published_at": "2025-01-01T00:00:00Z"}
+    candidate = {
+        "id": 2,
+        "tag_name": "v2",
+        "draft": False,
+        "prerelease": True,
+        "published_at": datetime.now(timezone.utc).isoformat(),
+    }
+    monkeypatch.setattr(github, "_get_all_bounded", AsyncMock(return_value=([candidate, older], False)))
+    monkeypatch.setattr(github, "branch_head", AsyncMock(return_value=branch))
+    resolve = AsyncMock(return_value=release)
+    monkeypatch.setattr(github, "release_commit", resolve)
+    monkeypatch.setattr(github, "commit_is_ancestor", AsyncMock(side_effect=lambda repo, old, new: new == branch))
+    poller = analysis_triggers.AnalysisPoller()
+    monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
+
+    assert await poller.poll_once() == []
+    resolve.assert_not_awaited()
+    candidate["prerelease"] = False
+    (sid,) = await poller.poll_once()
+    resolve.assert_awaited_once_with("o/a", "v2")
+    resolve.return_value = branch  # A retag must not change a queued analysis.
+    session = await db.get_session(sid)
+    assert session["workflow_analysis_target"] == {
+        "sha": release,
+        "scope": link_scope({"repo_slug": "o/a", "branch": "main"}),
+        "cycle": str(cycle),
+    }
+    assert session["repo_base_branch"] == "main"
+    assert session["no_push"]
+    assert await poller.poll_once() == []
+
+
+async def test_nightly_fallback_ages_from_success_not_skips_and_bounds_failed_attempts(database, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import github
+
+    last, branch = "a" * 40, "b" * 40
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
+                VALUES (1, 1, 'succeeded', :last, now() - interval '31 days'), (1, 1, 'skipped', :branch, now())
+                """),
+            {"last": last, "branch": branch},
+        )
+
+    monkeypatch.setattr(github, "stable_releases", AsyncMock(return_value=None))
+    monkeypatch.setattr(github, "branch_head", AsyncMock(return_value=branch))
+    poller = analysis_triggers.AnalysisPoller()
+    monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
+    attempted = []
+    for _ in range(3):
+        (sid,) = await poller.poll_once()
+        attempted.append(sid)
+        session = await db.get_session(sid)
+        assert session["workflow_analysis_target"]["sha"] == branch
+        async with database.begin() as conn:
+            await conn.execute(text("UPDATE agent_sessions SET status = 'failed' WHERE id = :sid"), {"sid": sid})
+            await conn.execute(
+                text("UPDATE ai_workflow_analyses SET status = 'failed' WHERE agent_session_id = :sid"), {"sid": sid}
+            )
+    assert len(set(attempted)) == 3
+    assert await poller.poll_once() == []
+
+
+async def test_due_branch_rollback_queues_historical_sha_without_replaying_its_release(database, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import github
+    from app.analysis_cadence import link_scope
+
+    commit_a, commit_b = "a" * 40, "b" * 40
+    link = {"repo_slug": "o/a", "branch": "main", "paths": None}
+    scope = link_scope(link)
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
+                VALUES (1, 1, 'succeeded', :a, now() - interval '40 days'),
+                       (1, 1, 'succeeded', :b, now() - interval '29 days')
+                """),
+            {"a": commit_a, "b": commit_b},
+        )
+
+    def launch(target):
+        return db.create_session(
+            **_session(trigger_kind="analysis", no_push=True),
+            automatic_analysis=True,
+            workflow_analysis_target=target,
+        )
+
+    async with database.begin() as conn:
+        cycle = await conn.scalar(text("SELECT id FROM ai_workflow_analyses WHERE commit_sha = :b"), {"b": commit_b})
+    release = {"sha": commit_a, "scope": scope, "cycle": str(cycle)}
+    fallback = {**release, "kind": "branch"}
+    with pytest.raises(ValueError, match="already covered"):
+        await launch(release)
+    with pytest.raises(ValueError, match="not due"):
+        await launch(fallback)
+
+    # B is still the latest successful analysis; it has now aged past the
+    # fallback interval, and the linked branch was rolled back to A.
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE ai_workflow_analyses SET finished_at = now() - interval '31 days' WHERE commit_sha = :b"),
+            {"b": commit_b},
+        )
+
+    monkeypatch.setattr(github, "stable_releases", AsyncMock(return_value=None))
+    monkeypatch.setattr(github, "branch_head", AsyncMock(return_value=commit_a))
+    poller = analysis_triggers.AnalysisPoller()
+    monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
+
+    (sid,) = await poller.poll_once()
+    assert (await db.get_session(sid))["workflow_analysis_target"] == fallback
+    assert await poller.poll_once() == []
+
+
+async def test_branch_reversion_gets_new_retry_cycle_after_historical_third_attempt_success(database, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import github
+    from app.sessions import SessionManager
+
+    a, b, c = (character * 40 for character in "abc")
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
+                VALUES (1, 1, 'succeeded', :c, now() - interval '92 days')
+                """),
+            {"c": c},
+        )
+
+    async def finish(sid, *, sha=None, age=0):
+        state = "succeeded" if sha else "failed"
+        async with database.begin() as conn:
+            await conn.execute(
+                text("UPDATE agent_sessions SET status = :state WHERE id = :sid"), {"sid": sid, "state": state}
+            )
+            await conn.execute(
+                text("""
+                    UPDATE ai_workflow_analyses SET status = :state, commit_sha = :sha,
+                           finished_at = now() - make_interval(days => :age)
+                     WHERE agent_session_id = :sid
+                    """),
+                {"sid": sid, "state": state, "sha": sha, "age": age},
+            )
+
+    head = AsyncMock(return_value=a)
+    monkeypatch.setattr(github, "stable_releases", AsyncMock(return_value=None))
+    monkeypatch.setattr(github, "branch_head", head)
+    poller = analysis_triggers.AnalysisPoller()
+    monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
+
+    first_a_ref = None
+    for attempt in range(3):
+        (sid,) = await poller.poll_once()
+        first_a_ref = (await db.get_session(sid))["trigger_ref"]
+        await finish(sid, sha=a if attempt == 2 else None, age=62)
+
+    head.return_value = b
+    (sid,) = await poller.poll_once()
+    await finish(sid, sha=b, age=31)
+
+    head.return_value = a
+    results = await asyncio.gather(poller.poll_once(), poller.poll_once())
+    (sid,) = [item for batch in results for item in batch]
+    current = await db.get_session(sid)
+    assert current["workflow_analysis_target"]["sha"] == a
+    current_ref = current["trigger_ref"]
+    assert current_ref != first_a_ref
+    await finish(sid)
+
+    runner = SessionManager()
+    monkeypatch.setattr(runner, "request_scheduler_pass", lambda: None)
+    monkeypatch.setattr(db, "add_event", AsyncMock())
+    retried = await runner.take_up_again(await db.get_session(sid))
+    assert retried is not None
+    assert (await db.get_session(retried))["trigger_ref"] == current_ref
+    await finish(retried)
+
+    (last_attempt,) = await poller.poll_once()
+    assert (await db.get_session(last_attempt))["trigger_ref"] == current_ref
+    await finish(last_attempt)
+    assert await db.attempts_for_trigger(first_a_ref) == await db.attempts_for_trigger(current_ref) == 3
+    assert await runner.take_up_again(await db.get_session(last_attempt)) is None
+    assert await poller.poll_once() == []
+
+
+@pytest.mark.parametrize("when", ["release lookup", "automatic retry"])
+async def test_newer_manual_success_invalidates_release_admission_and_automatic_retry(database, monkeypatch, when):
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    from app import github
+    from app.sessions import SessionManager
+
+    a, c, d = (character * 40 for character in "acd")
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""
+                INSERT INTO ai_workflow_analyses (team_repository_id, team_id, status, commit_sha, finished_at)
+                VALUES (1, 1, 'succeeded', :head, now())
+                """),
+            {"head": a},
+        )
+
+    async def finish(sid, *, sha=None):
+        state = "succeeded" if sha else "failed"
+        async with database.begin() as conn:
+            await conn.execute(
+                text("UPDATE agent_sessions SET status = :state WHERE id = :sid"), {"sid": sid, "state": state}
+            )
+            await conn.execute(
+                text("""
+                    UPDATE ai_workflow_analyses SET status = :state, commit_sha = :sha, finished_at = now()
+                     WHERE agent_session_id = :sid
+                    """),
+                {"sid": sid, "state": state, "sha": sha},
+            )
+
+    async def start_manual():
+        return await db.create_session(**_session(trigger_kind="analysis", no_push=True), automatic_analysis=False)
+
+    async def lookup(*_args):
+        if when == "release lookup":
+            await finish(await start_manual(), sha=d)
+        return c
+
+    releases = AsyncMock(return_value=[])
+    monkeypatch.setattr(github, "stable_releases", releases)
+    monkeypatch.setattr(github, "branch_head", AsyncMock(return_value=d))
+    monkeypatch.setattr(github, "release_commit", lookup)
+    monkeypatch.setattr(github, "commit_is_ancestor", AsyncMock(side_effect=lambda repo, old, new: new == d))
+    poller = analysis_triggers.AnalysisPoller()
+    monkeypatch.setattr(poller, "_nightly_due", lambda _: True)
+    assert await poller.poll_once() == []  # no stable release published yet
+    releases.return_value = [github.StableRelease(2, "v2", datetime.now(timezone.utc))]
+
+    if when == "release lookup":
+        assert await poller.poll_once() == []
+    else:
+        (sid,) = await poller.poll_once()
+        # Normal producers cannot overlap a manual analysis with the reserved release.
+        with pytest.raises(ValueError, match="already in flight"):
+            await start_manual()
+        await finish(sid)
+        await finish(await start_manual(), sha=d)
+
+        runner = SessionManager()
+        monkeypatch.setattr(runner, "request_scheduler_pass", lambda: None)
+        monkeypatch.setattr(db, "add_event", AsyncMock())
+        assert await runner.take_up_again(await db.get_session(sid)) is None
+    assert await poller.poll_once() == []
 
 
 async def test_paused_time_counts_only_recorded_intervals_and_closes_on_cancel(database):
