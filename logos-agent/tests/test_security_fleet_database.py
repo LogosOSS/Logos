@@ -819,6 +819,28 @@ async def test_cleanup_keeps_a_host_that_inventory_restores_meanwhile(database):
     assert await count(database, "security_fleet_containers") == 1
 
 
+async def test_inventory_restores_containers_of_a_host_that_cleanup_deletes_meanwhile(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE security_fleet_hosts SET removed_at = :at"), {"at": T0 - timedelta(days=40)})
+
+    cleanup = await database.connect()
+    transaction = await cleanup.begin()
+    await cleanup.execute(text("SELECT key FROM security_fleet_hosts WHERE key = 'a.example.org' FOR UPDATE"))
+    later = snapshot([ok("a.example.org", IMG)], images=scanned(IMG), at=T0 + timedelta(hours=1))
+    inventory = asyncio.create_task(security_fleet.ingest_inventory(later, "t"))
+    await asyncio.sleep(0.5)
+    assert not inventory.done()
+    await cleanup.execute(text("DELETE FROM security_fleet_hosts WHERE key = 'a.example.org'"))
+    await transaction.commit()
+    await cleanup.close()
+
+    result = await inventory
+    assert result["added"] == 1
+    assert list(await host_rows(database)) == ["a.example.org"]
+    assert await count(database, "security_fleet_containers") == 1
+
+
 async def test_cleanup_respects_30_and_90_days(database):
     hosts = [
         ok("gone.example.org", IMG, packages={"openssl": "3.0.0"}),

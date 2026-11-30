@@ -99,12 +99,16 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
                 return {"added": 0, "updated": 0, "removed": 0, "unchanged": True}
 
         keys = [host.key for host in body.hosts]
+        # Locked in key order before the containers are read: a cleanup that holds one of these
+        # hosts finishes first, and a host it deleted is then absent here and written anew with
+        # its containers instead of being compared with containers that no longer exist.
         existing = {
             row["key"]: row
             for row in (
                 await conn.execute(
                     text("""SELECT key, source, kind, display_name, groups, inventory_ref, coverage, coverage_reason,
-                                   facts, removed_at FROM security_fleet_hosts WHERE key = ANY(:keys)"""),
+                                   facts, removed_at FROM security_fleet_hosts WHERE key = ANY(:keys)
+                            ORDER BY key FOR UPDATE"""),
                     {"keys": keys},
                 )
             )
