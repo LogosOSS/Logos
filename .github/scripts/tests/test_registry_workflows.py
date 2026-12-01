@@ -71,6 +71,27 @@ class RegistryWorkflowsTest(unittest.TestCase):
             latest = next(line for line in meta["with"]["tags"].splitlines() if "value=latest" in line)
             self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", latest)
 
+    def test_every_image_gets_a_tag_that_names_its_commit(self):
+        # The page Deployments deploys these tags: the full hash for main, pr-<number>-<hash> for pull requests.
+        main_commit = (
+            "type=raw,value=${{ github.sha }},"
+            "enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
+        )
+        pull_request_commit = (
+            "type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},"
+            "enable=${{ github.event_name == 'pull_request' }}"
+        )
+        callers = workflow("logos_build-and-push-docker.yml")["jobs"]
+        for job in (workflow("logos_build-image.yml")["jobs"]["build"], callers["build-workernode-mlx"]):
+            meta = next(s for s in job["steps"] if s.get("uses", "").startswith("docker/metadata-action@"))
+            tags = meta["with"]["tags"].splitlines()
+            self.assertIn(main_commit, tags)
+            self.assertIn(pull_request_commit, tags)
+        # A skipped worker build tags the last worker image of the pull request with the commit instead.
+        copy = callers["tag-workernode-vllm"]
+        self.assertIn("needs.check-workernode-build.outputs.build == 'false'", copy["if"])
+        self.assertIn('--tag "$IMAGE:pr-$PULL_REQUEST-$HEAD_SHA"', copy["steps"][-1]["run"])
+
     def test_cleanup_covers_all_published_packages_and_uses_trusted_code(self):
         published = {
             job["with"]["image"]

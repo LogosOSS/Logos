@@ -4,17 +4,30 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DeploymentService } from '../../core/services/deployment.service';
 import {
+  Build,
   Deployer,
   DeploymentOverview,
   DeploymentPlan,
   DeploymentStep,
   phaseStates,
+  shortTag,
   stepStatusText,
 } from '../../shared/models/deployment.model';
 import { DeploymentDetail } from './deployment-detail';
 import { Deployments } from './deployments';
 
 const NOW = '2026-11-07T10:00:00.000Z';
+const MAIN_SHA = 'b15c83c4bfde4bc9188e32afdb1b706e56f526e0';
+const PR_SHA = 'fdbf646c7c703d01ff8c4d0fd8ece7e264bb37dc';
+
+const makeBuild = (overrides: Partial<Build> = {}): Build => ({
+  tag: MAIN_SHA,
+  sha: MAIN_SHA,
+  title: 'Tune prefix caching',
+  committed_at: NOW,
+  pull_request: null,
+  ...overrides,
+});
 
 const makeDeployer = (overrides: Partial<Deployer> = {}): Deployer => ({
   id: 'd-core',
@@ -32,7 +45,6 @@ const makeOverview = (overrides: Partial<DeploymentOverview> = {}): DeploymentOv
   deployers: [makeDeployer()],
   can_start: true,
   blocked_reason: null,
-  suggested_tags: ['latest', 'pr-93'],
   ...overrides,
 });
 
@@ -88,6 +100,7 @@ describe('Deployments', () => {
   let service: Record<string, ReturnType<typeof vi.fn>>;
   let overview: DeploymentOverview;
   let plans: DeploymentPlan[];
+  let builds: Build[];
 
   const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
@@ -96,14 +109,22 @@ describe('Deployments', () => {
     component = fixture.componentInstance;
     fixture.detectChanges();
     await vi.waitFor(() => expect(component.loading()).toBe(false));
+    await vi.waitFor(() => expect(component.buildsLoading()).toBe(false));
     fixture.detectChanges();
   }
 
   beforeEach(async () => {
     overview = makeOverview();
     plans = [makePlan()];
+    // A pull request build is the newest, so that the field shows that it prefers main.
+    builds = [
+      makeBuild({ tag: `pr-263-${PR_SHA}`, sha: PR_SHA, title: 'Download images early', pull_request: 263 }),
+      makeBuild(),
+    ];
     service = {
       getOverview: vi.fn().mockImplementation(async () => overview),
+      getBuilds: vi.fn().mockImplementation(async () => ({ builds, error: null })),
+      checkTag: vi.fn().mockImplementation(async (tag: string) => ({ tag, refusal: null, warnings: [] })),
       getPlans: vi.fn().mockImplementation(async () => plans),
       getPlan: vi.fn().mockImplementation(async (id: string) => ({
         ...(plans.find((p) => p.id === id) ?? makePlan({ id })),
@@ -197,7 +218,7 @@ describe('Deployments', () => {
 
     await component.start();
 
-    expect(service['startPlan']).toHaveBeenCalledWith('latest');
+    expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA);
     expect(component.confirmOpen()).toBe(false);
     expect(navigate).toHaveBeenCalledWith(['/deployments', 'new']);
   });
@@ -212,10 +233,11 @@ describe('Deployments', () => {
     fixture.detectChanges();
 
     // The dialog is drawn into an overlay on document.body, outside the fixture's own DOM subtree.
-    expect(document.body.textContent).toContain('Deploy latest?');
+    expect(document.body.textContent).toContain('Deploy b15c83c?');
+    expect(document.body.textContent).toContain('Tune prefix caching');
     expect(service['startPlan']).not.toHaveBeenCalled();
     (document.querySelector('.confirm-footer .btn-danger') as HTMLButtonElement).click();
-    await vi.waitFor(() => expect(service['startPlan']).toHaveBeenCalledWith('latest'));
+    await vi.waitFor(() => expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA));
   });
 
   it('starts nothing when the admin cancels the dialog', async () => {
@@ -249,8 +271,83 @@ describe('Deployments', () => {
     await component.deploy();
 
     expect(component.confirmOpen()).toBe(false);
-    expect(service['startPlan']).toHaveBeenCalledWith('latest');
+    expect(service['startPlan']).toHaveBeenCalledWith(MAIN_SHA);
     expect(navigate).toHaveBeenCalledWith(['/deployments', 'new']);
+  });
+
+  it('asks about warnings on a Logos that is not protected, and deploys the checked tag', async () => {
+    service['checkTag'].mockResolvedValue({
+      tag: `pr-263-${PR_SHA}`,
+      refusal: null,
+      warnings: ['This build lacks database changes of the version that runs now (110_x.xml).'],
+    });
+    await create();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    component.chooseTag('pr-263');
+
+    await component.deploy();
+    fixture.detectChanges();
+
+    expect(service['checkTag']).toHaveBeenCalledWith('pr-263');
+    expect(component.confirmOpen()).toBe(true);
+    expect(document.body.textContent).toContain('Check the warnings before you deploy.');
+    expect(document.body.textContent).toContain('lacks database changes');
+    await component.start();
+    expect(service['startPlan']).toHaveBeenCalledWith(`pr-263-${PR_SHA}`);
+  });
+
+  it('shows why a build is refused, and starts and asks nothing', async () => {
+    overview = makeOverview({ requires_confirmation: true });
+    service['checkTag'].mockResolvedValue({ tag: MAIN_SHA, refusal: 'This Logos refuses the build.', warnings: [] });
+    await create();
+
+    await component.deploy();
+    fixture.detectChanges();
+
+    expect(component.confirmOpen()).toBe(false);
+    expect(service['startPlan']).not.toHaveBeenCalled();
+    expect(text()).toContain('This Logos refuses the build.');
+  });
+
+  it('shows why a tag could not be checked', async () => {
+    service['checkTag'].mockRejectedValueOnce({ error: { error: 'This Logos accepts only builds of main.' } });
+    await create();
+
+    await component.deploy();
+
+    expect(component.startError()).toBe('This Logos accepts only builds of main.');
+    expect(component.starting()).toBe(false);
+    expect(service['startPlan']).not.toHaveBeenCalled();
+  });
+
+  it('follows the newest build of main until the admin chooses another tag', async () => {
+    await create();
+    expect(component.tag()).toBe(MAIN_SHA);
+    expect(text()).toContain('Tune prefix caching');
+
+    builds = [makeBuild({ tag: PR_SHA, sha: PR_SHA, title: 'Newer' }), ...builds];
+    await component.loadBuilds(true);
+    expect(service['getBuilds']).toHaveBeenLastCalledWith(true);
+    expect(component.tag()).toBe(PR_SHA);
+
+    component.chooseTag('1.0.2');
+    await component.loadBuilds(true);
+    expect(component.tag()).toBe('1.0.2');
+  });
+
+  it('says why the list of builds may be incomplete', async () => {
+    service['getBuilds'].mockResolvedValue({ builds: [], error: 'GitHub could not be reached.' });
+    await create();
+    expect(component.tag()).toBe('');
+    expect(text()).toContain('The list of builds may be old or empty. GitHub could not be reached.');
+  });
+
+  it('shows commit hashes short, with the full one as the title', async () => {
+    plans = [makePlan({ tag: MAIN_SHA })];
+    await create();
+    const cell = fixture.nativeElement.querySelector('.cell--tag') as HTMLElement;
+    expect(cell.textContent?.trim()).toBe('b15c83c');
+    expect(cell.title).toBe(MAIN_SHA);
   });
 
   it('shows why the page could not load', async () => {
@@ -270,8 +367,9 @@ describe('Deployments', () => {
 
   it('refuses to start without a tag', async () => {
     await create();
-    component.tag.set('  ');
+    component.chooseTag('  ');
     await component.deploy();
+    expect(service['checkTag']).not.toHaveBeenCalled();
     expect(service['startPlan']).not.toHaveBeenCalled();
     expect(component.startError()).toContain('image tag');
   });
@@ -614,6 +712,15 @@ describe('phaseStates', () => {
 
   it('marks every segment of a node that ended well as done', () => {
     expect(phaseStates({ status: 'succeeded', phase: 'done', failure: null })).toEqual(['done', 'done', 'done', 'done']);
+  });
+});
+
+describe('shortTag', () => {
+  it('cuts a commit hash and leaves other tags as they are', () => {
+    expect(shortTag(MAIN_SHA)).toBe('b15c83c');
+    expect(shortTag(`pr-263-${PR_SHA}`)).toBe('pr-263-fdbf646');
+    expect(shortTag('1.0.2')).toBe('1.0.2');
+    expect(shortTag('latest')).toBe('latest');
   });
 });
 

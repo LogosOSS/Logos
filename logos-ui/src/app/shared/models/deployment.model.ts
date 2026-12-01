@@ -104,7 +104,42 @@ export interface DeploymentOverview {
   can_start: boolean;
   /** Why a deployment cannot start now, in a sentence. */
   blocked_reason: string | null;
-  suggested_tags: string[];
+}
+
+/** A published build: of main, or on Dev and Test also of an open pull request. */
+export interface Build {
+  /** What a deployment of this build uses. */
+  tag: string;
+  /** The full commit hash. */
+  sha: string;
+  title: string;
+  committed_at: string;
+  /** Null for a build of main. */
+  pull_request: number | null;
+}
+
+export interface BuildList {
+  /** The newest commit first. */
+  builds: Build[];
+  /** Why the list may be old or empty, in a sentence. Null if it is current. */
+  error: string | null;
+}
+
+/** What a deployment of a tag would do. */
+export interface TagCheck {
+  /** The tag that the deployment uses: for a moving tag on Dev and Test, the tag of its newest build. */
+  tag: string;
+  /** Why this Logos refuses the tag, or null. */
+  refusal: string | null;
+  warnings: string[];
+}
+
+const COMMIT_TAG = /^(pr-\d+-)?([0-9a-f]{40})$/;
+
+/** The tag as the page shows it: a commit hash is cut to its first 7 characters. */
+export function shortTag(tag: string): string {
+  const match = COMMIT_TAG.exec(tag);
+  return match ? `${match[1] ?? ''}${match[2].slice(0, 7)}` : tag;
 }
 
 export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
@@ -246,9 +281,9 @@ export function stepStatusText(step: DeploymentStep, tag: string): string {
         : STEP_STATUS_LABEL.running;
     }
     case 'succeeded':
-      return `Done, runs ${tag}`;
+      return `Done, runs ${shortTag(tag)}`;
     case 'unchanged':
-      return `Unchanged, already runs ${tag}`;
+      return `Unchanged, already runs ${shortTag(tag)}`;
     case 'failed':
     case 'rolled_back':
       return firstLine(step.message) || STEP_STATUS_LABEL[step.status];
