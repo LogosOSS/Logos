@@ -86,6 +86,7 @@ async def test_uses_only_an_unreserved_separate_local_worker_and_aggregate_data(
                 "parameters": {"max_num_seqs": 6, "raw": "private-value"},
                 "baseline": True,
                 "throughput": 40,
+                "median_latency_ms": 24.0,
                 "p95_latency_ms": 31.0,
                 "input_payload": "private-value",
             }
@@ -126,8 +127,16 @@ async def test_uses_only_an_unreserved_separate_local_worker_and_aggregate_data(
         },
     }
     assert content["observations"] == [
-        {"parameters": {"max_num_seqs": 6}, "baseline": True, "throughput": 40, "p95_latency_ms": 31.0}
+        {
+            "parameters": {"max_num_seqs": 6},
+            "baseline": True,
+            "throughput": 40,
+            "median_latency_ms": 24.0,
+            "p95_latency_ms": 31.0,
+        }
     ]
+    assert "reduce median end-to-end request latency" in payload["messages"][0]["content"]
+    assert "at or below the same-round baseline" in payload["messages"][0]["content"]
     assert "private-value" not in json.dumps(payload)
 
 

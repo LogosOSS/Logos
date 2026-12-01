@@ -84,42 +84,42 @@ def scheduler(monkeypatch):
     monkeypatch.setattr(module.store, "finish_recovery_jobs", lambda _: None)
     planner._facade.reserve_model_for_drain.side_effect = benchmark_reservations.reserve_nightly
     monkeypatch.setattr(module.store, "record_comparison", MagicMock())
-    service.trial_rates = {}
+    service.trial_medians = {}
 
     def round_measurements(_pair, ids):
         measurements = []
         for identifier in ids:
-            parameters = next(
+            comparison = next(
                 (
-                    call.args[2]
+                    call
                     for call in reversed(module.store.record_comparison.call_args_list)
                     if call.args[0] == identifier
                 ),
-                {},
+                None,
             )
-            search = (
-                next(
-                    (
-                        call.kwargs.get("search")
-                        for call in reversed(module.store.record_comparison.call_args_list)
-                        if call.args[0] == identifier
-                    ),
-                    None,
-                )
-                or {}
-            )
+            parameters = comparison.args[2] if comparison else {}
+            search = (comparison.kwargs.get("search") if comparison else None) or {}
             measurements.append(
                 {
                     "id": identifier,
                     "sample_size": 1,
                     "configuration": {
                         "workload": {"id": search.get("workload_id")},
-                        "nightly": {"series_key": search.get("series_key"), "parameters": parameters},
+                        "nightly": {
+                            "selection_policy": module.optimization.SELECTION_POLICY,
+                            "baseline_id": comparison.args[1] if comparison else None,
+                            "series_key": search.get("series_key"),
+                            "parameters": parameters,
+                        },
                     },
                     "metrics": {
-                        "aggregate_output_tokens_per_second": service.trial_rates.get(identifier, 40),
+                        "aggregate_output_tokens_per_second": 55 if identifier == 1 else 40,
                         "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
-                        "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+                        "request_latency_ms": {
+                            "successful": {
+                                "percentiles": {"p50": service.trial_medians.get(identifier, 500), "p95": 1000}
+                            }
+                        },
                         "replay_samples": [{"source_log_id": 8, "output_tokens": 100, "finish_reason": "stop"}],
                     },
                 }
@@ -144,7 +144,12 @@ def scheduler(monkeypatch):
 
 
 def adoption():
-    return {"benchmark_id": 2, "baseline_id": 1, "parameters": {"max_num_seqs": 20, "max_num_batched_tokens": 5120}}
+    return {
+        "selection_policy": module.optimization.SELECTION_POLICY,
+        "benchmark_id": 2,
+        "baseline_id": 1,
+        "parameters": {"max_num_seqs": 20, "max_num_batched_tokens": 5120},
+    }
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -163,7 +168,7 @@ async def test_improvement_is_journaled_and_confirmed_before_production_is_relea
             "provenance": "synthetic",
         },
     )
-    scheduler.trial_rates.update({2: 55, 6: 52})
+    scheduler.trial_medians.update({2: 400, 6: 425})
     submitted = []
 
     async def submit(_pair, settings):
@@ -366,6 +371,17 @@ async def test_confirmation_failure_keeps_worker_reserved_until_original_setting
     assert "adoption" not in journal
     assert report[0] == {**adoption(), "status": "adoption_failed", "reason": "Adoption failed"}
     assert module.store.save.call_args.kwargs["adoption_failure"] == report[0]
+
+
+async def test_recovery_restores_original_settings_for_an_adoption_from_a_previous_policy(scheduler):
+    previous = adoption()
+    previous.pop("selection_policy")
+    journal = {"provider_id": 20, "adoption": previous}
+    report = []
+    await scheduler.settle(31, journal, report)
+    assert "adoption" not in journal
+    scheduler.restore.assert_awaited_once_with(31, journal)
+    assert report == []
 
 
 async def test_pending_adoption_is_completed_after_restart(scheduler):
@@ -1140,12 +1156,45 @@ async def test_failed_baseline_stops_variants_and_restores_production(scheduler,
     assert count == 1
     scheduler.restore.assert_awaited_once()
     assert scheduler.saved[-1][1] == "failed"
+    [baseline] = scheduler.saved[-1][2]
+    assert baseline["status"] == "failed"
+    assert baseline["reason"] == ("Baseline measurement failed" if raises else "No baseline measurement was recorded")
     assert benchmark_reservations.allows(20, "model", "production")
 
 
-@pytest.mark.parametrize("confirmed_rate", [40, 52])
+@pytest.mark.parametrize("frozen", [False, True])
+async def test_rejected_baseline_is_journaled_as_failed_with_its_measurement_reason(scheduler, monkeypatch, frozen):
+    if frozen:
+        target, snapshot, lane = scheduler.target_lane(31)
+        scheduler.target_lane = lambda _: ({**target, "model_id": 1}, snapshot, lane)
+        monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "workload_id": "a" * 64})
+        monkeypatch.setattr(
+            module.workloads,
+            "load",
+            lambda *_: {"id": "a" * 64, "name": "Frozen", "request_count": 1, "provenance": "synthetic"},
+        )
+    scheduler.trial_medians[1] = None
+    scheduler.submit = AsyncMock(return_value=(4, asyncio.create_task(asyncio.sleep(0, result=1))))
+    snapshots = []
+    monkeypatch.setattr(
+        module.store, "save", lambda _id, _status, report, _recovery: snapshots.append(copy.deepcopy(report))
+    )
+    assert await scheduler.run_schedule(31, MagicMock())
+    scheduler.submit.assert_awaited_once()
+    _, status, report, _ = scheduler.saved[-1]
+    assert status == "failed"
+    [baseline] = report
+    assert (baseline["benchmark_id"], baseline["status"], baseline["reason"]) == (
+        1,
+        "failed",
+        "Comparable median request latency is missing",
+    )
+    assert [row["status"] for snapshot in snapshots for row in snapshot] == ["failed"]
+
+
+@pytest.mark.parametrize("confirmed_median", [450, 505])
 async def test_adaptive_trials_use_previous_measurement_and_require_confirmation(
-    scheduler, monkeypatch, confirmed_rate
+    scheduler, monkeypatch, confirmed_median
 ):
     target, snapshot, lane = scheduler.target_lane(31)
     target["model_id"] = 1
@@ -1156,18 +1205,20 @@ async def test_adaptive_trials_use_previous_measurement_and_require_confirmation
         "load",
         lambda *args: {"id": "a" * 64, "name": "Frozen", "request_count": 10, "provenance": "synthetic"},
     )
-    scheduler.trial_rates.update({2: 55, 6: confirmed_rate})
+    scheduler.trial_medians.update({2: 400, 6: confirmed_median})
     measured = []
 
     async def propose(*, excluded_worker_id, candidates, observations, remaining_seconds, limits):
         assert excluded_worker_id == 20
         assert len(observations) == len(measured)
         if len(observations) == 1:
-            assert observations[0]["baseline"] and observations[0]["throughput"] == 40
+            assert observations[0]["baseline"] and observations[0]["median_latency_ms"] == 500
+            assert observations[0]["throughput"] == 55
             return 1
         assert measured[1] not in candidates
         assert observations[1]["parameters"] == measured[1]
-        assert observations[1]["throughput"] == 55
+        assert observations[1]["median_latency_ms"] == 400
+        assert observations[1]["throughput"] == 40
         return None
 
     monkeypatch.setattr(module.nightly_proposer, "propose", propose)
@@ -1191,7 +1242,7 @@ async def test_adaptive_trials_use_previous_measurement_and_require_confirmation
     ]
     assert report[5]["confirms_benchmark_id"] == 2
     assert measured[5] == measured[1]
-    assert any(row["status"] == "adopted" for row in report) == (confirmed_rate > 40)
+    assert any(row["status"] == "adopted" for row in report) == (confirmed_median < 500)
     assert module.NIGHTLY_BASELINE_CONFIG.get() is None
 
 
@@ -1393,7 +1444,7 @@ async def test_capacity_deferral_during_a_trial_restores_without_adopting(schedu
         "load",
         lambda *args: {"id": "a" * 64, "name": "Saved requests", "request_count": 10, "provenance": "synthetic"},
     )
-    scheduler.trial_rates[2] = 55
+    scheduler.trial_medians[2] = 450
     original = lane_status("lane")
     runtime, events = simulate_worker(scheduler, [original])
     submitted = 0

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 
 from sqlalchemy import text
 
+from logos.benchmarks import optimization
 from logos.benchmarks.configuration import SPECULATIVE_LABELS, canonical_speculative_config
 from logos.benchmarks.nightly import CAPACITY_WAITING, MAX_PAIRS_PER_NIGHT, window_changed_since_last_run
 from logos.dbutils.dbmanager import DBManager, _init_engine
@@ -629,6 +630,7 @@ def record_comparison(
                 "comparison": json.dumps(
                     {
                         "nightly": {
+                            "selection_policy": optimization.SELECTION_POLICY,
                             "baseline_id": baseline_id,
                             "parameters": parameters,
                             "original": {key: original.get(key) for key in parameters},
@@ -670,8 +672,6 @@ def round_measurements(pair_id, ids):
 
 def adoption_candidate(pair_id, search, report):
     """Read successful measurements for the reserved deployment before adoption."""
-    from logos.benchmarks import optimization
-
     ids = [item["benchmark_id"] for item in report if item.get("status") == "success" and item.get("benchmark_id")]
     return optimization.adoption_candidate(search, round_measurements(pair_id, ids), report)
 
@@ -702,9 +702,46 @@ def selection_summaries(pair_ids, workload_id=None, *, length_comparison_id=None
     return {pair_id: _summarize(runs, workload_id, length_comparison_id) for pair_id, runs in runs_by_pair.items()}
 
 
-def _summarize(runs, workload_id, length_comparison_id):
-    from logos.benchmarks.optimization import comparison_diagnostics, rate
+def _comparison(run, baseline, *, include_lengths=False):
+    nightly = run["configuration"].get("nightly") or {}
+    policy = nightly.get("selection_policy")
+    issues, length_mismatches, length_changes = (
+        optimization.comparison_diagnostics(
+            run, baseline, include_length_changes=include_lengths, legacy=policy is None
+        )
+        if baseline
+        else (["No comparison baseline was recorded"], 0, [])
+    )
+    if policy not in (None, optimization.SELECTION_POLICY):
+        issues = ["Unknown selection policy"]
+    elif policy is None or baseline is None:
+        # A recorded decision survives policy upgrades and its baseline leaving the bounded history.
+        if isinstance(nightly.get("selection_issues"), list):
+            issues = nightly["selection_issues"]
+        elif nightly.get("eligible_for_selection") is True:
+            issues = []
+        if nightly.get("eligible_for_selection") is False and not issues:
+            issues = ["Excluded under the recorded selection policy"]
+        if baseline is None:
+            length_mismatches = nightly.get("length_mismatches", 0)
+    comparison = {
+        "benchmark_id": run["id"],
+        "baseline_id": nightly.get("baseline_id"),
+        "selection_policy": policy,
+        "throughput": optimization.rate(run),
+        "median_latency_ms": optimization.median_latency(run),
+        "p95_latency_ms": optimization.p95_latency(run),
+        "baseline_median_latency_ms": optimization.median_latency(baseline) if baseline else None,
+        "baseline_p95_latency_ms": optimization.p95_latency(baseline) if baseline else None,
+        "issues": issues,
+        "length_mismatches": length_mismatches,
+    }
+    if include_lengths:
+        comparison["length_changes"] = length_changes
+    return comparison
 
+
+def _summarize(runs, workload_id, length_comparison_id):
     by_id = {run["id"]: run for run in runs}
     if not workload_id and runs:
         workload_id = runs[0]["configuration"].get("workload", {}).get("id")
@@ -714,27 +751,26 @@ def _summarize(runs, workload_id, length_comparison_id):
             continue
         nightly = run["configuration"].get("nightly") or {}
         baseline = by_id.get(nightly.get("baseline_id"))
-        include_length_changes = run["id"] == length_comparison_id
-        issues, length_mismatches, length_changes = (
-            comparison_diagnostics(run, baseline, include_length_changes=include_length_changes)
-            if baseline
-            else (["No comparison baseline was recorded"], 0, [])
+        comparisons.append(_comparison(run, baseline, include_lengths=run["id"] == length_comparison_id))
+    current = [row for row in comparisons if row["selection_policy"] == optimization.SELECTION_POLICY]
+    if current:
+        observed = sorted(
+            (
+                row
+                for row in current
+                if row["median_latency_ms"] is not None and optimization.complete(by_id[row["benchmark_id"]])
+            ),
+            key=lambda row: (row["median_latency_ms"], row["benchmark_id"]),
         )
-        comparison = {
-            "benchmark_id": run["id"],
-            "baseline_id": nightly.get("baseline_id"),
-            "throughput": rate(run),
-            "issues": issues,
-            "length_mismatches": length_mismatches,
-        }
-        if include_length_changes:
-            comparison["length_changes"] = length_changes
-        comparisons.append(comparison)
-    observed = [row for row in comparisons if row["throughput"] is not None]
-    eligible = [row for row in observed if not row["issues"]]
+    else:
+        observed = sorted(
+            (row for row in comparisons if row["selection_policy"] is None and row["throughput"] is not None),
+            key=lambda row: row["throughput"],
+            reverse=True,
+        )
     return {
-        "best_observed": max(observed, key=lambda row: row["throughput"], default=None),
-        "best_eligible": max(eligible, key=lambda row: row["throughput"], default=None),
+        "best_observed": next(iter(observed), None),
+        "best_eligible": next((row for row in observed if not row["issues"]), None),
         "comparisons": comparisons,
     }
 
@@ -742,7 +778,6 @@ def _summarize(runs, workload_id, length_comparison_id):
 def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
     """Commit restored state, the observed winner and its completion event together."""
     from logos.benchmarks.completion import result
-    from logos.benchmarks.optimization import eligibility_issues, select_state
 
     with DBManager() as db:
         row = (
@@ -788,7 +823,7 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
                 if ids
                 else []
             )
-            optimizer = select_state(search, runs, report)
+            optimizer = optimization.select_state(search, runs, report)
             optimizer["last_round_result"] = result(runs, report) or (
                 previous.get("last_round_result", {}) if same_session else {}
             )
@@ -798,20 +833,12 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
                     raise RuntimeError("Nightly schedule disabled before adoption committed")
                 optimizer["production_adoption"] = adopted
                 session["production_adoption"] = adopted
-            baseline_id = next(
-                (
-                    item.get("benchmark_id")
-                    for item in report
-                    if item.get("configuration") == 1 and item.get("status") == "success"
-                ),
-                None,
-            )
-            baseline = next((run for run in runs if run["id"] == baseline_id), None)
+            by_id = {run["id"]: run for run in runs}
             for run in runs:
                 comparison = dict(run["configuration"].get("nightly") or {})
-                comparison["selection_issues"] = (
-                    eligibility_issues(run, baseline) if baseline else ["No comparison baseline was recorded"]
-                )
+                details = _comparison(run, by_id.get(comparison.get("baseline_id")))
+                comparison["selection_issues"] = details["issues"]
+                comparison["length_mismatches"] = details["length_mismatches"]
                 comparison["eligible_for_selection"] = not comparison["selection_issues"]
                 db.session.execute(
                     text(

@@ -62,3 +62,12 @@
     text-align: center;
   }
 }
+
+.tumaet-ui-dialog:has(.benchmark-result-dialog) {
+  --benchmark-dialog-inset: 24px;
+  @media (max-width: 600px) { --benchmark-dialog-inset: 16px; }
+  > .tumaet-ui-dialog-header { padding: var(--benchmark-dialog-inset); }
+  > .tumaet-ui-dialog-content, > .tumaet-ui-dialog-footer {
+    padding: 0 var(--benchmark-dialog-inset) var(--benchmark-dialog-inset);
+  }
+}

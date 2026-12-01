@@ -117,6 +117,21 @@ def test_the_best_eligible_run_carries_the_throughput_of_the_run_it_was_compared
     assert view["best_eligible"]["baseline_throughput"] == 48.4
 
 
+def test_latency_recommendation_is_visible_even_without_a_throughput_record():
+    eligible = {
+        "benchmark_id": 12,
+        "selection_policy": "end_to_end_latency_v1",
+        "median_latency_ms": 32,
+        "baseline_median_latency_ms": 40,
+        "p95_latency_ms": 54,
+        "baseline_p95_latency_ms": 54,
+    }
+    view = benchmark_view({"best_eligible": eligible, "best_observed": None}, {}, {})
+    assert view["best_eligible"]["median_latency_ms"] == 32
+    assert view["best_eligible"]["baseline_p95_latency_ms"] == 54
+    assert view["best_eligible"]["throughput"] is None
+
+
 def test_a_placed_model_carries_its_placement_and_an_automatic_one_none():
     placed = {
         "model_name": "org/a",

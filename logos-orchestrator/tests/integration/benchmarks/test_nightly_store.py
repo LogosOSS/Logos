@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from logos.benchmarks import nightly_store as store
 from logos.benchmarks.configuration import NGRAM_CONFIG
 from logos.benchmarks.nightly import CAPACITY_WAITING
+from logos.benchmarks.optimization import SELECTION_POLICY
 from logos.maintenance_window import MaintenanceWindow
 
 pytestmark = pytest.mark.integration
@@ -440,16 +441,17 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
     store.set_enabled(31, True, False)
     store.claim(31, date(2026, 10, 28))
     search = {
-        "state": {"series_key": "series", "workload_id": "a" * 64},
+        "state": {"series_key": "series", "workload_id": "a" * 64, "selection_policy": SELECTION_POLICY},
         "reference_id": 1,
         "series_key": "series",
         "workload_id": "a" * 64,
     }
     with engine.begin() as connection:
-        for identifier, throughput in [(1, 40), (2, 50), (3, 49)]:
+        for identifier, median, throughput in [(1, 500, 55), (2, 400, 45), (3, 450, 40)]:
             configuration = {
                 "workload": {"id": "a" * 64},
                 "nightly": {
+                    "selection_policy": SELECTION_POLICY,
                     "baseline_id": 1,
                     "reference_id": 1,
                     "series_key": "series",
@@ -459,8 +461,10 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
             metrics = {
                 "aggregate_output_tokens_per_second": throughput,
                 "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
-                "replay_samples": [{"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100}],
-                "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+                "replay_samples": [
+                    {"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100 if identifier == 1 else 72}
+                ],
+                "request_latency_ms": {"successful": {"percentiles": {"p50": median, "p95": 1000}}},
             }
             connection.execute(
                 text(
@@ -494,21 +498,54 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
         payload = connection.execute(text("SELECT payload FROM benchmark_completion_events")).scalar_one()
         assert payload["benchmark_id"] == (3 if adopt else 2)
         assert payload["changes"] == [{"parameter": "max_num_seqs", "before": None, "after": 32}]
-        assert (
-            connection.execute(
-                text(
-                    "SELECT configuration->'nightly'->>'eligible_for_selection' "
-                    "FROM model_provider_benchmarks WHERE id=2"
-                )
-            ).scalar_one()
-            == "true"
-        )
+        comparison = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=2")
+        ).scalar_one()
+        assert comparison["selection_policy"] == SELECTION_POLICY
+        assert comparison["eligible_for_selection"] and comparison["selection_issues"] == []
+        assert comparison["length_mismatches"] == 1
         assert (
             connection.execute(
                 text("SELECT payload->>'best_benchmark_id' FROM benchmark_completion_events")
             ).scalar_one()
             == "2"
         )
+
+
+def test_rejected_baseline_retains_its_underlying_measurement_issue(database):
+    import json
+
+    engine, _ = database
+    store.set_enabled(31, True, False)
+    store.claim(31, date(2026, 10, 28))
+    search = {
+        "state": {"selection_policy": SELECTION_POLICY},
+        "reference_id": None,
+        "series_key": "worker",
+        "workload_id": "w",
+    }
+    metrics = {
+        "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+        "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+        "replay_samples": [{"source_log_id": 8, "finish_reason": "stop", "output_tokens": 100}],
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO model_provider_benchmarks (id, configuration, metrics, sample_size) "
+                "VALUES (9, CAST(:configuration AS jsonb), CAST(:metrics AS jsonb), 1)"
+            ),
+            {"configuration": json.dumps({"workload": {"id": "w"}}), "metrics": json.dumps(metrics)},
+        )
+    store.record_comparison(9, 9, {}, {}, search)
+    reason = "Comparable median request latency is missing"
+    store.finish(31, "failed", [{"configuration": 1, "benchmark_id": 9, "status": "failed", "reason": reason}], search)
+    with engine.connect() as connection:
+        nightly = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=9")
+        ).scalar_one()
+    assert nightly["eligible_for_selection"] is False
+    assert nightly["selection_issues"] == [reason]
 
 
 def test_opt_in_compare_and_set_and_persistent_daily_claim(database):
@@ -772,6 +809,7 @@ def test_comparison_metadata_survives_database_session_close(database):
             text("SELECT configuration FROM model_provider_benchmarks WHERE id = 1")
         ).scalar_one()
         assert config["nightly"]["baseline_id"] == 1
+        assert config["nightly"]["selection_policy"] == SELECTION_POLICY
         assert config["tool"] == "guidellm"
 
 
@@ -922,11 +960,9 @@ def test_recovery_resumes_the_same_claim_and_records_one_final_event(database):
     assert payload["rounds"] == 3
 
 
-def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_faster_runs(database):
+def test_legacy_selection_diagnostics_keep_workloads_separate_and_explain_original_rejection(database):
     from sqlalchemy import text
     from sqlalchemy.types import JSON
-
-    from logos.benchmarks.optimization import eligible
 
     engine, _ = database
     baseline = {
@@ -958,7 +994,6 @@ def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_fast
         )
         connection.execute(statement, [baseline, faster, other])
     summary = store.selection_summary(31, "a")
-    assert eligible(baseline, baseline)
     assert summary["best_observed"]["benchmark_id"] == 2
     assert summary["best_eligible"]["benchmark_id"] == 1
     assert summary["best_observed"]["issues"] == ["1 answer lengths differ by more than 20% from baseline"]

@@ -19,7 +19,7 @@ import { combineLatest } from 'rxjs';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
-import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights } from '../../../shared/models/node-config.model';
+import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -245,16 +245,7 @@ export class NodeModel implements OnInit {
     return out;
   }
 
-  /** "8 % faster than the current configuration (52.3 vs 48.4 tok/s)", when the run had a baseline to compare with. */
-  readonly speedup = computed(() => {
-    const run = this.recommendation();
-    const base = run?.baseline_throughput;
-    if (!run || !base || base <= 0 || run.throughput <= base) {
-      return null;
-    }
-    const pct = Math.round((run.throughput / base - 1) * 100);
-    return `${pct} % faster than the current configuration (${run.throughput.toFixed(1)} vs ${base.toFixed(1)} tok/s).`;
-  });
+  readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
   readonly runningFigures = computed(() => placementFigures(this.insight()?.running));

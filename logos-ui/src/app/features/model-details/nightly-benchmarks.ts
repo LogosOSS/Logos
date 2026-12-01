@@ -1,3 +1,4 @@
+import { BenchmarkSelectionMetrics } from '../../shared/models/node-config.model';
 import { Component, Input, OnChanges, OnDestroy, SimpleChanges, TemplateRef, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
@@ -43,7 +44,7 @@ export interface NightlyStatus {
   workload_policy?: { kind: 'selected' | 'recent_user'; username?: string; request_count?: number; ready?: boolean; error?: string | null };
   workload_id?: string | null;
   workloads?: SavedWorkload[];
-  optimizer?: { production_adoption?: { benchmark_id: number; baseline_id: number; baseline_throughput: number; throughput: number }; reference_id?: number; best_benchmark_id?: number; iterations?: number; nightly_session?: { date: string; rounds: number; successful_configurations: number } };
+  optimizer?: { production_adoption?: BenchmarkSelectionMetrics & { benchmark_id: number; baseline_id: number }; reference_id?: number; best_benchmark_id?: number; iterations?: number; nightly_session?: { date: string; rounds: number; successful_configurations: number } };
   window?: NightlyWindow;
   enabled: boolean;
   status: string;

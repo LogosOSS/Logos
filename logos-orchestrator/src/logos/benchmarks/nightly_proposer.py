@@ -72,7 +72,7 @@ def _parameters(raw: object) -> dict:
 def _observation(raw: dict) -> dict:
     metrics = {
         key: raw[key]
-        for key in ("throughput", "p95_latency_ms", "ttft_ms", "tpot_ms")
+        for key in ("median_latency_ms", "p95_latency_ms", "throughput", "ttft_ms", "tpot_ms")
         if type(raw.get(key)) in (float, int) and math.isfinite(raw[key])
     }
     for key in ("eligible", "baseline"):
@@ -152,9 +152,9 @@ def _request(model: str, candidates: list[dict], observations: list[dict], limit
                 "content": (
                     "Select one candidate ID to test next in a vLLM serving benchmark. "
                     "Candidate and observation parameters are overrides of the baseline parameters. "
-                    "Use the measured configurations and remaining time to find higher output throughput "
-                    "without increasing p95 request latency more than 10% against the baseline. "
-                    "Balance improving the best eligible measurement and exploring untested settings. "
+                    "Choose settings that reduce median end-to-end request latency and keep p95 request latency "
+                    "at or below the same-round baseline. Throughput is informational. "
+                    "Use the measured configurations and remaining time to explore promising settings. "
                     "Return only the JSON object containing the candidate ID."
                 ),
             },

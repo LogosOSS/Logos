@@ -817,7 +817,7 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids),
+    go: (p, ids) => resultsView(p, ids, ["What does Logos check?"]),
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",
@@ -948,7 +948,18 @@ const SHOTS = [
     file: "roles/logos-admin-deployed-configuration.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["Configuration & selection details"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids, ["Configuration & selection details"]);
+      const notes = p.locator(".excluded-runs > summary");
+      if (await notes.isVisible()) {
+        await notes.click();
+        const lengths = p.locator(".answer-length-details > summary").first();
+        if (await lengths.isVisible()) {
+          await lengths.click();
+          await p.getByRole("table", { name: "Output tokens by position in the saved workload" }).waitFor();
+        }
+      }
+    },
   },
   {
     file: "roles/logos-admin-model-request-measurements.png",

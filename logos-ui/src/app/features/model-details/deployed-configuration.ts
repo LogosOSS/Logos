@@ -4,6 +4,7 @@ import { RouterLink } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
+import { BenchmarkSelectionMetrics, selectionMetric } from '../../shared/models/node-config.model';
 import { NightlyStatus } from './nightly-benchmarks';
 import { benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
 import {
@@ -19,10 +20,9 @@ interface AnswerLengthChange {
   change_percent: number | null;
 }
 
-interface SelectionComparison {
+interface SelectionComparison extends BenchmarkSelectionMetrics {
   benchmark_id: number;
   baseline_id: number | null;
-  throughput: number | null;
   issues: string[];
   length_mismatches?: number;
   length_changes?: AnswerLengthChange[];
@@ -155,7 +155,8 @@ export class DeployedConfiguration implements OnDestroy {
       || (item.captured && ['enable_prefix_caching', 'speculative_config'].includes(item.key))));
   readonly hasUnreportedBatchingLimit = computed(() => this.keyParameters().some(item => !item.captured));
   readonly selection = computed(() => this.state()?.selection);
-  readonly excludedComparisons = computed(() => this.selection()?.comparisons.filter(comparison => comparison.issues.length) ?? []);
+  readonly selectionMetric = selectionMetric;
+  readonly comparisonsWithNotes = computed(() => this.selection()?.comparisons.filter(comparison => comparison.issues.length || comparison.length_mismatches) ?? []);
   readonly adoption = computed(() => this.state()?.optimizer?.production_adoption);
   readonly adoptionRun = computed(() => {
     const benchmarkId = this.adoption()?.benchmark_id;
@@ -196,7 +197,7 @@ export class DeployedConfiguration implements OnDestroy {
   }
 
   lengthChangeNearBoundary(percent: number): boolean {
-    // Two decimal places can otherwise make a rejected value look exactly at the limit.
+    // Two decimal places can otherwise make a flagged value look exactly at the limit.
     return Math.abs(percent) < 20.005;
   }
 

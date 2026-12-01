@@ -168,7 +168,7 @@ describe('Deployment status on Overview', () => {
     http.verify();
   });
 
-  it('keeps selection details collapsed and lists only runs with exclusion reasons', async () => {
+  it('shows per-request warnings for passing trials and keeps historical exclusion reasons', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
     const fixture = TestBed.createComponent(DeployedConfiguration);
     fixture.componentRef.setInput('pairId', 1);
@@ -176,7 +176,8 @@ describe('Deployment status on Overview', () => {
     fixture.componentRef.setInput('runs', [run(1)]);
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
-    const eligible = { benchmark_id: 1, baseline_id: 1, throughput: 29, issues: [] };
+    const eligible = { benchmark_id: 3, baseline_id: 1, throughput: 29, issues: [], selection_policy: 'end_to_end_latency_v1',
+      median_latency_ms: 720, length_mismatches: 1 };
     const excluded = { benchmark_id: 2, baseline_id: 1, throughput: 31,
       issues: ['4 answer lengths differ by more than 20% from baseline', 'p95 increased'], length_mismatches: 4 };
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
@@ -188,7 +189,10 @@ describe('Deployment status on Overview', () => {
     const content: HTMLElement = fixture.nativeElement;
     expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
     expect(content.querySelector<HTMLDetailsElement>('.excluded-runs')?.open).toBe(false);
-    expect(content.querySelectorAll('.exclusion')).toHaveLength(1);
+    expect(content.querySelectorAll('.exclusion')).toHaveLength(2);
+    expect(content.querySelector('.selection-results')?.textContent).toContain('0.72 s median');
+    expect(content.querySelectorAll('.answer-length-details')).toHaveLength(2);
+    expect(content.querySelectorAll('.exclusion')[1].querySelector('.exclusion__reasons')).toBeNull();
     expect(Array.from(content.querySelectorAll('.exclusion__reasons li'), reason => reason.textContent?.trim())).toEqual(excluded.issues);
     const details = content.querySelector<HTMLDetailsElement>('.answer-length-details')!;
     expect(details.open).toBe(false);
@@ -229,7 +233,7 @@ describe('Deployment status on Overview', () => {
     const status = '/api/logosdb/model_benchmarks/nightly/status';
     http.expectOne(status).flush({ deployment });
     await Promise.resolve();
-    expect(component.excludedComparisons()).toEqual([]);
+    expect(component.comparisonsWithNotes()).toEqual([]);
 
     const loading = component.loadAnswerLengthDetails(2);
     const request = http.expectOne(status);

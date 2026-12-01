@@ -308,7 +308,10 @@ Select **Last adoption** when available to find the last confirmed adoption if t
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
 Select **Show all** to see older runs.
-Expand **What does Logos check?** for the nightly adoption checks and examples of the request latency limit.
+Expand **What does Logos check?** to see how Logos selects a trial.
+Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
+Automatic adoption requires a lower median response time and a p95 at or below the same-round baseline.
+The confirmation run must meet both latency limits. Output throughput is a separate measurement.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
@@ -331,7 +334,8 @@ Temporary benchmark settings and recovery states do not establish the production
 The status distinguishes an offline worker, a sleeping model and a model waiting to start. A sleeping model can still show its configured settings. Active replicas with different settings are identified separately.
 Manual measurements can show their change from the first comparable dataset baseline. The summary labels this baseline as **Starting baseline**.
 **Run selection** shows the fastest measured run, the fastest run that passed the checks and the last confirmed adoption when those results are available.
-Expand **Why other runs were excluded** to read the reasons by run. When per-request counts were recorded, **Answer length changes** shows the baseline and trial token counts and the percentage change for each answer outside the allowed range.
+Expand **Warnings and exclusions** to see warnings and failed checks for each run.
+Open **Answer length changes** to see the token counts for each answer with a length warning.
 A fresh comparison must verify a historical candidate before automatic adoption.
 
 ![Current worker configuration and its measured result](../static/img/roles/logos-admin-deployed-configuration.png)

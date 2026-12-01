@@ -50,7 +50,7 @@ Nightly uses the environment's model selection from **Agents → Runner controls
 - **Local** uses an eligible worker already serving the selected model and excludes the worker being benchmarked. An automatic local Agent selection keeps the built-in Nightly model, `Qwen/Qwen2.5-Coder-14B-Instruct-AWQ`.
 - **Cloud** uses the selected Logos provider and model through the webservice. If the registered provider address changes, confirm the selection again in **Model inference**.
 
-The model receives candidate parameters, aggregate measurements, and GPU limits. The frozen benchmark workload runs on the benchmark worker.
+The model receives candidate parameters, aggregate measurements, and GPU limits. Logos asks it to reduce median response time while keeping p95 at or below baseline. The frozen benchmark workload runs on the benchmark worker.
 If a suggestion is unavailable or invalid, Logos chooses the next candidate using its tuning rules.
 Open the trial in **Timeline**. Under **Changed parameters**, the saved result identifies **Suggested by the Agent model** or **Selected by tuning rules** when the selection source was recorded.
 For a cloud suggestion, the scheduler authenticates with the configured provider key. The administrator’s browser account does not identify this request.
@@ -237,8 +237,8 @@ The user interface shows the configured source and its current selection error.
 Manual dataset changes are unavailable while this deployment policy is active.
 
 When the selected inputs change, Logos retains candidate parameters for the same source user and captured environment.
-It starts a new measurement reference and discards the old cohort's measured winner rate.
-Compare each candidate with that night's baseline. Do not compare raw throughput across different request cohorts.
+The new cohort starts with a fresh measurement of the baseline.
+Compare each candidate with that night's baseline on the same request cohort.
 The fixed Dev pilot retains its reference across nights while its inputs and captured environment stay unchanged.
 
 ## Iterative Optimization and the Fixed Reference
@@ -250,14 +250,19 @@ A change to the workload, captured hardware, worker version or other serving set
 Batching changes remain in the same series.
 The search state and reference persist across application restarts.
 
-A candidate must complete every request with the same completion reason as the nightly baseline.
-Each output token count must stay within 80–120% of its baseline count.
-The candidate's p95 request latency cannot exceed 110% of the nightly baseline.
-Among eligible candidates, Logos saves the highest observed aggregate throughput and its parameters.
-The historical winner remains until an eligible measurement exceeds its recorded throughput.
-These checks prevent selection through shorter or truncated answers. They do not measure answer quality.
-With a saved request dataset and 1 existing serving replica, Logos can repeat the fastest eligible trial as a confirmation run.
-The trial and its confirmation must both improve throughput and pass the comparison checks against the same baseline.
+For a saved workload, Logos matches each trial request to its baseline request. Every request must succeed with the expected finish reason.
+A text response with zero output tokens fails the completion check if its baseline produced text.
+A difference in output length of more than 20% raises a warning for that request. The warning alone does not exclude the trial.
+These checks do not score answer correctness.
+
+Logos measures end-to-end response time from the start of each request to its completion.
+The median must decrease. The p95 must stay at or below the p95 of the same-round baseline.
+Equal medians, a higher p95, or missing latency measurements do not qualify. Output tokens per second describe throughput separately.
+Among eligible trials, Logos prefers the lowest median response time. A new search starts when the selection policy changes.
+Existing runs keep their original decision.
+
+With a saved request dataset and 1 existing serving replica, Logos repeats the selected trial before automatic adoption.
+Both the trial and its confirmation must pass the completion and latency checks against the same baseline.
 If confirmation succeeds, then Logos applies the candidate settings. Otherwise, it restores the original settings.
 The next round measures the deployed settings as a fresh baseline.
 
@@ -266,7 +271,7 @@ After the worker confirms the lane is ready, Logos stores the adopted benchmark 
 Automatic adoption applies to the running lane. Central node model configuration is managed separately.
 Logos allows up to 15 minutes for fresh readiness telemetry after a restart command succeeds.
 If adoption fails, then Logos records a separate notification for Logos Admins and tries to restore the original configuration.
-The notification links to the eligible benchmark and shows the parameter values, throughput gain, and failure reason.
+The notification links to the eligible benchmark and shows the parameter values, median and p95 response times, and failure reason.
 If rollback fails, then the benchmark lane and its GPUs remain reserved until recovery succeeds.
 After an application restart, recovery completes the recorded adoption or restores the original settings.
 A disabled schedule cancels pending adoption.
@@ -282,7 +287,7 @@ The collapsed timeline shows up to six runs, including the current deployment wh
 A blue ring marks its benchmark. Select **Deployed** to find it or **Show all** to see the full timeline.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
 The timeline separates workloads and test settings. Measurements can span worker releases.
-Expand **What does Logos check?** for the nightly adoption checks and examples of the request latency limit.
+Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
 **Parameter changes** under **Currently deployed** shows only the values that differ from the round baseline.
 It shows the active trial during a benchmark or the latest saved trial for the selected worker.
 Expand **Configuration & selection details** for **Run selection**.
@@ -290,7 +295,7 @@ Expand **Serving settings** inside these details to see the full worker configur
 If a batching limit is unavailable, it shows **Not reported**.
 If no benchmark matches, then **Last confirmed adoption** can show the last adopted result and link to its benchmark.
 If a limit is unavailable and there is no saved adoption, then the summary shows **Live benchmark unverified**.
-Open **Why other runs were excluded** when it appears to see each run and its exclusion reasons.
+Open **Warnings and exclusions** to see a length warning or the reason Logos excluded a run.
 **Answer length changes** shows the baseline and trial token counts for each answer more than 20% shorter or longer. Request numbers follow the saved dataset order.
 A completed eligible winner is saved before the next trial starts.
 Recovery can apply this saved winner if a later trial is interrupted. Disabling the schedule cancels pending adoption.

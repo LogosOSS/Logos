@@ -83,7 +83,7 @@
               [queryParams]="{ tab: 'performance', benchmark: run.id }" queryParamsHandling="merge" [preserveFragment]="true">Benchmark #{{ run.id }} <i class="pi pi-angle-right" aria-hidden="true"></i></a>
           } @else { <span>Benchmark #{{ adopted.benchmark_id }}</span> }
         </div>
-        <p class="adoption-throughput">{{ adopted.baseline_throughput | number:'1.1-1' }} <span aria-hidden="true">→</span><span class="sr-only"> to </span> {{ adopted.throughput | number:'1.1-1' }} <small>tok/s</small></p>
+        <p class="adoption-throughput">{{ selectionMetric(adopted, true) }}</p>
         @if (run) { <p class="deployment-caption">Measured settings · {{ recordedConfiguration(run) }}</p> }
       </section>
     } @else {
@@ -120,46 +120,49 @@
             <dl class="selection-results">
               @if (selection()?.best_observed; as best) {
                 <div>
-                  <dt><i class="pi pi-trophy" aria-hidden="true"></i> Fastest measured</dt>
-                  <dd>#{{ best.benchmark_id }} · {{ best.throughput | number:'1.1-1' }} tok/s @if (best.issues.length) { <small>Excluded</small> }</dd>
+                  <dt><i class="pi pi-trophy" aria-hidden="true"></i> Best measured result</dt>
+                  <dd>#{{ best.benchmark_id }} · {{ selectionMetric(best) }} @if (best.issues.length) { <small>Excluded</small> }</dd>
                 </div>
               }
               @if (selection()?.best_eligible; as best) {
                 <div>
-                  <dt><i class="pi pi-check-circle" aria-hidden="true"></i> Fastest passing checks</dt>
-                  <dd>#{{ best.benchmark_id }} · {{ best.throughput | number:'1.1-1' }} tok/s</dd>
+                  <dt><i class="pi pi-check-circle" aria-hidden="true"></i> Best passing result</dt>
+                  <dd>#{{ best.benchmark_id }} · {{ selectionMetric(best) }}</dd>
                 </div>
               }
               @if (result() || current.maintenance || current.mixed_configuration) {
                 @if (adoption(); as adopted) {
                   <div>
                     <dt><i class="pi pi-history" aria-hidden="true"></i> Last confirmed adoption</dt>
-                    <dd>#{{ adopted.benchmark_id }} · {{ adopted.baseline_throughput | number:'1.1-1' }} → {{ adopted.throughput | number:'1.1-1' }} tok/s</dd>
+                    <dd>#{{ adopted.benchmark_id }} · {{ selectionMetric(adopted, true) }}</dd>
                   </div>
                 }
               }
             </dl>
           </section>
         </div>
-        @let excluded = excludedComparisons();
-        @if (excluded.length) {
+        @let notes = comparisonsWithNotes();
+        @if (notes.length) {
           <details class="excluded-runs">
-            <summary>Why other runs were excluded <small>{{ excluded.length }} {{ excluded.length === 1 ? 'run' : 'runs' }}</small></summary>
+            <summary>Warnings and exclusions <small>{{ notes.length }} {{ notes.length === 1 ? 'run' : 'runs' }}</small></summary>
             <ul class="exclusions" role="list">
-              @for (comparison of excluded; track comparison.benchmark_id) {
+              @for (comparison of notes; track comparison.benchmark_id) {
                 <li class="exclusion">
-                  <i class="pi pi-times-circle" aria-hidden="true"></i>
+                  <i class="pi" [class.pi-times-circle]="comparison.issues.length" [class.pi-exclamation-triangle]="!comparison.issues.length" aria-hidden="true"></i>
                   <div class="exclusion__body">
                     <p>
-                      <strong>#{{ comparison.benchmark_id }}</strong> · {{ comparison.throughput === null ? 'No complete result' : (comparison.throughput | number:'1.1-1') + ' tok/s' }}
+                      <strong>#{{ comparison.benchmark_id }}</strong> · {{ selectionMetric(comparison) }}
                       @if (comparison.baseline_id; as baseline) { <span> · Baseline #{{ baseline }}</span> }
+                      <small> · {{ comparison.issues.length ? 'Excluded' : 'Length warning' }}</small>
                     </p>
-                    <ul class="exclusion__reasons">
-                      @for (issue of comparison.issues; track $index) { <li>{{ issue }}</li> }
-                    </ul>
+                    @if (comparison.issues.length) {
+                      <ul class="exclusion__reasons">
+                        @for (issue of comparison.issues; track $index) { <li>{{ issue }}</li> }
+                      </ul>
+                    }
                     @if (comparison.length_mismatches) {
                       <details class="answer-length-details" #lengths (toggle)="lengths.open && loadAnswerLengthDetails(comparison.benchmark_id)">
-                        <summary>Answer length changes</summary>
+                        <summary>Answer length changes · {{ comparison.length_mismatches }} {{ comparison.length_mismatches === 1 ? 'request' : 'requests' }}</summary>
                         @let changes = answerLengthDetails().get(comparison.benchmark_id);
                         @if (changes === 'loading') {
                           <p role="status">Loading answer lengths…</p>

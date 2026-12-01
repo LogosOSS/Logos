@@ -48,6 +48,16 @@ LANE_READY_STATUS_TIMEOUT_SECONDS = 15 * 60
 TRIALS_PER_ROUND = 4
 
 
+def _baseline_issues(run, *, frozen_workload):
+    if run is None:
+        return ["No baseline measurement was recorded"]
+    if frozen_workload:
+        return optimization.eligibility_issues(run, run)
+    if not optimization.complete(run):
+        return ["A complete successful request measurement is missing"]
+    return optimization.latency_issues(run, run)
+
+
 class NightlyScheduler:
     def __init__(self, registry, planner, calibration=None, maintenance=None):
         self.registry = registry
@@ -442,7 +452,9 @@ class NightlyScheduler:
         adoption = recovery.get("adoption")
         if adoption:
             report[:] = [item for item in report if item.get("status") != "adopted"]
-        if adoption and not store.status(pair_id)["enabled"]:
+        if adoption and (
+            adoption.get("selection_policy") != optimization.SELECTION_POLICY or not store.status(pair_id)["enabled"]
+        ):
             recovery.pop("adoption")
             store.save(pair_id, "running", report, recovery)
             adoption = None
@@ -642,7 +654,12 @@ class NightlyScheduler:
                     pair_id,
                     "interrupted_recovered",
                     row["report"],
-                    recovery.get("search"),
+                    (
+                        recovery.get("search")
+                        if (recovery.get("search") or {}).get("state", {}).get("selection_policy")
+                        == optimization.SELECTION_POLICY
+                        else None
+                    ),
                     resume_after_recovery=(
                         row.get("last_run_date") == now.date()
                         and not window_changed_since_last_run(row)
@@ -925,6 +942,10 @@ class NightlyScheduler:
                             "status": "success" if result else "failed",
                             **details,
                         }
+                        if index == 0:
+                            baseline = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
+                            if issues := _baseline_issues(baseline, frozen_workload=bool(search)):
+                                outcome.update(status="failed", reason=". ".join(issues))
                         report.append(outcome)
                         if confirming and result:
                             adoption = store.adoption_candidate(pair_id, search, report)
@@ -957,13 +978,13 @@ class NightlyScheduler:
                     break
                 outcome = report[-1]
                 result = outcome.get("benchmark_id")
-                run = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
-                if index == 0:
-                    if run is None or optimization.rate(run) is None:
-                        if state == "completed":
-                            state = "failed"
-                        break
-                    baseline = run
+                if index == 0 and outcome["status"] != "success":
+                    if state == "completed":
+                        state = "failed"
+                    break
+                run = baseline
+                if index:
+                    run = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
                 measurement_seconds = max(measurement_seconds, monotonic() - started)
                 rate = optimization.rate(run) if run else None
                 eligible = bool(
@@ -974,15 +995,12 @@ class NightlyScheduler:
                     "status": outcome["status"],
                     "throughput": rate,
                     "baseline": index == 0,
+                    "median_latency_ms": optimization.median_latency(run) if run else None,
                     "p95_latency_ms": optimization.p95_latency(run) if run else None,
                     "eligible": eligible if index else True,
                 }
                 observations.append(observation)
-                if (
-                    eligible
-                    and rate > optimization.rate(baseline)
-                    and (leading is None or rate > leading["throughput"])
-                ):
+                if eligible and (leading is None or observation["median_latency_ms"] < leading["median_latency_ms"]):
                     leading = {**observation, "benchmark_id": result}
         except NightlyCapacityDeferred as exc:
             state = CAPACITY_WAITING
