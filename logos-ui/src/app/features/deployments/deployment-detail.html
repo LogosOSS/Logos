@@ -15,7 +15,7 @@
       <div class="head__main">
         <div class="titleline">
           <h1 class="page-title titleline__text">Deployment #{{ p.number }}</h1>
-          <span class="lg-tag">{{ p.tag }}</span>
+          <span class="lg-tag" [title]="p.tag">{{ shortTag(p.tag) }}</span>
           <app-status-pill [tone]="planTone(p.status)" [label]="planLabel[p.status]" />
         </div>
         <p class="page-subtitle">

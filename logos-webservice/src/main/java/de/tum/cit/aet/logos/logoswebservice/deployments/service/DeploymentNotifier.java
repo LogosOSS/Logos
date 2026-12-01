@@ -47,7 +47,7 @@ public class DeploymentNotifier {
         notifications.publishOnce(
             new PublishNotificationRequestDTO(
                 good ? "deployment" : "deployment_failed",
-                step.getDeployerName() + ": " + plan.getTag() + " " + what,
+                step.getDeployerName() + ": " + ImageTags.shortForm(plan.getTag()) + " " + what,
                 firstLine(step.getMessage()),
                 payload,
                 "webservice",

@@ -1,6 +1,8 @@
 package de.tum.cit.aet.logos.logoswebservice.deployments;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -8,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +36,7 @@ import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentReportService;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeployerService;
+import de.tum.cit.aet.logos.logoswebservice.deployments.service.GitHubBuildSource;
 import de.tum.cit.aet.logos.logoswebservice.deployments.repository.DeployerRepository;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -78,6 +82,8 @@ class DeploymentFlowTest {
     @Autowired DeployerRepository deployerRepository;
     @Autowired TransactionTemplate transactions;
     @MockitoBean JwtDecoder jwtDecoder;
+    /** GitHub and the registry. Without a stubbed run, a moving tag has no build and is deployed as it is. */
+    @MockitoBean GitHubBuildSource github;
 
     // ------------------------------------------------------------------ helpers
 
@@ -181,6 +187,9 @@ class DeploymentFlowTest {
     void onlyLogosAdminsUseThePage() throws Exception {
         mvc.perform(get("/deployments/overview").with(TestJwt.adminUser())).andExpect(status().isForbidden());
         mvc.perform(get("/deployments/plans").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/builds").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/check").param("tag", "latest").with(TestJwt.adminUser()))
+            .andExpect(status().isForbidden());
     }
 
     @Test
@@ -740,8 +749,40 @@ class DeploymentFlowTest {
         }
 
         assertThat(tags).containsExactly("pr-94", "pr-93");
-        mvc.perform(get("/deployments/overview").with(TestJwt.logosAdmin()))
-            .andExpect(jsonPath("$.suggested_tags[0]").value("latest"))
-            .andExpect(jsonPath("$.suggested_tags[1]").value("pr-94"));
+    }
+
+    // ------------------------------------------------------------------ builds
+
+    @Test
+    void theBuildListNamesTheCommitsOfTheBuilds() throws Exception {
+        String sha = "c".repeat(40);
+        when(github.mainRuns()).thenReturn(List.of(new GitHubBuildSource.Run(
+            sha, "Tune the cache", Instant.parse("2026-11-28T08:00:00Z"), Instant.parse("2026-11-28T08:00:05Z"),
+            List.of())));
+        when(github.imageExists(sha)).thenReturn(true);
+
+        mvc.perform(get("/deployments/builds").param("refresh", "true").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.builds[0].tag").value(sha))
+            .andExpect(jsonPath("$.builds[0].sha").value(sha))
+            .andExpect(jsonPath("$.builds[0].title").value("Tune the cache"))
+            .andExpect(jsonPath("$.builds[0].committed_at").value("2026-11-28T08:00:00Z"))
+            .andExpect(jsonPath("$.builds[0].pull_request").value(nullValue()))
+            .andExpect(jsonPath("$.error").value(nullValue()));
+    }
+
+    @Test
+    void aPlanForAMovingTagDeploysTheCommitOfItsNewestBuild() throws Exception {
+        String[] keys = coreAndWorker();
+        String sha = "d".repeat(40);
+        when(github.pullRequestRuns()).thenReturn(List.of(new GitHubBuildSource.Run(
+            sha, "Draw the picker", Instant.parse("2026-11-28T09:00:00Z"), Instant.parse("2026-11-28T09:00:05Z"),
+            List.of(95))));
+        when(github.imageExists("pr-95-" + sha)).thenReturn(true);
+
+        JsonNode plan = body(rawStart("pr-95").andExpect(status().isCreated()));
+
+        assertThat(plan.get("tag").asText()).isEqualTo("pr-95-" + sha);
+        assertThat(poll(keys[0]).get("orders").get(0).get("tag").asText()).isEqualTo("pr-95-" + sha);
     }
 }
