@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
-import { CALIBRATION_POLL_MS, NodeModel } from './node-model';
+import { CALIBRATION_POLL_MS, NodeModel, SETTLE_REREAD_MS } from './node-model';
 
 const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => ({
   model_name: 'org/a',
@@ -569,6 +569,74 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('52.3 tok/s, benchmark #7.');
       expect(root.querySelector('.bm-link')).toBeNull();
+    });
+  });
+
+  describe('after a save', () => {
+    const page = (): NodeModel => fixture.componentInstance;
+    const reads = (): number => service['getNodeInsights'].mock.calls.length;
+    /** Fake timers come after the page is built, which waits for a real one. */
+    const fake = (): void => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    };
+    const advance = async (ms: number): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      fixture.detectChanges();
+    };
+    const saved = async (): Promise<void> => {
+      await create();
+      fake();
+      page().startEdit();
+      page().setAdv('max_num_seqs', '8');
+      await page().save();
+      await advance(0);
+    };
+
+    afterEach(() => vi.useRealTimers());
+
+    it('reads the status again while the worker reports its new calibration keys', async () => {
+      await saved();
+      const before = reads();
+
+      await advance(SETTLE_REREAD_MS[0]);
+      expect(reads()).toBe(before + 1);
+
+      await advance(SETTLE_REREAD_MS[1] - SETTLE_REREAD_MS[0]);
+      expect(reads()).toBe(before + 2);
+
+      await advance(60000);
+      expect(reads()).toBe(before + 2);
+    });
+
+    it('leaves the page alone while the admin edits again', async () => {
+      await saved();
+      const before = reads();
+      page().startEdit();
+
+      await advance(SETTLE_REREAD_MS[1]);
+
+      expect(reads()).toBe(before);
+    });
+
+    it('does not read for another model once the page changed', async () => {
+      await saved();
+      query.next(convertToParamMap({ model: 'org/other' }));
+      await advance(0);
+      const afterChange = reads();
+
+      await advance(SETTLE_REREAD_MS[1]);
+
+      expect(reads()).toBe(afterChange);
+    });
+
+    it('does not read again without a save', async () => {
+      await create();
+      fake();
+      const before = reads();
+
+      await advance(SETTLE_REREAD_MS[1] * 2);
+
+      expect(reads()).toBe(before);
     });
   });
 

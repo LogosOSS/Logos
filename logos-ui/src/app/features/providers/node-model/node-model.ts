@@ -64,6 +64,8 @@ import {
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** The page reads again at these delays after a save (ms). */
+export const SETTLE_REREAD_MS = [3000, 8000];
 const CONTEXT_MIN = 1024;
 
 /** One model on one logosnode: its configuration and what Logos measured. */
@@ -415,6 +417,8 @@ export class NodeModel implements OnInit {
 
   /** The model page that last saw a calibration running; another model's page never sees its end. */
   private calibratingKey: string | null = null;
+  /** The page of the last save and the number of saves so far. */
+  private readonly savedPage = signal<{ page: string; count: number } | null>(null);
 
   constructor() {
     // The page says how a calibration ended, instead of leaving the notice of its start on the page.
@@ -443,6 +447,21 @@ export class NodeModel implements OnInit {
         }
       }, CALIBRATION_POLL_MS);
       onCleanup(() => clearInterval(timer));
+    });
+    effect((onCleanup) => {
+      const saved = this.savedPage();
+      if (!saved) {
+        return;
+      }
+      // Logos learns the new calibration keys a moment after a save.
+      const timers = SETTLE_REREAD_MS.map((ms) =>
+        setTimeout(() => {
+          if (saved.page === this.pageKey() && !this.editing() && !this.saving()) {
+            void this.tryRefresh();
+          }
+        }, ms),
+      );
+      onCleanup(() => timers.forEach(clearTimeout));
     });
   }
 
@@ -829,6 +848,7 @@ export class NodeModel implements OnInit {
         : 'The settings are saved, but this page could not load them again. Reload the page to see them.',
     });
     this.saving.set(false);
+    this.savedPage.update((last) => ({ page, count: (last?.count ?? 0) + 1 }));
   }
 
   /** Loads the page data again; false when that failed, which never undoes what was stored before. */
