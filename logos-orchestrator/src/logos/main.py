@@ -61,7 +61,7 @@ from logos.benchmarks.reservations import benchmark_reservations
 from logos.billing import provider_spend
 from logos.billing.budget import check_monthly_budget
 from logos.billing.finalize import finalize_billing_inputs
-from logos.capacity.calibration_orchestrator import CalibrationConfig, CalibrationOrchestrator
+from logos.capacity.calibration_orchestrator import CalibrationOrchestrator
 from logos.capacity.capacity_planner import CapacityPlanner
 from logos.capacity.demand_tracker import DemandTracker
 from logos.classification.classification_balancer import Balancer
@@ -1419,7 +1419,6 @@ async def start_pipeline():
     _calibration_orchestrator = CalibrationOrchestrator(
         registry=_logosnode_registry,
         facade=_logosnode_facade,
-        config=CalibrationConfig.from_env(),
         worker_locked=_capacity_planner.is_worker_locked,
     )
     global _nightly_scheduler, _maintenance_coordinator

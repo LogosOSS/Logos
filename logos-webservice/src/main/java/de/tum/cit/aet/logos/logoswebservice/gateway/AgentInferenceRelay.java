@@ -17,6 +17,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,20 +33,22 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 final class AgentInferenceRelay {
     private static final Duration IDLE = Duration.ofMinutes(30);
+    private static final Duration PROPOSAL_TIMEOUT = Duration.ofSeconds(10);
+    private static final int MAX_PROPOSAL_BYTES = 64 * 1024;
     private static final Set<String> MESSAGES_BASE_PATHS = Set.of("", "/", "/v1", "/v1/");
     private static final String ACTIVE_SESSION = """
         s.status IN ('starting', 'running') AND COALESCE(s.error, '') NOT LIKE 'cancel_requested:%'
         """;
 
-    private static final String REMOTE_SCOPE = """
+    private static final String LOGOS_PROVIDER = """
         p.provider_type = 'cloud' AND p.cloud_provider_type = 'logos'
-        AND p.base_url = s.inference_base_url
         AND (
             (LOWER(BTRIM(COALESCE(p.auth_name, ''))) = '' AND COALESCE(p.auth_format, '') = '')
             OR (LOWER(BTRIM(COALESCE(p.auth_name, ''))) IN ('', 'authorization') AND p.auth_format = 'Bearer {}')
         )
         """;
 
+    private static final String REMOTE_SCOPE = LOGOS_PROVIDER + " AND p.base_url = s.inference_base_url";
     private static final String TEAM_SCOPE = """
         (
             (s.team_repository_id IS NULL AND s.repo_slug IS NULL AND s.trigger_kind IS DISTINCT FROM 'analysis')
@@ -74,6 +78,10 @@ final class AgentInferenceRelay {
     }
 
     private record Scope(String hash, String tag, int providerId, int modelId, String model, URI target) { }
+
+    private record ProposalTarget(int providerId, URI target, String operatingKey) {
+        @Override public String toString() { return "NightlyProposalTarget[providerId=" + providerId + "]"; }
+    }
 
     private final NamedParameterJdbcTemplate jdbc;
     private final ProviderSpendCapService providerSpend;
@@ -137,24 +145,72 @@ final class AgentInferenceRelay {
                     if (!rs.getBoolean("privacy_permitted")) {
                         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Agent repository privacy does not allow remote inference");
                     }
-                    URI destination;
-                    try {
-                        destination = messagesTarget(rs.getString("base_url"));
-                    } catch (IllegalArgumentException | NullPointerException e) {
-                        throw unavailable();
-                    }
-                    String key = rs.getString("operating_key");
-                    if (key == null || key.isBlank()
-                            || key.length() > 512 || !key.matches("[A-Za-z0-9._~+/=-]+")) {
-                        throw unavailable();
-                    }
                     return new Grant(rs.getLong("id"), hash, tag, rs.getInt("inference_provider_id"),
-                        rs.getInt("inference_model_id"), rs.getString("name"), destination, key);
+                        rs.getInt("inference_model_id"), rs.getString("name"),
+                        configuredTarget(rs.getString("base_url")), operatingKey(rs.getString("operating_key")));
                 });
         } catch (DataAccessException e) {
             // Driver errors can contain query arguments: do not include them in responses.
             throw unavailable();
         }
+    }
+
+    byte[] nightlyProposal(String model, byte[] body) {
+        ProposalTarget selected;
+        try {
+            selected = jdbc.query("""
+                SELECT p.id, p.base_url, COALESCE(NULLIF(mp.api_key, ''), p.api_key, '') AS operating_key
+                FROM agent_inference_settings s
+                JOIN models m ON m.id = s.model_id AND m.name = s.model
+                JOIN providers p ON p.id = s.provider_id AND p.base_url = s.provider_base_url
+                JOIN model_provider mp ON mp.provider_id = p.id AND mp.model_id = m.id
+                WHERE s.id = 1 AND s.mode = 'cloud' AND m.name = :model AND
+                """ + LOGOS_PROVIDER, Map.of("model", model), rs -> {
+                    if (!rs.next()) throw unavailable();
+                    return new ProposalTarget(rs.getInt("id"), configuredTarget(rs.getString("base_url")),
+                        operatingKey(rs.getString("operating_key")));
+                });
+        } catch (DataAccessException e) {
+            throw unavailable();
+        }
+        providerSpend.check(selected.providerId());
+        if (!admission.tryAcquire()) throw unavailable();
+        CompletableFuture<HttpResponse<byte[]>> pending = null;
+        try {
+            var request = messagesRequest(selected.target(), selected.operatingKey(), PROPOSAL_TIMEOUT)
+                .header("Accept", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+            pending = upstream.sendAsync(request, HttpResponse.BodyHandlers.limiting(
+                HttpResponse.BodyHandlers.ofByteArray(), MAX_PROPOSAL_BYTES));
+            var response = pending.get(PROPOSAL_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            if (response.statusCode() != 200) throw unavailable();
+            return response.body();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        } catch (TimeoutException | ExecutionException | IllegalArgumentException e) {
+            throw unavailable();
+        } finally {
+            if (pending != null && !pending.isDone()) pending.cancel(true);
+            admission.release();
+        }
+    }
+
+    private static URI configuredTarget(String baseUrl) {
+        try {
+            return messagesTarget(baseUrl);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw unavailable();
+        }
+    }
+
+    private static String operatingKey(String value) {
+        if (value == null || value.length() > 512 || !value.matches("[A-Za-z0-9._~+/=-]+")) throw unavailable();
+        return value;
+    }
+
+    private static HttpRequest.Builder messagesRequest(URI target, String key, Duration timeout) {
+        return HttpRequest.newBuilder(target).timeout(timeout).header("Authorization", "Bearer " + key)
+            .header("Content-Type", "application/json").header("anthropic-version", CloudAuthHeaders.ANTHROPIC_VERSION);
     }
 
     ActiveRelay open(Grant grant) {
@@ -167,11 +223,8 @@ final class AgentInferenceRelay {
     HttpResponse<InputStream> forward(ActiveRelay relay, byte[] body, String beta) {
         Grant grant = relay.grant;
         providerSpend.check(grant.providerId());
-        HttpRequest.Builder request = HttpRequest.newBuilder(grant.target()).timeout(IDLE)
-            .header("Authorization", "Bearer " + grant.operatingKey())
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream")
-            .header("anthropic-version", CloudAuthHeaders.ANTHROPIC_VERSION);
+        HttpRequest.Builder request = messagesRequest(grant.target(), grant.operatingKey(), IDLE)
+            .header("Accept", "application/json, text/event-stream");
         if (beta != null) request.header("anthropic-beta", beta);
         try {
             if (relay.closed.get()) throw denied();

@@ -237,7 +237,7 @@
           <div>
             <small>Recommended by benchmark</small>
             <b>{{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ speedup() ?? rec.throughput.toFixed(1) + ' tok/s, benchmark #' + rec.benchmark_id + '.' }}</span>
+            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
           </div>
           <button class="btn-primary" type="button" [disabled]="recommendationApplied()" (click)="applyRecommendation()">
             @if (recommendationApplied()) {
@@ -254,7 +254,7 @@
           <div>
             <small><i class="pi pi-bolt" aria-hidden="true"></i>Recommendation not in use</small>
             <b>Benchmark suggests {{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ speedup() ?? rec.throughput.toFixed(1) + ' tok/s, benchmark #' + rec.benchmark_id + '.' }}</span>
+            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
           </div>
         </div>
       }
@@ -617,7 +617,7 @@
               @if (bestRun(); as best) {
                 <div class="best">
                   <div class="best-top">
-                    <b>{{ best.throughput.toFixed(1) }} tok/s</b>
+                    <b>{{ selectionMetric(best) }}</b>
                     @if (b.best_eligible) {
                       <span class="best-tag">Best</span>
                     }

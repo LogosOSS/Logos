@@ -8,7 +8,7 @@ import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
 from logos.benchmarks.completion import notification_message, result
-from logos.benchmarks.optimization import context
+from logos.benchmarks.optimization import SELECTION_POLICY, context, median_latency, p95_latency
 from logos.benchmarks.workloads import build_snapshot
 
 if os.environ.get("LOGOS_DOCS_ENABLED") != "true":
@@ -107,7 +107,11 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             )
             nightly = configuration["nightly"]
             nightly.update(
-                reference_id=reference, series_key=series, workload_id=workload["id"], eligible_for_selection=True
+                reference_id=reference,
+                series_key=series,
+                workload_id=workload["id"],
+                selection_policy=SELECTION_POLICY,
+                eligible_for_selection=True,
             )
             configuration["serving"] = {**production, **nightly.get("parameters", {})}
             run["sample_size"] = 10
@@ -118,17 +122,32 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             )
             metrics["aggregate_output_tokens_per_second"] = rate
             metrics["request_totals"] = {"total": 10, "successful": 10, "errored": 0, "incomplete": 0}
+            is_trial = bool(nightly.get("parameters"))
+            median, p95 = 800, 1000
+            if is_trial:
+                median, p95 = (680, 900) if run["id"] == runs[-1]["id"] else (720, 950)
+                nightly["selection_source"] = "agent"
+            nightly["length_mismatches"] = int(is_trial)
             metrics["replay_samples"] = [
-                {"source_log_id": index, "output_tokens": 100, "finish_reason": "stop"} for index in range(1, 11)
+                {
+                    "source_log_id": index,
+                    "output_tokens": 130 if is_trial and index == 3 else 100,
+                    "finish_reason": "stop",
+                    "latency_ms": median if index <= 8 else p95,
+                }
+                for index in range(1, 11)
             ]
-            metrics["request_latency_ms"] = {"successful": {"percentiles": {"p95": 1000}}}
+            metrics["request_latency_ms"] = {"successful": {"percentiles": {"p50": median, "p95": p95}}}
             cursor.execute(
                 "UPDATE model_provider_benchmarks SET configuration=%s, metrics=%s, sample_size=10, dataset=%s "
                 "WHERE id=%s",
                 (Json(configuration), Json(metrics), "requests/" + workload["id"], run["id"]),
             )
-        best = max(runs, key=lambda run: run["metrics"]["aggregate_output_tokens_per_second"])
+        best = min(runs, key=median_latency)
+        baseline = next(run for run in runs if run["id"] == best["configuration"]["nightly"]["baseline_id"])
         optimizer = {
+            "selection_policy": SELECTION_POLICY,
+            "best_median_latency_ms": median_latency(best),
             "series_key": series,
             "workload_id": workload["id"],
             "reference_id": reference,
@@ -141,6 +160,11 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "baseline_id": best["configuration"]["nightly"]["baseline_id"],
                 "throughput": best["metrics"]["aggregate_output_tokens_per_second"],
                 "baseline_throughput": 42,
+                "selection_policy": SELECTION_POLICY,
+                "median_latency_ms": median_latency(best),
+                "baseline_median_latency_ms": median_latency(baseline),
+                "p95_latency_ms": p95_latency(best),
+                "baseline_p95_latency_ms": p95_latency(baseline),
             },
         }
         cursor.execute(
@@ -149,6 +173,7 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
         )
         # Link an earlier measured result so the example proves it does not open the latest run.
         example = runs[len(runs) // 2]
+        round_ids = [example["configuration"]["nightly"]["baseline_id"], example["id"]]
         payload = {
             "model_id": model["id"],
             "model_provider_id": model["pair_id"],
@@ -158,7 +183,7 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             "interruption_reason": "The GPU capacity check refused to load the model during restoration.",
             "recovery_resumes": 2,
             "recovery_retry_limit_reached": True,
-            **result([example], [{"benchmark_id": example["id"], "status": "success"}]),
+            **result(runs, [{"benchmark_id": run_id, "status": "success"} for run_id in round_ids]),
         }
         title, body = notification_message(payload)
         event_key = f"docs-benchmark-result:{model['pair_id']}"

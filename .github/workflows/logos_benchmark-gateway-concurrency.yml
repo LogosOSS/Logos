@@ -41,6 +41,7 @@ jobs:
     # A cold Maven image build can take 22 minutes before the 10-minute benchmark starts.
     timeout-minutes: 45
     env:
+      LOGOS_BENCH_GW_WEBSERVICE_IMAGE: logos-gateway-bench-webservice:${{ github.sha }}
       LOGOS_BENCH_GW_DB_STORAGE: tmpfs-ci-ephemeral
       LOGOS_BENCH_GW_URL: http://localhost:18081
       LOGOS_BENCH_GW_OUTPUT: ${{ github.workspace }}/benchmarks/gateway_concurrency/reports/ci
@@ -72,6 +73,19 @@ jobs:
           docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml config -q
         working-directory: .
 
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the benchmark webservice
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ./logos-webservice
+          github-token: ""
+          load: true
+          tags: ${{ env.LOGOS_BENCH_GW_WEBSERVICE_IMAGE }}
+          # The regular webservice image build exports its Maven stages here.
+          cache-from: type=gha,scope=logos-webservice
+
       - name: Bring up the webservice stack (one replica)
         # Only the services the gateway path needs, plus their own
         # dependencies (Traefik, Postgres, Keycloak) — not the full dev
@@ -87,7 +101,8 @@ jobs:
         # One replica on purpose: the second one joins only once this one
         # has migrated — see the scale step below.
         run: |
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d --build \
+          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml build logos-rate-gateway logos-db
+          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d --no-build \
             traefik logos-rate-gateway logos-db keycloak logos-webservice
         working-directory: .
 
@@ -126,7 +141,7 @@ jobs:
         # failover leg counts containers, not live replicas — it would
         # happily kill the only healthy one inside that window.
         run: |
-          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d             --scale logos-webservice=2 logos-webservice
+          docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml up -d --no-build --scale logos-webservice=2 logos-webservice
           for cid in $(docker compose -f docker-compose.dev.yaml -f benchmarks/gateway_concurrency/docker-compose.ci.yaml ps -q logos-webservice); do
             up=""
             for i in $(seq 1 90); do
@@ -208,7 +223,7 @@ jobs:
       - name: Comment on PR
         # continue-on-error: fork PRs run with a read-only token — the
         # artifact above still carries the numbers.
-        if: always()
+        if: ${{ !cancelled() && hashFiles('benchmarks/gateway_concurrency/reports/ci/result.json') != '' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}

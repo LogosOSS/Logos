@@ -684,7 +684,7 @@ Deploy the webservice before the orchestrator so the database schema is ready fo
 Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
-Enabled pairs follow the deployment's 05:00–08:00 Europe/Berlin default until an admin saves a custom window for that pair.
+Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
@@ -723,11 +723,11 @@ Before activation:
 5. Check that another worker still accepts production requests.
 
 Automatic calibration runs first, from 05:00 to 08:00 in `Europe/Berlin` by default.
-Benchmarks use the remaining time and start no new configuration after 08:00.
+Benchmarks use the remaining time and start new configurations only while the window is open.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers, including manual starts. The default `1` keeps runs sequential.
 Apply `065_nightly_benchmarks.xml` and update workers for the `get_calibration_status` command.
 The coordinator releases calibration claims only after worker confirmation.
-The `LOGOS_MAINTENANCE_WINDOW_*` variables control both calibration and benchmarks.
+The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
 See the [nightly benchmark guide](admin/nightly-benchmarks.md)

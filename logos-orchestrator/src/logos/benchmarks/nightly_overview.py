@@ -2,18 +2,13 @@
 
 from datetime import timedelta
 
-from logos.benchmarks.nightly import (
-    CAPACITY_WAITING,
-    MAX_PAIRS_PER_NIGHT,
-    schedule_window,
-    window_changed_since_last_run,
-)
+from logos.benchmarks.nightly import CAPACITY_WAITING, MAX_PAIRS_PER_NIGHT, window_changed_since_last_run
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
 
 
 def overview(schedules, scheduler, now, *, recovery_pending=False, claimed_count=None):
     """Preview candidates, not reservations: readiness may change before admission."""
-    window = MaintenanceWindow.from_env()
+    window = MaintenanceWindow.current()
     today = now.date()
     tomorrow = today + timedelta(days=1)
     claimed = claimed_count if claimed_count is not None else sum(row["last_run_date"] == today for row in schedules)
@@ -21,8 +16,8 @@ def overview(schedules, scheduler, now, *, recovery_pending=False, claimed_count
     continuing_today = False
     result = []
     providers = {}
+    _, end = window.bounds(now)
     for row in schedules:
-        _, end = schedule_window(row).bounds(now)
         rescheduled = row["last_run_date"] == today and window_changed_since_last_run(row)
         continuing = row["last_run_date"] == today and (
             rescheduled or row.get("status") in {"continuing", CAPACITY_WAITING}

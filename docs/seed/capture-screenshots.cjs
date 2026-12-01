@@ -248,18 +248,31 @@ async function setNightly(page, enabled) {
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
-    await openNightlyDisable(page);
+    await button(worker, "Disable nightly runs").click();
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
-    await button(dialog, "Disable automatic benchmarks").evaluate(b => b.click());
+    await button(dialog, "Disable").evaluate(b => b.click());
   }
   await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
   await page.waitForTimeout(600);
 }
 
-async function openNightlyDisable(page) {
-  await button(page, "Edit schedule").click();
-  const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
-  await button(editor, "Disable automatic benchmarks").click();
+async function maintenanceView(page, withNodeLease = false) {
+  if (withNodeLease) {
+    // Illustrate the lease controls without cordoning the documentation worker.
+    await page.route("**/logosdb/maintenance", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: {
+        ...await response.json(),
+        node_maintenance: [{ provider_id: 1, provider_name: "Docs Local Worker",
+          deployment_id: "docs-worker-update", age_s: 120, remaining_s: 1800 }],
+      } });
+    });
+  }
+  await page.goto(BASE + "/statistics?tab=maintenance");
+  await page.getByLabel("Start time", { exact: true }).waitFor();
+  await page.getByRole("group", { name: "Average local arrivals by hour of day, Europe/Berlin" }).waitFor();
+  if (withNodeLease) await button(page, "Release node lease").waitFor();
 }
 
 async function performance(page, ids, view, query = "") {
@@ -456,6 +469,30 @@ const SHOTS = [
     },
   },
 
+  {
+    file: "roles/logos-admin-maintenance-window.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p, true),
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance-release.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await maintenanceView(p, true);
+      await button(p, "Release node lease").click();
+      await p.getByRole("dialog", { name: "Release the node lease?" }).waitFor();
+    },
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
   {
     file: "roles/logos-admin-statistics.png",
     user: ADMIN,
@@ -839,7 +876,7 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids),
+    go: (p, ids) => resultsView(p, ids, ["What does Logos check?"]),
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",
@@ -889,7 +926,8 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, false);
-      await p.getByRole("combobox", { name: "Request workload", exact: true }).first().selectOption("recent");
+      await p.getByText("Change dataset", { exact: true }).click();
+      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("recent");
     },
   },
   {
@@ -899,30 +937,16 @@ const SHOTS = [
     go: (p, ids) => nightlyView(p, ids, false),
   },
   {
-    file: "roles/logos-admin-nightly-edit.png",
-    user: ADMIN,
-    full: true,
-    go: async (p, ids) => {
-      await nightlyView(p, ids, true);
-      await button(p, "Edit schedule").click();
-      await p.getByRole("dialog", { name: "Edit schedule", exact: true }).waitFor();
-    },
-    after: async (p) => {
-      await button(p, "Cancel").click();
-      await setNightly(p, false);
-    },
-  },
-  {
     file: "roles/logos-admin-nightly-disable.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, true);
-      await openNightlyDisable(p);
+      await button(p, "Disable nightly runs").click();
       await p.waitForTimeout(800);
     },
     after: async (p) => {
-      await button(p, "Cancel").evaluate(b => b.click());
+      await button(p.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true }), "Cancel").click();
       await setNightly(p, false);
     },
   },
@@ -983,7 +1007,18 @@ const SHOTS = [
     file: "roles/logos-admin-deployed-configuration.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["Configuration & selection details"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids, ["Benchmark history"]);
+      const notes = p.locator(".excluded-runs > summary");
+      if (await notes.isVisible()) {
+        await notes.click();
+        const lengths = p.locator(".answer-length-details > summary").first();
+        if (await lengths.isVisible()) {
+          await lengths.click();
+          await p.getByRole("table", { name: "Output tokens by position in the saved workload" }).waitFor();
+        }
+      }
+    },
   },
   {
     file: "roles/logos-admin-model-request-measurements.png",
