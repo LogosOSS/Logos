@@ -1185,7 +1185,7 @@ class CapacityPlanner:
         restore = getattr(self, "lane_restore", None)
         return restore.reserved_gpus() if restore is not None else {}
 
-    async def forget_restored_lane(self, provider_id: int, lane_id: str) -> float:
+    async def forget_restored_lane(self, provider_id: int, lane_id: str, *, drop_journal: bool = True) -> float:
         """Mark a lane an operator unloads on purpose: it is not put back.
 
         Called before the unload goes out, so no cycle puts the lane back in
@@ -1194,11 +1194,10 @@ class CapacityPlanner:
         no longer reports it. Raises RestoreRecordError when a record could
         not be updated: the caller must not unload then, or the lane would be
         put back. Returns the attempt, which names this unload to unload_refused.
+        The calibration journal entry goes after the record is written, unless
+        ``drop_journal`` is off and the caller deletes it itself.
         """
         self._restore_sleep_pending().discard((int(provider_id), lane_id))
-        restore = getattr(self, "lane_restore", None)
-        if restore is not None:
-            await asyncio.to_thread(restore.forget, int(provider_id), lane_id)
         attempt = time.time()
         # The write runs to its end even when the caller is cancelled: it may
         # already be committing, and a mark nobody knows of would keep the
@@ -1216,6 +1215,9 @@ class CapacityPlanner:
                 f"Lane {lane_id} is recorded to be restored after a restart, and the record could not "
                 "be updated; it was not unloaded. Try again."
             )
+        restore = getattr(self, "lane_restore", None)
+        if drop_journal and restore is not None:
+            await asyncio.to_thread(restore.forget, int(provider_id), lane_id)
         return attempt
 
     async def _set_unloading(

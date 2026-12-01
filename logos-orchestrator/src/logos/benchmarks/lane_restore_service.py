@@ -29,6 +29,10 @@ _SERVING = {"loaded", "running", "sleeping"}
 _WAITING = {"starting", "cold"}
 
 
+class _Dismissed(Exception):
+    """An operator dismissed the lane: no later command may go out for it."""
+
+
 class LaneRestoreService:
     def __init__(self, registry, planner, *, notify: Callable[..., Awaitable[bool]] = emit_notification):
         self.registry = registry
@@ -37,6 +41,9 @@ class LaneRestoreService:
         self._tasks: dict[int, asyncio.Task] = {}
         # GPUs of the locked lanes still to come back, by worker and lane.
         self._reserved: dict[int, dict[str, set[int]]] = {}
+        # Lanes an operator dismissed. A restore step that already holds the
+        # lane's row stops at its next dispatch; a new journal entry clears it.
+        self._dismissed: set[tuple[int, str]] = set()
 
     # ------------------------------------------------------------------
     # Journal
@@ -50,6 +57,7 @@ class LaneRestoreService:
             lane_id: entry for lane_id, entry in observed_lanes(lanes).items() if entry["lane_config"].get("vllm", True)
         }
         journal.record(provider_id, entries, reason)
+        self._dismissed.difference_update((provider_id, lane_id) for lane_id in entries)
         self._reserve(provider_id, entries)
         return len(entries)
 
@@ -90,11 +98,19 @@ class LaneRestoreService:
 
         A lane the worker lacks also leaves its locks' restore records.
         """
-        if await asyncio.to_thread(journal.get, provider_id, lane_id) is None:
-            return 0
-        if lane_id not in self._present(provider_id):
-            await self.planner.forget_restored_lane(provider_id, lane_id)
-        removed = await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        # Before any await: every command dispatched from now on is stopped.
+        self._dismissed.add((provider_id, lane_id))
+        try:
+            if await asyncio.to_thread(journal.get, provider_id, lane_id) is None:
+                self._dismissed.discard((provider_id, lane_id))
+                return 0
+            if lane_id not in self._present(provider_id):
+                # The journal entry goes below, once, after this write.
+                await self.planner.forget_restored_lane(provider_id, lane_id, drop_journal=False)
+            removed = await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        except BaseException:
+            self._dismissed.discard((provider_id, lane_id))
+            raise
         self._release(provider_id, lane_id)
         return removed
 
@@ -156,6 +172,8 @@ class LaneRestoreService:
 
     async def _restore_lane(self, provider_id: int, row: dict, lane: dict | None) -> None:
         lane_id, config = row["lane_id"], row["lane_config"]
+        if (provider_id, lane_id) in self._dismissed:
+            return
         if lane is not None:
             if lane.get("transition") is not None or lane.get("runtime_state") in _WAITING:
                 return
@@ -164,19 +182,22 @@ class LaneRestoreService:
                 return
         if not self._due(row) or benchmark_reservations.is_nightly_reserved(provider_id, str(config["model"])):
             return
-        restorer = LaneRestorer(self.registry)
+        restorer = self._restorer(provider_id, lane_id)
         try:
+            if row["sleeping"]:
+                # Before the load: its sleep is owed, whatever the load reports.
+                await asyncio.to_thread(journal.mark_restored, provider_id, lane_id)
             if lane is not None:
                 # It exists but does not serve; add_lane would refuse it.
                 await restorer.remove_lane(provider_id, lane_id)
             await restorer.add_lane(provider_id, config)
             if row["sleeping"]:
-                await asyncio.to_thread(journal.mark_restored, provider_id, lane_id)
                 await restorer.sleep_lane(provider_id, config)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - every failure is journaled and retried or reported
-            await self._record_failure(provider_id, row, exc)
+            if (provider_id, lane_id) not in self._dismissed:
+                await self._record_failure(provider_id, row, exc)
             return
         await self._complete(provider_id, lane_id)
         logger.info("Restored lane %s on provider=%s after %s", lane_id, provider_id, row["reason"])
@@ -190,13 +211,23 @@ class LaneRestoreService:
         if not self._due(row):
             return
         try:
-            await LaneRestorer(self.registry).sleep_lane(provider_id, row["lane_config"])
+            await self._restorer(provider_id, row["lane_id"]).sleep_lane(provider_id, row["lane_config"])
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - journaled and retried or reported
-            await self._record_failure(provider_id, row, exc)
+            if (provider_id, row["lane_id"]) not in self._dismissed:
+                await self._record_failure(provider_id, row, exc)
             return
         await self._complete(provider_id, row["lane_id"])
+
+    def _restorer(self, provider_id: int, lane_id: str) -> LaneRestorer:
+        """A restorer whose commands stop once the lane is dismissed."""
+
+        def guard() -> None:
+            if (provider_id, lane_id) in self._dismissed:
+                raise _Dismissed(f"lane {lane_id} was dismissed")
+
+        return LaneRestorer(self.registry, before_dispatch=guard)
 
     def _due(self, row: dict) -> bool:
         """Whether the next attempt may go: it is time, and not given up."""

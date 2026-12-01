@@ -17,11 +17,12 @@ class _Registry:
         self.sent = []
 
     async def send_command(self, provider_id, action, params=None, timeout_seconds=20, on_dispatched=None):
-        self.sent.append((provider_id, action, params))
         if on_dispatched is not None:
+            # Right before the frame is written, as the real registry does.
             reply = asyncio.get_running_loop().create_future()
             reply.set_result({"ok": True})
             on_dispatched(reply)
+        self.sent.append((provider_id, action, params))
         if self.error is not None:
             raise self.error
         self.lanes = [lane for lane in self.lanes if lane["lane_id"] != params["lane_id"]]
@@ -57,3 +58,23 @@ def test_any_other_refusal_is_raised():
 
     with pytest.raises(LogosNodeCommandError):
         asyncio.run(LaneRestorer(registry).remove_lane(PROVIDER, "a"))
+
+
+@pytest.mark.parametrize("step", ["add_lane", "sleep_lane", "remove_lane"])
+def test_a_veto_before_the_dispatch_keeps_the_command_from_going_out(step):
+    registry = _Registry(lanes=[{"lane_id": "a"}])
+
+    def refuse():
+        raise RuntimeError("dismissed")
+
+    restorer = LaneRestorer(registry, before_dispatch=refuse)
+    call = {
+        "add_lane": lambda: restorer.add_lane(PROVIDER, {"lane_id": "a", "model": "m"}),
+        "sleep_lane": lambda: restorer.sleep_lane(PROVIDER, {"lane_id": "a", "model": "m"}),
+        "remove_lane": lambda: restorer.remove_lane(PROVIDER, "a"),
+    }[step]
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(call())
+
+    assert registry.sent == []

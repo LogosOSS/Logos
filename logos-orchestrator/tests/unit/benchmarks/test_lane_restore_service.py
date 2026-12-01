@@ -89,7 +89,9 @@ class _Journal:
         row["due"] = False
 
     def mark_notified(self, provider_id, lane_id):
-        self.rows[(provider_id, lane_id)]["notified_at"] = datetime.now(UTC)
+        row = self.rows.get((provider_id, lane_id))  # an UPDATE of a deleted row changes nothing
+        if row is not None:
+            row["notified_at"] = datetime.now(UTC)
 
     def retry(self, provider_id, lane_id):
         row = self.rows.get((provider_id, lane_id))
@@ -132,7 +134,7 @@ class _Planner:
         self.locked = set(locked)
         self.forgotten = []
 
-    async def forget_restored_lane(self, provider_id, lane_id):
+    async def forget_restored_lane(self, provider_id, lane_id, *, drop_journal=True):  # noqa: ARG002
         self.forgotten.append((provider_id, lane_id))
 
     def is_lane_locked(self, provider_id, lane_id):  # noqa: ARG002
@@ -172,9 +174,20 @@ class _Restorer:
     def __init__(self, fail=0, sleep_fail=0, gate=None):
         self.fail, self.sleep_fail, self.gate = fail, sleep_fail, gate
         self.added, self.slept, self.removed = [], [], []
+        self.hook = lambda: None
+        self.remove_gate = None
+        self.waiting = None  # an Event the test waits on: a load is held at the gate
+
+    def bound(self, options):
+        """What the service builds: the hook runs right before each command."""
+        self.hook = options.get("before_dispatch") or (lambda: None)
+        return self
 
     async def add_lane(self, provider_id, config):  # noqa: ARG002
+        self.hook()
         if self.gate is not None:
+            if self.waiting is not None:
+                self.waiting.set()
             await self.gate.wait()
         if self.fail:
             self.fail -= 1
@@ -182,17 +195,23 @@ class _Restorer:
         self.added.append(config["lane_id"])
 
     async def sleep_lane(self, provider_id, config):  # noqa: ARG002
+        self.hook()
         if self.sleep_fail:
             self.sleep_fail -= 1
             raise RuntimeError("sleep refused")
         self.slept.append(config["lane_id"])
 
     async def remove_lane(self, provider_id, lane_id):  # noqa: ARG002
+        self.hook()
+        if self.remove_gate is not None:
+            if self.waiting is not None:
+                self.waiting.set()
+            await self.remove_gate.wait()
         self.removed.append(lane_id)
 
 
 def _use(monkeypatch, restorer):
-    monkeypatch.setattr(module, "LaneRestorer", lambda registry: restorer)
+    monkeypatch.setattr(module, "LaneRestorer", lambda registry, **options: restorer.bound(options))
 
 
 def test_a_stopped_lane_is_loaded_again_and_leaves_the_journal(table, monkeypatch):
@@ -400,9 +419,9 @@ def test_a_dismissed_lane_is_not_loaded_by_a_pass_that_already_started(table, mo
     service.registry.lanes = []
 
     async def run():
-        restorer.gate = gate()
+        restorer.gate, restorer.waiting = gate(), asyncio.Event()
         await service.kick()
-        await asyncio.sleep(0)  # the pass waits in the load of a-lane
+        await restorer.waiting.wait()  # the pass is in the load of a-lane
         assert await service.dismiss(PROVIDER, "b-lane") == 1
         restorer.gate.set()
         await asyncio.gather(*service._tasks.values())
@@ -478,3 +497,129 @@ def test_the_backoff_of_a_locked_lane_survives_a_thousand_failures(table, monkey
     asyncio.run(service._record_failure(PROVIDER, row, RuntimeError("no room")))
 
     assert seen == [module.MAX_LOCKED_DELAY_S]
+
+
+def test_a_dismissal_while_the_notification_is_sent_stops_the_load(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    release = asyncio.Event
+    holder = {}
+
+    async def slow_notify(*args, **kwargs):  # noqa: ARG001
+        holder["entered"].set()
+        await holder["event"].wait()
+        return True
+
+    service = _service([_lane()], planner=_Planner(locked={LANE}), notify=slow_notify)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+    table.rows[(PROVIDER, LANE)].update(attempts=1)  # a notification is due
+
+    async def run():
+        holder["event"], holder["entered"] = release(), release()
+        await service.kick()
+        await holder["entered"].wait()  # the pass waits for the inbox
+        assert await service.dismiss(PROVIDER, LANE) == 1
+        holder["event"].set()
+        await asyncio.gather(*service._tasks.values())
+
+    asyncio.run(run())
+
+    assert restorer.added == []
+    assert table.rows == {}
+
+
+def test_a_dismissal_is_forgotten_once_the_lane_is_journaled_again(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    asyncio.run(service.dismiss(PROVIDER, LANE))
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)
+
+    assert restorer.added == [LANE]
+
+
+def test_a_dismissal_that_fails_leaves_the_lane_to_be_restored(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    planner = _Planner()
+
+    async def refuse(provider_id, lane_id, *, drop_journal=True):  # noqa: ARG001
+        raise RuntimeError("record write failed")
+
+    planner.forget_restored_lane = refuse
+    service = _service([_lane()], planner=planner)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(service.dismiss(PROVIDER, LANE))
+    _pass(service)
+
+    assert restorer.added == [LANE]
+
+
+def test_the_sleep_is_owed_before_the_load_goes_out_and_survives_its_timeout(table, monkeypatch):
+    events = []
+
+    class Logging(_Restorer):
+        async def add_lane(self, provider_id, config):
+            events.append("load")
+            await super().add_lane(provider_id, config)
+
+    restorer = Logging(fail=1)  # the load answers with a failure (e.g. no fresh status)
+    _use(monkeypatch, restorer)
+    mark = table.mark_restored
+    monkeypatch.setattr(journal, "mark_restored", lambda pid, lane: (events.append("owed"), mark(pid, lane)))
+    service = _service([_lane(sleeping=True)])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)
+    assert events == ["owed", "load"]
+    assert table.rows[(PROVIDER, LANE)]["restored"] is True
+
+    service.registry.lanes = [_lane()]  # the lane did load, awake
+    table.rows[(PROVIDER, LANE)]["due"] = True
+    _pass(service)
+
+    assert restorer.slept == [LANE] and table.rows == {}
+
+
+def test_a_lane_that_was_not_asleep_is_never_marked_as_owing_sleep(table, monkeypatch):
+    _use(monkeypatch, _Restorer())
+    marked = []
+    monkeypatch.setattr(journal, "mark_restored", lambda pid, lane: marked.append((pid, lane)))
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)
+
+    assert marked == [] and table.rows == {}
+
+
+def test_a_dismissal_between_two_commands_of_one_restore_stops_the_second(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = [_lane(state="error")]  # removed first, then loaded again
+
+    async def run():
+        restorer.remove_gate, restorer.waiting = asyncio.Event(), asyncio.Event()
+        await service.kick()
+        await restorer.waiting.wait()  # the removal is on its way
+        assert await service.dismiss(PROVIDER, LANE) == 1
+        restorer.remove_gate.set()
+        await asyncio.gather(*service._tasks.values())
+
+    asyncio.run(run())
+
+    assert restorer.removed == [LANE]
+    assert restorer.added == []
+    assert table.rows == {}

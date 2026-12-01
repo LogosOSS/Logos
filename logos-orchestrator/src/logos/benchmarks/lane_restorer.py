@@ -45,11 +45,21 @@ class LaneRestorer:
         require_lease: Callable[[], None] = lambda: None,
         lease_alive: Callable[[], bool] = lambda: True,
         timeout_seconds: Callable[[], float] = lambda: READY_TIMEOUT_SECONDS,
+        before_dispatch: Callable[[], None] = lambda: None,
     ):
         self.registry = registry
         self.require_lease = require_lease
+        # Runs right before a command is written; raising stops that command.
+        self.before_dispatch = before_dispatch
         self.lease_alive = lease_alive
         self.timeout_seconds = timeout_seconds
+
+    def _dispatched(self, replies: list) -> Callable[[Any], None]:
+        def hook(future: Any) -> None:
+            self.before_dispatch()
+            replies.append(future)
+
+        return hook
 
     async def add_lane(self, provider_id: int, config: dict[str, Any]) -> None:
         """Add the lane with its recorded config and wait until it serves."""
@@ -61,7 +71,7 @@ class LaneRestorer:
             # Dispatch even when the lane appears present. The worker serializes
             # mutations of this ID, including a deletion whose reply was lost.
             lane = await self.registry.send_command(
-                provider_id, "add_lane", config, timeout_seconds=900, on_dispatched=replies.append
+                provider_id, "add_lane", config, timeout_seconds=900, on_dispatched=self._dispatched(replies)
             )
         except LogosNodeCommandError:
             if not replies:
@@ -84,7 +94,7 @@ class LaneRestorer:
                 "reconfigure_lane",
                 {"lane_id": lane_id, "updates": config, "require_idle": True, "force_restart": True},
                 timeout_seconds=900,
-                on_dispatched=replies.append,
+                on_dispatched=self._dispatched(replies),
             )
         await self.wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
         self.registry.update_desired_lane_add(provider_id, config, lane_id=lane_id)
@@ -95,7 +105,11 @@ class LaneRestorer:
         replies: list = []
         try:
             await self.registry.send_command(
-                provider_id, "delete_lane", {"lane_id": lane_id}, timeout_seconds=900, on_dispatched=replies.append
+                provider_id,
+                "delete_lane",
+                {"lane_id": lane_id},
+                timeout_seconds=900,
+                on_dispatched=self._dispatched(replies),
             )
         except LogosNodeCommandError as exc:
             if not lane_not_found(exc, lane_id):
@@ -113,7 +127,7 @@ class LaneRestorer:
             "sleep_lane",
             {"lane_id": lane_id, "level": 1},
             timeout_seconds=900,
-            on_dispatched=replies.append,
+            on_dispatched=self._dispatched(replies),
         )
         await self.wait_for_lane_status(
             provider_id, lane_id, replies[-1].result(), {"model": config["model"], "sleeping": True}
