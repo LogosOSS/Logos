@@ -681,9 +681,17 @@ class SessionManager:
         await cancel_and_wait(self._memory_task)
         await cancel_and_wait(self._maintenance_task)
         await cancel_and_wait(self._github_broker_task)
-        await self._stand_down()
-        for task in list(self._supervisors.values()):
+        passes = list(self._requested_passes)
+        for task in passes:
             task.cancel()
+        await asyncio.gather(*passes, return_exceptions=True)
+        await self._stand_down()
+        supervisors = list(self._supervisors.values())
+        for task in supervisors:
+            task.cancel()
+        # The next worker may acquire the installation lock as soon as stop
+        # returns. Finish removing interrupted helpers before that handover.
+        await asyncio.gather(*supervisors, return_exceptions=True)
         await db.dispose()
 
     async def _stand_down(self) -> None:
@@ -1889,7 +1897,7 @@ class SessionManager:
                 # Recovery may replay an interrupted checkout, but once Docker
                 # could have run the agent a missing container is ambiguous.
                 # Preserve this runner-owned marker across worker restarts.
-                (state_dir(sid) / "agent-create-intent").touch(exist_ok=False)
+                worker_runtime.mark_agent_creation(state_dir(sid))
             container_id = await docker_engine.create_session_container(
                 name=container_name(sid),
                 image=settings.workspace_image,

@@ -292,6 +292,8 @@ def test_agent_control_plane_has_no_local_execution_mounts(filename):
         "/run/secrets",
         "/var/lib/logos-agent/artifacts",
         "/var/lib/logos-agent/state",
+        "/run/logos-agent-local",
+        "/run/logos-agent-cloud",
     }
     assert "logos-agent-egress-proxy" not in services
 

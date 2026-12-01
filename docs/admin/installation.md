@@ -134,8 +134,8 @@ The production stack keeps the following data:
 | --- | --- | --- |
 | `postgres_data` | named volume | PostgreSQL data |
 | `data_volume` | named volume | orchestrator working data (`/src/logos`) |
-| `agent_artifacts` | named volume | agent session artifacts |
-| `agent_state` (literal name `logos_agent_state`) | named volume | agent session state |
+| `agent_artifacts` | named volume | historical agent artifacts on Core (read-only) |
+| `agent_state` (literal name `logos_agent_state`) | named volume | historical agent state on Core (read-only) |
 | `./letsencrypt` | bind mount | Traefik Let's Encrypt certificate state |
 
 Before an upgrade, back up these volumes and the `./letsencrypt` directory.

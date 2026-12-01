@@ -41,6 +41,9 @@ async def test_stream_through_both_relays(monkeypatch, mode):
         seen.append((req, await req.aread()))
         return httpx.Response(200, stream=answer, headers={"content-type": "text/event-stream", "Authorization": "up"})
 
+    sockets = []
+    monkeypatch.setattr(worker_model.httpx, "AsyncHTTPTransport", lambda *, uds: sockets.append(uds) or object())
+
     def client(**kwargs):
         # The worker-to-core hop validates TLS using the worker trust store.
         transport = core_http if kwargs["verify"] is False else httpx.MockTransport(gateway)
@@ -68,8 +71,8 @@ async def test_stream_through_both_relays(monkeypatch, mode):
     assert response.status_code == 200 and response.content == b"event: message\ndata: done\n\n"
     assert answer.closed and "authorization" not in response.headers
     ((request, body),) = seen
-    host = "logos-agent-remote-gateway" if mode == "cloud" else "logos-agent-gateway"
-    assert str(request.url) == f"http://{host}/v1/messages?beta=true" and body == b'{"stream":true}'
+    assert sockets == [f"/run/logos-agent-{mode}/gateway.sock"]
+    assert str(request.url) == "http://localhost/v1/messages?beta=true" and body == b'{"stream":true}'
     assert request.headers.get("authorization") == (grant if mode == "cloud" else None)
     assert request.headers["x-logos-worker-address"] == worker_model._address("dev-agent", "172.22.0.8")
     assert request.headers["x-logos-worker-proof"] == "Bearer core"
@@ -133,6 +136,6 @@ async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(mon
     request = Request({"type": "http", "method": "POST", "headers": [], "query_string": b""}, receive)
     with pytest.raises(HTTPException) as result:
         async with asyncio.timeout(1):
-            await worker_model._forward(request, "http://logos-agent-gateway/v1/messages", {}, worker_side=False)
+            await worker_model._forward(request, "http://localhost/v1", "messages", {}, gateway="local")
     assert result.value.status_code == 499
     assert closed.is_set()

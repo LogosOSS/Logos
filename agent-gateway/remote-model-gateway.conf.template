@@ -6,6 +6,7 @@ geo $logos_dollar {
 
 server {
     listen 80;
+    listen unix:/run/logos-agent-model/gateway.sock;
     # Do not record bearer grants, query strings or client-provided headers.
     access_log off;
     client_max_body_size 51m;

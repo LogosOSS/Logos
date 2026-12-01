@@ -526,6 +526,8 @@ services:
       LOGOS_AGENT_TRIGGERS_ENABLED: ${LOGOS_AGENT_TRIGGERS_ENABLED:-false}
       LOGOS_AGENT_SECURITY_ENABLED: ${LOGOS_AGENT_SECURITY_ENABLED:-false}
     volumes:
+      - agent_model_local:/run/logos-agent-local:ro
+      - agent_model_cloud:/run/logos-agent-cloud:ro
       - agent_artifacts:/var/lib/logos-agent/artifacts:ro
       - agent_state:/var/lib/logos-agent/state:ro
       - type: bind
@@ -556,6 +558,8 @@ services:
     profiles: [agent]
     restart: unless-stopped
     depends_on: [logos-orchestrator, logos-webservice]
+    volumes:
+      - agent_model_local:/run/logos-agent-model
     environment:
       LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
     healthcheck:
@@ -567,11 +571,15 @@ services:
 
   logos-agent-remote-gateway:
     <<: *agent-model-gateway
+    volumes:
+      - agent_model_cloud:/run/logos-agent-model
     environment:
       LOGOS_AGENT_MODEL_GATEWAY_MODE: remote
       LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
 
 volumes:
+  agent_model_local:
+  agent_model_cloud:
   agent_artifacts:
   agent_state:
     name: logos_agent_state

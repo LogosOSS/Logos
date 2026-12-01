@@ -520,10 +520,12 @@ async def _validate_memory_override(memory_mb: int | None) -> None:
     if memory_mb is None:
         return
     worker = await worker_control.status()
-    limits = worker.resources if worker else None
-    ceiling = min(limits.budget_mb, limits.host_mb or limits.budget_mb) if limits else None
-    if ceiling is None:
-        raise HTTPException(409, "Custom RAM limits require a known runner memory budget.")
+    if worker is None or not worker.healthy:
+        # Keep the request visible in the queue. Admission checks the worker's
+        # actual budget before it claims this session.
+        return
+    limits = worker.resources
+    ceiling = min(limits.budget_mb, limits.host_mb or limits.budget_mb)
     if memory_mb > ceiling:
         raise HTTPException(422, f"Custom RAM limit must not exceed {ceiling} MiB on this runner.")
 

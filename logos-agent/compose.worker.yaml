@@ -30,7 +30,7 @@ x-worker-service: &worker-service
     - worker_identity:/var/lib/logos-agent/identity:ro
 
 x-model-health: &model-health
-  test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1/healthz', timeout=3).close()"]
+  test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://sandbox-model-listener/healthz', timeout=3).close()"]
   interval: 10s
   timeout: 5s
   retries: 3
@@ -52,7 +52,7 @@ services:
     stop_grace_period: 60s
     user: '0:0'
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
-    tmpfs: [/tmp]
+    tmpfs: [/tmp, /run/logos-agent-worker:mode=0700]
     depends_on:
       workspace-image:
         condition: service_completed_successfully
@@ -118,13 +118,19 @@ services:
     <<: *worker-service
     command: [python, -m, app.worker_model, local]
     healthcheck: *model-health
-    networks: [control, agent]
+    networks:
+      control: {}
+      agent:
+        aliases: [sandbox-model-listener]
 
   logos-agent-remote-gateway:
     <<: *worker-service
     command: [python, -m, app.worker_model, cloud]
     healthcheck: *model-health
-    networks: [control, agent-remote]
+    networks:
+      control: {}
+      agent-remote:
+        aliases: [sandbox-model-listener]
 
   logos-agent-egress-proxy:
     <<: *worker-service

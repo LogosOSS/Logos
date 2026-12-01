@@ -16,10 +16,9 @@ A deployment consists of:
 - Zero or more **worker nodes**. A worker node is a GPU machine that runs local
   vLLM models and connects out to the core node (see the
   [worker node guide](admin/worker-node.md)).
-- Optionally, the **agent stack** on the core node. It runs coding agents on
-  spare serving capacity (see the
-  [agent runner reference](https://github.com/LogosOSS/Logos/blob/main/logos-agent/README.md)).
-  It is opt-in. To enable it, set `COMPOSE_PROFILES=agent`.
+- Optionally, one **dedicated agent worker** per environment. It connects to Core over HTTPS and runs the session containers.
+  Set `COMPOSE_PROFILES=agent` on Core to enable the queue and API. Start the worker on its own VM.
+  Follow the [dedicated agent worker guide](admin/agent-worker.md).
 
 If a change requires no worker update, then set **deploy-workers** to `false` in **Logos - Deploy to Dev**.
 This option updates the central Dev server and leaves the GPU worker unchanged. The default updates both.
@@ -29,8 +28,8 @@ This option updates the central Dev server and leaves the GPU worker unchanged. 
 Store each host's credentials in its `.env` file.
 Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
 A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
-Worker hosts need only `LOGOS_API_KEY` in `.env`.
-The worker obtains its Hugging Face token from the orchestrator when it starts.
+GPU worker hosts need only `LOGOS_API_KEY` in `.env`.
+The GPU worker obtains its Hugging Face token from the orchestrator when it starts.
 Restrict access to the file with `chmod 600 .env`.
 
 ### Data service passwords
@@ -122,7 +121,7 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik and the agent runner still mount the host's Docker socket.
+Traefik mounts the Docker socket on Core. The agent runner mounts the socket on the dedicated worker.
 These restrictions do not limit Docker API access through that socket.
 A socket proxy needs a separate design and deployment change.
 PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
@@ -817,7 +816,7 @@ service without a limit:
 
 | Middleware | Routers | Default (avg rps / burst) |
 |---|---|---|
-| `rl-model` | `/v1`, `/openai` | 100 / 200 |
+| `rl-model` | `/v1`, `/openai`, `/api/agent/worker/v1/` | 100 / 200 |
 | `rl-jobs` | `/jobs` | 50 / 100 |
 | `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions and agent operator API) | 20 / 40 |
 

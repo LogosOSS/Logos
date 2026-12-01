@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import worker_rpc
+
 
 def core_url() -> str:
     value = os.environ["LOGOS_AGENT_CORE_URL"].rstrip("/")
@@ -53,19 +55,22 @@ def headers() -> dict[str, str]:
 # sidecars reject failed authentication immediately on their own requests.
 _runner_http: httpx.AsyncClient | None = None
 _next_contact: asyncio.Event | None = None
+_reconcile: asyncio.Event | None = None
 
 
 @asynccontextmanager
 async def runner_connection():
-    global _runner_http, _next_contact
+    global _runner_http, _next_contact, _reconcile
     async with httpx.AsyncClient(verify=ssl_context(), trust_env=False, timeout=30) as client:
         _runner_http = client
         _next_contact = asyncio.Event()
+        _reconcile = asyncio.Event()
         try:
-            yield
+            yield _reconcile
         finally:
             _runner_http = None
             _next_contact = None
+            _reconcile = None
 
 
 async def post(path: str, payload: dict):
@@ -84,6 +89,16 @@ async def post(path: str, payload: dict):
             # rotation. Only an authenticated heartbeat releases the request.
             await contact.wait()
             continue
+        if (
+            path.startswith("store/")
+            and response.status_code == 409
+            and _reconcile is not None
+            and response.headers.get(worker_rpc.ERROR_HEADER) == worker_rpc.EXPIRED_WRITE
+        ):
+            # The core has no receipt. Recovery inspects labels and the
+            # persisted owner before deciding how far this job progressed.
+            _reconcile.set()
+            raise asyncio.CancelledError
         response.raise_for_status()
         if path == "heartbeat":
             _next_contact = asyncio.Event()

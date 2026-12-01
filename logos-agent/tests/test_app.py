@@ -555,6 +555,7 @@ async def test_core_accepts_new_sessions_into_an_offline_queue(monkeypatch, no_p
     from app import db, model_policy, sessions
     from app.schemas import SessionCreate
 
+    monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=None))
     create = AsyncMock(return_value=21)
     scheduler = AsyncMock()
     row = {**TestRunningWorkAgain.ROW, "id": 21, "status": "queued"}
@@ -564,11 +565,18 @@ async def test_core_accepts_new_sessions_into_an_offline_queue(monkeypatch, no_p
     monkeypatch.setattr(db, "get_session", AsyncMock(return_value=row))
     monkeypatch.setattr(sessions.manager, "scheduler_pass", scheduler)
     result = await main.create_session(
-        SessionCreate(workspace_id=3, task="Check the flaky test", no_push=no_push, open_pull_request=not no_push),
+        SessionCreate(
+            workspace_id=3,
+            task="Check the flaky test",
+            no_push=no_push,
+            open_pull_request=not no_push,
+            memory_override_mb=4096,
+        ),
         principal=_principal(),
     )
     assert result.status == "queued" and result.worker_id is None
     assert create.call_args.kwargs["no_push"] is no_push
+    assert create.call_args.kwargs["memory_override_mb"] == 4096
     scheduler.assert_not_called()
 
 
@@ -659,17 +667,13 @@ def test_rejects_invalid_manual_memory_values(value):
         SessionCreate(workspace_id=3, task="Fix the flaky test", memory_override_mb=value)
 
 
-@pytest.mark.parametrize(("budget", "status_code"), [(None, 409), (4096, 422)])
-async def test_cannot_queue_manual_memory_without_a_sufficient_budget(monkeypatch, budget, status_code):
+async def test_manual_memory_must_fit_the_connected_worker(monkeypatch):
     from app.schemas import SessionCreate
 
-    if budget is None:
-        monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=None))
-    else:
-        _worker(monkeypatch, budget)
+    _worker(monkeypatch, 4096)
     with pytest.raises(HTTPException) as exc:
         await main.create_session(
             SessionCreate(workspace_id=3, task="Fix the flaky test", memory_override_mb=6144),
             principal=_principal(),
         )
-    assert exc.value.status_code == status_code
+    assert exc.value.status_code == 422

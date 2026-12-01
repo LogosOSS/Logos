@@ -154,8 +154,10 @@ async def _write(connection, worker_id, name, arguments):
             raise HTTPException(409, "Request ID already belongs to a different operation")
         return saved["result"]
     now = time.time()
-    if not now - 86400 < issued_at <= now + 300:
-        raise HTTPException(409, "Worker request expired or clocks disagree")
+    if issued_at <= now - 86400:
+        raise HTTPException(409, "Worker write expired", headers={worker_rpc.ERROR_HEADER: worker_rpc.EXPIRED_WRITE})
+    if issued_at > now + 300:
+        raise HTTPException(409, "Worker request is in the future")
     result = await _execute(connection, worker_id, name, arguments)
     await connection.execute(
         text("""

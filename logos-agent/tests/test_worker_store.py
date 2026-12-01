@@ -1,11 +1,16 @@
 """Client retry identity and the execution-only surface of the worker protocol."""
 
+import asyncio
+import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import httpx
 import pytest
-from app import db, worker_client, worker_rpc, worker_store
+from app import db, worker, worker_client, worker_rpc, worker_store
+from fastapi import HTTPException
 
 
 @pytest.mark.parametrize("failure", [None, 408, 429, 503])
@@ -59,3 +64,59 @@ def test_store_exposes_only_the_runner_operations():
     assert "analysis_checkout_key" in worker_rpc.handlers
     assert "reachable_deployments" in worker_rpc.handlers
     assert worker_store.router.routes
+
+
+@pytest.mark.parametrize("offset,expired", [(-86401, True), (3600, False)])
+async def test_core_distinguishes_expired_write_from_clock_disagreement(offset, expired):
+    conn = AsyncMock()
+    lookup = MagicMock()
+    lookup.mappings.return_value.first.return_value = None
+    conn.execute.return_value = lookup
+    body = {"_request_id": str(uuid4()), "_issued_at": int(time.time()) + offset, "session_id": 13}
+    with pytest.raises(HTTPException) as failed:
+        await worker_store._write(conn, "dev-agent", "claim_session", body)
+    assert failed.value.status_code == 409
+    assert (failed.value.headers or {}).get(worker_rpc.ERROR_HEADER) == (worker_rpc.EXPIRED_WRITE if expired else None)
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_only_expired_write_restarts_supervision_without_resubmitting(monkeypatch, expired):
+    monkeypatch.setenv("LOGOS_AGENT_CORE_URL", "https://core.invalid/api/agent")
+    monkeypatch.setenv("LOGOS_AGENT_WORKER_ID", "dev-agent")
+    monkeypatch.setattr(worker.worker_runtime, "identity_lock", lambda *_: nullcontext())
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda *_: None)
+    monkeypatch.setattr(worker_client, "headers", lambda: {})
+    requests = []
+
+    async def transport(request):
+        requests.append(request)
+        return httpx.Response(409, headers={worker_rpc.ERROR_HEADER: worker_rpc.EXPIRED_WRITE} if expired else {})
+
+    pool = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    monkeypatch.setattr(worker_client.httpx, "AsyncClient", lambda **_: pool)
+    stopped = asyncio.Event()
+
+    async def supervise(stop):
+        try:
+            async with asyncio.TaskGroup() as jobs:
+
+                async def assigned_session():
+                    try:
+                        await worker_client.post("store/transition_session", {"session_id": 13, "target": "running"})
+                    except httpx.HTTPStatusError:
+                        assert not expired
+                        stop.set()
+
+                jobs.create_task(assigned_session())
+                await stop.wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(worker, "_serve", supervise)
+    async with asyncio.timeout(2):
+        if expired:
+            with pytest.raises(RuntimeError, match="reconcile assigned sessions"):
+                await worker.run()
+        else:
+            await worker.run()
+    assert stopped.is_set() and len(requests) == 1

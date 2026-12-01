@@ -693,6 +693,8 @@ services:
       LOGOS_AGENT_ANALYSIS_REFRESH_DAYS: "${LOGOS_AGENT_ANALYSIS_REFRESH_DAYS:-30}"
       LOGOS_AGENT_DEV_BASE_URL: "${LOGOS_AGENT_DEV_BASE_URL:-https://logos-dev.aet.cit.tum.de}"
     volumes:
+      - agent_model_local:/run/logos-agent-local:ro
+      - agent_model_cloud:/run/logos-agent-cloud:ro
       - agent_artifacts:/var/lib/logos-agent/artifacts:ro
       - agent_state:/var/lib/logos-agent/state:ro
       # Mount the directory so atomic file replacement is visible on the next request.
@@ -746,6 +748,8 @@ services:
     depends_on:
       - logos-orchestrator
       - logos-webservice
+    volumes:
+      - agent_model_local:/run/logos-agent-model
     environment:
       # Existing internal trust root; only short-lived inference tokens are
       # forwarded, never this secret or credentials to session containers.
@@ -765,6 +769,8 @@ services:
       retries: 5
     depends_on:
       - logos-webservice
+    volumes:
+      - agent_model_cloud:/run/logos-agent-model
     environment:
       LOGOS_AGENT_MODEL_GATEWAY_MODE: "remote"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
@@ -796,6 +802,8 @@ services:
       - internal
 
 volumes:
+  agent_model_local:
+  agent_model_cloud:
   data_volume:
   postgres_data:
   agent_artifacts:

@@ -16,6 +16,10 @@ from fastapi.encoders import jsonable_encoder
 
 logger = logging.getLogger(__name__)
 
+# Only an expired, unacknowledged write requires adoption from durable state.
+ERROR_HEADER = "X-Logos-Worker-Error"
+EXPIRED_WRITE = "expired-write"
+
 handlers: dict[str, Callable] = {}
 writes: set[str] = set()
 enabled = False

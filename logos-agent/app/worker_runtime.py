@@ -34,6 +34,19 @@ def container_labels() -> dict[str, str]:
     return {_INSTALLATION_LABEL: _active_id} if _active_id else {}
 
 
+def mark_agent_creation(directory: Path) -> None:
+    """Persist the create intent before handing any work to Docker."""
+    with (directory / "agent-create-intent").open("x") as intent:
+        os.fsync(intent.fileno())
+    # Sync both entries in case this also was the first use of the session directory.
+    for parent in (directory, directory.parent):
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 @contextmanager
 def identity_lock(core_url: str, worker_id: str):
     """Hold until all execution tasks have stopped, including on supervisor restart."""

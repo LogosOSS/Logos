@@ -671,7 +671,7 @@ an `Authorization` header, and the token is what authorises the read.
   running first: the same pause the capacity logic uses, which detaches the
   container from the session network and ends the upstream generation
   cleanly. The rows stay `paused`, the new runner adopts them, and the
-  scheduler resumes them mid-task. `stop_grace_period` is 30 s for this, and
+  scheduler resumes them mid-task. `stop_grace_period` is 60 s for this, and
   whatever cannot be frozen in time simply runs through the deploy as it did
   before.
 - **A session ends when it is done, not when a clock says so.** There is no

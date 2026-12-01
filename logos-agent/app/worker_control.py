@@ -90,8 +90,9 @@ async def heartbeat(body: Heartbeat, request: Request, name: str = Depends(worke
     global _last_logged_state
     now = time.monotonic()
     if not _last_logged_state or _last_logged_state[:2] != (name, body.ready) or now - _last_logged_state[2] >= 30:
-        logger.info("Worker %s ready=%s, last contact %s", name, body.ready, registered.isoformat())
-    _last_logged_state = (name, body.ready, now)
+        log_name = name.replace("\r", "").replace("\n", "")
+        logger.info("Worker %s ready=%s, last contact %s", log_name, body.ready, registered.isoformat())
+        _last_logged_state = (name, body.ready, now)
     return {"last_contact": registered, "commands": _take_commands(name) if body.ready else []}
 
 

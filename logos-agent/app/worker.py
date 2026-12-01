@@ -30,7 +30,7 @@ from .sessions import artifact_dir, held_memory_mb, manager
 from .worker_control import Heartbeat, Resources
 
 logger = logging.getLogger(__name__)
-_HEALTH = Path("/tmp/logos-agent-worker-heartbeat")
+_HEALTH = Path("/run/logos-agent-worker/heartbeat")
 _INTERVAL = 5
 
 
@@ -157,8 +157,16 @@ async def run() -> None:
         loop.add_signal_handler(sig, stop.set)
     _HEALTH.unlink(missing_ok=True)
     with worker_runtime.identity_lock(worker_client.core_url(), os.environ["LOGOS_AGENT_WORKER_ID"]):
-        async with worker_client.runner_connection():
-            await _serve(stop)
+        async with worker_client.runner_connection() as reconcile:
+            async with asyncio.TaskGroup() as tasks:
+                service = tasks.create_task(_serve(stop))
+                recovery = tasks.create_task(reconcile.wait())
+                await asyncio.wait((service, recovery), return_when=asyncio.FIRST_COMPLETED)
+                if reconcile.is_set():
+                    service.cancel()
+                recovery.cancel()
+            if reconcile.is_set():
+                raise RuntimeError("Core cannot confirm an expired write; restarting to reconcile assigned sessions")
 
 
 async def _serve(stop: asyncio.Event) -> None:

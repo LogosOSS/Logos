@@ -73,12 +73,15 @@ class _RelayResponse(StreamingResponse):
             await self.client.aclose()
 
 
-async def _forward(request: Request, url: str, headers: dict[str, str], *, worker_side: bool):
+async def _forward(
+    request: Request, endpoint: str, path: str, headers: dict[str, str], *, gateway: _MODE | None = None
+):
     for name in _REQUEST_HEADERS:
         if name in request.headers:
             headers[name] = request.headers[name]
     client = httpx.AsyncClient(
-        verify=worker_client.ssl_context() if worker_side else True,
+        verify=worker_client.ssl_context() if gateway is None else True,
+        transport=httpx.AsyncHTTPTransport(uds=f"/run/logos-agent-{gateway}/gateway.sock") if gateway else None,
         timeout=_STREAM_TIMEOUT,
         trust_env=False,
     )
@@ -102,8 +105,11 @@ async def _forward(request: Request, url: str, headers: dict[str, str], *, worke
     else:
         content = body()
     req = client.build_request(
-        request.method, url, params=request.query_params.multi_items(), headers=headers, content=content
+        request.method, endpoint, params=request.query_params.multi_items(), headers=headers, content=content
     )
+    # Only the path component comes from the session. The transport, scheme,
+    # authority and API prefix are selected by the installation.
+    req.url = req.url.copy_with(path=f"{req.url.path.rstrip('/')}/{path}")
     pending = asyncio.create_task(client.send(req, stream=True))
     peer = asyncio.create_task(disconnected())
     try:
@@ -143,7 +149,7 @@ def relay(mode: _MODE) -> FastAPI:
         headers["X-Logos-Worker-Address"] = request.client.host
         if mode == "cloud":
             headers["X-Logos-Session-Grant"] = _grant(request, "authorization")
-        return await _forward(request, worker_client.url(f"model/{mode}/v1/{path}"), headers, worker_side=True)
+        return await _forward(request, worker_client.url(f"model/{mode}/v1"), path, headers)
 
     return app
 
@@ -156,11 +162,9 @@ async def forward_model(mode: _MODE, path: str, request: Request, worker_id: str
         "X-Logos-Worker-Address": _address(worker_id, request.headers.get("X-Logos-Worker-Address", "")),
         "X-Logos-Worker-Proof": "Bearer " + settings.internal_secret,
     }
-    host = "logos-agent-gateway"
     if mode == "cloud":
-        host = "logos-agent-remote-gateway"
         headers["Authorization"] = _grant(request, "x-logos-session-grant")
-    return await _forward(request, f"http://{host}/v1/{path}", headers, worker_side=False)
+    return await _forward(request, "http://localhost/v1", path, headers, gateway=mode)
 
 
 for method in _METHODS:
@@ -189,4 +193,4 @@ async def scheduler_snapshot(_: str = Depends(require_worker)):
 if __name__ == "__main__":
     if sys.argv[1:] not in (["local"], ["cloud"]):
         raise SystemExit("usage: python -m app.worker_model {local|cloud}")
-    uvicorn.run(relay(sys.argv[1]), host="0.0.0.0", port=80, proxy_headers=False, access_log=False)
+    uvicorn.run(relay(sys.argv[1]), host="sandbox-model-listener", port=80, proxy_headers=False, access_log=False)
