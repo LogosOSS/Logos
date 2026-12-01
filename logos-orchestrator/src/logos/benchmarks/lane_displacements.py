@@ -48,6 +48,22 @@ def rows(provider_id: int | None = None) -> list[dict]:
         return [dict(row) for row in result]
 
 
+def get(provider_id: int, lane_id: str) -> dict | None:
+    """The journaled lane as it is now, or None once it has gone."""
+    found = [row for row in rows(provider_id) if row["lane_id"] == lane_id]
+    return found[0] if found else None
+
+
+def mark_restored(provider_id: int, lane_id: str) -> None:
+    """The lane is loaded again; only its recorded sleep is left."""
+    with DBManager() as db:
+        db.session.execute(
+            text("UPDATE lane_displacements SET restored = true WHERE provider_id = :pid AND lane_id = :lane"),
+            {"pid": provider_id, "lane": lane_id},
+        )
+        db.session.commit()
+
+
 def forget(provider_id: int, lane_id: str | None = None) -> int:
     """Drop one journaled lane, or all of a worker's; returns the count."""
     with DBManager() as db:

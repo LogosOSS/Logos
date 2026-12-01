@@ -1332,7 +1332,11 @@ async def internal_retry_lane_restore(data: InternalLaneRestoreRequest, request:
 async def internal_dismiss_lane_restore(data: InternalLaneRestoreRequest, request: Request):
     """Stop restoring a lane that is not wanted back."""
     _require_internal_secret(request)
-    if not await _lane_restore_service().dismiss(data.provider_id, data.lane_id):
+    try:
+        removed = await _lane_restore_service().dismiss(data.provider_id, data.lane_id)
+    except RestoreRecordError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not removed:
         raise HTTPException(status_code=404, detail="This lane is no longer waiting to be restored")
     return {"provider_id": data.provider_id, "lane_id": data.lane_id, "dismissed": True}
 

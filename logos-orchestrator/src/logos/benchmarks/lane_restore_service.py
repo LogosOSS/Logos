@@ -21,8 +21,12 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 RETRY_DELAY_S = 120.0
 MAX_LOCKED_DELAY_S = 900.0
+# Doubling past this changes nothing: the delay is capped long before.
+_MAX_BACKOFF_EXPONENT = 16
 NOTIFICATION_TYPE = "lane_restore_failed"
 _SERVING = {"loaded", "running", "sleeping"}
+# A lane in these states is on its way or waiting for the planner.
+_WAITING = {"starting", "cold"}
 
 
 class LaneRestoreService:
@@ -31,7 +35,8 @@ class LaneRestoreService:
         self.planner = planner
         self.notify = notify
         self._tasks: dict[int, asyncio.Task] = {}
-        self._reserved: dict[int, set[int]] = {}
+        # GPUs of the locked lanes still to come back, by worker and lane.
+        self._reserved: dict[int, dict[str, set[int]]] = {}
 
     # ------------------------------------------------------------------
     # Journal
@@ -55,7 +60,8 @@ class LaneRestoreService:
 
     def reserved_gpus(self) -> dict[int, set[int]]:
         """GPUs of locked lanes still to come back; the planner skips them."""
-        return {pid: set(gpus) for pid, gpus in self._reserved.items() if gpus}
+        union = {pid: set().union(*lanes.values()) for pid, lanes in self._reserved.items() if lanes}
+        return {pid: gpus for pid, gpus in union.items() if gpus}
 
     # ------------------------------------------------------------------
     # Restore
@@ -80,9 +86,22 @@ class LaneRestoreService:
         return await asyncio.to_thread(journal.retry, provider_id, lane_id)
 
     async def dismiss(self, provider_id: int, lane_id: str) -> int:
+        """An operator does not want the lane back; returns the entries gone.
+
+        A lane the worker lacks also leaves its locks' restore records.
+        """
+        if await asyncio.to_thread(journal.get, provider_id, lane_id) is None:
+            return 0
+        if lane_id not in self._present(provider_id):
+            await self.planner.forget_restored_lane(provider_id, lane_id)
         removed = await asyncio.to_thread(journal.forget, provider_id, lane_id)
         self._release(provider_id, lane_id)
         return removed
+
+    async def _complete(self, provider_id: int, lane_id: str) -> None:
+        """The lane is back as recorded: only the journal entry goes."""
+        await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        self._release(provider_id, lane_id)
 
     async def status(self) -> list[dict[str, Any]]:
         """The lanes still to come back, for the maintenance panel."""
@@ -111,16 +130,15 @@ class LaneRestoreService:
             rows = await asyncio.to_thread(journal.rows, provider_id)
             if not self._worker_ready(provider_id):
                 return
-            snapshot = self.registry.peek_runtime_snapshot(provider_id) or {}
-            present = {
-                str(lane.get("lane_id")): lane
-                for lane in (snapshot.get("runtime") or {}).get("lanes") or []
-                if isinstance(lane, dict)
-            }
-            # Locked lanes first: they hold the GPUs the others would take.
-            for row in sorted(rows, key=lambda item: not self._locked(item)):
-                await self._notify_if_due(row)
-                await self._restore_lane(provider_id, row, present.get(row["lane_id"]))
+            # Sleepers first, each asleep before an awake lane takes its GPUs.
+            # Locked lanes go first within each: they hold the GPUs of others.
+            for row in sorted(rows, key=lambda item: (not item["sleeping"], not self._locked(item))):
+                # Fresh: an operator may have dismissed or retried it meanwhile.
+                current = await asyncio.to_thread(journal.get, provider_id, row["lane_id"])
+                if current is None:
+                    continue
+                await self._notify_if_due(current)
+                await self._restore_lane(provider_id, current, self._present(provider_id).get(current["lane_id"]))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -139,31 +157,57 @@ class LaneRestoreService:
     async def _restore_lane(self, provider_id: int, row: dict, lane: dict | None) -> None:
         lane_id, config = row["lane_id"], row["lane_config"]
         if lane is not None:
-            if lane.get("transition") is None and lane.get("runtime_state") in _SERVING:
-                await self.dismiss(provider_id, lane_id)  # never stopped, or already back
-            return
-        if not row["due"] or (row["status"] == "failed" and not self._locked(row)):
-            return
-        if benchmark_reservations.is_nightly_reserved(provider_id, str(config["model"])):
+            if lane.get("transition") is not None or lane.get("runtime_state") in _WAITING:
+                return
+            if lane.get("runtime_state") in _SERVING:
+                await self._settle_present(provider_id, row, lane)
+                return
+        if not self._due(row) or benchmark_reservations.is_nightly_reserved(provider_id, str(config["model"])):
             return
         restorer = LaneRestorer(self.registry)
         try:
+            if lane is not None:
+                # It exists but does not serve; add_lane would refuse it.
+                await restorer.remove_lane(provider_id, lane_id)
             await restorer.add_lane(provider_id, config)
             if row["sleeping"]:
+                await asyncio.to_thread(journal.mark_restored, provider_id, lane_id)
                 await restorer.sleep_lane(provider_id, config)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - every failure is journaled and retried or reported
             await self._record_failure(provider_id, row, exc)
             return
-        await self.dismiss(provider_id, lane_id)
+        await self._complete(provider_id, lane_id)
         logger.info("Restored lane %s on provider=%s after %s", lane_id, provider_id, row["reason"])
+
+    async def _settle_present(self, provider_id: int, row: dict, lane: dict) -> None:
+        """A lane the worker serves: done, unless its sleep is still owed."""
+        asleep = lane.get("sleep_state") == "sleeping" or lane.get("runtime_state") == "sleeping"
+        if not (row["restored"] and row["sleeping"]) or asleep:
+            await self._complete(provider_id, row["lane_id"])  # never stopped, or back as recorded
+            return
+        if not self._due(row):
+            return
+        try:
+            await LaneRestorer(self.registry).sleep_lane(provider_id, row["lane_config"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - journaled and retried or reported
+            await self._record_failure(provider_id, row, exc)
+            return
+        await self._complete(provider_id, row["lane_id"])
+
+    def _due(self, row: dict) -> bool:
+        """Whether the next attempt may go: it is time, and not given up."""
+        return bool(row["due"]) and not (row["status"] == "failed" and not self._locked(row))
 
     async def _record_failure(self, provider_id: int, row: dict, exc: Exception) -> None:
         attempts = row["attempts"] + 1
         locked = self._locked(row)
         gave_up = not locked and attempts >= MAX_ATTEMPTS
-        delay = min(RETRY_DELAY_S * 2 ** (attempts - 1), MAX_LOCKED_DELAY_S) if locked else RETRY_DELAY_S
+        exponent = min(attempts - 1, _MAX_BACKOFF_EXPONENT)
+        delay = min(RETRY_DELAY_S * 2**exponent, MAX_LOCKED_DELAY_S) if locked else RETRY_DELAY_S
         error = str(exc) or type(exc).__name__
         logger.warning(
             "Restoring lane %s on provider=%s failed (attempt %d): %s", row["lane_id"], provider_id, attempts, error
@@ -218,16 +262,23 @@ class LaneRestoreService:
         pid, lane_id = int(row["provider_id"]), row["lane_id"]
         return self.planner.is_lane_locked(pid, lane_id) or self.planner.is_worker_locked(pid)
 
+    def _present(self, provider_id: int) -> dict[str, dict]:
+        """The lanes the worker reports, by id."""
+        runtime = (self.registry.peek_runtime_snapshot(provider_id) or {}).get("runtime") or {}
+        return {str(lane.get("lane_id")): lane for lane in runtime.get("lanes") or [] if isinstance(lane, dict)}
+
     def _reserve(self, provider_id: int, entries: dict[str, dict]) -> None:
         for lane_id, entry in entries.items():
             if not (self.planner.is_lane_locked(provider_id, lane_id) or self.planner.is_worker_locked(provider_id)):
                 continue
-            self._reserved.setdefault(provider_id, set()).update(self._gpus(provider_id, entry["lane_config"]))
+            self._reserved.setdefault(provider_id, {})[lane_id] = self._gpus(provider_id, entry["lane_config"])
 
     def _release(self, provider_id: int, lane_id: str | None) -> None:
-        # The next kick recomputes this from the journal.
-        if lane_id is None or provider_id in self._reserved:
+        """Drop one lane's claim, or all of the worker's; others keep theirs."""
+        if lane_id is None:
             self._reserved.pop(provider_id, None)
+        else:
+            self._reserved.get(provider_id, {}).pop(lane_id, None)
 
     def _gpus(self, provider_id: int, lane_config: dict) -> set[int]:
         raw = str(lane_config.get("gpu_devices") or "").replace(" ", "")

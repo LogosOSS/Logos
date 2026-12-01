@@ -17,14 +17,14 @@ MODEL = "JetBrains/Mellum"
 CONFIG = {"lane_id": LANE, "model": MODEL, "vllm": True, "gpu_devices": "0,1"}
 
 
-def _lane(lane_id=LANE, state="running", transition=None):
+def _lane(lane_id=LANE, state="running", transition=None, gpus="0,1", sleeping=False):
     return {
         "lane_id": lane_id,
         "model": MODEL,
-        "runtime_state": state,
-        "sleep_state": "awake",
+        "runtime_state": "sleeping" if sleeping else state,
+        "sleep_state": "sleeping" if sleeping else "awake",
         "transition": transition,
-        "lane_config": {**CONFIG, "lane_id": lane_id},
+        "lane_config": {**CONFIG, "lane_id": lane_id, "gpu_devices": gpus},
     }
 
 
@@ -35,6 +35,8 @@ class _Journal:
         self.rows = {}
         monkeypatch.setattr(journal, "record", self.record)
         monkeypatch.setattr(journal, "rows", self.read)
+        monkeypatch.setattr(journal, "get", self.get)
+        monkeypatch.setattr(journal, "mark_restored", self.mark_restored)
         monkeypatch.setattr(journal, "forget", self.forget)
         monkeypatch.setattr(journal, "mark_failed", self.mark_failed)
         monkeypatch.setattr(journal, "mark_notified", self.mark_notified)
@@ -58,6 +60,7 @@ class _Journal:
                     "last_error": None,
                     "next_attempt_at": None,
                     "notified_at": None,
+                    "restored": False,
                     "displaced_at": datetime(2026, 11, 29, 4, tzinfo=UTC),
                     "age_s": 60,
                     "due": True,
@@ -66,6 +69,13 @@ class _Journal:
 
     def read(self, provider_id=None):
         return [dict(r) for k, r in self.rows.items() if provider_id in (None, k[0])]
+
+    def get(self, provider_id, lane_id):
+        row = self.rows.get((provider_id, lane_id))
+        return dict(row) if row else None
+
+    def mark_restored(self, provider_id, lane_id):
+        self.rows[(provider_id, lane_id)]["restored"] = True
 
     def forget(self, provider_id, lane_id=None):
         keys = [k for k in self.rows if k[0] == provider_id and lane_id in (None, k[1])]
@@ -120,6 +130,10 @@ class _Planner:
 
     def __init__(self, locked=()):
         self.locked = set(locked)
+        self.forgotten = []
+
+    async def forget_restored_lane(self, provider_id, lane_id):
+        self.forgotten.append((provider_id, lane_id))
 
     def is_lane_locked(self, provider_id, lane_id):  # noqa: ARG002
         return lane_id in self.locked
@@ -155,17 +169,26 @@ def _journal_and_restore(service, table, *, restorer):  # noqa: ARG001
 
 
 class _Restorer:
-    def __init__(self, fail=0):
-        self.fail, self.added, self.slept = fail, [], []
+    def __init__(self, fail=0, sleep_fail=0, gate=None):
+        self.fail, self.sleep_fail, self.gate = fail, sleep_fail, gate
+        self.added, self.slept, self.removed = [], [], []
 
     async def add_lane(self, provider_id, config):  # noqa: ARG002
+        if self.gate is not None:
+            await self.gate.wait()
         if self.fail:
             self.fail -= 1
             raise RuntimeError("not enough VRAM")
         self.added.append(config["lane_id"])
 
     async def sleep_lane(self, provider_id, config):  # noqa: ARG002
+        if self.sleep_fail:
+            self.sleep_fail -= 1
+            raise RuntimeError("sleep refused")
         self.slept.append(config["lane_id"])
+
+    async def remove_lane(self, provider_id, lane_id):  # noqa: ARG002
+        self.removed.append(lane_id)
 
 
 def _use(monkeypatch, restorer):
@@ -294,3 +317,164 @@ def test_status_lists_what_the_panel_shows(table):
     (entry,) = asyncio.run(service.status())
     assert (entry["provider_name"], entry["lane_id"], entry["gpu_devices"]) == ("deioma", LANE, "0,1")
     assert (entry["locked"], entry["reason"], entry["status"]) == (True, "calibration", "pending")
+
+
+def test_sleepers_are_restored_before_awake_lanes_that_share_their_gpus(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    awake, sleeper = _lane("a-awake"), _lane("b-sleeper", sleeping=True)
+    service = _service([awake, sleeper])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)
+
+    assert restorer.added == ["b-sleeper", "a-awake"]
+    assert restorer.slept == ["b-sleeper"]
+
+
+def test_a_failed_sleep_is_tried_again_and_the_lane_is_not_dropped_awake(table, monkeypatch):
+    restorer = _Restorer(sleep_fail=1)
+    _use(monkeypatch, restorer)
+    service = _service([_lane(sleeping=True)])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)  # the lane loads, its sleep fails
+    assert restorer.added == [LANE] and restorer.slept == []
+    assert table.rows[(PROVIDER, LANE)]["restored"] is True
+    service.registry.lanes = [_lane()]  # loaded and awake
+
+    table.rows[(PROVIDER, LANE)]["due"] = True
+    _pass(service)
+
+    assert restorer.slept == [LANE]
+    assert restorer.added == [LANE]  # not loaded a second time
+    assert table.rows == {}
+
+
+def test_a_lane_that_was_never_stopped_and_slept_before_is_not_put_to_sleep(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane(sleeping=True)])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = [_lane()]  # woken by demand, never restored by us
+
+    _pass(service)
+
+    assert restorer.slept == [] and table.rows == {}
+
+
+def test_a_lane_in_the_error_state_is_removed_and_loaded_again(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = [_lane(state="error")]
+
+    _pass(service)
+
+    assert restorer.removed == [LANE] and restorer.added == [LANE]
+    assert table.rows == {}
+
+
+def test_a_lane_that_is_starting_is_waited_for(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = [_lane(state="starting")]
+
+    _pass(service)
+
+    assert restorer.added == [] and len(table.rows) == 1
+
+
+def test_a_dismissed_lane_is_not_loaded_by_a_pass_that_already_started(table, monkeypatch):
+    gate = asyncio.Event
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    first, second = _lane("a-lane", gpus="0"), _lane("b-lane", gpus="1")
+    service = _service([first, second])
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    async def run():
+        restorer.gate = gate()
+        await service.kick()
+        await asyncio.sleep(0)  # the pass waits in the load of a-lane
+        assert await service.dismiss(PROVIDER, "b-lane") == 1
+        restorer.gate.set()
+        await asyncio.gather(*service._tasks.values())
+
+    asyncio.run(run())
+
+    assert restorer.added == ["a-lane"]
+    assert (PROVIDER, "b-lane") not in table.rows
+
+
+def test_dismissing_a_missing_lane_also_clears_the_planner_restore_record(table):
+    planner = _Planner(locked={LANE})
+    service = _service([_lane()], planner=planner)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    assert asyncio.run(service.dismiss(PROVIDER, LANE)) == 1
+
+    assert planner.forgotten == [(PROVIDER, LANE)]
+
+
+def test_dismissing_a_lane_the_worker_runs_leaves_the_planner_alone(table):
+    planner = _Planner(locked={LANE})
+    service = _service([_lane()], planner=planner)
+    service.journal_lanes(PROVIDER)
+
+    assert asyncio.run(service.dismiss(PROVIDER, LANE)) == 1
+
+    assert planner.forgotten == []
+
+
+def test_a_restore_that_succeeds_does_not_touch_the_planner_records(table, monkeypatch):
+    planner = _Planner(locked={LANE})
+    _use(monkeypatch, _Restorer())
+    service = _service([_lane()], planner=planner)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+
+    _pass(service)
+
+    assert table.rows == {} and planner.forgotten == []
+
+
+def test_finishing_one_locked_lane_keeps_the_gpus_of_another_reserved(table, monkeypatch):
+    _use(monkeypatch, _Restorer())
+    lanes = [_lane("a-lane", gpus="0"), _lane("b-lane", gpus="1")]
+    service = _service(lanes, planner=_Planner(locked={"a-lane", "b-lane"}))
+    service.journal_lanes(PROVIDER)
+    assert service.reserved_gpus() == {PROVIDER: {0, 1}}
+
+    asyncio.run(service._complete(PROVIDER, "a-lane"))
+
+    assert service.reserved_gpus() == {PROVIDER: {1}}
+
+
+def test_a_dismissal_keeps_the_gpus_of_other_pending_lanes_reserved(table):
+    lanes = [_lane("a-lane", gpus="0"), _lane("b-lane", gpus="1")]
+    service = _service(lanes, planner=_Planner(locked={"a-lane", "b-lane"}))
+    service.journal_lanes(PROVIDER)
+
+    asyncio.run(service.dismiss(PROVIDER, "a-lane"))
+
+    assert service.reserved_gpus() == {PROVIDER: {1}}
+
+
+def test_the_backoff_of_a_locked_lane_survives_a_thousand_failures(table, monkeypatch):
+    seen = []
+    monkeypatch.setattr(journal, "mark_failed", lambda pid, lane, error, delay, *, gave_up: seen.append(delay))
+    service = _service([_lane()], planner=_Planner(locked={LANE}))
+    service.journal_lanes(PROVIDER)
+    row = {**table.rows[(PROVIDER, LANE)], "attempts": 5000}
+
+    asyncio.run(service._record_failure(PROVIDER, row, RuntimeError("no room")))
+
+    assert seen == [module.MAX_LOCKED_DELAY_S]

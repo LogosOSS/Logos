@@ -206,3 +206,15 @@ async def test_retry_and_dismiss_need_the_secret_and_the_service(coordinator, mo
         with pytest.raises(HTTPException) as exc:
             await call(body, _request())
         assert exc.value.status_code == 503
+
+
+async def test_a_dismissal_the_planner_cannot_record_answers_409_and_keeps_the_lane(lane_restore):
+    from logos.capacity.capacity_planner import RestoreRecordError
+
+    lane_restore.dismiss.side_effect = RestoreRecordError("the record could not be updated")
+    body = module.InternalLaneRestoreRequest(provider_id=3, lane_id="a")
+
+    with pytest.raises(HTTPException) as exc:
+        await module.internal_dismiss_lane_restore(body, _request())
+
+    assert exc.value.status_code == 409

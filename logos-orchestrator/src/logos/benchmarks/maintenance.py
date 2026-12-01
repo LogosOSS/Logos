@@ -72,10 +72,6 @@ class MaintenanceCoordinator:
             token = str(uuid.uuid4())
             if not store.claim_calibration(provider_id, token, automatic):
                 raise MaintenanceBusyError("This worker already has a calibration claim")
-            if self.lane_restore is not None:
-                # Before the worker can stop a lane. A lane the run leaves alone
-                # is dropped from the journal by the first restore pass.
-                self.lane_restore.journal_lanes(provider_id)
             dispatched = False
 
             def on_dispatched(_):
@@ -85,6 +81,10 @@ class MaintenanceCoordinator:
                 dispatched = True
 
             try:
+                if self.lane_restore is not None:
+                    # Before the worker can stop a lane, and inside the try: a
+                    # failure here must release the claim like any other.
+                    self.lane_restore.journal_lanes(provider_id)
                 result = await send(on_dispatched)
             except LogosNodeCommandRejectedError as exc:
                 if SESSION_ALREADY_RUNNING not in str(exc):

@@ -824,3 +824,16 @@ async def test_reconcile_starts_the_lane_restore_without_waiting_for_the_slot(co
     service.lane_restore.kick = AsyncMock()
     await service.reconcile()
     service.lane_restore.kick.assert_awaited_once()
+
+
+async def test_a_failed_journal_write_releases_the_claim_before_anything_is_sent(coordinator):
+    service, state = coordinator
+    service.lane_restore = MagicMock()
+    service.lane_restore.journal_lanes.side_effect = RuntimeError("database down")
+    sent = AsyncMock()
+
+    with pytest.raises(RuntimeError):
+        await service.start_calibration(1, sent)
+
+    sent.assert_not_awaited()
+    assert state["claim"] is None

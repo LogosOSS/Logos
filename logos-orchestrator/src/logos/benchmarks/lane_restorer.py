@@ -89,6 +89,20 @@ class LaneRestorer:
         await self.wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
         self.registry.update_desired_lane_add(provider_id, config, lane_id=lane_id)
 
+    async def remove_lane(self, provider_id: int, lane_id: str) -> None:
+        """Remove a lane that does not serve and wait until it is gone."""
+        self.require_lease()
+        replies: list = []
+        try:
+            await self.registry.send_command(
+                provider_id, "delete_lane", {"lane_id": lane_id}, timeout_seconds=900, on_dispatched=replies.append
+            )
+        except LogosNodeCommandError as exc:
+            if not lane_not_found(exc, lane_id):
+                raise
+        if replies:
+            await self.wait_for_lane_status(provider_id, lane_id, replies[0].result(), None)
+
     async def sleep_lane(self, provider_id: int, config: dict[str, Any]) -> None:
         """Put a restored lane to sleep and wait until it is reported asleep."""
         self.require_lease()
