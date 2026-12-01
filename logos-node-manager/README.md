@@ -328,7 +328,8 @@ address is `NODE_MANAGER_LOGOS_URL`. The key depends on the kind of host:
   orders for the first time. The worker compose file builds the address from `LOGOS_URL`.
 * A **core host** has no worker key. It has a deployer key that its Logos made on the page Deployments:
   `NODE_MANAGER_DEPLOYER_KEY`. The core compose file builds it from `LOGOS_DEPLOYER_KEY`, and the address from the domain
-  of the host.
+  of the host (`LOGOS_DOMAIN`). Inside the core deployer container, Docker maps that domain to the host gateway.
+  Polls reach the HTTPS proxy on the same host and use the configured domain for TLS verification.
 
 Without the address and the key, the host takes no orders from Logos.
 
@@ -390,7 +391,7 @@ of a deployment would otherwise restart the manager in the middle of its own dep
   manager image that a self-update keeps (see "Self-update"). After a failure every image stays.
 * **The address that must answer** is `<Logos>/api/info` by default (`NODE_MANAGER_LOGOS_URL`). It
   shows that the whole way, from the proxy to the webservice, works. Set `NODE_MANAGER_CORE_HEALTH_URL` to check another
-  address, for example if the host cannot reach its own public address. The check cannot be switched off.
+  address. The check cannot be switched off.
 * **The registry login** is read from the directory `.docker` of the Logos directory (the compose file sets
   `DOCKER_CONFIG` to it). GHCR needs no login. To pull from another registry that needs one (`REGISTRY` in the `.env`
   file), run `DOCKER_CONFIG=/opt/logos/.docker docker login <registry>` on the host. A new login is visible at once. A
