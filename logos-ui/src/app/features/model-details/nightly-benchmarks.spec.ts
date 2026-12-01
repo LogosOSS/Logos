@@ -89,7 +89,7 @@ describe('Nightly benchmark management', () => {
     expect(details.querySelector('[role="alert"]')?.textContent).toContain('Worker recovery is pending');
   });
 
-  it('shows the workload inline and enables scheduling after applying the selection', async () => {
+  it('shows the current workload and enables scheduling after applying a saved dataset', async () => {
     const fixture = TestBed.createComponent(NightlySettingsHost);
     fixture.detectChanges();
     const worker = fixture.componentInstance.worker();
@@ -104,11 +104,15 @@ describe('Nightly benchmark management', () => {
     const toggle = section.querySelector<HTMLButtonElement>('.nightly__toggle')!;
     const scheduleButtons = Array.from(section.querySelectorAll('.nightly__actions button'));
     expect(scheduleButtons.map(button => button.textContent.trim())).toEqual(['Enable automatic benchmarks']);
-    expect(workload.labels?.[0].textContent).toBe('Request workload');
-    expect(workload.closest('details')).toBeNull();
+    expect(workload.labels?.[0].textContent).toBe('Dataset source');
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toBe('Hugging Face · GSM8K');
+    const picker = workload.closest('details')!;
+    expect(picker.open).toBe(false);
+    picker.querySelector('summary')!.click();
+    expect(picker.open).toBe(true);
     expect(toggle.disabled).toBe(false);
 
-    workload.value = dataset.id;
+    workload.value = Array.from(workload.options).find(option => option.textContent.includes('Saved requests'))!.value;
     workload.dispatchEvent(new Event('change'));
     fixture.detectChanges();
     expect(toggle.disabled).toBe(true);
@@ -124,8 +128,82 @@ describe('Nightly benchmark management', () => {
     await save.mock.results[0].value;
     fixture.detectChanges();
     expect(worker.selectedWorkload).toBe(dataset.id);
-    expect(workload.value).toBe(dataset.id);
+    expect(workload.selectedOptions[0].textContent).toContain(dataset.name);
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain(dataset.name);
     expect(toggle.disabled).toBe(false);
+  });
+
+  it('groups saved snapshots, keeps the active snapshot and requires an explicit choice from another group', async () => {
+    const fixture = TestBed.createComponent(NightlySettingsHost);
+    fixture.detectChanges();
+    const snapshot = (id: string, name: string, provenance = 'synthetic') => ({
+      id: id.padEnd(64, '0'), name, provenance, request_count: 10, created_at: '2026-11-25T05:00:00Z',
+    });
+    const smokeA = snapshot('abc', 'Nightly smoke');
+    const smokeB = snapshot('abd', 'Nightly smoke');
+    const newer = snapshot('c', 'Coding pilot · v2');
+    const active = snapshot('d', 'Coding pilot · v1');
+    const distinctSource = snapshot('e', 'Nightly smoke', 'production');
+    const state = { ...control.state()!, workload_id: active.id, workloads: [smokeA, smokeB, newer, active, distinctSource] };
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush(state);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const section: HTMLElement = fixture.nativeElement.querySelector('section');
+    const picker = section.querySelector<HTMLSelectElement>('#nightly-workload-31')!;
+    const snapshots = () => section.querySelector<HTMLSelectElement>('#nightly-snapshot-31')!;
+    const apply = () => Array.from(section.querySelectorAll('button')).find(button => button.textContent.trim() === 'Apply dataset');
+    const selectOption = async (select: HTMLSelectElement, value: string) => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    section.querySelector('summary')!.click();
+    expect(picker.querySelectorAll('optgroup option')).toHaveLength(3);
+    expect(picker.selectedOptions[0].textContent).toContain('Coding pilot · 2 snapshots');
+    expect(snapshots().value).toBe(active.id);
+    expect(snapshots().selectedOptions[0].textContent).toBe('v1 · 2026-11-25 · 10 requests');
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain('Coding pilot · v1');
+    const activeGroup = picker.value;
+    const smoke = Array.from(picker.options).find(option => option.textContent.trim().startsWith('Nightly smoke'))!;
+    await selectOption(picker, smoke.value);
+    const worker = fixture.componentInstance.worker();
+    const refresh = worker.refresh();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...state, workloads: [...state.workloads] });
+    await refresh;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(snapshots().selectedIndex).toBe(0);
+    expect(snapshots().value).toBe('');
+    expect(apply()).toBeUndefined();
+    expect(snapshots().options[1].textContent).toBe(`${smokeA.id.slice(0, 8)} · 2026-11-25 · 10 requests`);
+    expect(snapshots().options[2].textContent).toContain(smokeB.id.slice(0, 8));
+
+    await selectOption(snapshots(), smokeB.id);
+    expect(apply()).toBeDefined();
+    const editor = picker.closest('details')!;
+    editor.querySelector('summary')!.click();
+    editor.dispatchEvent(new Event('toggle'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(editor.open).toBe(false);
+    expect(picker.value).toBe(activeGroup);
+    expect(snapshots().value).toBe(active.id);
+    expect(apply()).toBeUndefined();
+
+    editor.querySelector('summary')!.click();
+    await selectOption(picker, smoke.value);
+    await selectOption(snapshots(), smokeB.id);
+    apply()!.click();
+    const configure = http.expectOne('/api/logosdb/model_benchmarks/nightly/configure');
+    expect(configure.request.body).toMatchObject({ workload_id: smokeB.id, expected_workload_id: active.id });
+    configure.flush({ ...state, workload_id: smokeB.id });
+    await Promise.resolve();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...state, workload_id: smokeB.id });
+    await fixture.whenStable();
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain(smokeB.id.slice(0, 8));
   });
 
   it('changes the dataset with the saved dataset as its compare-and-set expectation', async () => {

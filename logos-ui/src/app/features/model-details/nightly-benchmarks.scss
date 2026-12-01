@@ -10,7 +10,7 @@
   cursor: pointer;
 }
 
-button:focus-visible, input:focus-visible, select:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 2px solid rgb(var(--color-primary-500));
   outline-offset: 2px;
 }
@@ -111,6 +111,17 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   }
 
   select + label, button { margin-top: 8px; }
+}
+
+.nightly__dataset-picker {
+  margin-top: 4px;
+
+  summary {
+    width: fit-content;
+    padding: 8px 0;
+    color: rgb(var(--color-text-accent));
+    cursor: pointer;
+  }
 }
 
 @media (max-width: 480px) { .nightly button { width: 100%; } }

@@ -53,6 +53,9 @@ Nightly uses the environment's model selection from **Agents → Runner controls
 The model receives candidate parameters, aggregate measurements, and GPU limits. The frozen benchmark workload runs on the benchmark worker.
 If a suggestion is unavailable or invalid, Logos chooses the next candidate using its tuning rules.
 Open the trial in **Timeline**. Under **Changed parameters**, the saved result identifies **Suggested by the Agent model** or **Selected by tuning rules** when the selection source was recorded.
+For a cloud suggestion, the scheduler authenticates with the configured provider key. The administrator’s browser account does not identify this request.
+The trial stores the selection source and parameters. It does not store the original model request, response or provider request ID.
+For the original payload, check the receiving provider’s request logs if its logging policy retained it.
 
 ## Results
 
@@ -156,10 +159,11 @@ Hugging Face runs retain the original production settings.
 
 ## Fixed Request Workloads
 
-Select the worker tile under **Automatic benchmarks** to open **Request workload**.
-Use **Request workload** to replace Hugging Face data for the schedule.
+Select the worker tile under **Automatic benchmarks**. **Request workload** shows the dataset in use for this worker.
+Select **Change dataset** to see the available choices. Logos groups saved snapshots by source and the shared part of their name.
+If an entry has several snapshots, select a specific snapshot before you apply the change.
 
-1. Choose **Recent FULL request logs** in **Request workload**.
+1. Choose **Recent FULL request logs** under **Dataset source**.
 2. Keep **Latest 100 requests** to use recent traffic regardless of age. For a time window, choose **Last 24 hours**, **Last 3 days** or **Last 7 days**.
 3. Select **Create and apply dataset**. Logos shows the number of requests saved. The selection ends when you create the dataset.
 

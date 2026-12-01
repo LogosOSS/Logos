@@ -867,7 +867,8 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, false);
-      await p.getByRole("combobox", { name: "Request workload", exact: true }).first().selectOption("recent");
+      await p.getByText("Change dataset", { exact: true }).click();
+      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("recent");
     },
   },
   {

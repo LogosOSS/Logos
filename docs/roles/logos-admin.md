@@ -377,8 +377,11 @@ The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
 Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 
-Use **Request workload** to select a saved dataset for the nightly schedule.
-Choose **Recent FULL request logs**, keep **Latest 100 requests** and click **Create and apply dataset**. On production, this saves up to 100 replayable requests for the model from the production log. You can also select a time window. Each dataset has a 5 MB limit.
+**Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
+If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
+This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
+
 ![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
 
 The dataset keeps its inputs when source logs are deleted.
