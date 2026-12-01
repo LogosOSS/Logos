@@ -58,6 +58,20 @@ export function contextCapacity(pairs: CalibrationPair[], kvGb: number, limit: n
   return limit ? Math.min(stepped, limit) : stepped;
 }
 
+export function samePlacement(a: Placement | null, b: Placement | null): boolean {
+  return a !== null && b !== null && a.tp === b.tp && a.kvGb === b.kvGb && a.ctx === b.ctx;
+}
+
+/** The list without TP, KV cache and context of one model. */
+export function withoutPlacement(entries: NodeConfigEntry[], model: string): NodeConfigEntry[] {
+  const keys = ['tensor_parallel_size', 'kv_cache_memory_bytes', 'max_model_len'];
+  const without = (values: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(values).filter(([key]) => !keys.includes(key)));
+  return entries.map((e) =>
+    e.model_name === model ? { ...e, capability: without(e.capability), overrides: without(e.overrides) } : e,
+  );
+}
+
 /** The list with one model's placement written as the orchestrator expects. */
 export function withPlacement(
   entries: NodeConfigEntry[],

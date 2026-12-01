@@ -504,6 +504,11 @@ describe('NodeModel', () => {
 
       expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
       expect(root.textContent).toContain('TP 4');
+      // The values the editor starts with are not a choice of the admin.
+      expect(page().dirty()).toBe(false);
+
+      page().applyRecommendation();
+      expect(page().placementPlan()).toBe('write');
       expect(page().dirty()).toBe(true);
     });
 
@@ -718,6 +723,117 @@ describe('NodeModel', () => {
       await starting;
 
       expect(page().notice()).toBeNull();
+    });
+  });
+
+  describe('placement that stays automatic', () => {
+    const page = (): NodeModel => fixture.componentInstance;
+    const unplaced = (): void => {
+      service['getNodeConfig'].mockResolvedValue({
+        ...config,
+        entries: [{ model_name: 'org/a', capability: {}, overrides: { quantization: 'awq' } }],
+      });
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
+    };
+    const startEditing = async (): Promise<void> => {
+      const root = await create();
+      root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
+      fixture.detectChanges();
+    };
+
+    it('stores another setting without turning TP, KV cache and context into a choice', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setAdv('max_num_seqs', '8');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        { model_name: 'org/a', capability: {}, overrides: { quantization: 'awq', max_num_seqs: 8 } },
+      ]);
+    });
+
+    it('does not count the default placement as a change, however it is reached', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setKv(2);
+      expect(page().placementPlan()).toBe('write');
+      page().setKv(4);
+      page().setCtx(32768);
+
+      expect(page().draft()).toEqual(page().defaultPlacement());
+      expect(page().placementPlan()).toBe('none');
+      expect(page().dirty()).toBe(false);
+    });
+
+    it('stores a placement the admin moved away from the default', async () => {
+      unplaced();
+      await startEditing();
+
+      page().setKv(2);
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G' },
+          overrides: { quantization: 'awq', max_model_len: 5120 },
+        },
+      ]);
+    });
+
+    it('turns a stored placement back to automatic when it returns to the default', async () => {
+      service['getNodeConfig'].mockResolvedValue({
+        ...config,
+        entries: [
+          {
+            model_name: 'org/a',
+            capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', min_context_fraction: 1 },
+            overrides: { max_model_len: 5120, quantization: 'awq' },
+          },
+        ],
+      });
+      await startEditing();
+      expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
+
+      page().setKv(4);
+      page().setCtx(32768);
+      expect(page().placementPlan()).toBe('clear');
+      expect(page().changes()).toContain('Placement: automatic');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        { model_name: 'org/a', capability: { min_context_fraction: 1 }, overrides: { quantization: 'awq' } },
+      ]);
+    });
+
+    it('keeps a stored placement while only another setting changes', async () => {
+      await startEditing();
+
+      page().setAdv('quantization', 'gptq');
+      expect(page().placementPlan()).toBe('none');
+      await page().save();
+
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
+        {
+          model_name: 'org/a',
+          capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '4G', min_context_fraction: 1 },
+          overrides: { max_model_len: 32768, quantization: 'gptq' },
+        },
+      ]);
+    });
+
+    it('forgets what was moved when the editor is closed and opened again', async () => {
+      unplaced();
+      await startEditing();
+      page().setKv(2);
+      page().cancelEdit();
+
+      page().startEdit();
+
+      expect(page().placementPlan()).toBe('none');
+      expect(page().dirty()).toBe(false);
     });
   });
 

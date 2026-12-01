@@ -19,7 +19,7 @@ import { combineLatest } from 'rxjs';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
-import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights } from '../../../shared/models/node-config.model';
+import { CalibrationResult, NodeConfig, NodeConfigEntry, NodeGpuInsight, NodeInsights } from '../../../shared/models/node-config.model';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -37,8 +37,10 @@ import {
   kvWindowGb,
   loadFailure,
   Placement,
+  samePlacement,
   saveFailure,
   SaveFailure,
+  withoutPlacement,
   withPlacement,
   withSettings,
 } from './node-model-edit';
@@ -297,6 +299,8 @@ export class NodeModel implements OnInit {
   /** The revision of the configuration the open editor started from; the save is checked against it. */
   private editRevision: number | null = null;
   readonly draft = signal<Placement | null>(null);
+  /** The admin moved TP, KV cache or context; start values do not count. */
+  private readonly placementTouched = signal(false);
   readonly adv = signal<AdvancedDraft | null>(null);
   private readonly advStart = signal<AdvancedDraft | null>(null);
   readonly fields = ADVANCED_FIELDS;
@@ -364,18 +368,35 @@ export class NodeModel implements OnInit {
     return now ? advancedErrors(now) : {};
   });
   readonly hasAdvErrors = computed(() => Object.keys(this.advErrors()).length > 0);
-  readonly dirty = computed(() => {
+  /** What the worker chooses itself: the measured top. */
+  readonly defaultPlacement = computed<Placement | null>(() => {
+    const active = (this.insight()?.calibration.results ?? []).find((r) => r.active);
+    const window = active ? kvWindowGb(active) : null;
+    if (!active || !window) return null;
+    const ctx = contextCapacity(active.pairs, window.max, this.insight()?.calibration.context_limit);
+    return ctx ? { tp: active.tp, kvGb: window.max, ctx } : null;
+  });
+  /**
+   * What a save does with TP, KV cache and context: store them only when
+   * moved off the default, clear them when a stored one returns to it.
+   */
+  readonly placementPlan = computed<'none' | 'write' | 'clear'>(() => {
     const d = this.draft();
     const s = this.saved();
-    const placed = d !== null && (s === null || s.tp !== d.tp || s.kvGb !== d.kvGb || s.ctx !== d.ctx);
-    return placed || this.advChanges().length > 0;
+    if (!d || !this.placementTouched()) return 'none';
+    if (samePlacement(d, this.defaultPlacement())) return s ? 'clear' : 'none';
+    return samePlacement(d, s) ? 'none' : 'write';
   });
+  readonly dirty = computed(() => this.placementPlan() !== 'none' || this.advChanges().length > 0);
   readonly changes = computed(() => {
     const d = this.draft();
     const s = this.saved();
-    if (!d) return this.advChanges();
+    const plan = this.placementPlan();
+    if (!d || plan === 'none') return this.advChanges();
     const out: string[] = [];
-    if (!s) {
+    if (plan === 'clear') {
+      out.push('Placement: automatic');
+    } else if (!s) {
       out.push(`TP ${d.tp}`, `KV cache ${d.kvGb} GB per GPU`, `context ${d.ctx}`);
     } else {
       if (s.tp !== d.tp) out.push(`TP ${s.tp} → ${d.tp}`);
@@ -462,6 +483,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.advStart.set(null);
     this.filter.set('');
@@ -532,6 +554,7 @@ export class NodeModel implements OnInit {
     }
     // A model without a calibration has no placement: only its settings are edited.
     this.draft.set(this.initialPlacement());
+    this.placementTouched.set(false);
     const settings = initialAdvanced(this.entry());
     this.adv.set(settings);
     this.advStart.set(structuredClone(settings));
@@ -550,6 +573,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.failure.set(null);
   }
@@ -565,6 +589,7 @@ export class NodeModel implements OnInit {
     const kvGb = window ? Math.min(window.max, Math.max(window.min, d.kvGb)) : d.kvGb;
     const cap = contextCapacity(target.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ tp, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setKv(value: unknown): void {
@@ -577,6 +602,7 @@ export class NodeModel implements OnInit {
     const kvGb = Math.min(window.max, Math.max(window.min, n));
     const cap = contextCapacity(this.result()!.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ ...d, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setCtx(value: unknown): void {
@@ -587,6 +613,7 @@ export class NodeModel implements OnInit {
     }
     const cap = this.capacity();
     this.draft.set({ ...d, ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n) });
+    this.placementTouched.set(true);
   }
 
   /** Whether the placement being edited is the one the benchmark recommends, in every value the run recorded. */
@@ -746,6 +773,21 @@ export class NodeModel implements OnInit {
     return this.failure()?.items.find((i) => i.key === key) ?? null;
   }
 
+  /** The list a save stores: the placement only as `placementPlan` says. */
+  private entriesToSave(entries: NodeConfigEntry[]): NodeConfigEntry[] {
+    const model = this.modelName();
+    const d = this.draft();
+    const adv = this.adv();
+    switch (this.placementPlan()) {
+      case 'write':
+        return withPlacement(entries, model, d!, adv ?? undefined);
+      case 'clear':
+        return adv ? withSettings(withoutPlacement(entries, model), model, adv) : withoutPlacement(entries, model);
+      default:
+        return adv ? withSettings(entries, model, adv) : entries;
+    }
+  }
+
   async save(): Promise<void> {
     const id = this.providerId();
     const cfg = this.config();
@@ -758,11 +800,7 @@ export class NodeModel implements OnInit {
     this.saving.set(true);
     this.failure.set(null);
     try {
-      await this.service.replaceNodeConfig(
-        id,
-        this.editRevision ?? cfg.revision,
-        d ? withPlacement(cfg.entries, this.modelName(), d, adv ?? undefined) : withSettings(cfg.entries, this.modelName(), adv!),
-      );
+      await this.service.replaceNodeConfig(id, this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
     } catch (e) {
       if (page !== this.pageKey()) {
         return;
@@ -913,6 +951,7 @@ export class NodeModel implements OnInit {
       this.editing.set(false);
       this.editRevision = null;
       this.draft.set(null);
+      this.placementTouched.set(false);
       this.adv.set(null);
       this.failure.set(null);
     } catch (e) {
