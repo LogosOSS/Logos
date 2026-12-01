@@ -211,40 +211,39 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
 The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
-Use a provider checkbox to grant or revoke access to that provider for the team.
+Select **Model** to grant the model separately from its providers.
+Use a provider checkbox to grant or revoke that provider.
+A lock in a provider cell identifies the team privacy rule that prevents the grant.
+Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
 
-![Model Details Access tab with separate automatic Azure and manual model grants](/img/roles/logos-admin-model-details-access.png)
+![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
 
 #### Performance
 
 Open **Model Details → Performance → Request measurements** to inspect request times.
-This view uses timing metadata. It does not use prompt or response content.
-The view shows local and cloud providers. It has one row for each
-provider of the model and for each reasoning effort. A **Local** or **Cloud** tag
-next to the provider name shows the provider type. The row shows these values,
-each as the median (p50) and as the 95th percentile (p95):
+Use the time range bar to select the period. The view uses timing metadata and excludes prompt and response content.
 
-- **Logos wait**: the time from the arrival of the request at Logos until the
-  call to the provider. This includes the authentication, the rate limit, the
-  budget check and the scheduling.
-- **Provider**: the time from the call to the provider until the end of the
-  response.
-- **TTFT**: the time from the arrival of the request until the first token.
-  **TTFT N** shows how many requests these values come from: only requests
-  that sent a first token count. If this number is less than **Requests**,
-  the cell also shows the number of requests (for example, "5 of 60").
+- Select **Workers** and a reasoning effort to compare workers. For models with cloud providers, select **Providers**.
+- Select **Reasoning efforts** and a worker or provider to compare efforts. The chart uses the effort that Logos sent.
+- Look for **default** when the request has no specified effort.
 
-The **Effort** column shows the reasoning effort that Logos sent to the
-provider. Some local models accept only some effort levels. For these models,
-Logos changes the effort of the client to the nearest level that the model
-accepts. The column then shows the changed level, not the level of the client.
-The value `default` shows that the request did not contain an effort.
+Some local models support only certain effort levels. Logos maps the requested effort to the closest level that the model supports.
 
-If the **Logos wait** values increase, Logos itself slows the requests down.
-Use the time range bar to select the period.
-The bar chart shows p50 and p95 separately for each metric. Do not add these percentiles.
+Read the three phases in order.
 
-![Request measurements and timing chart](/img/roles/logos-admin-model-request-measurements.png)
+1. **Logos latency** starts when Logos receives the request and ends when Logos calls the provider.
+2. **Provider TTFT** starts at the provider call and ends at the first response signal that Logos records.
+3. **Response tail** starts at that signal and ends when the provider completes the response.
+
+The first signal can be a chunk without visible text. For a non-streaming request, it can be the complete response.
+All three phases use the same requests. Logos excludes failures and requests with missing or out-of-order timestamps.
+
+Each phase has one time scale for all rows. The points show P50 and P95.
+The count beside each name shows how many requests have complete timing out of all finished requests.
+
+In the example, both workers use low effort. Example Worker B takes longer to send its first signal.
+
+![Low-effort request measurements for Example Worker A and Example Worker B](/img/roles/logos-admin-model-request-measurements.png)
 
 ### Model Benchmarks
 
@@ -435,7 +434,7 @@ Deactivation stops an active benchmark and restores the worker configuration bef
 This page shows each provider that the deployment knows, in two lists.
 **Cloud Providers** lists the cloud providers (Azure, OpenAI, Anthropic and
 others) with their vendor. **Local Providers** lists the connected worker
-nodes. For each provider, the page shows the privacy level and the base URL.
+nodes, with **Reserved** marked next to the provider type. For each provider, the page shows the privacy level and the base URL.
 Expand a provider for its connected models, or for the worker control actions
 (calibrate, sleep, wake, lane management).
 
@@ -485,13 +484,22 @@ Select **Add Provider**. The dialog asks for the classification first:
    **other (OpenAI-compatible)** for an endpoint of no listed vendor.
 3. Select the **Privacy Level**: where the provider processes the data, for
    example **Cloud in the EU, US provider**.
-4. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
-   proposes the public endpoint of the vendor. Replace it for a proxy or a
-   regional endpoint. A URL that you typed stays when you change the vendor.
-5. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
-   empty to use the vendor default that the placeholders show.
+4. For a worker, choose **Worker Access**. **Shared** is the default.
+   **Reserved (team opt-in)** requires an explicit provider grant for each team,
+   including teams using **All local providers**.
+5. Enter the **Name**.
+6. For a cloud provider, check the **Base URL** and enter its **API Key**.
+   For OpenAI, Anthropic, DeepSeek and Groq, the dialog shows the default endpoint.
+   Change it for a proxy or a regional endpoint. A URL that you enter stays when you change the vendor.
+   Leave **Header Name** and **Format** empty to use the vendor defaults.
+
+A worker connects to Logos with its worker key. Its dialog does not show **Base URL** or **Auth** fields.
 
 ![Add Provider dialog with Anthropic selected](/img/roles/logos-admin-add-provider.png)
+
+![Add Provider dialog for a reserved worker](/img/roles/logos-admin-add-reserved-worker.png)
+
+You can change **Worker Access** under **Edit Provider**. Switching an existing worker to **Reserved** stops inherited coverage; any explicit team provider grants stay in place. Team privacy and model grants still apply. A reserved worker is not a hardware or queue capacity guarantee.
 
 Open **Edit Provider** to see the masked key. The key can show up to its last 3 characters.
 For an existing cloud provider, open **Providers → Edit Provider**. Verify the processing commitment for its actual base URL, every connected deployment and any fallback with the provider. Select the applicable EU privacy level, set the regional **Base URL**, check **I verified EU processing for all deployments on this endpoint, including routing and fallback**, then save. Editing the base URL clears the confirmation. An unconfirmed provider remains unavailable to EU-scoped teams. Configure separate providers for endpoints with different regional guarantees. Provider-native batch has a separate processing path and is available to worldwide teams. EU-scoped teams can use the Logos-managed batch path.
@@ -851,6 +859,11 @@ For the tabs Overview to Settings, see [App Admin → Teams](app-admin.md#teams)
 Logos Admins also get a **Providers** tab. This tab shows which cloud
 providers and worker providers the team can use.
 
+Select **All local providers** to include current and future shared local Logos workers.
+Reserved workers, third-party workers and cloud providers are not included. Select them separately if the team privacy rule permits them.
+Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
+Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
+
 For an assigned Azure provider, select **Auto-allow synced Azure models** to give default team keys access to its synced deployments.
 The option is off by default. It applies only to this team and provider.
 The team privacy setting still applies. The option does not change custom key permissions.
@@ -916,6 +929,9 @@ The page has these parts, from top to bottom:
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
+  **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
+  updates during a pause, and stays visible when the session resumes or finishes. **Run** excludes recorded
+  pause time. Older sessions may lack some pause records.
   **RAM now** shows the latest total for the session containers, including helpers and file cache.
   The runner samples about every 2 seconds. A short peak between samples can be higher.
   **Observed peak** keeps the highest sample after the session ends or the runner restarts.
@@ -942,7 +958,9 @@ The message view keeps up to 64 recent messages and marks shortened text.
 ![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
-Each night, they run again for repositories that have new commits. **Analyze
+Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
+Without a new release, it analyses a changed linked branch after 30 days since
+the last successful analysis by default. **Analyze
 enabled repositories** in **Automatic work** immediately queues an analysis for
 every repository with **Automatic workflow analysis** enabled, even if there are no new commits. Use it, for
 example, after an improvement of the analysis. It does not change repositories
@@ -1124,3 +1142,223 @@ Image scanners can send critical Trivy findings through the admin API. The impor
 retains the image digest, scan time and findings without a fix. See the
 [agent service guide](https://github.com/LogosOSS/Logos/tree/main/logos-agent#scanner-evidence)
 for the request format and other source options.
+
+## Fleet security
+
+Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+examples below are illustrative. They use `example.org` names and do not show a real fleet.
+
+The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
+list of hosts and the Trivy findings of all severities. The model rates each important finding for this
+fleet. A Trivy severity alone does not show if a finding matters on your hosts.
+
+![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+
+### Host classes
+
+On this page, a finding is one advisory in one package at one installed version. Logos counts a finding one
+time, also if many hosts or images have it. An armed finding has the rating **Urgent** or **Unconfirmed**.
+Armed findings make a host critical.
+
+The first four totals at the top count hosts. **Pending** counts findings. Each host is in exactly one class.
+
+| Class | Meaning |
+|---|---|
+| Critical | The host has an armed finding. This includes a critical finding that has no rating yet. |
+| Relevant | The host has no armed finding. It has a finding that the model rated **Relevant**. |
+| Clean | The coverage is `ok`, and Logos scanned every image and package set that the orchestrator reported for the host. Logos found no armed and no relevant finding. |
+| Unknown | The coverage is not `ok`, or Logos did not scan an image or the package set of the host. |
+| Pending | A finding that the model must rate has no rating yet. This includes a critical finding without a rating, which is also armed. |
+
+Clean does not tell that Logos examined the host itself. A host with coverage `ok`, no containers and no
+packages in the inventory is clean. An unknown host is never shown as clean. A host with an armed finding stays
+critical, also if its coverage is not `ok`. Critical hosts come first. They are sorted by the number of armed
+findings, and **critical findings** on a host counts findings in the same way.
+The lists **Image coverage gaps** and **Removed in the last 30 days** show images that Logos did not scan and
+hosts that left the inventory.
+
+Use **Rating**, **Severity** and the search field to filter the page. Use **Group** to group the hosts
+by kind or by a group of the inventory, for example `cluster`. The page refreshes every 15 seconds.
+
+### How ratings work
+
+The model always rates each finding that has the severity `CRITICAL`, and each known exploited vulnerability.
+By default, it also rates `HIGH` findings. Other findings show their Trivy severity only. A rating applies to
+one advisory, one package and one installed version on all hosts that have it.
+
+| Rating | Meaning |
+|---|---|
+| Urgent | The host is affected as deployed. Act now. |
+| Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
+| Relevant | The host is affected. The impact as deployed is lower. |
+| Low | The host is affected. The impact as deployed is small. |
+| Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
+rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
+**Default** in the table. A high finding without a rating shows **Pending**.
+
+An **Unconfirmed** finding stays armed until an answer or an override removes the risk. A question names one
+fact that can remove the risk, and the hosts that it applies to. For example: "Is `http2` enabled in any
+nginx `listen` directive?" The model rates the finding again when the evidence changes.
+
+A rating applies only to the evidence that the model saw. If the evidence changes, for example if one more host
+runs the image, the old rating stops counting. Until the model rates the finding again, the finding has no
+rating, as described above. An override from an admin stays in effect until the evidence changes.
+
+### Read a host
+
+Select a host. The page shows the operating system, the kernel, the containers with their images, and the
+findings of all severities.
+
+![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+
+Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
+the recommended action. They also show open questions, earlier answers, the override and the event history.
+If an agent session rated the finding, a link opens that session on the **Agents** page.
+
+### Answer a question
+
+1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+2. Read the question and the hosts it applies to.
+3. Check the fact on the hosts. Do not guess.
+4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
+5. Select **Submit answer**.
+
+![An open question with an answer and the override form](/img/roles/logos-admin-fleet-question.png)
+
+Logos stores the answer with your name and the time. The answer is evidence. The model rates the finding
+again, and the new rating can remove the risk. You can answer only a question that the current rating asks.
+
+### Override a rating
+
+Use an override when you know the right rating for your hosts. Do not use an override when an answer to a
+question is enough.
+
+1. Open the finding.
+2. In **Override the rating**, select a rating.
+3. Enter the reason. Use at least 20 characters. Select **Set override**.
+
+The override replaces the model rating on the page and in the summary. It holds until the evidence of the
+finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
+the override and records an event. Select **Remove override** to clear it earlier.
+
+### Set up the intake
+
+The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
+account.
+
+1. Create a team in Logos. Make an admin the owner of the team.
+2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
+3. Create one API key for the team. Give this key to the orchestrator.
+4. In the GitHub repository, open **Settings → Environments** and select the deployment environment.
+5. Add the variable `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` with the ID of the team. If it is not set, key intake is off.
+6. Deploy again. The deploy workflow writes the environment variables to the `.env` file on the VM.
+
+Set the other settings in the table below the same way. A deployment without the GitHub workflows sets them
+in the `.env` file next to `docker-compose.yaml`.
+
+The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
+it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
+nginx drops header names with an underscore. Thus the rate gateway drops `logos_key`.
+
+The key must be active and belong to the team. A blank header counts as no header. A missing or unknown key
+gets 401. A key of another team gets 403. The key can use only the three routes below.
+
+| Setting | Default | Use |
+|---|---|---|
+| `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
+| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
+| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
+
+Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
+limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+proxy in front of the agent service too.
+
+### Intake routes
+
+All three routes accept the `logos-key` header. Use `example.org` names only in examples.
+
+**`POST /security/inventory`** sends one snapshot of the fleet in each run. A source owns its hosts. If
+`complete` is `true`, then the hosts of the source that are not in the request are marked as removed. If
+`complete` is `false`, then nothing is removed. A request with an older `observed_at` gets 409. A request with
+the same `observed_at` changes nothing.
+
+```json
+{
+  "source": "fleet-orchestrator",
+  "observed_at": "2026-11-30T10:00:00Z",
+  "complete": true,
+  "hosts": [{
+    "key": "app01.example.org",
+    "kind": "vm",
+    "display_name": "app01",
+    "groups": {"cluster": "cluster-a", "system": "web"},
+    "coverage": "ok",
+    "os": {"id": "debian", "version_id": "12"},
+    "kernel": "6.1.0-28-amd64",
+    "packages": {"openssl": "3.0.15-1"},
+    "containers": [{
+      "name": "web-nginx-1",
+      "image_ref": "registry.example.org/web/nginx:1.27",
+      "image_id": "sha256:<64 hexadecimal characters>"
+    }]
+  }],
+  "images": [{
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "repositories": ["registry.example.org/web/nginx"],
+    "scan": "scanned",
+    "scanned_at": "2026-11-30T09:55:00Z"
+  }]
+}
+```
+
+The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
+`ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most
+2000 hosts, 300 containers for each host, 300 packages for each host and 5000 images.
+
+The orchestrator must list every image that its containers reference in the `images` array. Logos has no scan
+status for an image that is not listed. Such an image stays a coverage gap, and its hosts stay unknown. Use
+`"scan": "gap"` and a `gap_reason` for an image that the orchestrator cannot scan.
+
+**`POST /security/scans/trivy`** sends the full Trivy report of one target. It replaces the stored findings
+of that target. Send exactly one of `image_digest` (the image ID) and `host`. All severities are stored.
+
+```json
+{
+  "host": "app01.example.org",
+  "scanned_at": "2026-11-30T09:58:00Z",
+  "report": {"Results": [{
+    "Target": "debian",
+    "Vulnerabilities": [{
+      "VulnerabilityID": "CVE-2099-0001",
+      "PkgName": "openssl",
+      "InstalledVersion": "3.0.15-1",
+      "FixedVersion": "3.0.16-1",
+      "Severity": "HIGH"
+    }]
+  }]}
+}
+```
+
+A report has at most 100 results and 20 000 rows. A scan with an older `scanned_at` gets 409.
+
+**`GET /security/fleet/summary`** returns counts for alerts. It returns the host classes, the number of
+findings for each rating, the number of pending findings, and a list of armed findings. Each armed finding
+has `rated`. The value is `false` if the rating is only the default for a critical finding. Alert on armed
+findings with `rated` set to `true`.
+
+The list of armed findings has at most 1000 entries. Rated entries come first, then urgent before
+unconfirmed, then by advisory ID, package and installed version. `armed_total` gives the number of all armed findings. If
+`armed_truncated` is `true`, then the list is not complete.
+
+```json
+{
+  "hosts": {"total": 8, "critical": 3, "relevant": 1, "clean": 2, "unknown": 2},
+  "pending": 2,
+  "armed_total": 1,
+  "armed_truncated": false,
+  "armed": [{"advisory_id": "CVE-2099-0001", "package": "openssl",
+             "installed_version": "3.0.15-1", "rating": "unconfirmed", "rated": true}]
+}
+```

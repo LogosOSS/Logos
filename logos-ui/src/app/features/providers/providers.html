@@ -48,8 +48,8 @@
     Local Providers <span class="section-count">{{ localProviders().length }}</span>
   </h2>
   <app-data-table
-    [columns]="['', 'PROVIDER NAME', 'TYPE', 'PRIVACY', 'BASE URL', '']"
-    gridCols="40px 200fr 140fr 200fr 260fr 72px"
+    [columns]="['', 'PROVIDER NAME', 'TYPE', 'PRIVACY', '']"
+    gridCols="40px 300fr 180fr 260fr 72px"
     [loading]="loading()"
     [empty]="localProviders().length === 0"
     [emptyMessage]="search().trim() ? 'No local providers match your search.' : 'No local providers yet.'"
@@ -113,15 +113,18 @@
 
     <div class="col-type" role="cell" [attr.data-label]="provider.provider_type === 'cloud' ? 'Vendor' : 'Type'">
       <span class="type-badge">{{ typeLabel(provider) }}</span>
+      @if (provider.reserved) { <span class="type-badge">Reserved</span> }
     </div>
 
     <div class="col-privacy" role="cell" data-label="Privacy">
       <span class="privacy-text">{{ formatPrivacy(provider.privacy_level) }}</span>
     </div>
 
-    <div class="col-url url-cell" role="cell" data-label="Base URL">
-      <span class="url-text">{{ provider.base_url }}</span>
-    </div>
+    @if (provider.provider_type === 'cloud') {
+      <div class="col-url url-cell" role="cell" data-label="Base URL">
+        <span class="url-text">{{ provider.base_url }}</span>
+      </div>
+    }
 
     <div class="col-actions actions-cell" role="cell">
       <button
@@ -283,6 +286,19 @@
         </label>
       }
     </div>
+    @if (addProviderType() === 'logosnode') {
+      <div class="form-field">
+        <label class="field-label" for="add-worker-access">Worker Access</label>
+        <app-select
+          [id]="'add-worker-access'"
+          [options]="workerAccessOptions"
+          [value]="addReserved() ? 'reserved' : 'shared'"
+          [disabled]="addLoading()"
+          (valueChange)="addReserved.set($event === 'reserved')"
+        />
+        <p class="field-hint">Reserved workers are available only to teams granted access explicitly, even when All local providers is on.</p>
+      </div>
+    }
     <p class="form-section-label form-section-label--mt">Basic</p>
     <div class="form-field">
       <label class="field-label" for="add-name">Name <span class="required">*</span></label>
@@ -297,22 +313,24 @@
         autocomplete="off"
       />
     </div>
-    <div class="form-field">
-      <label class="field-label" for="add-url">Base URL</label>
-      <input
-        id="add-url"
-        class="field-input"
-        type="text"
-        [placeholder]="addBaseUrlPlaceholder()"
-        [value]="addBaseUrl()"
-        (input)="addBaseUrl.set($any($event.target).value); addEuVerified.set(false)"
-        [disabled]="addLoading()"
-        autocomplete="off"
-      />
-      @if (addBaseUrlIsSuggestion()) {
-        <p class="field-hint">Default endpoint of {{ addCloudProviderType() }}. Change it for a proxy or a regional endpoint.</p>
-      }
-    </div>
+    @if (addProviderType() === 'cloud') {
+      <div class="form-field">
+        <label class="field-label" for="add-url">Base URL</label>
+        <input
+          id="add-url"
+          class="field-input"
+          type="text"
+          [placeholder]="addBaseUrlPlaceholder()"
+          [value]="addBaseUrl()"
+          (input)="addBaseUrl.set($any($event.target).value); addEuVerified.set(false)"
+          [disabled]="addLoading()"
+          autocomplete="off"
+        />
+        @if (addBaseUrlIsSuggestion()) {
+          <p class="field-hint">Default endpoint of {{ addCloudProviderType() }}. Change it for a proxy or a regional endpoint.</p>
+        }
+      </div>
+    }
     @if (addProviderType() === 'cloud') {
       <div class="form-field">
         <label class="field-label" for="add-key">API Key</label>
@@ -330,35 +348,37 @@
     } @else {
       <p class="field-hint">After adding this worker, open Edit Provider and rotate its key to provision it.</p>
     }
-    <p class="form-section-label form-section-label--mt">Auth</p>
-    <div class="form-row">
-      <div class="form-field">
-        <label class="field-label" for="add-auth-name">Header Name</label>
-        <input
-          id="add-auth-name"
-          class="field-input"
-          type="text"
-          [placeholder]="addAuthPlaceholders().name"
-          [value]="addAuthName()"
-          (input)="addAuthName.set($any($event.target).value)"
-          [disabled]="addLoading()"
-          autocomplete="off"
-        />
+    @if (addProviderType() === 'cloud') {
+      <p class="form-section-label form-section-label--mt">Auth</p>
+      <div class="form-row">
+        <div class="form-field">
+          <label class="field-label" for="add-auth-name">Header Name</label>
+          <input
+            id="add-auth-name"
+            class="field-input"
+            type="text"
+            [placeholder]="addAuthPlaceholders().name"
+            [value]="addAuthName()"
+            (input)="addAuthName.set($any($event.target).value)"
+            [disabled]="addLoading()"
+            autocomplete="off"
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="add-auth-format">Format</label>
+          <input
+            id="add-auth-format"
+            class="field-input"
+            type="text"
+            [placeholder]="addAuthPlaceholders().format"
+            [value]="addAuthFormat()"
+            (input)="addAuthFormat.set($any($event.target).value)"
+            [disabled]="addLoading()"
+            autocomplete="off"
+          />
+        </div>
       </div>
-      <div class="form-field">
-        <label class="field-label" for="add-auth-format">Format</label>
-        <input
-          id="add-auth-format"
-          class="field-input"
-          type="text"
-          [placeholder]="addAuthPlaceholders().format"
-          [value]="addAuthFormat()"
-          (input)="addAuthFormat.set($any($event.target).value)"
-          [disabled]="addLoading()"
-          autocomplete="off"
-        />
-      </div>
-    </div>
+    }
     @if (addError()) {
       <app-error-message [message]="addError()!" />
     }
@@ -520,6 +540,19 @@
         </label>
       }
     </div>
+    @if (editProviderType() === 'logosnode') {
+      <div class="form-field">
+        <label class="field-label" for="edit-worker-access">Worker Access</label>
+        <app-select
+          [id]="'edit-worker-access'"
+          [options]="workerAccessOptions"
+          [value]="editReserved() ? 'reserved' : 'shared'"
+          [disabled]="editLoading()"
+          (valueChange)="editReserved.set($event === 'reserved')"
+        />
+        <p class="field-hint">Reserved workers are available only to teams granted access explicitly, even when All local providers is on.</p>
+      </div>
+    }
     <p class="form-section-label form-section-label--mt">Basic</p>
     <div class="form-field">
       <label class="field-label" for="edit-name">Name</label>
@@ -533,22 +566,24 @@
         autocomplete="off"
       />
     </div>
-    <div class="form-field">
-      <label class="field-label" for="edit-url">Base URL</label>
-      <input
-        id="edit-url"
-        class="field-input"
-        type="text"
-        [placeholder]="editBaseUrlPlaceholder()"
-        [value]="editBaseUrl()"
-        (input)="editBaseUrl.set($any($event.target).value); editEuVerified.set(false)"
-        [disabled]="editLoading()"
-        autocomplete="off"
-      />
-      @if (editBaseUrlIsSuggestion()) {
-        <p class="field-hint">Default endpoint of {{ editCloudProviderType() }}. Change it for a proxy or a regional endpoint.</p>
-      }
-    </div>
+    @if (editProviderType() === 'cloud') {
+      <div class="form-field">
+        <label class="field-label" for="edit-url">Base URL</label>
+        <input
+          id="edit-url"
+          class="field-input"
+          type="text"
+          [placeholder]="editBaseUrlPlaceholder()"
+          [value]="editBaseUrl()"
+          (input)="editBaseUrl.set($any($event.target).value); editEuVerified.set(false)"
+          [disabled]="editLoading()"
+          autocomplete="off"
+        />
+        @if (editBaseUrlIsSuggestion()) {
+          <p class="field-hint">Default endpoint of {{ editCloudProviderType() }}. Change it for a proxy or a regional endpoint.</p>
+        }
+      </div>
+    }
     @if (editTarget(); as provider) {
       @if (editProviderType() === provider.provider_type) {
         <ng-container *ngTemplateOutlet="keyActions; context: { provider }" />
@@ -556,35 +591,37 @@
         <p class="field-hint">Save the provider type before you rotate its key.</p>
       }
     }
-    <p class="form-section-label form-section-label--mt">Auth</p>
-    <div class="form-row">
-      <div class="form-field">
-        <label class="field-label" for="edit-auth-name">Header Name</label>
-        <input
-          id="edit-auth-name"
-          class="field-input"
-          type="text"
-          [placeholder]="editAuthPlaceholders().name"
-          [value]="editAuthName()"
-          (input)="editAuthName.set($any($event.target).value)"
-          [disabled]="editLoading()"
-          autocomplete="off"
-        />
+    @if (editProviderType() === 'cloud') {
+      <p class="form-section-label form-section-label--mt">Auth</p>
+      <div class="form-row">
+        <div class="form-field">
+          <label class="field-label" for="edit-auth-name">Header Name</label>
+          <input
+            id="edit-auth-name"
+            class="field-input"
+            type="text"
+            [placeholder]="editAuthPlaceholders().name"
+            [value]="editAuthName()"
+            (input)="editAuthName.set($any($event.target).value)"
+            [disabled]="editLoading()"
+            autocomplete="off"
+          />
+        </div>
+        <div class="form-field">
+          <label class="field-label" for="edit-auth-format">Format</label>
+          <input
+            id="edit-auth-format"
+            class="field-input"
+            type="text"
+            [placeholder]="editAuthPlaceholders().format"
+            [value]="editAuthFormat()"
+            (input)="editAuthFormat.set($any($event.target).value)"
+            [disabled]="editLoading()"
+            autocomplete="off"
+          />
+        </div>
       </div>
-      <div class="form-field">
-        <label class="field-label" for="edit-auth-format">Format</label>
-        <input
-          id="edit-auth-format"
-          class="field-input"
-          type="text"
-          [placeholder]="editAuthPlaceholders().format"
-          [value]="editAuthFormat()"
-          (input)="editAuthFormat.set($any($event.target).value)"
-          [disabled]="editLoading()"
-          autocomplete="off"
-        />
-      </div>
-    </div>
+    }
     @if (editError()) {
       <app-error-message [message]="editError()!" />
     }

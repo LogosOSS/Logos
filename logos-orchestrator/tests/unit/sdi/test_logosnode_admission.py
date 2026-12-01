@@ -365,6 +365,41 @@ def _registry_of(provider):
     return provider._runtime_registry
 
 
+def test_peer_occupancy_reconciles_a_burst_when_the_worker_reports_more_than_the_ledger(monkeypatch):
+    provider = _provider(monkeypatch, [_lane(num_parallel=8)])
+    assert provider.try_reserve_capacity(1, "old")
+    _registry_of(provider).new_report()
+    assert provider.get_peer_occupancy(1, reported=4) == (4, 0)
+
+    assert provider.try_reserve_capacity(1, "new")
+    assert provider.get_peer_occupancy(1, reported=4) == (5, 1)
+    # An older completion offsets the new request in the provider total.
+    # The new request can still occupy a lane that appeared idle at the report.
+    provider.decrement_active(1, request_id="old")
+    assert provider.get_peer_occupancy(1, reported=4) == (4, 1)
+    provider.decrement_active(1, request_id="new")
+    assert provider.get_peer_occupancy(1, reported=4) == (3, 0)
+
+    _registry_of(provider).new_report()
+    assert provider.get_peer_occupancy(1, reported=0) == (0, 0)
+
+
+def test_peer_occupancy_keeps_outstanding_bookings_when_worker_report_lags(monkeypatch):
+    provider = _provider(monkeypatch, [_lane(num_parallel=8)])
+    assert provider.try_reserve_capacity(1, "older")
+    assert provider.try_reserve_capacity(1, "newer")
+    _registry_of(provider).new_report()
+    # A completion may be the first ledger operation after a new report.
+    provider.decrement_active(1, request_id="older")
+    assert provider.get_peer_occupancy(1, reported=0) == (1, 0)
+    provider.track_active_request("queued", 1, increment_active=True)
+    assert provider.get_peer_occupancy(1, reported=0) == (2, 1)
+    provider.decrement_active(1, reuse_slot=True, request_id="queued")
+    assert provider.get_peer_occupancy(1, reported=0) == (2, 0)
+    provider.track_active_request("replacement", 1, increment_active=False)
+    assert provider.get_peer_occupancy(1, reported=0) == (2, 1)
+
+
 def test_a_burst_cannot_outrun_the_signal(monkeypatch):
     """Without the budget all of these pass: they all read the same snapshot."""
     provider = _provider(monkeypatch, [_lane(num_parallel=4)], config={"parallel_capacity": 1})

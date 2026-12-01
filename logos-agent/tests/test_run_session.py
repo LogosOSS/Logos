@@ -421,6 +421,45 @@ class TestPreparingTheRefTheTaskPointsAt:
 
         assert result.data["checkout_sha"] == tip
 
+    def test_prepare_without_checkout_creates_empty_repository(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        _patch_workspace(monkeypatch, workspace)
+        # A leftover link from an earlier attempt must be replaced, not followed.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (workspace / "repo").symlink_to(elsewhere)
+        monkeypatch.setenv("LOGOS_SESSION_NO_CHECKOUT", "1")
+        monkeypatch.setenv("LOGOS_REPO_URL", "")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/fleet-1")
+        calls = []
+        real_run = run_session.run
+
+        def recording_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr(run_session, "run", recording_run)
+        monkeypatch.setattr(run_session, "prepare_checkout", lambda *a, **k: pytest.fail("no checkout must not clone"))
+        result = run_session.Result()
+
+        run_session.run_prepare(result)
+
+        checkout = workspace / "repo"
+        assert not checkout.is_symlink()
+        assert list(elsewhere.iterdir()) == []
+        head = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        assert len(head) in (40, 64) and set(head) <= set("0123456789abcdef")
+        assert result.data["checkout_sha"] == head
+        assert result.data["checkout_branch_sha"] == ""
+        assert result.data["checkout_comparison_sha"] == head
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=checkout).stdout.strip() == "agent/fleet-1"
+        assert _git("rev-list", "--count", "HEAD", cwd=checkout).stdout.strip() == "1"
+        assert _git("remote", cwd=checkout).stdout.strip() == ""
+        assert not any(c[:2] == ["git", "clone"] or "fetch" in c or "ls-remote" in c for c in calls)
+
     def test_a_merge_base_beyond_the_shallow_history_is_deepened_into_view(self, tmp_path, monkeypatch):
         # A pull request that branched from an old main and has sat since is
         # older than the shallow history the preparation starts from: its
@@ -2268,3 +2307,27 @@ def test_message_snapshot_limits_each_message_and_total_history(tmp_path, monkey
     snapshot = json.loads((tmp_path / "messages.json").read_text())
     assert len(snapshot["messages"]) == 4 and snapshot["omitted"] == 71
     assert all(row["truncated"] and len(row["text"]) == 16384 for row in snapshot["messages"])
+
+
+def test_workflow_analysis_prepares_the_published_commit_after_branch_moves(tmp_path, monkeypatch):
+    remote = _remote_with_a_deep_divergence(tmp_path, depth=60)
+    pinned = _git("rev-parse", "main~55", cwd=remote).stdout.strip()
+    _git("tag", "v1.0.0", pinned, cwd=remote)
+    _patch_workspace(monkeypatch, tmp_path / "analysis-workspace")
+    monkeypatch.setenv("LOGOS_REPO_URL", remote.as_uri())
+    monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+    monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/workflow")
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", pinned)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    report = run_session.Result()
+
+    run_session.run_prepare(report)
+
+    assert report.data["checkout_sha"] == pinned
+    assert report.data["checkout_sha"] != _git("rev-parse", "main", cwd=remote).stdout.strip()
+    assert _git("rev-parse", "HEAD", cwd=run_session.CHECKOUT).stdout.strip() == pinned
+    assert not report.data["checkout_branch_sha"]
+
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "0" * 40)
+    with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+        run_session.run_prepare(run_session.Result())

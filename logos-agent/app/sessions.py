@@ -1126,7 +1126,11 @@ class SessionManager:
         policy = await model_policy.refresh()
         control = await controls.current()
         running = await db.sessions_in_status(SessionStatus.RUNNING)
-        lane = _sessions_lane(running, policy)
+        # With nothing running, the watch's observations still update the
+        # resume quiet window. Use the scheduler's paused lanes so unrelated
+        # waiters elsewhere in the key's policy cannot keep resetting it.
+        watched = running or await db.sessions_in_status(SessionStatus.PAUSED)
+        lane = _sessions_lane(watched, policy)
         measured, reading = await capacity.read_load_pair(
             lane=lane if lane is not None else policy.lane(),
             ours=_ours_by_model(running, policy),
@@ -1481,8 +1485,7 @@ class SessionManager:
         else:
             await self._detach_from_model_gateway(sid, container_id)
         self._say_it_was_interrupted(sid)
-        if await db.transition_session(sid, SessionStatus.PAUSED):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "pause", "reason": reason})
+        if await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason=reason):
             logger.info("paused session %s: %s", sid, reason)
 
     def _say_it_was_interrupted(self, session_id: int) -> None:
@@ -1602,7 +1605,7 @@ class SessionManager:
         if not attached:
             logger.error("session %s could not be reattached to the session network; leaving it paused", sid)
             return False
-        if remote and not await db.transition_session(sid, SessionStatus.RUNNING):
+        if remote and not await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
             # On remote sessions the relay checks the row before accepting
             # a request. Publish its running state before thaw, while the
             # authenticated container cannot make a request yet.
@@ -1620,12 +1623,11 @@ class SessionManager:
             thawed = False
         if not thawed:
             if remote:
-                await db.transition_session(sid, SessionStatus.PAUSED)
+                await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason="Container could not resume")
                 await self._detach_from_model_gateway(sid, container_id, remote=True)
             logger.info("session %s could not be resumed; its container is not running", sid)
             return False
-        if remote or await db.transition_session(sid, SessionStatus.RUNNING):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "resume", "reason": reason})
+        if remote or await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
             logger.info("resumed session %s: %s", sid, reason)
             return True
         return False
@@ -1772,7 +1774,12 @@ class SessionManager:
             # screenshot is unreadable to the sandbox otherwise. Analysis
             # tasks embed owner-controlled path text and must not trigger
             # authenticated fetches against the shared bot identity.
-            if str(session.get("trigger_kind") or "") in {"analysis", "security-analysis", "security-fix"}:
+            if str(session.get("trigger_kind") or "") in {
+                "analysis",
+                "security-analysis",
+                "security-fix",
+                "security-fleet",
+            }:
                 images: list[str] = []
             else:
                 images = await self._collect_attachments(sid, str(session.get("task") or ""))
@@ -2377,9 +2384,14 @@ class SessionManager:
                 # transient failure to update the workspace row after recording it.
                 await db.set_workspace_base_branch(int(workspace_id), branch)
                 workspace = {**workspace, "base_branch": branch}
-        base_branch = str(workspace["base_branch"])
         is_analysis = str(session.get("trigger_kind") or "") == "analysis"
-        push_env = await self._push_environment(session)
+        target = session.get("workflow_analysis_target") if is_analysis else None
+        base_branch = str((session.get("repo_base_branch") if target else None) or workspace["base_branch"])
+        # Fleet evidence for an image with no registered repository has
+        # nothing to clone: the helper builds an empty repository and the
+        # session holds no credential at all.
+        no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
         if (
             session.get("no_push")
@@ -2420,6 +2432,12 @@ class SessionManager:
             # the token turns out to be somebody else's.
             "LOGOS_AGENT_GITHUB_LOGIN": settings.github_login,
         }
+        if target:
+            env["LOGOS_SESSION_ANALYSIS_TARGET_SHA"] = target["sha"]
+        if no_checkout:
+            env["LOGOS_SESSION_NO_CHECKOUT"] = "1"
+            env["LOGOS_REPO_URL"] = ""
+            env["LOGOS_REPO_SLUG"] = ""
         if checkout_fork:
             env["LOGOS_CHECKOUT_FORK_URL"] = f"https://github.com/{checkout_fork}.git"
         # Application analysis must not inherit the shared bot token — even
@@ -2427,13 +2445,15 @@ class SessionManager:
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis:
+        if settings.session_github_token and not is_analysis and not no_checkout:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
         # into trusted helpers, then removed before the agent starts.
         key_runner_path: Path | None = None
-        if is_analysis and team_repo_id is not None:
+        if no_checkout:
+            pass
+        elif is_analysis and team_repo_id is not None:
             from . import repo_credentials
 
             pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
@@ -2476,6 +2496,8 @@ class SessionManager:
         if code != 0:
             said = self._last_helper_output.pop(session["id"], "")
             raise RuntimeError(f"checkout preparation failed (exit {code}){f': {said}' if said else ''}")
+        if target and self._read_result(int(session["id"])).get("checkout_sha") != target["sha"]:
+            raise RuntimeError("checkout preparation did not prove the pinned analysis commit")
         self._capture_checkout_baseline(int(session["id"]))
         if str(session.get("trigger_kind") or "") == "review-request":
             # Read now, while only the trusted helper has written the result
@@ -2675,7 +2697,15 @@ class SessionManager:
             if str(session.get("trigger_kind") or "") == "analysis":
                 from . import analysis_ingest
 
-                await analysis_ingest.ingest_session(session)
+                if session.get("workflow_analysis_target"):
+                    try:
+                        prepared = json.loads((state_dir(session_id) / _CHECKOUT_BASELINE_FILE).read_text())
+                        proof = prepared["checkout_sha"]
+                    except (OSError, ValueError, KeyError, TypeError):
+                        proof = None
+                    await analysis_ingest.ingest_session(session, trusted_sha=proof)
+                else:
+                    await analysis_ingest.ingest_session(session)
             return True
         if not session.get("branch_name"):
             logger.warning("no branch recorded for session %s; cannot finalize", session_id)
@@ -3063,7 +3093,7 @@ class SessionManager:
         request has had its three goes": the first is worth waiting for, the
         second would keep a settled session owing an answer forever.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return False
         ref = str(session.get("trigger_ref") or "")
         if not ref:
@@ -3094,7 +3124,7 @@ class SessionManager:
         """
         # Security work can target other repositories and owns its assessment
         # lifecycle. The general watcher uses the runner's default repository.
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return
         branch = str(session.get("branch_name") or "")
         if not branch or not session.get("trigger_ref"):
@@ -3226,7 +3256,7 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
         if ref:
@@ -3264,6 +3294,7 @@ class SessionManager:
                 team_repository_id=session.get("team_repository_id"),
                 verification_command=session.get("verification_command"),
                 repo_base_branch=session.get("repo_base_branch"),
+                workflow_analysis_target=session.get("workflow_analysis_target"),
                 retry_analysis_session_id=session.get("id") if session.get("trigger_kind") == "analysis" else None,
                 point_workspace_at=resumption_base(session),
                 retry_inference_session_id=int(session["id"]),

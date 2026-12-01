@@ -90,6 +90,13 @@ class EttftEstimate:
     #   1+x  = serving requests, with x requests queued for the model
     # None for cloud providers, where lane warmth has no meaning.
     warmth_state: Optional[int] = None
+    # Completion ranking inputs from the ready lanes in this worker snapshot.
+    peer_service_s: Optional[float] = None
+    peer_ready_lanes: int = 0
+    peer_orchestrator_queue_rounds: float = 0.0
+    peer_has_idle_lane: bool = False
+    peer_active_requests: int = 0
+    expected_finish_s: Optional[float] = None
 
     @property
     def ettft_ms(self) -> float:
@@ -155,7 +162,7 @@ def compute_corrected_score(
 
 
 def _effective_service_time_s(
-    observed_e2e_p50_s: float,
+    observed_e2e_p50_s: Optional[float],
     fallback_s: float = DEFAULT_GENERATION_TIME_S,
 ) -> float:
     """Return the best available per-request service time estimate.
@@ -164,7 +171,7 @@ def _effective_service_time_s(
     falling back to the configured constant when the model has no history
     (e.g. just loaded, or histogram not yet populated).
     """
-    if math.isfinite(observed_e2e_p50_s) and observed_e2e_p50_s > 0:
+    if observed_e2e_p50_s is not None and math.isfinite(observed_e2e_p50_s) and observed_e2e_p50_s > 0:
         return observed_e2e_p50_s
     return fallback_s if math.isfinite(fallback_s) and fallback_s > 0 else DEFAULT_GENERATION_TIME_S
 
@@ -339,7 +346,7 @@ def estimate_ettft_local(
     model_vram_mb: float = 0.0,
     kv_budget_mb: float = 0.0,
     scheduler_queue_depth: int = 0,
-    observed_e2e_p50_s: float = 0.0,
+    observed_e2e_p50_s: Optional[float] = 0.0,
     all_provider_lanes: Optional[List[LaneSchedulerSignals]] = None,
     overhead_overrides: Optional[dict] = None,
     allow_cold_start: bool = False,

@@ -33,6 +33,7 @@ import { ErrorMessageComponent } from '../../../../shared/components/error-messa
 export class ProvidersTabComponent implements OnInit {
   @Input() teamId!: number;
   @Input() canEdit = false;
+  @Input() canManageLocal = false;
 
   private teamService = inject(TeamManagementService);
 
@@ -41,17 +42,41 @@ export class ProvidersTabComponent implements OnInit {
   azureAutoAccessIds = signal<Set<number>>(new Set());
   updatingAutoAccess = signal<Set<number>>(new Set());
   autoAccessError = signal('');
+  allLocal = signal(false);
+  updatingAllLocal = signal(false);
+  localAccessError = signal('');
+
+  inheritsLocal(p: ProviderItem): boolean {
+    return this.allLocal() && p.provider_type === 'logosnode' && p.privacy_level === 'LOCAL' && !p.reserved;
+  }
+
+  async toggleAllLocal(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const enabled = input.checked;
+    input.checked = this.allLocal();
+    if (!this.canManageLocal || this.updatingAllLocal()) return;
+    this.updatingAllLocal.set(true);
+    this.localAccessError.set('');
+    try {
+      await this.teamService.setTeamAllLocalProviders(this.teamId, enabled);
+      this.allLocal.set(enabled);
+    } catch {
+      this.localAccessError.set('Could not update local provider access.');
+    } finally {
+      this.updatingAllLocal.set(false);
+    }
+  }
   loading = signal(true);
   error = signal(false);
 
   get assigned(): ProviderItem[] {
     const ids = this.assignedIds();
-    return this.allProviders().filter((p) => ids.has(p.id));
+    return this.allProviders().filter((p) => ids.has(p.id) || this.inheritsLocal(p));
   }
 
   get available(): ProviderItem[] {
     const ids = this.assignedIds();
-    return this.allProviders().filter((p) => !ids.has(p.id));
+    return this.allProviders().filter((p) => !ids.has(p.id) && !this.inheritsLocal(p));
   }
 
   isAzure(provider: ProviderItem): boolean {
@@ -167,15 +192,17 @@ export class ProvidersTabComponent implements OnInit {
 
   async ngOnInit(): Promise<void> {
     try {
-      const [catalog, all, enabled, azureAutoAccess] = await Promise.all([
+      const [catalog, all, enabled, azureAutoAccess, allLocal] = await Promise.all([
         this.teamService.getTeamPermissionCatalog(this.teamId),
         this.teamService.getAllProviders(),
         this.teamService.getTeamProviderPermissions(this.teamId),
         this.teamService.getTeamAzureAutoAccess(this.teamId),
+        this.teamService.getTeamAllLocalProviders(this.teamId),
       ]);
       const eligible = new Set(catalog.map((p) => p.id));
       this.allProviders.set(all.filter((p) => eligible.has(p.id)));
       this.assignedIds.set(new Set(enabled));
+      this.allLocal.set(allLocal.enabled);
       this.azureAutoAccessIds.set(new Set(azureAutoAccess));
     } catch {
       this.error.set(true);

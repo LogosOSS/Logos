@@ -102,6 +102,13 @@
   overflow-y: auto;
 }
 
+// A live push can insert or reorder cards while the list's viewport stays put.
+// Keep the page's scroll anchor out of those moving cards, so updating the
+// nested list cannot pull the surrounding charts out of view.
+.rr-list--live > .rr-card {
+  overflow-anchor: none;
+}
+
 .rr-error {
   margin: 0 2px 8px;
   font-size: var(--font-size-sm);

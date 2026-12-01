@@ -109,7 +109,7 @@
   accent-color: rgb(var(--color-text-accent));
 
   &:disabled {
-    cursor: wait;
+    cursor: default;
     opacity: 0.6;
   }
 }
@@ -178,4 +178,23 @@
   font-size: var(--font-size-md);
 
   i { font-size: var(--font-size-xl); }
+}
+
+.grant-note, .grant-error {
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.grant-note { color: rgb(var(--color-typography-500)); }
+.grant-note small { display: block; font: inherit; }
+.grant-error { color: rgb(var(--color-error)); display: block; }
+
+.key-search {
+  width: min(100%, 24rem);
+  margin-bottom: .75rem;
+  padding: .5rem .75rem;
+  border: 1px solid rgb(var(--color-outline-200));
+  border-radius: .5rem;
+  background: transparent;
+  color: inherit;
 }

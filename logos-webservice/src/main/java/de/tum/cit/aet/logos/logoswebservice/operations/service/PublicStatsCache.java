@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
@@ -51,7 +52,7 @@ public class PublicStatsCache {
     public Map<String, Object> get(String days) {
         String window = StatsService.normalizePublicStatsDays(days);
         if (ttlNanos <= 0) {
-            return withHourlyLoad(statsService.publicStats(window), tryHourlyLoad());
+            return withLocalArrivals(statsService.publicStats(window), tryLocalArrivals(Set.of(window)).get(window));
         }
         Entry current = entry.get();
         if (current == null) {
@@ -80,29 +81,27 @@ public class PublicStatsCache {
 
     private Entry computeAllWindows() {
         Map<String, Map<String, Object>> windows = new LinkedHashMap<>();
-        // The historical release never follows the rolling page window. Compute
-        // it once per warmup, and use the identical release in all responses.
-        PublicHourlyRequestLoad hourlyLoad = tryHourlyLoad();
+        var localArrivals = tryLocalArrivals(StatsService.PUBLIC_STATS_DAY_OPTIONS);
         for (String window : StatsService.PUBLIC_STATS_DAY_OPTIONS) {
-            windows.put(window, withHourlyLoad(statsService.publicStats(window), hourlyLoad));
+            windows.put(window, withLocalArrivals(statsService.publicStats(window), localArrivals.get(window)));
         }
         Entry computed = new Entry(nanoClock.getAsLong(), Collections.unmodifiableMap(windows));
         entry.set(computed);
         return computed;
     }
 
-    private PublicHourlyRequestLoad tryHourlyLoad() {
+    private Map<String, PublicLocalRequestArrivals> tryLocalArrivals(Set<String> windows) {
         try {
-            return statsService.publicHourlyRequestLoad(Instant.now());
+            return statsService.publicLocalRequestArrivals(windows, Instant.now());
         } catch (RuntimeException ex) {
-            log.warn("Could not compute the public hourly request load", ex);
-            return null;
+            log.warn("Could not compute the public local request arrivals", ex);
+            return Map.of();
         }
     }
 
-    private static Map<String, Object> withHourlyLoad(Map<String, Object> stats, PublicHourlyRequestLoad hourlyLoad) {
+    private static Map<String, Object> withLocalArrivals(Map<String, Object> stats, PublicLocalRequestArrivals localArrivals) {
         var enriched = new LinkedHashMap<>(stats);
-        if (hourlyLoad != null) enriched.put("hourly_request_load", hourlyLoad);
+        if (localArrivals != null) enriched.put("local_request_arrivals", localArrivals);
         return Collections.unmodifiableMap(enriched);
     }
 }

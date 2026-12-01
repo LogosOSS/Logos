@@ -8,6 +8,10 @@ package de.tum.cit.aet.logos.logoswebservice.configuration.repository;
 public interface ModelAccessMatrixProjection {
     Integer getTeamId();
     String getTeamName();
+    String getPrivacyScope();
+    Boolean getAllLocalProviders();
+    Boolean getProviderEligible();
+    Boolean getInheritedLocal();
     Boolean getModelGrant();
     Integer getProviderId();
     Boolean getProviderGrant();

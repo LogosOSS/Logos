@@ -31,6 +31,8 @@ from . import (
     model_policy,
     pulse,
     repository_context,
+    security_fleet,
+    security_fleet_views,
     security_incidents,
     security_scans,
     security_store,
@@ -38,7 +40,7 @@ from . import (
     workspace_storage,
 )
 from .artifacts import read_artifact
-from .auth import Principal, require_agent_operator
+from .auth import Principal, require_agent_operator, require_security_ingest
 from .config import settings
 from .schemas import (
     TERMINAL_STATUSES,
@@ -61,6 +63,8 @@ from .schemas import (
     WorkspaceCreate,
     WorkspaceStorage,
 )
+from .security_fleet import BodyLimitMiddleware, StaleSnapshot
+from .security_fleet_models import AnswerInput, InventoryInput, OverrideInput
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, cache_volume_for, manager, memory_admission_block, remote_admission_block
 from .sessions import reserved_memory_mb as sessions_reserved_memory_mb
@@ -133,6 +137,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.add_middleware(BodyLimitMiddleware)
 
 
 # --- health ---------------------------------------------------------------
@@ -622,7 +627,7 @@ async def create_session(body: SessionCreate, principal: Principal = Depends(req
 
 @app.get("/sessions/{session_id}", response_model=SessionSummary, tags=["sessions"])
 async def get_session(session_id: int, _: Principal = Depends(require_agent_operator)) -> SessionSummary:
-    row = await db.get_session(session_id)
+    row = await db.get_session(session_id, include_pauses=True)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     return SessionSummary(**_summary_fields(row))
@@ -698,6 +703,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             team_repository_id=row.get("team_repository_id"),
             verification_command=row.get("verification_command"),
             repo_base_branch=row.get("repo_base_branch"),
+            workflow_analysis_target=row.get("workflow_analysis_target"),
             automatic_analysis=False if row.get("trigger_kind") == "analysis" else None,
             retry_analysis_session_id=session_id if row.get("trigger_kind") == "analysis" else None,
             point_workspace_at=resumption_base(row),
@@ -900,9 +906,80 @@ def _summary_fields(row: dict) -> dict:
 
 @app.post("/security/scans/trivy", tags=["security"])
 async def import_security_scan(
-    body: security_scans.ScanInput, principal: Principal = Depends(require_agent_operator)
+    body: security_scans.ScanInput, principal: Principal = Depends(require_security_ingest)
 ) -> dict:
     try:
         return await security_scans.ingest_scan(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/security/fleet", tags=["security"])
+async def get_fleet(_: Principal = Depends(require_agent_operator)) -> dict:
+    return await security_fleet_views.overview()
+
+
+@app.get("/security/fleet/summary", tags=["security"])
+async def get_fleet_summary(_: Principal = Depends(require_security_ingest)) -> dict:
+    return await security_fleet_views.summary()
+
+
+@app.get("/security/fleet/hosts/{key}", tags=["security"])
+async def get_fleet_host(key: str, _: Principal = Depends(require_agent_operator)) -> dict:
+    detail = await security_fleet_views.host_detail(key.strip().lower())
+    if detail is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Host not found")
+    return detail
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/answers", tags=["security"])
+async def answer_fleet_assessment(
+    assessment_id: int, body: AnswerInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    try:
+        found = await security_fleet.answer(assessment_id, body, principal.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.post("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def override_fleet_assessment(
+    assessment_id: int, body: OverrideInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    if not await security_fleet.set_override(assessment_id, body, principal.username):
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.delete("/security/fleet/assessments/{assessment_id}/override", tags=["security"])
+async def remove_fleet_override(assessment_id: int, principal: Principal = Depends(require_agent_operator)) -> dict:
+    try:
+        found = await security_fleet.clear_override(assessment_id, principal.username)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not found:
+        raise HTTPException(404, "Assessment not found")
+    return {"ok": True}
+
+
+@app.get("/security/fleet/assessments/{assessment_id}/events", tags=["security"])
+async def fleet_assessment_history(assessment_id: int, _: Principal = Depends(require_agent_operator)) -> list[dict]:
+    events = await security_fleet.history(assessment_id)
+    if events is None:
+        raise HTTPException(404, "Assessment not found")
+    return events
+
+
+@app.post("/security/inventory", tags=["security"])
+async def import_fleet_inventory(body: InventoryInput, principal: Principal = Depends(require_security_ingest)) -> dict:
+    try:
+        return await security_fleet.ingest_inventory(body, principal.username)
+    except StaleSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

@@ -1,6 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.operations.repository;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -171,31 +172,34 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         """, nativeQuery = true)
     List<PublicUsageRowProjection> findPublicUsageRows(@Param("since") Timestamp since);
 
-    /** Fixed publication block, with no per-team or per-date rows returned. */
+    @Query(value = "SELECT MIN(timestamp_request) FROM log_entry WHERE request_id IS NOT NULL", nativeQuery = true)
+    Instant firstRecordedRequest();
+
+    /** Fleet-wide local arrivals only; no team, user, worker or model dimensions are returned. */
     @Transactional(readOnly = true, timeout = 10)
     @Query(value = """
-        WITH team_hours AS (
-            SELECT EXTRACT(HOUR FROM le.timestamp_request AT TIME ZONE 'Europe/Berlin')::integer AS hour_of_day,
-                le.team_id, COUNT(*) AS requests
+        WITH arrivals AS (
+            SELECT date_trunc('hour', le.timestamp_request, 'UTC') AS bucket,
+                   CASE
+                       WHEN logos_stats_is_internal_benchmark(le) THEN 'benchmark'
+                       WHEN p.provider_type = 'logosnode' AND k.internal_service = 'agent' THEN 'agent'
+                       WHEN p.provider_type = 'logosnode' THEN 'regular'
+                   END AS source
             FROM log_entry le
-            JOIN teams t ON t.id = le.team_id AND t.show_on_public_stats = TRUE
-            WHERE le.result_status = 'success'
-              AND le.timestamp_request >= :start AND le.timestamp_request < :end
-              AND NOT EXISTS (
-                  SELECT 1 FROM api_keys k WHERE k.id = le.api_key_id AND k.internal_service = 'agent'
-              )
-            GROUP BY 1, 2
+            LEFT JOIN providers p ON p.id = le.provider_id
+            LEFT JOIN api_keys k ON k.id = le.api_key_id
+            WHERE le.timestamp_request >= :start AND le.timestamp_request < :end
+              AND le.request_id IS NOT NULL
         )
-        SELECT hour_of_day AS hour, SUM(requests)::bigint AS requests,
-               COUNT(*) AS teams, MAX(requests) AS largestTeamRequests
-        FROM team_hours
-        GROUP BY hour_of_day
-        UNION ALL
-        SELECT -1 AS hour, COALESCE(SUM(requests), 0)::bigint AS requests,
-               COUNT(DISTINCT team_id) AS teams, 0::bigint AS largestTeamRequests
-        FROM team_hours
+        SELECT bucket, COUNT(*) FILTER (WHERE source = 'regular') AS regular,
+               COUNT(*) FILTER (WHERE source = 'agent') AS agent,
+               COUNT(*) FILTER (WHERE source = 'benchmark') AS benchmark
+        FROM arrivals
+        WHERE source IS NOT NULL
+        GROUP BY bucket
+        ORDER BY bucket
         """, nativeQuery = true)
-    List<PublicHourlyRequestsProjection> findPublicHourlyRequests(
+    List<PublicLocalRequestArrivalsProjection> findPublicLocalRequestArrivals(
         @Param("start") Timestamp start, @Param("end") Timestamp end);
 
     /**
@@ -1350,7 +1354,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
      * first token). Covers local workers and cloud providers alike; each row
      * says which it is, classified as {@link #findTimeSeries} does (a provider
      * whose privacy level is LOCAL, or none, is local; a request without a
-     * provider counts as local too).
+     * provider counts as local too). The serial timeline uses only successful
+     * requests with all four ordered, exact timestamps. Compute the intervals
+     * per request before taking percentiles, not by subtracting percentiles.
      *
      * The window predicate, the scope and the provider-call split are the ones
      * {@link #findModelBreakdown} uses, so a model's averages there and its
@@ -1372,6 +1378,8 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         WITH finished AS (
             SELECT le.model_id, le.model_name, le.provider_id, le.reasoning_effort,
                    (logos_stats_request_state(le.result_status, le.timestamp_response, le.timestamp_forwarding, le.timestamp_provider_call) = 'error') AS failed,
+                   le.timestamp_request AS arrived_at, le.timestamp_provider_call AS called_at,
+                   le.time_at_first_token AS first_at, le.timestamp_provider_response AS completed_at,
                    CASE WHEN le.timestamp_request IS NOT NULL
                           AND COALESCE(le.timestamp_provider_call, le.timestamp_forwarding) IS NOT NULL
                         THEN EXTRACT(EPOCH FROM (COALESCE(le.timestamp_provider_call, le.timestamp_forwarding)
@@ -1397,11 +1405,16 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
         ),
+        timed AS (
+            SELECT f.*,
+                   (arrived_at <= called_at AND called_at <= first_at AND first_at <= completed_at) AS complete_timing
+            FROM finished f
+        ),
         named AS (
             SELECT f.*, m.id AS live_model_id, m.name AS live_model_name,
                    CASE WHEN m.id IS NULL THEN f.model_name END AS deleted_model_name,
                    CASE WHEN m.id IS NULL AND f.model_name IS NULL THEN f.model_id END AS unnamed_model_id
-            FROM finished f
+            FROM timed f
             LEFT JOIN models m ON m.id = f.model_id
         )
         SELECT COALESCE(f.live_model_id, MIN(f.model_id)) AS modelId,
@@ -1418,7 +1431,20 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
                (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.upstream_ms))::double precision AS upstreamP95Ms,
                COUNT(f.ttft_ms)::bigint AS ttftSamples,
                (percentile_cont(0.5)  WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP50Ms,
-               (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP95Ms
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY f.ttft_ms))::double precision     AS ttftP95Ms,
+               COUNT(*) FILTER (WHERE f.complete_timing AND NOT f.failed)::bigint AS timelineSamples,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.called_at - f.arrived_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineLogosP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.called_at - f.arrived_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineLogosP95Ms,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.first_at - f.called_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineProviderFirstP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.first_at - f.called_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineProviderFirstP95Ms,
+               (percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.completed_at - f.first_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineAfterFirstP50Ms,
+               (percentile_cont(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (f.completed_at - f.first_at)) * 1000)
+                   FILTER (WHERE f.complete_timing AND NOT f.failed))::double precision AS timelineAfterFirstP95Ms
         FROM named f
         LEFT JOIN providers p ON p.id = f.provider_id
         GROUP BY f.live_model_id, f.live_model_name, f.deleted_model_name, f.unnamed_model_id, f.provider_id, p.name,

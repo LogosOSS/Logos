@@ -55,7 +55,7 @@
   } @else if (displayItems().length === 0) {
     <div class="rr-empty">{{ emptyMessage() }}</div>
   } @else {
-    <div class="rr-list">
+    <div class="rr-list" [class.rr-list--live]="onLivePage()">
       @for (item of displayItems(); track trackById($index, item)) {
         <div
           class="rr-card"

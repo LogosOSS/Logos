@@ -1,0 +1,284 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
+
+export const RATINGS = ['urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant'] as const;
+export type Rating = typeof RATINGS[number];
+type HostClass = 'critical' | 'relevant' | 'clean' | 'unknown';
+type RatingCounts = Record<Rating | 'pending', number>;
+
+interface Container { name: string; image_id: string; image_ref: string; image_status: string }
+interface FleetHost {
+  key: string; display_name: string; kind: string; groups: Record<string, string>; coverage: string;
+  coverage_reason: string | null; class: HostClass; fully_scanned: boolean; packages_scan: string | null;
+  counts: RatingCounts; containers: Container[];
+}
+interface Gap { image_id: string; status: string; gap_reason: string | null; repositories: string[]; image_refs: string[]; hosts: string[] }
+interface RemovedHost { key: string; display_name: string; kind: string; groups: Record<string, string>; removed_at: string }
+interface Overview {
+  counts: { critical: number; relevant: number; clean: number; unknown: number; pending: number };
+  hosts: FleetHost[]; gaps: Gap[]; removed: RemovedHost[];
+}
+interface Answer { question: string; answer: string; by?: string; at?: string }
+interface Override { rating: Rating; reason: string; by?: string; at?: string }
+export interface Finding {
+  subject_kind: string; subject_key: string; containers: string[]; target: string; advisory_id: string;
+  title: string | null; package: string; installed_version: string; fixed_version: string | null; severity: string;
+  known_exploited: boolean; effective_rating: Rating | null; rated: boolean; pending: boolean;
+  assessment_id: number | null; status: string | null; rationale: string | null; recommended_action: string | null;
+  questions: { question: string; hosts: string[] }[]; answers: Answer[]; override: Override | null; session_id: number | null;
+}
+interface HostDetail {
+  host: Omit<FleetHost, 'containers'> & { os: { id?: string; version_id?: string; pretty_name?: string | null } | null; kernel: string | null };
+  containers: (Container & { compose_project: string | null; compose_service: string | null })[];
+  findings: Finding[];
+}
+interface DetailState { loading: boolean; error: string; data: HostDetail | null }
+interface FleetEvent {
+  id: number; status: string; created_by: string; created_at: string;
+  detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null } | null;
+}
+interface HostGroup { label: string; hosts: FleetHost[] }
+type EventState = FleetEvent[] | 'loading' | { error: string };
+
+const BASE = '/api/agent/security/fleet';
+const MIN_TEXT = 20;
+export const RATING_LABELS: Record<Rating, string> = {
+  urgent: 'Urgent', unconfirmed: 'Unconfirmed', relevant: 'Relevant', low: 'Low', not_relevant: 'Not relevant',
+};
+const EVENT_LABELS: Record<string, string> = {
+  rated: 'Rated', failed: 'Assessment failed', answered: 'Answered', override: 'Override set',
+  override_removed: 'Override removed', override_cleared: 'Override cleared by new evidence',
+};
+
+function without<T>(map: Record<number, T>, id: number): Record<number, T> {
+  const next = { ...map };
+  delete next[id];
+  return next;
+}
+
+@Component({
+  selector: 'app-fleet-security', imports: [DatePipe, FormsModule, NgTemplateOutlet, RouterLink],
+  templateUrl: './fleet-security.html',
+  // The incidents stylesheet carries the shared security vocabulary; this page adds only its own rules.
+  styleUrls: ['../security-incidents/security-incidents.scss', './fleet-security.scss'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class FleetSecurity implements OnInit {
+  private readonly http = inject(HttpClient);
+  private readonly destroyRef = inject(DestroyRef);
+  readonly ratings = RATINGS;
+  readonly severities = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+  readonly minText = MIN_TEXT;
+  readonly data = signal<Overview | null>(null);
+  readonly error = signal('');
+  readonly loading = signal(true);
+  readonly busy = signal(false);
+  readonly ratingFilter = signal('all');
+  readonly severityFilter = signal('all');
+  readonly text = signal('');
+  readonly grouping = signal('none');
+  readonly expandedHosts = signal<ReadonlySet<string>>(new Set());
+  readonly details = signal<Record<string, DetailState>>({});
+  readonly expandedFinding = signal<string | null>(null);
+  readonly events = signal<Record<number, EventState>>({});
+  readonly actionError = signal<{ id: number; message: string } | null>(null);
+  answerDrafts: Record<string, string> = {};
+  overrideRating: Record<number, string> = {};
+  overrideReason: Record<number, string> = {};
+
+  readonly groupKeys = computed(() =>
+    [...new Set((this.data()?.hosts ?? []).flatMap(h => Object.keys(h.groups ?? {})))].sort((a, b) => a.localeCompare(b)));
+  readonly filtered = computed(() => {
+    const rating = this.ratingFilter();
+    const text = this.text().trim().toLowerCase();
+    return (this.data()?.hosts ?? []).filter(h =>
+      (rating === 'all' || (h.counts?.[rating as Rating | 'pending'] ?? 0) > 0) &&
+      (!text || [h.key, h.display_name, ...h.containers.map(c => c.image_ref)].some(v => v?.toLowerCase().includes(text))));
+  });
+  readonly classes = computed(() => {
+    const hosts = this.filtered();
+    const pick = (cls: HostClass) => hosts.filter(h => h.class === cls);
+    const critical = pick('critical'), relevant = pick('relevant'), clean = pick('clean'), unknown = pick('unknown');
+    return {
+      critical: this.group(critical), relevant: this.group(relevant), clean: this.group(clean), unknown: this.group(unknown),
+      sizes: { critical: critical.length, relevant: relevant.length, clean: clean.length, unknown: unknown.length },
+    };
+  });
+
+  ngOnInit(): void {
+    void this.refresh();
+    const timer = setInterval(() => void this.refresh(true, true), 15_000);
+    this.destroyRef.onDestroy(() => clearInterval(timer));
+  }
+
+  /**
+   * Reloads the overview and, with `withHosts`, the detail of every expanded host. A quiet reload
+   * (the 15 s poll) keeps the current findings on screen until the new ones arrive. Unsent answer
+   * and override drafts live outside the host detail, so a reload keeps them.
+   */
+  async refresh(withHosts = false, quiet = false): Promise<void> {
+    const hosts = withHosts ? [...this.expandedHosts()].map(key => this.loadHost(key, quiet)) : [];
+    try { this.data.set(await firstValueFrom(this.http.get<Overview>(BASE))); this.error.set(''); }
+    catch (e) { this.error.set(this.message(e)); }
+    finally { this.loading.set(false); }
+    await Promise.all(hosts);
+  }
+
+  /** Groups keep the server order of their hosts; the groups themselves are sorted by label. */
+  private group(hosts: FleetHost[]): HostGroup[] {
+    const by = this.grouping();
+    if (by === 'none') return [{ label: '', hosts }];
+    const groups = new Map<string, FleetHost[]>();
+    for (const h of hosts) {
+      const label = by === 'kind' ? (h.kind || 'No kind') : (h.groups?.[by] ?? `No ${by}`);
+      groups.set(label, [...(groups.get(label) ?? []), h]);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([label, list]) => ({ label, hosts: list }));
+  }
+
+  criticalCount(h: FleetHost): number { return (h.counts?.urgent ?? 0) + (h.counts?.unconfirmed ?? 0); }
+  countParts(h: FleetHost): string[] {
+    const parts = RATINGS.filter(r => (h.counts?.[r] ?? 0) > 0).map(r => `${h.counts[r]} ${this.label(r).toLowerCase()}`);
+    if ((h.counts?.pending ?? 0) > 0) parts.push(`${h.counts.pending} pending`);
+    return parts;
+  }
+  groupValues(groups: Record<string, string> | null): string[] {
+    const g = groups ?? {};
+    return Object.keys(g).sort((a, b) => a.localeCompare(b)).map(k => g[k]);
+  }
+  coverageText(h: FleetHost): string {
+    if (h.coverage !== 'ok') return `${this.words(h.coverage)}${h.coverage_reason ? ': ' + h.coverage_reason : ''}`;
+    const gaps = h.containers.filter(c => c.image_status !== 'scanned').map(c => `${c.image_ref} ${this.words(c.image_status)}`);
+    if (h.packages_scan === 'not_reported') gaps.push('host packages not reported');
+    return `not fully scanned${gaps.length ? ': ' + gaps.join(', ') : ''}`;
+  }
+  words(value: string): string { return value.replaceAll('_', ' '); }
+  /** Typed views of `ng-template` context values. */
+  asGroups(groups: HostGroup[]): HostGroup[] { return groups; }
+  asFinding(finding: Finding): Finding { return finding; }
+  shortId(id: string): string { return id.startsWith('sha256:') ? id.slice(0, 19) + '…' : id; }
+
+  isExpanded(key: string): boolean { return this.expandedHosts().has(key); }
+  toggleHost(key: string): void {
+    const next = new Set(this.expandedHosts());
+    if (next.delete(key)) { this.expandedHosts.set(next); return; }
+    next.add(key);
+    this.expandedHosts.set(next);
+    void this.loadHost(key);
+  }
+  private async loadHost(key: string, quiet = false): Promise<void> {
+    const previous = this.details()[key]?.data ?? null;
+    if (!quiet || !previous) this.details.update(d => ({ ...d, [key]: { loading: true, error: '', data: previous } }));
+    try {
+      const data = await firstValueFrom(this.http.get<HostDetail>(`${BASE}/hosts/${encodeURIComponent(key)}`));
+      this.details.update(d => ({ ...d, [key]: { loading: false, error: '', data } }));
+    } catch (e) {
+      this.details.update(d => ({ ...d, [key]: { loading: false, error: this.message(e), data: previous } }));
+    }
+  }
+
+  visibleFindings(findings: Finding[]): Finding[] {
+    const rating = this.ratingFilter(), severity = this.severityFilter();
+    return findings.filter(f => (severity === 'all' || f.severity === severity) &&
+      (rating === 'all' || (rating === 'pending' ? f.pending : f.effective_rating === rating)));
+  }
+  findingKey(f: Finding): string {
+    return [f.subject_kind, f.subject_key, f.target, f.advisory_id, f.package, f.installed_version].join('|');
+  }
+  findingId(hostKey: string, f: Finding): string { return `${hostKey}|${this.findingKey(f)}`; }
+  ratingText(f: Finding): string {
+    if (f.effective_rating) return this.label(f.effective_rating);
+    if (f.assessment_id !== null && f.status === 'failed') return 'failed';
+    return f.pending || f.assessment_id !== null ? 'pending' : '—';
+  }
+  sourceText(f: Finding): string {
+    if (f.override) return 'Override';
+    if (f.rated) return 'Rated';
+    return f.effective_rating ? 'Default' : '—';
+  }
+  toggleFinding(id: string): void {
+    this.expandedFinding.set(this.expandedFinding() === id ? null : id);
+    this.actionError.set(null);
+  }
+
+  draftKey(f: Finding, question: string): string { return `${f.assessment_id}|${question}`; }
+  hasText(value: string | undefined): boolean { return (value ?? '').trim().length >= MIN_TEXT; }
+
+  async submitAnswer(hostKey: string, f: Finding, question: string): Promise<void> {
+    const key = this.draftKey(f, question);
+    const answer = (this.answerDrafts[key] ?? '').trim();
+    if (f.assessment_id === null || answer.length < MIN_TEXT) return;
+    if (await this.act(hostKey, f.assessment_id, 'POST', '/answers', { question, answer })) delete this.answerDrafts[key];
+  }
+  async submitOverride(hostKey: string, f: Finding): Promise<void> {
+    const id = f.assessment_id;
+    if (id === null) return;
+    const rating = this.overrideRating[id], reason = (this.overrideReason[id] ?? '').trim();
+    if (!rating || reason.length < MIN_TEXT) return;
+    if (await this.act(hostKey, id, 'POST', '/override', { rating, reason })) {
+      delete this.overrideRating[id]; delete this.overrideReason[id];
+    }
+  }
+  async removeOverride(hostKey: string, f: Finding): Promise<void> {
+    if (f.assessment_id !== null) await this.act(hostKey, f.assessment_id, 'DELETE', '/override');
+  }
+  private async act(hostKey: string, id: number, method: 'POST' | 'DELETE', path: string, body?: unknown): Promise<boolean> {
+    this.busy.set(true); this.actionError.set(null);
+    const url = `${BASE}/assessments/${id}${path}`;
+    try {
+      await firstValueFrom(method === 'POST' ? this.http.post(url, body) : this.http.delete(url));
+    } catch (e) {
+      this.actionError.set({ id, message: this.message(e) });
+      this.busy.set(false);
+      return false;
+    }
+    this.events.update(e => without(e, id));
+    try { await Promise.all([this.loadHost(hostKey), this.refresh()]); }
+    finally { this.busy.set(false); }
+    return true;
+  }
+
+  eventState(id: number): EventState | undefined { return this.events()[id]; }
+  eventList(id: number): FleetEvent[] | null {
+    const state = this.events()[id];
+    return Array.isArray(state) ? state : null;
+  }
+  eventError(id: number): string {
+    const state = this.events()[id];
+    return state !== undefined && typeof state === 'object' && !Array.isArray(state) ? state.error : '';
+  }
+  async toggleEvents(id: number): Promise<void> {
+    if (this.events()[id] !== undefined) { this.events.update(e => without(e, id)); return; }
+    this.events.update(e => ({ ...e, [id]: 'loading' }));
+    try {
+      const list = await firstValueFrom(this.http.get<FleetEvent[]>(`${BASE}/assessments/${id}/events`));
+      this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: list } : e));
+    } catch (err) { this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: { error: this.message(err) } } : e)); }
+  }
+  eventLabel(status: string): string { return EVENT_LABELS[status] ?? status; }
+  eventText(e: FleetEvent): string {
+    const d = e.detail ?? {};
+    if (d.question && d.answer) return `${d.question} — ${d.answer}`;
+    if (d.reason) return `${d.rating ? this.label(d.rating) + ': ' : ''}${d.reason}`;
+    if (d.override) return `${this.label(d.override.rating)}: ${d.override.reason}`;
+    if (d.error) return d.error;
+    return d.rating ? this.label(d.rating) : '';
+  }
+  label(rating: string): string { return RATING_LABELS[rating as Rating] ?? rating; }
+
+  private message(e: unknown): string {
+    if (e instanceof HttpErrorResponse) {
+      const detail = e.error?.detail;
+      if (typeof detail === 'string') return detail;
+      if (Array.isArray(detail)) {
+        const text = detail.map(d => (typeof d?.msg === 'string' ? d.msg : '')).filter(Boolean).join('; ');
+        if (text) return text;
+      }
+    }
+    return 'The request failed. Check the agent runner, then try again.';
+  }
+}
