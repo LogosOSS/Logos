@@ -19,6 +19,8 @@ type deployment struct {
 	aliases                                       []string
 	target, azureModel, headerName, headerValue   string
 	extraHeaders                                  http.Header
+	transcriptFormat                              string
+	images                                        *imageBilling
 	localCandidates                               []int
 }
 

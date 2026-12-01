@@ -113,7 +113,15 @@ func (g *Gateway) settle(id int, t timing, c capture, failure string) error {
 	if c.nothing {
 		floor = 0
 	}
-	counts, err := json.Marshal(ledgerCounts(c))
+	billable := ledgerCounts(c)
+	if failure != "" {
+		// Failed transfers retain provider-reported usage only.
+		delete(billable, "billed_requests")
+		delete(billable, "billed_input_characters")
+		delete(billable, "billed_output_images")
+		delete(billable, "billed_output_pixels")
+	}
+	counts, err := json.Marshal(billable)
 	if err != nil {
 		return err
 	}

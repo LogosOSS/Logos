@@ -4,7 +4,7 @@ BEGIN;
 UPDATE providers SET auth_name='Authorization', auth_format='Bearer {}', api_key='bench-upstream-key',
        base_url='http://127.0.0.1:29100'
 WHERE id=501 AND name='bench-cloud-upstream';
-INSERT INTO model_aliases(model_id,alias) VALUES (501,'contract-cloud-alias');
+INSERT INTO model_aliases(model_id,alias) VALUES (501,'contract-cloud-alias'),(501,'contract-whisper');
 INSERT INTO token_prices(type_id, model_id, provider_id, unit, min_context_tokens, service_tier, valid_from, price_per_k_unit)
 SELECT id,501,501,'token',0,'default','2020-01-01T00:00:00Z',5000
 FROM token_types WHERE name='billed_input_cache_read';
@@ -71,4 +71,11 @@ INSERT INTO token_types(name,description) VALUES('audio_milliseconds','') ON CON
 INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
 SELECT id,501,501,'millisecond',0,'default','2020-01-01T00:00:00Z',2000
 FROM token_types WHERE name='audio_milliseconds';
+INSERT INTO models(id,name) VALUES(662,'contract-metered-image');
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(662,662,501);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,662);
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT id,662,501,CASE name WHEN 'billed_output_pixels' THEN 'pixel' ELSE 'image' END,
+       0,'default','2020-01-01T00:00:00Z',CASE name WHEN 'billed_output_pixels' THEN 1000 ELSE 500000 END
+FROM token_types WHERE name IN ('billed_output_images','billed_output_pixels');
 COMMIT;

@@ -81,7 +81,7 @@ func (g *Gateway) handleJob(w http.ResponseWriter, r *http.Request, k gatewayKey
 		reject(w, "Not found", 404)
 		return true
 	}
-	fields, err := inferenceFields(r.Header.Get("Content-Type"), body)
+	fields, err := inferenceFields(op, r.Header.Get("Content-Type"), body)
 	if err != nil || fields == nil {
 		reject(w, "Invalid job request", 400)
 		return true

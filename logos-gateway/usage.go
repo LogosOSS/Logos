@@ -309,6 +309,9 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	if len(counts) == 0 {
 		counts = normalize(nestedUsage)
 	}
+	if d.images != nil && !c.eventStream && root["error"] == nil {
+		counts = d.images.quantities(counts, imageCount(root["data"]))
+	}
 	if c.audioDuration {
 		counts = audioCounts(root, latest, counts)
 	}

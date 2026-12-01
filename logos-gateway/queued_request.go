@@ -95,12 +95,12 @@ func (g *Gateway) executeQueued(ctx context.Context, keyID int, path string, hea
 		header.Set("Content-Type", "application/json")
 	}
 	if strings.HasPrefix(strings.ToLower(header.Get("Content-Type")), "multipart/") {
-		fields, err := inferenceFields(header.Get("Content-Type"), body)
+		fields, err := inferenceFields(cloudOperation(path, http.MethodPost), header.Get("Content-Type"), body)
 		if err != nil {
 			return 400, []byte(`{"detail":"Invalid multipart request"}`), nil
 		}
 		if _, ok := fields["stream"]; ok {
-			body, err = rewriteMultipartField(header.Get("Content-Type"), body, "stream", "false")
+			body, err = rewriteMultipartFields(header.Get("Content-Type"), body, map[string]string{"stream": "false"})
 			if err != nil {
 				return 400, []byte(`{"detail":"Invalid stream field"}`), nil
 			}

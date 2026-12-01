@@ -48,16 +48,22 @@ def provider(handler, body, payload):
         assert cloud and payload["input"][0]["role"] == "user"
         reply = encoded({"object": "response.input_tokens", "input_tokens": 19})
     elif "multipart/" in ct:
-        assert cloud and path == "/v1/audio/transcriptions"
+        assert cloud
         message = BytesParser(policy=policy.default).parsebytes(b"Content-Type: " + ct.encode() + b"\r\n\r\n" + body)
         values = {
             p.get_param("name", header="content-disposition"): p.get_payload(decode=True) for p in message.iter_parts()
         }
-        assert values["model"] == OPENAI_MODEL.encode() and values["file"] == AUDIO
-        metadata = (
-            {"duration": "3.3596875"} if values.get("response_format") == b"verbose_json" else {"usage": CHAT_USAGE}
-        )
-        reply = encoded({"text": "transcribed", "checksum": hashlib.sha256(values["file"]).hexdigest(), **metadata})
+        if path in {"/v1/images/edits", "/v1/images/variations"}:
+            assert values["model"] == b"contract-metered-image" and values["image"] == AUDIO and values["n"] == b"3"
+            image = {"b64_json": "A" * (1024 * 1024 + 128)} if "size" in values else {"url": "synthetic"}
+            reply = encoded({"data": [image, {"url": "second"}]})
+        else:
+            assert path in {"/v1/audio/transcriptions", "/v1/audio/translations"}
+            assert values["model"] == OPENAI_MODEL.encode() and values["file"] == AUDIO
+            metadata = {"usage": CHAT_USAGE}
+            if values.get("response_format") == b"verbose_json":
+                metadata = {"duration": "3.3596875", "segments": [{"start": 0.125, "end": 3.36, "text": "transcribed"}]}
+            reply = encoded({"text": "transcribed", "checksum": hashlib.sha256(values["file"]).hexdigest(), **metadata})
     elif native:
         assert path == "/v1/messages" and handler.headers.get("anthropic-version")
         assert payload["model"] == NATIVE_MODEL and "stream_options" not in payload and payload["max_tokens"] > 0
@@ -111,7 +117,7 @@ def provider(handler, body, payload):
     return True
 
 
-def call(path, payload, headers=None, method="POST"):
+def call(path, payload, headers=None, method="POST", expected_type=None):
     with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 28082, timeout=10)) as conn:
         h = {"Content-Type": "application/json", "x-api-key": "lg-bench-gw-0000"}
         h.update(headers or {})
@@ -119,6 +125,10 @@ def call(path, payload, headers=None, method="POST"):
         res = conn.getresponse()
         body = res.read()
         assert res.status == 200, (path, res.status, body[:300])
+        if expected_type:
+            assert res.getheader("Content-Type").split(";")[0] == expected_type
+            if expected_type != "application/json":
+                return body.decode()
         if "text/event-stream" in res.getheader("Content-Type", ""):
             return [
                 json.loads(line[6:]) if line != b"data: [DONE]" else "[DONE]"
@@ -126,6 +136,16 @@ def call(path, payload, headers=None, method="POST"):
                 if line.startswith(b"data: ")
             ]
         return json.loads(body)
+
+
+def media_form(fields, file_key):
+    parts = [
+        f'--files\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()
+    ]
+    parts.append(
+        f'--files\r\nContent-Disposition: form-data; name="{file_key}"; filename="sample.bin"\r\n\r\n'.encode()
+    )
+    return b"".join(parts) + AUDIO + b"\r\n--files--\r\n"
 
 
 def probe():
@@ -169,14 +189,49 @@ def probe():
     reply = call("/v1/audio/transcriptions", body, {"Content-Type": "multipart/form-data; boundary=files"})
     assert reply["duration"] == "3.3596875" and "usage" not in reply
     results["multipart-duration"] = reply
+    for fmt, expected, media in (
+        (None, {"text": "transcribed"}, "application/json"),
+        ("json", {"text": "transcribed"}, "application/json"),
+        ("text", "transcribed", "text/plain"),
+        ("srt", "1\n00:00:00,125 --> 00:00:03,360\ntranscribed\n", "application/x-subrip"),
+        ("vtt", "WEBVTT\n\n00:00:00.125 --> 00:00:03.360\ntranscribed\n", "text/vtt"),
+    ):
+        fields = {"model": "contract-whisper"}
+        if fmt:
+            fields["response_format"] = fmt
+        path = "/v1/audio/translations" if fmt == "vtt" else "/v1/audio/transcriptions"
+        reply = call(
+            path,
+            media_form(fields, "file"),
+            {"Content-Type": "multipart/form-data; boundary=files"},
+            expected_type=media,
+        )
+        assert reply == expected, (fmt, reply)
+        results[f"whisper-{fmt or 'default'}"] = reply
+    for op, size in (("edits", "64x32"), ("variations", None)):
+        fields = {"model": "contract-metered-image", "n": "3"}
+        if size:
+            fields["size"] = size
+        reply = call(
+            f"/v1/images/{op}", media_form(fields, "image"), {"Content-Type": "multipart/form-data; boundary=files"}
+        )
+        assert len(reply["data"]) == 2 and reply["data"][1] == {"url": "second"}
+        if size:
+            assert reply["data"][0]["b64_json"] == "A" * (1024 * 1024 + 128)
+        results[f"image-{op}"] = len(reply["data"])
     return results
 
 
 def ledger(rows):
-    assert len(rows) == 10, rows
+    assert len(rows) == 17, rows
     for idx, row in enumerate(rows):
         assert row["status"] == "success" and row["finalized"] and row["ordered"] and row["key"] == 501, row
-        if idx == 9:
+        if idx in (15, 16):
+            expected = {"billed_requests": 1, "billed_output_images": 2}
+            if idx == 15:
+                expected["billed_output_pixels"] = 4096
+            assert row["usage"] == expected and row["cost"] == (4096 if idx == 15 else 1000), row
+        elif 9 <= idx <= 14:
             assert row["usage"] == {"audio_milliseconds": 3360} and row["cost"] == 6720, row
         elif idx in (6, 7):
             assert row["cost"] == 0 and not row["usage"], row

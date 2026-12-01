@@ -20,7 +20,7 @@ func TestMultipartUsesOneAuthorizedModelAndPreservesFiles(t *testing.T) {
 	w.WriteField("model", "catalog-alias")
 	w.WriteField("language", "de")
 	w.Close()
-	fields, err := inferenceFields(w.FormDataContentType(), b.Bytes())
+	fields, err := inferenceFields("audio/transcriptions", w.FormDataContentType(), b.Bytes())
 	if err != nil || jsonText(fields["model"]) != "catalog-alias" {
 		t.Fatal(fields, err)
 	}
@@ -47,7 +47,7 @@ func TestMultipartUsesOneAuthorizedModelAndPreservesFiles(t *testing.T) {
 	w.WriteField("model", "first")
 	w.WriteField("model", "other")
 	w.Close()
-	if _, err = inferenceFields(w.FormDataContentType(), b.Bytes()); err == nil {
+	if _, err = inferenceFields("audio/transcriptions", w.FormDataContentType(), b.Bytes()); err == nil {
 		t.Fatal("accepted ambiguous form model")
 	}
 }

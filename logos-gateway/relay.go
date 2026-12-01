@@ -322,6 +322,9 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	if accept := r.Header.Get("Accept"); accept != "" {
 		req.Header.Set("Accept", accept)
 	}
+	if d.transcriptFormat != "" {
+		req.Header.Set("Accept", "application/json")
+	}
 	if d.headerName != "" {
 		req.Header.Set(d.headerName, d.headerValue)
 	}
@@ -353,8 +356,36 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	finishRelay = sync.OnceFunc(g.relayFinished)
 	stopOccupancy := context.AfterFunc(client, finishRelay)
 	defer stopOccupancy()
+	if ok && !isSSE && d.transcriptFormat != "" {
+		raw, readErr := io.ReadAll(io.LimitReader(rd, limit+1))
+		t.first, t.end = rd.first, rd.last
+		if readErr != nil || len(raw) > limit {
+			failure = "Could not read verbose transcription response"
+			reject(w, failure, http.StatusBadGateway)
+			return errors.New(failure)
+		}
+		rendered, media, renderErr := renderTranscript(raw, d.transcriptFormat)
+		if renderErr != nil {
+			failure = "Invalid verbose transcription response"
+			reject(w, failure, http.StatusBadGateway)
+			return errors.New(failure)
+		}
+		g.observe(ctx, d, &c, raw, &t, rd.first)
+		if k.level == "FULL" && len(raw) <= jsonCaptureLimit {
+			c.responseBody = raw
+		}
+		w.Header().Set("Content-Type", media)
+		w.Header().Del("ETag")
+		w.WriteHeader(res.StatusCode)
+		if _, err := w.Write(rendered); err != nil {
+			failure = "client transfer failed"
+			return err
+		}
+		return nil
+	}
 	w.WriteHeader(res.StatusCode)
 	if !ok {
+		d.images = nil
 		failure = fmt.Sprintf("Upstream HTTP %d", res.StatusCode)
 	}
 	switch {
@@ -415,6 +446,12 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 		if retain && len(body) > 0 && len(body) <= jsonCaptureLimit {
 			c.responseBody = body
 		}
+	}
+	if !withinLimit && d.images != nil {
+		if readErr != nil {
+			return readErr
+		}
+		return relayLargeImage(w, io.MultiReader(bytes.NewReader(body), rd), d.images, c)
 	}
 	if len(body) > 0 {
 		if _, err := w.Write(body); err != nil {

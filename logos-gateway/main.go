@@ -426,7 +426,7 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 		reject(w, "Not found", 404)
 		return
 	}
-	fields, err := inferenceFields(r.Header.Get("Content-Type"), body)
+	fields, err := inferenceFields(op, r.Header.Get("Content-Type"), body)
 	if err != nil {
 		reject(w, err.Error(), 400)
 		return

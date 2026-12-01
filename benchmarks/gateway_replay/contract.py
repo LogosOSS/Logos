@@ -623,14 +623,16 @@ else:
                 )
                 + "\n"
             )
-            if results["go"] != results["java"]:
-                mismatches = [
-                    (area, key)
-                    for area in results["java"]
-                    for key, v in results["java"][area].items()
-                    if results["go"][area][key] != v
-                ]
-                raise AssertionError(f"Java/Go differences: {mismatches}, details in {out}")
+            for area, cases in results["java"].items():
+                for name, reference in cases.items():
+                    expected = reference
+                    if area == "ledger" and name.startswith("images/") and not legacy:
+                        # The standalone gateway also records non-token image quantities.
+                        expected = {
+                            **reference,
+                            "usage": {**reference["usage"], "billed_requests": 1, "billed_output_images": 1},
+                        }
+                    assert results["go"][area][name] == expected, (area, name, results["go"][area][name], expected, out)
             print(
                 f"Verified {len(shared_cases(legacy))} HTTP cases and "
                 f"{len(results['go']['ledger'])} billing rows per implementation"

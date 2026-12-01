@@ -15,7 +15,7 @@ import (
 
 // Read only form metadata for model authorization. Audio and image parts stay
 // in their original MIME envelope, including filenames, repeated fields and order.
-func inferenceFields(ct string, body []byte) (object, error) {
+func inferenceFields(op, ct string, body []byte) (object, error) {
 	if !strings.HasPrefix(strings.ToLower(ct), "multipart/") {
 		return parseObject(body), nil
 	}
@@ -34,17 +34,34 @@ func inferenceFields(ct string, body []byte) (object, error) {
 			return nil, errors.New("Invalid multipart/form-data body")
 		}
 		name := part.FormName()
-		if name != "model" && name != "stream" {
+		if !formInferenceField(op, name) {
 			continue
 		}
 		if part.FileName() != "" || len(fields[name]) != 0 {
-			return nil, errors.New("A multipart request may specify model and stream only once as text fields")
+			return nil, errors.New("Expected a single multipart text field: " + name)
 		}
-		value, err := io.ReadAll(io.LimitReader(part, 8193))
-		if err != nil || len(value) > 8192 {
-			return nil, errors.New("Invalid multipart model or stream field")
+		maxField := int64(8192)
+		if name == "prompt" {
+			maxField = int64(len(body))
+		}
+		value, err := io.ReadAll(io.LimitReader(part, maxField+1))
+		if err != nil || int64(len(value)) > maxField {
+			return nil, errors.New("Invalid multipart text field")
 		}
 		fields[name], _ = json.Marshal(string(value))
+	}
+}
+
+func formInferenceField(op, name string) bool {
+	switch name {
+	case "model", "stream":
+		return true
+	case "response_format":
+		return op == "audio/transcriptions" || op == "audio/translations"
+	case "size", "n", "prompt":
+		return isImageOperation(op)
+	default:
+		return false
 	}
 }
 
@@ -165,8 +182,21 @@ func cloudRequest(r *http.Request, op string, fields object, body []byte, d *dep
 	pinned := strings.TrimRight(endpointPath(endpoint), "/")
 	claudeEndpoint := strings.HasSuffix(pinned, "/messages")
 	if !messages && !(op == "chat/completions" && (native || claudeEndpoint)) {
+		d.transcriptFormat = whisperFormat(op, fields, d.name)
+		d.images = imageRequestBilling(op, fields)
 		if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
-			return multipartModel(r.Header.Get("Content-Type"), body, firstText(d.azureModel, d.requestModel))
+			updates := make(map[string]string)
+			if model := firstText(d.azureModel, d.requestModel); model != "" {
+				updates["model"] = model
+			}
+			if d.transcriptFormat != "" {
+				updates["response_format"] = "verbose_json"
+			}
+			return rewriteMultipartFields(r.Header.Get("Content-Type"), body, updates)
+		}
+		if d.transcriptFormat != "" {
+			fields["response_format"] = json.RawMessage(`"verbose_json"`)
+			body, _ = json.Marshal(fields)
 		}
 		if d.requestModel != "" && d.azureModel == "" {
 			fields["model"], _ = json.Marshal(d.requestModel)
@@ -259,14 +289,10 @@ func endpointPath(u *url.URL) string {
 	return u.Path
 }
 
-func multipartModel(ct string, body []byte, model string) ([]byte, error) {
-	if model == "" {
+func rewriteMultipartFields(ct string, body []byte, updates map[string]string) ([]byte, error) {
+	if len(updates) == 0 {
 		return body, nil
 	}
-	return rewriteMultipartField(ct, body, "model", model)
-}
-
-func rewriteMultipartField(ct string, body []byte, field, value string) ([]byte, error) {
 	_, params, err := mime.ParseMediaType(ct)
 	if err != nil {
 		return nil, err
@@ -289,12 +315,18 @@ func rewriteMultipartField(ct string, body []byte, field, value string) ([]byte,
 		if err != nil {
 			return nil, err
 		}
-		if p.FormName() == field && p.FileName() == "" {
+		if value, replace := updates[p.FormName()]; replace && p.FileName() == "" {
+			delete(updates, p.FormName())
 			_, err = io.WriteString(part, value)
 		} else {
 			_, err = io.Copy(part, p)
 		}
 		if err != nil {
+			return nil, err
+		}
+	}
+	for name, value := range updates {
+		if err := w.WriteField(name, value); err != nil {
 			return nil, err
 		}
 	}
