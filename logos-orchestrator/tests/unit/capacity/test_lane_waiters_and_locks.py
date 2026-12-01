@@ -430,6 +430,33 @@ def test_an_awake_lane_of_the_model_is_never_blocked():
     assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
 
 
+def test_a_lane_of_the_model_that_is_starting_is_never_blocked():
+    lanes = [_signal(OTHER_LANE, OTHER_MODEL), _signal(LANE, MODEL, runtime_state="starting")]
+    planner = _planner(_SizedFacade(lanes), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+
+    assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
+def test_a_sleeping_sibling_replica_can_fund_the_wake():
+    # The wake needs 29.5 GB with 5 GB free; the second sleeping replica gives back 30 GB.
+    sibling = _signal(SECOND_LANE, MODEL, runtime_state="sleeping", sleep_state="sleeping")
+    sibling.effective_vram_mb = 30_000.0
+    lanes = [
+        _signal(OTHER_LANE, OTHER_MODEL),
+        _signal(LANE, MODEL, runtime_state="sleeping", sleep_state="sleeping"),
+        sibling,
+    ]
+    planner = _planner(_SizedFacade(lanes), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+
+    assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+    planner = _planner(_SizedFacade(lanes[:2]), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+    assert planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
 def test_an_unknown_footprint_does_not_block_the_model():
     planner = _planner(_SizedFacade([_signal(OTHER_LANE, OTHER_MODEL)]), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
     planner._refresh_lane_locks()

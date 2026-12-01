@@ -4585,13 +4585,26 @@ class CapacityPlanner:
         lanes: List[LaneSchedulerSignals],
         needed_mb: float,
         free_vram: float,
+        wake_target_lane_id: Optional[str] = None,
     ) -> bool:
         """Whether ``needed_mb`` stays out of reach because locked lanes keep the VRAM.
 
-        True only when a locked lane of another model is in the way: free VRAM
-        plus everything the unlocked lanes could give back is still short.
+        True only when a locked lane is in the way: free VRAM plus everything
+        the unlocked lanes could give back is still short. Lanes of other
+        models can always give room; with ``wake_target_lane_id`` set, so can
+        the model's own sleeping replicas other than the one being woken,
+        since a wake may stop a sleeping sibling.
         """
-        others = [lane for lane in lanes if lane.model_name != model_name]
+        others = [
+            lane
+            for lane in lanes
+            if lane.model_name != model_name
+            or (
+                wake_target_lane_id is not None
+                and lane.lane_id != wake_target_lane_id
+                and lane.sleep_state == "sleeping"
+            )
+        ]
         victims = [lane for lane in others if not self.is_lane_locked(provider_id, lane.lane_id)]
         if len(victims) == len(others):
             return False
@@ -4625,15 +4638,29 @@ class CapacityPlanner:
             return False
 
         model_lanes = [lane for lane in lanes if lane.model_name == model_name]
-        if any(lane.runtime_state in ("loaded", "running") and lane.sleep_state != "sleeping" for lane in model_lanes):
+        # A lane that serves, or one whose start is already under way, needs
+        # no further room: its VRAM is taken out of the free figure already.
+        if any(
+            lane.runtime_state == "starting"
+            or (lane.runtime_state in ("loaded", "running") and lane.sleep_state != "sleeping")
+            for lane in model_lanes
+        ):
             return False
 
         needed_mb = self._estimate_model_loaded_vram(profile)
-        if any(lane.sleep_state == "sleeping" for lane in model_lanes):
+        wake_target = next((lane for lane in model_lanes if lane.sleep_state == "sleeping"), None)
+        if wake_target is not None:
             # A wake only re-allocates what the sleeping lane gave up.
             needed_mb = max(needed_mb - float(profile.sleeping_residual_mb or 0.0), 0.0)
         free_vram = float(getattr(capacity, "available_vram_mb", 0) or 0)
-        return self._locked_lanes_hold_needed_room(provider_id, model_name, lanes, needed_mb, free_vram)
+        return self._locked_lanes_hold_needed_room(
+            provider_id,
+            model_name,
+            lanes,
+            needed_mb,
+            free_vram,
+            wake_target_lane_id=wake_target.lane_id if wake_target is not None else None,
+        )
 
     def _rank_providers_for_demanded_models(
         self,
