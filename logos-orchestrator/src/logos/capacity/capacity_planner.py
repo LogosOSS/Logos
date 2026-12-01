@@ -4638,13 +4638,16 @@ class CapacityPlanner:
             return False
 
         model_lanes = [lane for lane in lanes if lane.model_name == model_name]
-        # A lane that serves, or one whose start is already under way, needs
-        # no further room: its VRAM is taken out of the free figure already.
+        # A lane that serves, or one whose start or wake is already under way,
+        # needs no further room: its VRAM is taken out of the free figure
+        # already.
         if any(
             lane.runtime_state == "starting"
             or (lane.runtime_state in ("loaded", "running") and lane.sleep_state != "sleeping")
             for lane in model_lanes
         ):
+            return False
+        if self._model_wake_in_progress(provider_id, model_name):
             return False
 
         needed_mb = self._estimate_model_loaded_vram(profile)
@@ -4660,6 +4663,24 @@ class CapacityPlanner:
             needed_mb,
             free_vram,
             wake_target_lane_id=wake_target.lane_id if wake_target is not None else None,
+        )
+
+    def _model_wake_in_progress(self, provider_id: int, model_name: str) -> bool:
+        """Whether the worker reports a lane of ``model_name`` in the middle of waking.
+
+        A waking lane keeps reporting itself as sleeping until the wake has
+        finished, while the VRAM it allocates is already missing from the
+        worker's free figure.
+        """
+        if self._registry is None:
+            return False
+        snap = self._registry.peek_runtime_snapshot(provider_id)
+        lanes = ((snap or {}).get("runtime") or {}).get("lanes") or []
+        if not isinstance(lanes, list):
+            return False
+        return any(
+            isinstance(lane, dict) and lane.get("model") == model_name and lane.get("transition") == "waking"
+            for lane in lanes
         )
 
     def _rank_providers_for_demanded_models(

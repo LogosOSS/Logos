@@ -457,6 +457,19 @@ def test_a_sleeping_sibling_replica_can_fund_the_wake():
     assert planner.locked_lanes_block_model(PROVIDER, MODEL)
 
 
+def test_a_lane_of_the_model_that_is_waking_is_never_blocked():
+    # The wake has taken its VRAM already, yet the lane still reports itself as sleeping.
+    lanes = [_signal(OTHER_LANE, OTHER_MODEL), _signal(LANE, MODEL, runtime_state="sleeping", sleep_state="sleeping")]
+    planner = _planner(_SizedFacade(lanes), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+    assert planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+    planner._registry.peek_runtime_snapshot = lambda provider_id: {  # noqa: ARG005
+        "runtime": {"lanes": [{"lane_id": LANE, "model": MODEL, "transition": "waking"}]}
+    }
+    assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
 def test_an_unknown_footprint_does_not_block_the_model():
     planner = _planner(_SizedFacade([_signal(OTHER_LANE, OTHER_MODEL)]), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
     planner._refresh_lane_locks()
