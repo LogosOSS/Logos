@@ -52,21 +52,54 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
   }
   .run-history > summary small { grid-column: 2; }
 }
-.benchmark-result-dialog { color: rgb(var(--color-typography-100)); overflow-wrap: anywhere; }
+.benchmark-result-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  color: rgb(var(--color-typography-100));
+  overflow-wrap: anywhere;
+
+  p, h4 { margin: 0; }
+  h4 { font: inherit; font-weight: 600; }
+}
+.benchmark-detail-group {
+  display: grid;
+  gap: 8px;
+  &:empty { display: none; }
+}
 .comparison-metrics {
-  margin-block: 1rem;
   font-variant-numeric: tabular-nums;
-  th, td { padding: .5rem .25rem; text-align: right; vertical-align: middle; }
+  th, td { padding: 12px 8px; text-align: right; vertical-align: middle; }
   thead th, td { white-space: nowrap; }
   th:first-child { width: 40%; padding-inline-start: 0; text-align: left; }
   tr > :last-child { padding-inline-end: 0; }
   @media (max-width: 600px) {
     font-size: .8125rem;
+    th, td { padding: 10px 4px; }
     th:first-child { width: auto; }
   }
+  @media (max-width: 400px) {
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    tbody { display: block; }
+    tbody tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px 12px;
+      padding-block: 16px;
+      border-bottom: 1px solid rgb(var(--color-outline-200));
+    }
+    tbody tr:first-child { padding-top: 0; }
+    tbody th:first-child { grid-column: 1 / -1; color: rgb(var(--color-typography-0)); }
+    th, td { padding: 0; border: 0; text-align: start; }
+    td::before {
+      content: attr(data-label);
+      display: block;
+      margin-bottom: 4px;
+      font-size: .75rem;
+      color: rgb(var(--color-typography-500));
+    }
+  }
 }
-.benchmark-result-dialog h4 { margin: .75rem 0 .25rem; font: inherit; font-weight: 600; }
-.benchmark-result-dialog p { margin: .4rem 0; }
 .benchmark-run-link { color: rgb(var(--color-text-accent)); }
 .dataset-heading th { padding: 1rem .75rem .5rem; color: rgb(var(--color-typography-100)); font-weight: 600; background: rgb(var(--color-surface-100)); overflow-wrap: anywhere; }
 .dataset-heading small { margin-left: .75rem; font-weight: 400; }

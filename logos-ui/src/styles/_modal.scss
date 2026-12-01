@@ -64,10 +64,21 @@
 }
 
 .tumaet-ui-dialog:has(.benchmark-result-dialog) {
-  --benchmark-dialog-inset: 24px;
-  @media (max-width: 600px) { --benchmark-dialog-inset: 16px; }
-  > .tumaet-ui-dialog-header { padding: var(--benchmark-dialog-inset); }
-  > .tumaet-ui-dialog-content, > .tumaet-ui-dialog-footer {
-    padding: 0 var(--benchmark-dialog-inset) var(--benchmark-dialog-inset);
+  --benchmark-dialog-inset: 40px;
+  @media (max-width: 600px) { --benchmark-dialog-inset: 24px; }
+
+  > .tumaet-ui-dialog-header {
+    padding: var(--benchmark-dialog-inset) var(--benchmark-dialog-inset) 24px;
+  }
+  > .tumaet-ui-dialog-content {
+    padding: 0 var(--benchmark-dialog-inset) 28px;
+  }
+  > .tumaet-ui-dialog-footer {
+    border-top: 1px solid rgb(var(--color-outline-200) / .4);
+    padding: 20px var(--benchmark-dialog-inset) var(--benchmark-dialog-inset);
+  }
+
+  @media (max-height: 480px) {
+    > .tumaet-ui-dialog-header, > .tumaet-ui-dialog-footer { padding-block: 16px; }
   }
 }

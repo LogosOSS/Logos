@@ -2,36 +2,42 @@
   <app-modal-form [visible]="true" [title]="'Benchmark #' + benchmarkId" (visibleChange)="$event || closeSelectedRun.emit()">
     <div class="benchmark-result-dialog">
       @if (selectedRow(); as row) {
-        <p>{{ datasetLabel(row.run) }} · {{ row.run.provider_name }} · {{ row.kind }}</p>
-        <p>{{ row.comparisonNote }}</p>
+        <div class="benchmark-detail-group">
+          <p>{{ datasetLabel(row.run) }} · {{ row.run.provider_name }} · {{ row.kind }}</p>
+          <p>{{ row.comparisonNote }}</p>
+        </div>
         <table class="comparison-metrics" aria-label="Recorded performance measurements">
           <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Result</th><th scope="col">Change</th></tr></thead>
           <tbody>
             @for (metric of row.metrics; track metric.label) {
               <tr><th scope="row">{{ metric.label }}</th>
-                <td>{{ metric.before === null ? '—' : (metric.before | number:'1.1-3') }}</td>
-                <td>{{ metric.after === null ? '—' : (metric.after | number:'1.1-3') }}</td>
-                <td>{{ metric.change === null ? '—' : ((metric.change > 0 ? '+' : '') + (metric.change | number:'1.1-2') + '%') }}</td>
+                <td data-label="Baseline">{{ metric.before === null ? '—' : (metric.before | number:'1.1-3') }}</td>
+                <td data-label="Result">{{ metric.after === null ? '—' : (metric.after | number:'1.1-3') }}</td>
+                <td data-label="Change">{{ metric.change === null ? '—' : ((metric.change > 0 ? '+' : '') + (metric.change | number:'1.1-2') + '%') }}</td>
               </tr>
             }
           </tbody>
         </table>
-        @if (row.historicalPolicy) { <p>Historical result · throughput-based adoption rules</p> }
-        @if (row.selectionNote) { <p>{{ row.selectionNote }}</p> }
-        @else if (row.eligible === true && !row.isBaseline) { <p>Passed the recorded adoption checks.</p> }
-        @else if (row.isNightlyTrial && row.eligible == null) { <p>Adoption decision unavailable.</p> }
-        @if (row.lengthWarnings) {
-          <p>Answer length warning · {{ row.lengthWarnings }} of {{ row.run.sample_size }} responses differed in length by more than 20%.</p>
-        }
-        <p>{{ configuration(row.run) }}</p>
-        <h4>Changed parameters</h4>
-        @switch (row.selectionSource) {
-          @case ('agent') { <p>Suggested by the Agent model</p> }
-          @case ('rule') { <p>Selected by tuning rules</p> }
-          @case ('confirmation') { <p>Repeat of the leading configuration</p> }
-        }
-        @for (change of row.changes; track change) { <p>{{ change }}</p> }
-        @empty { <p>Current settings · no parameter changes</p> }
+        <div class="benchmark-detail-group">
+          @if (row.historicalPolicy) { <p>Historical result · throughput-based adoption rules</p> }
+          @if (row.selectionNote) { <p>{{ row.selectionNote }}</p> }
+          @else if (row.eligible === true && !row.isBaseline) { <p>Passed the recorded adoption checks.</p> }
+          @else if (row.isNightlyTrial && row.eligible == null) { <p>Adoption decision unavailable.</p> }
+          @if (row.lengthWarnings) {
+            <p>Answer length warning · {{ row.lengthWarnings }} of {{ row.run.sample_size }} responses differed in length by more than 20%.</p>
+          }
+        </div>
+        <div class="benchmark-detail-group">
+          <h4>Changed parameters</h4>
+          @switch (row.selectionSource) {
+            @case ('agent') { <p>Suggested by the Agent model</p> }
+            @case ('rule') { <p>Selected by tuning rules</p> }
+            @case ('confirmation') { <p>Repeat of the leading configuration</p> }
+          }
+          @for (change of row.changes; track change) { <p>{{ change }}</p> }
+          @empty { <p>Current settings · no parameter changes</p> }
+          <p>{{ configuration(row.run) }}</p>
+        </div>
         <p>Measured {{ (row.measurement?.started_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }} → {{ (row.measurement?.ended_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }}</p>
       } @else if (loading()) {
         <p role="status">Loading benchmark…</p>
