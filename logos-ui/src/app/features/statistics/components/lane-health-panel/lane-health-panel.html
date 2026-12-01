@@ -241,7 +241,13 @@
     @if (canAdd) {
       <div class="lane-load">
         @if (pickerOpen()) {
-          <div class="lane-load__row">
+          <div class="lane-load__picker">
+            <div class="lane-load__header">
+              <strong>Load lane</strong>
+              <button class="lane-load__close" type="button" (click)="closePicker()" aria-label="Close lane picker">
+                <i class="pi pi-times" aria-hidden="true"></i>
+              </button>
+            </div>
             @if (modelsLoading()) {
               <span class="lane-load__hint">
                 <i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Loading models…
@@ -249,41 +255,73 @@
             } @else if (loadableModels.length === 0) {
               <span class="lane-load__hint">No models available to load.</span>
             } @else {
-              <select
-                class="lane-load__select"
-                [value]="selectedModel() ?? ''"
-                (change)="selectModel($event)"
-                aria-label="Model to load"
-              >
-                <option value="" disabled>Select a model…</option>
-                @for (m of loadableModels; track m.model_name) {
-                  <option [value]="m.model_name">
-                    {{ m.model_name }}
-                    @if (laneCountLabel(m.model_name); as label) {
-                      {{ label }}
+              <div class="lane-load__fields">
+                <label class="lane-load__field">
+                  <span>Model</span>
+                  <select
+                    class="lane-load__select"
+                    [value]="selectedModel() ?? ''"
+                    (change)="selectModel($event)"
+                    aria-label="Model to load"
+                  >
+                    <option value="" disabled>Select a model…</option>
+                    @for (m of loadableModels; track m.model_name) {
+                      <option [value]="m.model_name">
+                        {{ m.model_name }}
+                        @if (laneCountLabel(m.model_name); as label) {
+                          {{ label }}
+                        }
+                      </option>
                     }
-                  </option>
+                  </select>
+                </label>
+                @if (selectedModel() && laneKvOptions().length) {
+                  <label class="lane-load__field">
+                    <span>KV cache per GPU</span>
+                    <select class="lane-load__select" [value]="laneKv() ?? ''" (change)="selectLaneKv($event)">
+                      <option value="">Auto (worker default)</option>
+                      @for (choice of laneKvOptions(); track choice.mib) {
+                        <option [value]="choice.mib">
+                          {{ choice.mib / 1024 | number: '1.0-2' }} GiB · {{ choice.context | number }} tokens
+                          @if (choice.parallelity !== null) {
+                            · {{ choice.parallelity | number: '1.1-2' }}×
+                          }
+                        </option>
+                      }
+                    </select>
+                  </label>
                 }
-              </select>
-              <button
-                class="btn-load"
-                [disabled]="selectedModel() == null || addingLane()"
-                (click)="handleAddLane()"
-              >
-                @if (addingLane()) {
-                  <i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Loading…
-                } @else {
-                  Load
+              </div>
+              @if (selectedModel()) {
+                @if (laneKvOptions().length) {
+                  <span class="lane-load__hint">× estimates parallel requests at the shown context length.</span>
+                } @else if (laneKvLoading()) {
+                  <span class="lane-load__hint">Checking calibrated KV cache options…</span>
+                } @else if (laneKvInsight()?.configured_kv; as pinned) {
+                  <span class="lane-load__hint">This model uses the worker’s fixed KV cache ({{ pinned }}).</span>
+                } @else if (laneKvReadFailed()) {
+                  <span class="lane-load__hint">KV cache options could not be loaded. Auto is still available.</span>
                 }
-              </button>
+              }
+              <div class="lane-load__actions">
+                <button
+                  class="btn-load"
+                  type="button"
+                  [disabled]="selectedModel() == null || addingLane()"
+                  (click)="handleAddLane()"
+                >
+                  @if (addingLane()) {
+                    <i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Loading…
+                  } @else {
+                    Load
+                  }
+                </button>
+              </div>
             }
-            <button class="lane-load__close" type="button" (click)="closePicker()" aria-label="Close">
-              <i class="pi pi-times" aria-hidden="true"></i>
-            </button>
+            @if (addError()) {
+              <div class="action-error">{{ addError() }}</div>
+            }
           </div>
-          @if (addError()) {
-            <div class="action-error">{{ addError() }}</div>
-          }
         } @else {
           <button class="btn-load" type="button" (click)="openPicker()">
             <i class="pi pi-plus" aria-hidden="true"></i> Load lane

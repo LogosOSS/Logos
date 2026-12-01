@@ -97,3 +97,30 @@ describe('maintenance API', () => {
     expect((await result).forced).toBe(force);
   });
 });
+
+describe('manual lane calibration API', () => {
+  beforeEach(() => TestBed.configureTestingModule({
+    providers: [provideHttpClient(), provideHttpClientTesting()],
+  }));
+
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
+
+  it.each([undefined, 8192])('sends the cache override only when set (%s)', async (mib) => {
+    const http = TestBed.inject(HttpTestingController);
+    const pending = TestBed.inject(StatisticsService).addLane(7, 'model', mib);
+    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/providers/logosnode/lanes/add' });
+    const lane = mib === undefined ? { model: 'model' } : { model: 'model', kv_cache_mib: mib };
+    expect(request.request.body).toEqual({ provider_id: 7, lane });
+    request.flush(null);
+    await pending;
+  });
+
+  it('requests calibration for the selected worker', async () => {
+    const http = TestBed.inject(HttpTestingController);
+    const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7);
+    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/node_config/insights' });
+    expect(request.request.body).toEqual({ provider_id: 7 });
+    request.flush({ models: [] });
+    expect((await pending).models).toEqual([]);
+  });
+});

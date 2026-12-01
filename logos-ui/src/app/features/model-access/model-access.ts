@@ -13,6 +13,7 @@ import {
   ModelAccessResponse,
   TeamAccess,
   KeyAccess,
+  ProviderGrant,
 } from '../../shared/models/model-access.model';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
@@ -20,8 +21,8 @@ import { formatLastUsed as formatLastUsedLabel } from '../../shared/utils/date';
 
 /**
  * Admin view for a single model: where it is hosted, and which teams /
- * custom-permission keys actually have both the model grant and a grant for
- * a hosting provider. Orphaned grants (model grant without any reachable
+ * custom-permission keys can reach it through manual or automatic grants.
+ * Orphaned grants (model grant without any reachable
  * provider) are highlighted, and team-provider grants can be granted or
  * revoked right here by toggling a checkbox — each change is one atomic
  * backend operation that keeps the team's other grants.
@@ -44,7 +45,14 @@ export class ModelAccess implements OnInit {
   loadError = signal(false);
   /** One grant toggle in flight; all checkboxes stay disabled meanwhile. */
   toggling = signal(false);
-  toggleError = signal<string | null>(null);
+  rowError = signal<{ row: string; message: string } | null>(null);
+  keySearch = signal('');
+  readonly visibleKeys = computed(() => {
+    const search = this.keySearch().trim().toLowerCase();
+    return (this.access()?.api_keys ?? []).filter(
+      (key) => !search || `${key.key_name} ${key.team_name ?? ''}`.toLowerCase().includes(search),
+    );
+  });
 
   /** Provider columns of the matrix, e.g. "Logos Mac1". */
   readonly providerColumns = computed(() =>
@@ -54,6 +62,7 @@ export class ModelAccess implements OnInit {
   /** One track column per hosting provider, plus the fixed columns. */
   readonly teamColumns = computed(() => [
     'TEAM',
+    'ALL LOCAL',
     'MODEL',
     ...this.providerColumns(),
     'STATUS',
@@ -69,7 +78,7 @@ export class ModelAccess implements OnInit {
   ]);
 
   readonly teamGridCols = computed(() =>
-    `${240}fr 90fr ${'90fr '.repeat(this.providerColumns().length).trim()} 150fr`,
+    `190fr 100fr 70fr ${'100fr '.repeat(this.providerColumns().length)} 150fr`,
   );
 
   readonly keyGridCols = computed(() =>
@@ -93,28 +102,64 @@ export class ModelAccess implements OnInit {
     }
   }
 
-  /**
-   * Toggle a team-provider grant in the matrix. Both directions are single
-   * atomic backend operations (idempotent upsert / single-row delete), never
-   * a full-set PUT — the team's other grants are preserved by construction
-   * and a concurrent admin edit can neither be clobbered nor trigger the
-   * model-grant cascade. The matrix is then reloaded with the usual
-   * loading/error feedback.
-   */
-  async toggleProviderGrant(teamId: number, providerId: number, granted: boolean): Promise<void> {
+  toggleProviderGrant(team: TeamAccess, grant: ProviderGrant, event: Event): void {
+    this.resetCheckbox(event, grant.granted);
+    if (!grant.eligible || grant.inherited_local) return;
+    void this.save(`team-${team.team_id}`, () => grant.granted
+      ? this.teamService.removeTeamProviderPermission(team.team_id, grant.provider_id)
+      : this.teamService.addTeamProviderPermission(team.team_id, grant.provider_id));
+  }
+
+  toggleAllLocal(team: TeamAccess, event: Event): void {
+    this.resetCheckbox(event, team.all_local_providers);
+    void this.save(`team-${team.team_id}`,
+      () => this.teamService.setTeamAllLocalProviders(team.team_id, !team.all_local_providers));
+  }
+
+  toggleModel(entry: TeamAccess | KeyAccess, event: Event): void {
+    this.resetCheckbox(event, entry.model_grant);
+    const model = this.access()?.model.id;
+    if (model == null || !this.canToggleModel(entry)) return;
+    if ('key_id' in entry) {
+      void this.save(`key-${entry.key_id}`,
+        () => this.teamService.setSingleKeyGrant(entry.key_id, 'model', model, !entry.model_grant));
+    } else {
+      void this.save(`team-${entry.team_id}`,
+        () => this.teamService.setTeamModelGrant(entry.team_id, model, !entry.model_grant));
+    }
+  }
+
+  toggleKeyProvider(key: KeyAccess, grant: ProviderGrant, event: Event): void {
+    this.resetCheckbox(event, grant.granted);
+    if (!grant.eligible || grant.reserved_blocked || !key.is_active) return;
+    void this.save(`key-${key.key_id}`,
+      () => this.teamService.setSingleKeyGrant(key.key_id, 'provider', grant.provider_id, !grant.granted));
+  }
+
+  canToggleModel(entry: TeamAccess | KeyAccess): boolean {
+    return (!('key_id' in entry) || entry.is_active)
+      && (entry.model_grant || entry.provider_grants.some((grant) => grant.eligible && !grant.reserved_blocked));
+  }
+
+  privacyLabel(privacy: string | null): string {
+    if (privacy === 'LOCAL') return 'Local only';
+    if (privacy === 'EU') return 'EU only';
+    return 'team privacy policy';
+  }
+
+  private resetCheckbox(event: Event, checked: boolean): void {
+    (event.target as HTMLInputElement).checked = checked;
+  }
+
+  private async save(row: string, write: () => Promise<void>): Promise<void> {
     if (this.toggling()) return;
     this.toggling.set(true);
-    this.toggleError.set(null);
+    this.rowError.set(null);
     try {
-      if (granted) {
-        await this.teamService.removeTeamProviderPermission(teamId, providerId);
-      } else {
-        await this.teamService.addTeamProviderPermission(teamId, providerId);
-      }
-      const id = Number(this.route.snapshot.paramMap.get('id'));
-      await this.load(id);
+      await write();
+      this.access.set(await this.modelService.getModelAccess(Number(this.route.snapshot.paramMap.get('id'))));
     } catch {
-      this.toggleError.set('Failed to update the provider grant, please try again.');
+      this.rowError.set({ row, message: 'Could not confirm the update. Refresh before trying again.' });
     } finally {
       this.toggling.set(false);
     }

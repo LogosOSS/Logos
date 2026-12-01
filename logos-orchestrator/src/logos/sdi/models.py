@@ -343,6 +343,7 @@ class CapacityPlanAction:
     # For a restore action: (lock id, revision) of the lock it was planned
     # for. The executor drops the action when that lock has changed since.
     restore_lock: Optional[Any] = None
+    manual_kv_cache_mib: Optional[int] = None
 
     def to_dict(self) -> dict:
         return {
@@ -365,6 +366,9 @@ class ModelProfile:
     disk_size_bytes: Optional[int] = None
     base_residency_mb: Optional[float] = None
     kv_budget_mb: Optional[float] = None
+    calibrated_kv_mb: Optional[float] = None
+    calibration_stale: Optional[bool] = None
+    calibration_unsupported: Optional[bool] = None
     # KV cache envelope discovered by calibration on the worker's hardware.
     # The planner picks a kv_cache_memory_bytes value in [min, max] at lane
     # spawn based on currently-free VRAM — small enough to coexist with other

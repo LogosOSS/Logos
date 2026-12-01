@@ -140,7 +140,7 @@ export class ModelsTabComponent implements OnInit {
     try {
       const [modelIds, providerIds, providers] = await Promise.all([
         this.teamService.getTeamModelPermissions(this.teamId),
-        this.teamService.getTeamProviderPermissions(this.teamId),
+        this.teamService.getTeamProviderPermissions(this.teamId, true),
         this.teamService.getAllProviders(),
       ]);
 

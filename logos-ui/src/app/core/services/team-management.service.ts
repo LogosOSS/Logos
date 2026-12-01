@@ -4,7 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import {
   AnalyzeAllResult,
   Team, AdminUser, TeamDetail, TeamMember, TeamApiKey,
-  ProviderItem, ProviderModelItem, TeamModelPermission, TeamLimitsPayload,
+  ProviderItem, ProviderModelItem, TeamModelPermission, TeamLimitsPayload, EffectiveModelDeployment,
   TeamProviderBudget,
   ApiKeyUpdatePayload, CreateApiKeyPayload, MyTeam, TeamRepository,
   TeamRepositoryPayload, TeamWorkflowsResponse, ReviewRecommendationPayload,
@@ -228,12 +228,38 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions`, { model_ids: modelIds }));
   }
 
-  getTeamProviderPermissions(teamId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/provider-permissions`));
+  getTeamProviderPermissions(teamId: number, effective = false): Promise<number[]> {
+    const path = `/api/admin/teams/${teamId}/provider-permissions`;
+    return firstValueFrom(this.http.get<number[]>(effective ? `${path}?effective=true` : path));
   }
 
   setTeamProviderPermissions(teamId: number, providerIds: number[]): Promise<void> {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/provider-permissions`, { provider_ids: providerIds }));
+  }
+
+  setTeamModelGrant(teamId: number, modelId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions/${modelId}`, { enabled }));
+  }
+
+  getTeamAllLocalProviders(teamId: number): Promise<{ enabled: boolean }> {
+    return firstValueFrom(this.http.get<{ enabled: boolean }>(`/api/admin/teams/${teamId}/all-local-providers`));
+  }
+
+  setTeamAllLocalProviders(teamId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/all-local-providers`, { enabled }));
+  }
+
+  setSingleKeyGrant(keyId: number, kind: 'model' | 'provider', id: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/${kind}-permissions/${id}`, { enabled }));
+  }
+
+  getTeamAzureAutoAccess(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/azure-model-auto-access`));
+  }
+
+  setTeamAzureAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
+    const path = `/api/admin/teams/${teamId}/azure-model-auto-access/${providerId}`;
+    return firstValueFrom(this.http.put<void>(path, { enabled }));
   }
 
   /** Atomic single-grant add (model access page) — no full-set replacement. */
@@ -288,6 +314,12 @@ export class TeamManagementService {
     return firstValueFrom(
       this.http.get<PermissionCatalogProvider[]>(`/api/admin/api-keys/${keyId}/permission-catalog`),
     );
+  }
+
+  getKeyEffectiveModelDeployments(keyId: number): Promise<EffectiveModelDeployment[]> {
+    return firstValueFrom(this.http.get<EffectiveModelDeployment[]>(
+      `/api/admin/api-keys/${keyId}/effective-model-deployments`,
+    ));
   }
 
   getApiKeyProviderPermissions(keyId: number): Promise<number[]> {

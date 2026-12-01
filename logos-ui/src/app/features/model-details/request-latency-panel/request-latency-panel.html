@@ -1,0 +1,68 @@
+@if (loading()) {
+  <p class="status" role="status">Loading request measurements…</p>
+} @else if (failed()) {
+  <p class="status" role="status">Could not load request delays.</p>
+} @else if (group(); as selected) {
+  <section class="comparison" aria-label="Request timing comparison">
+    <div class="controls">
+      <div role="group" aria-label="Compare" class="switch">
+        <button type="button" [attr.aria-pressed]="dimension() === 'provider'" (click)="chosenDimension.set('provider')">{{ providerLabel() }}s</button>
+        <button type="button" [attr.aria-pressed]="dimension() === 'effort'" (click)="chosenDimension.set('effort')">Reasoning efforts</button>
+      </div>
+      <label class="filter">
+        {{ dimension() === 'provider' ? 'Reasoning effort' : providerLabel() }}
+        <select #filter (change)="chosenGroup.set(filter.value)">
+          @for (group of groups(); track group.key) {
+            <option [value]="group.key" [selected]="group.key === selected.key">{{ group.label }}</option>
+          }
+        </select>
+      </label>
+    </div>
+
+    <div class="chart" [style.--rows]="selected.rows.length">
+      <div class="labels">
+        <div class="labels-heading">{{ dimension() === 'provider' ? providerLabel() : 'Reasoning effort' }}</div>
+        @for (row of selected.rows; track row) {
+          <div class="row-label">
+            <strong>{{ rowLabel(row) }}</strong>
+            <span>{{ row.timeline?.samples ?? '—' }} / {{ row.requestCount }} timed</span>
+          </div>
+        }
+      </div>
+      @for (phase of charts(); track phase.name) {
+        <section class="phase" [attr.aria-label]="phase.name">
+          <header>
+            <h3>{{ phase.name }}</h3>
+            <p>{{ phase.interval }}</p>
+            @if (phase.limit !== null) {
+              <div class="axis"><span>0 ms</span><span>{{ formatDelay(phase.limit) }}</span></div>
+            }
+          </header>
+          @for (value of phase.values; track value.row) {
+            <div class="measurement" role="group" [attr.aria-label]="rowLabel(value.row)">
+              <div class="mobile-label">
+                <strong>{{ rowLabel(value.row) }}</strong>
+                <span>{{ value.row.timeline?.samples ?? '—' }} / {{ value.row.requestCount }} timed</span>
+              </div>
+              @if (value.p50.value !== null || value.p95.value !== null) {
+                <div class="plot" [style.--p50]="value.p50.position" [style.--p95]="value.p95.position">
+                  <div class="track" aria-hidden="true"></div>
+                  @for (point of [value.p50, value.p95]; track point.label) {
+                    <div class="point" [class.p95]="$last" [style.--position]="point.position">
+                      @if (point.position !== null) { <i class="dot" aria-hidden="true"></i> }
+                      <span class="point-label">{{ point.label }} <b>{{ formatDelay(point.value) }}</b></span>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <span class="missing">No timing</span>
+              }
+            </div>
+          }
+        </section>
+      }
+    </div>
+  </section>
+} @else {
+  <p class="status" role="status">No finished requests in the selected range.</p>
+}

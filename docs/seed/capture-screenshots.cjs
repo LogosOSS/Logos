@@ -15,6 +15,13 @@
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
  * seed/deployments-running.sql for that one shot and removes the deployment again.
  *
+ * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
+ * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
+ * seed/apply_sql.py. Name them to run them:
+ *
+ *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
+ *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
  * create their example state, and the committed PNG stays in place.
@@ -43,6 +50,7 @@ const AGENT_API = "the agent runner API on /api/agent";
 const ADMIN = "tobias.wasner";
 const APP_ADMIN = "alexandra.szuminska";
 const DEVELOPER = "henriette.huhn";
+const NIGHTLY_SCHEDULE = "**/model_benchmarks/nightly/{status,configure}";
 
 function sql(query) {
   return execFileSync("docker", ["exec", DB_CONTAINER, "psql", "-U", "postgres", "-d", "logosdb", "-Atc", query]) // NOSONAR - developer tool: uses the docker CLI from the developer's PATH
@@ -60,9 +68,11 @@ function lookupIds() {
     team: sql("SELECT id FROM teams WHERE name = 'Logos'"),
     worker: sql("SELECT id FROM providers WHERE name = 'Docs Local Worker'"),
     model,
-    // The second nightly night: its variant is the linked result in the guide.
+    azureModel: sql("SELECT id FROM models WHERE name = 'docs-azure-model' AND description LIKE '%[docs-role-screenshots]'"),
+    // Use an earlier variant to show its changed parameters.
     linkedBenchmark: sql(
-      `SELECT id FROM model_provider_benchmarks WHERE model_provider_id = ${pair} ORDER BY recorded_at DESC OFFSET 2 LIMIT 1`,
+      `SELECT id FROM model_provider_benchmarks WHERE model_provider_id = ${pair}
+        AND configuration->'nightly' ? 'parameters' ORDER BY recorded_at DESC, id DESC OFFSET 1 LIMIT 1`,
     ),
   };
 }
@@ -78,6 +88,7 @@ async function login(browser, user, dark = false) {
   });
   await ctx.addInitScript((theme) => localStorage.setItem("logos-theme", theme), dark ? "dark" : "light");
   const page = await ctx.newPage();
+  if (!user) return { ctx, page };
   await page.goto(BASE + "/");
   await page.getByText(/Sign in with TUM/i).first().click({ timeout: 30000 });
   await page.waitForSelector("#username", { timeout: 30000 });
@@ -102,8 +113,8 @@ async function markNotificationsRead(page) {
 }
 
 // Waits for fonts, for skeletons and spinners to disappear, then for paint.
-async function settle(page, extra = 1500) {
-  await page.locator(".shell-layout").waitFor();
+async function settle(page, extra = 1500, readySelector = ".shell-layout") {
+  await page.locator(readySelector).waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page
     .waitForFunction(
@@ -158,7 +169,7 @@ async function nodeModel(page, ids, model) {
 // stretch fixed full-viewport layers (dialog backdrops) over the whole page.
 async function unlock(page) {
   await page.addStyleTag({
-    content: `html, body, .main-content { height: auto !important; max-height: none !important; overflow: visible !important; }
+    content: `html, body, .main-content, .public-stats-page { height: auto !important; max-height: none !important; overflow: visible !important; }
       .shell-layout { min-height: 100vh !important; height: auto !important; overflow: visible !important; align-items: stretch !important; }
       .sidebar { align-self: stretch !important; min-height: 100% !important; }`,
   });
@@ -221,40 +232,34 @@ async function unlock(page) {
   await page.waitForTimeout(300);
 }
 
-async function manageNightly(page) {
-  if (!await page.getByRole("dialog", { name: /^Nightly benchmarks ·/ }).isVisible()) {
-    await page.getByRole("button", { name: /^Manage nightly benchmarks on / }).first().click();
-  }
-  await page.locator(".nightly-management").waitFor({ state: "visible" });
-}
-
-// Sets the schedule through the management dialog, then returns to the page.
 async function setNightly(page, enabled) {
   const customization = page.getByRole("dialog", { name: "Customize benchmark", exact: true });
   if (await customization.isVisible()) {
     await button(page, "Done").evaluate(b => b.click());
     await customization.waitFor({ state: "hidden" });
   }
-  await page.waitForFunction(
-    () => ![...document.querySelectorAll(".nightly__status")].some((e) => e.textContent.includes("Loading")),
-    null, { timeout: 30000 },
-  );
-  await manageNightly(page);
-  const toggle = page.getByRole("dialog", { name: /^Nightly benchmarks ·/ }).getByRole("button", { name: /nightly runs…?$/ });
-  const label = (await toggle.textContent()).trim();
-  if (label.startsWith("Disable") === enabled) {
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: /^Nightly benchmarks ·/ }).waitFor({ state: "hidden" });
-    return;
+  await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: "Overview", exact: true }).click();
+  const rotation = page.getByRole("region", { name: "Automatic benchmarks", exact: true });
+  const tile = rotation.getByRole("button", { name: /^Docs Local Worker (Enabled|Disabled)\b/ });
+  await tile.waitFor();
+  if (await tile.getAttribute("aria-expanded") === "false") await tile.click();
+  const worker = rotation.getByRole("region", { name: "Docs Local Worker", exact: true });
+  if ((await tile.textContent()).includes("Enabled") === enabled) return;
+  if (enabled) {
+    await button(worker, "Enable automatic benchmarks").click();
+  } else {
+    await openNightlyDisable(page);
+    const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
+    await button(dialog, "Disable automatic benchmarks").evaluate(b => b.click());
   }
-  await toggle.and(page.locator("button:enabled")).waitFor();
-  await toggle.evaluate(b => b.click());
-  if (!enabled) await button(page, "Disable nightly runs").evaluate(b => b.click());
-  await page.waitForFunction((enabled) => {
-    const status = document.querySelector(".nightly__status");
-    return status?.textContent.includes(enabled ? "Enabled" : "Disabled");
-  }, enabled, { timeout: 30000 });
+  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
   await page.waitForTimeout(600);
+}
+
+async function openNightlyDisable(page) {
+  await button(page, "Edit schedule").click();
+  const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
+  await button(editor, "Disable automatic benchmarks").click();
 }
 
 async function performance(page, ids, view, query = "") {
@@ -264,16 +269,14 @@ async function performance(page, ids, view, query = "") {
   await settle(page, 800);
 }
 
-// Opens customization or nightly management only when the shot needs those controls.
-async function runView(page, ids, { nightly, open = [] }) {
-  await performance(page, ids, "Run benchmark");
+async function nightlyView(page, ids, nightly) {
+  await performance(page, ids, null);
   await setNightly(page, nightly);
-  if (open.includes("Dataset and settings") || open.includes("Repeat or compare settings")) await button(page, "Customize").click();
-  else if (open.some(text => ["Request workload", "Schedule and test plan", "Latest round results"].includes(text))) await manageNightly(page);
-  for (const text of open) {
-    if (!["Dataset and settings", "Request workload"].includes(text)) await details(page, text);
-  }
-  await page.waitForTimeout(600);
+}
+
+async function runView(page, ids, customize = false) {
+  await performance(page, ids, "Benchmarks");
+  if (customize) await button(page, "Customize").click();
 }
 
 async function resultsView(page, ids, sections = [], query = "") {
@@ -286,7 +289,7 @@ async function resultsView(page, ids, sections = [], query = "") {
 
 async function analysisView(page, ids, section) {
   await performance(page, ids, "Analysis");
-  if (section !== "Charts and comparison") await details(page, section);
+  await details(page, section);
 }
 
 async function selectSavedDataset(page) {
@@ -359,6 +362,34 @@ async function deploymentPage(page, number) {
   await page.locator("ol.timeline").first().waitFor();
 }
 
+// The Security incidents page with the status filter set to `filter`.
+async function securityIncidents(page, filter) {
+  await page.goto(BASE + "/agents/security");
+  await page.locator("article.incident").first().waitFor();
+  await page.locator(".toolbar select").selectOption(filter);
+  await page.locator("article.incident").first().waitFor();
+}
+
+// The Fleet security page with its seeded hosts. Classes below Critical stay collapsed.
+async function fleetOverview(page) {
+  await page.goto(BASE + "/agents/security/fleet");
+  await page.getByRole("heading", { name: "Critical hosts" }).waitFor();
+  await page.locator(".host-key").first().waitFor();
+}
+
+// Expands a host and waits for its findings table.
+async function openFleetHost(page, host) {
+  await page.locator("button.host-toggle").filter({ hasText: host }).click();
+  await page.locator("table.findings tbody tr").first().waitFor();
+}
+
+// Expands one finding of an expanded host, so the evidence, the question and the override form show.
+async function openFleetFinding(page, host, advisory) {
+  await openFleetHost(page, host);
+  await page.locator("button.finding-toggle").filter({ hasText: advisory }).click();
+  await page.locator(".evidence").waitFor();
+}
+
 // ---------------------------------------------------------------- shot list
 // file: path relative to static/img/; full: full-page shot (else 1440×900).
 
@@ -377,7 +408,28 @@ const SHOTS = [
     after: (p) => p.getByText("Mark all as read").first().evaluate((b) => b.click()),
   },
 
-  { file: "roles/logos-admin-statistics.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/statistics?tab=requests") },
+  {
+    file: "roles/public-stats-hourly-load.png",
+    user: null,
+    needs: "seed/public-hourly-request-load.sql and a public cache refresh",
+    full: true,
+    readySelector: ".public-stats-page",
+    go: async (p) => {
+      await p.goto(BASE + "/usage");
+      await p.getByRole("heading", { name: "Average local requests by hour" }).waitFor();
+      await p.locator(".hourly-public-hour").first().waitFor();
+    },
+  },
+
+  {
+    file: "roles/logos-admin-statistics.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/statistics?tab=requests");
+      await p.locator(".rr-badge--benchmark").waitFor();
+    },
+  },
   {
     file: "roles/logos-admin-statistics-requesters.png",
     user: ADMIN,
@@ -388,6 +440,15 @@ const SHOTS = [
     },
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
+  {
+    file: "roles/logos-admin-model-details-access.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await p.goto(`${BASE}/models/${ids.azureModel}/details?tab=access`);
+      await p.getByText("Azure auto", { exact: true }).waitFor();
+    },
+  },
   {
     file: "roles/model-requests.png",
     user: ADMIN,
@@ -421,11 +482,25 @@ const SHOTS = [
   {
     file: "roles/logos-admin-provider-connections.png",
     user: ADMIN,
+    full: true,
     go: async (p) => {
       await p.goto(BASE + "/providers");
       await settle(p);
-      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).first().click();
+      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).filter({ visible: true }).click();
       await p.locator('[data-testid="batch-support"]').first().waitFor();
+      await button(p, "Edit spend cap").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-provider-spend-cap.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/providers");
+      await settle(p);
+      await p.getByRole("button", { name: "Expand Docs Cloud (EU)" }).filter({ visible: true }).click();
+      await button(p, "Edit spend cap").click();
+      await p.getByLabel("Monthly maximum (USD)").waitFor();
     },
   },
   {
@@ -629,6 +704,20 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-agent-inference.png",
+    user: ADMIN,
+    full: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await p.goto(BASE + "/agents");
+      await p.getByText("Cloud admission", { exact: true }).waitFor();
+      const inference = p.getByRole("group", { name: "Model inference" });
+      await inference.locator("select#agent-inference-location").waitFor();
+      await inference.locator("select#agent-inference-model option:checked")
+        .filter({ hasText: "Docs Logos Gateway" }).waitFor({ state: "attached" });
+    },
+  },
+  {
     file: "roles/logos-admin-agents-messages.png",
     user: ADMIN,
     full: true,
@@ -638,6 +727,7 @@ const SHOTS = [
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
       await session.locator(".agent-message code").waitFor();
+      await session.locator(".agent-message summary").waitFor();
     },
   },
   {
@@ -652,8 +742,12 @@ const SHOTS = [
       await p.getByRole("combobox", { name: "Repository", exact: true }).selectOption({ label: "docs-example/sample-app (develop)" });
       await p.getByRole("combobox", { name: "Workspace", exact: true }).selectOption({ label: "sample-app" });
       await p.locator(".form-card textarea").first().fill("Fix the date format in the export of the order list");
-      await p.locator(".form-card textarea").first().blur();
-      await p.getByText("Deploy to dev and screenshots are available only for the platform repository.").waitFor();
+      await p.getByRole("textbox", { name: /RAM limit/ }).fill("4096");
+      await p.getByRole("textbox", { name: /RAM limit/ }).blur();
+      await p.getByText("Dev screenshots are available only for the platform repository.").waitFor();
+      await p.getByRole("checkbox", { name: "Private session: no GitHub writes" }).check();
+      await p.getByRole("checkbox", { name: "Open a pull request when finished" }).and(p.locator(":disabled")).waitFor();
+      await p.getByRole("checkbox", { name: "Deploy to the dev environment afterwards" }).waitFor({ state: "detached" });
     },
   },
   { file: "roles/logos-admin-my-workspace.png", user: ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
@@ -694,21 +788,25 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await resultsView(p, ids, [], `&benchmark=${ids.linkedBenchmark}`);
-      await p.getByRole("region", { name: "Selected benchmark result" }).waitFor();
+      await p.getByRole("dialog", { name: `Benchmark #${ids.linkedBenchmark}`, exact: true }).waitFor();
     },
   },
   {
     file: "roles/logos-admin-benchmark-comparison.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => analysisView(p, ids, "Charts and comparison"),
+    go: async (p, ids) => {
+      await analysisView(p, ids, "Compare parameter values");
+      await p.getByRole("combobox", { name: "Parameter", exact: true }).selectOption("speculative_config");
+      await p.getByRole("figure", { name: /N-gram decoding/ }).waitFor();
+    },
   },
   {
     file: "roles/logos-admin-benchmark-configuration.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await analysisView(p, ids, "Run details and saved configurations");
+      await analysisView(p, ids, "Inspect saved runs");
       await p.locator(".benchmark-configuration > summary").first().click();
     },
   },
@@ -716,22 +814,14 @@ const SHOTS = [
     file: "roles/logos-admin-benchmark-glossary.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => analysisView(p, ids, "Glossary & abbreviations"),
+    go: (p, ids) => analysisView(p, ids, "Benchmark glossary"),
   },
-  // Model performance: Run benchmark view and the nightly schedule
+  // Model performance: Automatic benchmarks and manual setup
   {
     file: "roles/logos-admin-nightly-benchmarks.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) =>
-      runView(p, ids, { nightly: true }),
-    after: (p) => setNightly(p, false),
-  },
-  {
-    file: "roles/logos-admin-nightly-plan.png",
-    user: ADMIN,
-    full: true,
-    go: (p, ids) => runView(p, ids, { nightly: true, open: ["Schedule and test plan"] }),
+    go: (p, ids) => nightlyView(p, ids, true),
     after: (p) => setNightly(p, false),
   },
   {
@@ -739,26 +829,37 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: false, open: ["Request workload"] });
-      await p.getByRole("combobox", { name: "Request workload", exact: true }).selectOption("recent");
+      await nightlyView(p, ids, false);
+      await p.getByRole("combobox", { name: "Request workload", exact: true }).first().selectOption("recent");
     },
   },
   {
     file: "roles/logos-admin-nightly-enable.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => runView(p, ids, { nightly: false, open: ["Request workload"] }),
+    go: (p, ids) => nightlyView(p, ids, false),
+  },
+  {
+    file: "roles/logos-admin-nightly-edit.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nightlyView(p, ids, true);
+      await button(p, "Edit schedule").click();
+      await p.getByRole("dialog", { name: "Edit schedule", exact: true }).waitFor();
+    },
+    after: async (p) => {
+      await button(p, "Cancel").click();
+      await setNightly(p, false);
+    },
   },
   {
     file: "roles/logos-admin-nightly-disable.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, {
-        nightly: true,
-        open: ["Schedule and test plan"],
-      });
-      await p.getByRole("button", { name: "Disable nightly runs…" }).click();
+      await nightlyView(p, ids, true);
+      await openNightlyDisable(p);
       await p.waitForTimeout(800);
     },
     after: async (p) => {
@@ -771,7 +872,7 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: false, open: ["Dataset and settings"] });
+      await runView(p, ids, true);
       await selectSavedDataset(p);
       await p.locator(".benchmark-customization select").filter({ has: p.locator('option[value="concurrent"]') }).first().selectOption("concurrent");
       await p.getByLabel("Concurrent requests", { exact: true }).fill("4");
@@ -784,7 +885,7 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: true, open: ["Dataset and settings"] });
+      await runView(p, ids, true);
       await selectSavedDataset(p);
       await details(p, "Repeat or compare settings");
       await p.getByLabel("Run a batch").check();
@@ -799,14 +900,13 @@ const SHOTS = [
       }
       await details(p, "View run plan & fixed settings");
     },
-    after: (p) => setNightly(p, false),
   },
   {
     file: "roles/logos-admin-benchmark-confirmation.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: false });
+      await runView(p, ids);
       await button(p, "Review benchmark").click();
     },
     after: (p) => button(p, "Cancel").evaluate((b) => b.click()),
@@ -816,8 +916,8 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: false, open: ["Dataset and settings"] });
-      await details(p, "vLLM settings for the next run");
+      await runView(p, ids, true);
+      await p.getByText("vLLM settings for the next run", { exact: true }).click();
     },
   },
   {
@@ -830,7 +930,32 @@ const SHOTS = [
     file: "roles/logos-admin-model-request-measurements.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["Request measurements"]),
+    go: async (p, ids) => {
+      const endpoint = "**/api/logosdb/request_latency_stats";
+      await p.route(endpoint, async (route) => {
+        const range = route.request().postDataJSON();
+        await route.fulfill({ json: {
+          range: { start: range.start_date, end: range.end_date },
+          rows: [
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "low", requestCount: 96,
+              timeline: { samples: 92, logosP50Ms: 18, logosP95Ms: 60, providerFirstP50Ms: 210,
+                providerFirstP95Ms: 510, afterFirstP50Ms: 1200, afterFirstP95Ms: 2400 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "low", requestCount: 84,
+              timeline: { samples: 80, logosP50Ms: 22, logosP95Ms: 72, providerFirstP50Ms: 950,
+                providerFirstP95Ms: 2400, afterFirstP50Ms: 1300, afterFirstP95Ms: 2600 } },
+            { providerId: 1, providerName: "Example Worker A", reasoningEffort: "high", requestCount: 68,
+              timeline: { samples: 66, logosP50Ms: 20, logosP95Ms: 65, providerFirstP50Ms: 800,
+                providerFirstP95Ms: 1800, afterFirstP50Ms: 3100, afterFirstP95Ms: 6900 } },
+            { providerId: 2, providerName: "Example Worker B", reasoningEffort: "high", requestCount: 72,
+              timeline: { samples: 69, logosP50Ms: 24, logosP95Ms: 76, providerFirstP50Ms: 1900,
+                providerFirstP95Ms: 4200, afterFirstP50Ms: 3400, afterFirstP95Ms: 7300 } },
+          ].map(row => ({ modelId: Number(ids.model), local: true, ...row })),
+        } });
+      });
+      await resultsView(p, ids, ["Request measurements"]);
+      await p.getByRole("region", { name: "Provider TTFT" }).getByText("510 ms").waitFor();
+      await p.unroute(endpoint);
+    },
   },
   {
     file: "roles/logos-admin-benchmark-status.png",
@@ -846,13 +971,23 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-automatic-source.png",
     user: ADMIN,
     full: true,
-    needs: "LOGOS_NIGHTLY_REQUEST_USERNAME in the documentation orchestrator",
     go: async (p, ids) => {
-      await runView(p, ids, { nightly: true });
-      await manageNightly(p);
+      await p.route(NIGHTLY_SCHEDULE, async (route) => {
+        const response = await route.fetch();
+        if (!response.ok()) return route.fulfill({ response });
+        const status = await response.json();
+        await route.fulfill({ response, json: {
+          ...status,
+          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 50, ready: true },
+        } });
+      });
+      await nightlyView(p, ids, true);
       await p.getByText(/Latest \d+ successful FULL requests/).waitFor();
     },
-    after: (p) => setNightly(p, false),
+    after: async (p) => {
+      await p.unroute(NIGHTLY_SCHEDULE);
+      await setNightly(p, false);
+    },
   },
 
   // App Admin
@@ -860,7 +995,24 @@ const SHOTS = [
   { file: "roles/app-admin-user-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/app-admin-team-management.png", full: true, user: APP_ADMIN, go: (p) => p.goto(BASE + "/team-management") },
   { file: "roles/app-admin-my-workspace.png", user: APP_ADMIN, go: (p) => p.goto(BASE + "/my-workspace") },
-  { file: "roles/batches.png", user: APP_ADMIN, full: true, go: (p) => p.goto(BASE + "/batches") },
+  {
+    file: "roles/batches.png",
+    user: APP_ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/batches");
+      await p.getByText("batch_docs_completed", { exact: true }).waitFor();
+      const lines = Array.from({ length: 4 }, (_, i) => JSON.stringify({
+        custom_id: `example-${i + 1}`, method: "POST", url: "/v1/chat/completions",
+        body: { model: "llama-3.1-8b-instruct", messages: [{ role: "user", content: "Hello" }] },
+      }));
+      await p.locator('input[type="file"]').setInputFiles({
+        name: "example-requests.jsonl", mimeType: "application/jsonl", buffer: Buffer.from(lines.join("\n")),
+      });
+      await p.getByText(/Provider batch:\s*\$0\.144/).waitFor();
+      await p.getByText(/Logos replay:\s*\$0\.288/).waitFor();
+    },
+  },
   { file: "roles/team-detail-overview.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Overview") },
   {
     file: "roles/team-members-csv.png",
@@ -884,7 +1036,13 @@ const SHOTS = [
   {
     file: "roles/team-detail-application-keys.png",
     user: APP_ADMIN,
-    go: (p, ids) => teamTab(p, ids, "Application Keys"),
+    full: true,
+    go: async (p, ids) => {
+      await teamTab(p, ids, "Application Keys");
+      await p.locator(".table-row").filter({ hasText: "docs-role-logos-app-key" })
+        .getByRole("button", { name: "Show permissions" }).click();
+      await p.getByText("docs-azure-model", { exact: true }).waitFor();
+    },
   },
   { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
@@ -911,6 +1069,107 @@ const SHOTS = [
   { file: "roles/app-developer-models.png", user: DEVELOPER, go: (p) => p.goto(BASE + "/models") },
   { file: "roles/app-developer-my-workspace.png", user: DEVELOPER, go: (p) => p.goto(BASE + "/my-workspace") },
   {
+    file: "roles/my-workspace-logging-choice.png",
+    user: DEVELOPER,
+    go: async (p) => {
+      await p.goto(BASE + "/my-workspace");
+      const team = p.locator(".team-card").filter({ has: p.getByText("Logos", { exact: true }) });
+      await team.getByRole("button", { name: "Expand models", exact: true }).click();
+      await p.getByRole("heading", { name: "Choose your logging level", exact: true }).waitFor();
+    },
+  },
+  // The Security incidents and Fleet security pages. They read the agent runner API on /api/agent and call no
+  // docker command: the run needs seed/security-incidents.sql and seed/fleet-security.sql only.
+  {
+    file: "roles/logos-admin-security-incidents.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: (p) => securityIncidents(p, "all"),
+  },
+  {
+    file: "roles/logos-admin-security-repositories.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Monitored repositories");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-intake.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "all");
+      await details(p, "Report an important incident");
+    },
+  },
+  {
+    file: "roles/logos-admin-security-evidence.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "not_affected");
+      await p.getByRole("button", { name: "Evidence & history" }).first().click();
+      await p.getByText("Assessment evidence").waitFor();
+    },
+  },
+  {
+    file: "roles/logos-admin-security-confirm.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await securityIncidents(p, "action_required");
+      await p.getByRole("button", { name: "Confirm resolved" }).first().click();
+      await p.getByLabel("Reason and evidence").fill(
+        "Illustrative confirmation: deployed the verified image and checked the running service configuration.",
+      );
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-security.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: fleetOverview,
+  },
+  {
+    file: "roles/logos-admin-fleet-host.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetHost(p, "web02.example.org");
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-question.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await openFleetFinding(p, "web02.example.org", "CVE-2099-2001");
+      await p.locator("textarea.answer-input").first().fill(
+        "No. The configuration of web02 does not enable the option. A review of its services confirmed it.",
+      );
+    },
+  },
+  {
     file: "roles/ai-tools-step-connect.png",
     user: DEVELOPER,
     full: true,
@@ -927,11 +1186,12 @@ const SHOTS = [
 // ---------------------------------------------------------------- main
 
 (async () => {
-  const ids = lookupIds();
-  console.log("ids", ids);
   // Shots marked `needs` require example data that the seed does not create;
   // they run only when named on the command line.
   const selected = SHOTS.filter((s) => (ONLY.length ? ONLY.includes(s.file) : !s.needs));
+  // Shots marked `noDb` read no ids. If only such shots run, no docker command is called.
+  const ids = selected.every((s) => s.noDb) ? {} : lookupIds();
+  console.log("ids", ids);
   for (const s of SHOTS) if (!ONLY.length && s.needs) console.log("not selected", s.file, "- needs", s.needs);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   let session = null;
@@ -941,12 +1201,12 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (!shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
+      if (shot.user && !shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {
       await shot.go(page, ids);
-      await settle(page);
+      await settle(page, undefined, shot.readySelector);
       if (shot.full) await unlock(page);
       const target = path.join(OUT, shot.file);
       fs.mkdirSync(path.dirname(target), { recursive: true });

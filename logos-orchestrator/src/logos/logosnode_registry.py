@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 
 from fastapi import WebSocket
 
-from logos.benchmarks.nightly import LEASE_CHECK, NIGHTLY_CONTEXT
+from logos.benchmarks.nightly import LEASE_CHECK, NIGHTLY_CONTEXT, configured_lane_id
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.errors import UpstreamStreamError
 from logos.monitoring import prometheus_metrics as prom
@@ -51,6 +51,10 @@ class LogosNodeOfflineError(RuntimeError):
 class LogosNodeCommandError(RuntimeError):
     """Raised when a worker command RPC returns an error."""
 
+    def __init__(self, message: str, *, reason_code: str | None = None) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
 
 class LogosNodeCommandRejectedError(LogosNodeCommandError):
     """The worker explicitly refused a command without accepting it.
@@ -58,8 +62,8 @@ class LogosNodeCommandRejectedError(LogosNodeCommandError):
     ``errors`` holds the problems one by one when the worker listed them.
     """
 
-    def __init__(self, message: str, errors: list[str] | None = None) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, errors: list[str] | None = None, *, reason_code: str | None = None) -> None:
+        super().__init__(message, reason_code=reason_code)
         self.errors: list[str] = list(errors or [])
 
 
@@ -725,6 +729,7 @@ class LogosNodeRuntimeRegistry:
                     f"provider '{ticket.worker_id}' is already connected as worker '{old.worker_id}'"
                 )
             self._sessions[ticket.provider_id] = session
+            self._peek_cache.pop(ticket.provider_id, None)
         if old is not None:
             body_lines = [
                 f"provider={paint(ticket.worker_id, BOLD)} status={paint('reconnected', YELLOW, BOLD)}",
@@ -1307,8 +1312,39 @@ class LogosNodeRuntimeRegistry:
             )
 
     @staticmethod
+    def _check_nightly_mutation(session, action, params) -> None:
+        provider_id = session.provider_id
+        if not benchmark_reservations.is_nightly_reserved(provider_id):
+            return
+        if (
+            action in {"apply_lanes", "start_calibration_session"}
+            or benchmark_reservations.owner(provider_id, "*") is not None
+        ):
+            raise LogosNodeCommandError("Worker is reserved for nightly benchmarks")
+        params = params or {}
+        lane_id = configured_lane_id(
+            {"lane_id": str(params.get("lane_id") or "").strip(), "model": params.get("model") or ""}
+        )
+        lanes = (session.latest_runtime or {}).get("lanes") or []
+        live_model = next((lane.get("model") for lane in lanes if lane.get("lane_id") == lane_id), None)
+        desired = getattr(session, "desired_lanes", {})
+        desired_model = (desired.get(lane_id) or {}).get("model")
+        pinned_model = benchmark_reservations.pinned_model(provider_id, lane_id)
+        target_model = params.get("model") if action == "add_lane" else (params.get("updates") or {}).get("model")
+        if (
+            (action == "add_lane" and not target_model)
+            or (action != "add_lane" and not (pinned_model or live_model or desired_model))
+            or any(
+                model and benchmark_reservations.is_nightly_reserved(provider_id, model)
+                for model in (pinned_model, live_model, desired_model, target_model)
+            )
+        ):
+            raise LogosNodeCommandError("The lane is reserved for nightly benchmarks")
+
+    @staticmethod
     def _check_benchmark_reservation(session, action, params, request_id) -> None:
-        if NIGHTLY_CONTEXT.get() and action not in {
+        nightly = NIGHTLY_CONTEXT.get()
+        if nightly and action not in {
             "cancel_command",
             "get_runtime",
             "get_lanes",
@@ -1316,29 +1352,28 @@ class LogosNodeRuntimeRegistry:
         }:
             if not LEASE_CHECK.get()():
                 raise LogosNodeCommandError("Nightly execution lease was lost before worker dispatch")
-        if (
-            action
-            in {
-                "add_lane",
-                "delete_lane",
-                "reconfigure_lane",
-                "sleep_lane",
-                "wake_lane",
-                "apply_lanes",
-                "start_calibration_session",
-            }
-            and benchmark_reservations.owner(session.provider_id, "*") is not None
-            and not NIGHTLY_CONTEXT.get()
-        ):
-            raise LogosNodeCommandError("Worker is reserved for nightly benchmarks")
+        if not nightly and action in {
+            "add_lane",
+            "delete_lane",
+            "reconfigure_lane",
+            "sleep_lane",
+            "wake_lane",
+            "apply_lanes",
+            "start_calibration_session",
+        }:
+            LogosNodeRuntimeRegistry._check_nightly_mutation(session, action, params)
         if action not in {"infer", "infer_stream"}:
             return
         lane_id = (params or {}).get("lane_id")
         lanes = (session.latest_runtime or {}).get("lanes") or []
         lane = next((lane for lane in lanes if lane.get("lane_id") == lane_id), None)
         model = lane.get("model") if lane else ((params or {}).get("payload") or {}).get("model")
-        if model and not benchmark_reservations.allows(session.provider_id, model, request_id):
-            raise LogosNodeCommandError("The lane is reserved for an active benchmark")
+        if model:
+            pinned = benchmark_reservations.pinned_lane(session.provider_id, model)
+            if (pinned is not None and lane_id != pinned) or not benchmark_reservations.allows(
+                session.provider_id, model, request_id
+            ):
+                raise LogosNodeCommandError("The lane is reserved for an active benchmark")
 
     async def send_command(
         self,
@@ -1506,7 +1541,9 @@ class LogosNodeRuntimeRegistry:
 
         if not bool(result.get("success", False)):
             _undo_optimistic_calibration_mark()
-            raise LogosNodeCommandError(str(result.get("error", "unknown worker command error")))
+            raise LogosNodeCommandError(
+                str(result.get("error", "unknown worker command error")), reason_code=result.get("reason_code")
+            )
         payload = result.get("result", {})
         # A worker that declines a command answers it — the transport succeeded,
         # so the check above sees nothing. Refusals travel in the payload as
@@ -1522,6 +1559,7 @@ class LogosNodeRuntimeRegistry:
             raise LogosNodeCommandRejectedError(
                 str(payload.get("error", f"worker refused '{action}'")),
                 [str(item) for item in listed] if isinstance(listed, list) else None,
+                reason_code=payload.get("reason_code"),
             )
         return payload
 
@@ -1675,8 +1713,8 @@ class LogosNodeRuntimeRegistry:
         """Provider ids with a registered session (live or recently seen)."""
         return list(self._sessions.keys())
 
-    def peek_runtime_revision(self, provider_id: int) -> int | None:
-        """The session's runtime revision without building a snapshot dict.
+    def peek_runtime_revision(self, provider_id: int) -> tuple[str, int] | None:
+        """The session and its runtime revision without building a snapshot dict.
 
         ``update_runtime`` replaces ``latest_runtime`` and bumps this counter
         in one step, so a derived structure the providers memoise per
@@ -1684,7 +1722,7 @@ class LogosNodeRuntimeRegistry:
         worker status pushes. Returns None when the session is gone.
         """
         session = self._sessions.get(int(provider_id))
-        return session.runtime_revision if session is not None else None
+        return (session.session_id, session.runtime_revision) if session is not None else None
 
     def peek_runtime_snapshot(self, provider_id: int) -> dict[str, Any] | None:
         """The session's latest state as a read-only snapshot dict.
@@ -1781,12 +1819,14 @@ class LogosNodeRuntimeRegistry:
             str(lc.get("lane_id") or lc.get("model", "")): dict(lc) for lc in lane_configs if isinstance(lc, dict)
         }
 
-    def update_desired_lane_add(self, provider_id: int, lane_config: dict[str, Any]) -> None:
+    def update_desired_lane_add(
+        self, provider_id: int, lane_config: dict[str, Any], *, lane_id: str | None = None
+    ) -> None:
         """Record a single lane addition to the desired state."""
         session = self._sessions.get(int(provider_id))
         if session is None:
             return
-        lane_id = str(lane_config.get("lane_id") or lane_config.get("model", ""))
+        lane_id = lane_id or str(lane_config.get("lane_id") or lane_config.get("model", ""))
         if lane_id:
             session.desired_lanes[lane_id] = dict(lane_config)
 
@@ -1874,8 +1914,11 @@ class LogosNodeRuntimeRegistry:
     def _candidate_lanes(self, session: ProviderSession, model_name: str):
         if session.capabilities_models and model_name not in session.capabilities_models:
             return
+        pinned = benchmark_reservations.pinned_lane(session.provider_id, model_name)
         for lane in session.latest_runtime.get("lanes") or []:
             if not isinstance(lane, dict) or lane.get("model") != model_name:
+                continue
+            if pinned is not None and lane.get("lane_id") != pinned:
                 continue
             if lane.get("runtime_state") not in {"loaded", "running", "cold", "starting"}:
                 continue
@@ -1921,10 +1964,12 @@ class LogosNodeRuntimeRegistry:
         """Supply the same eligible lanes to admission and physical placement."""
         if getattr(self, "_residency_policy", DEFAULT_RESIDENCY_POLICY) != "simple":
             return None
+        return self.ready_lanes_for_model(provider_id, model_name)
+
+    def ready_lanes_for_model(self, provider_id: int, model_name: str) -> list[dict]:
+        """Return warm lanes currently eligible for physical placement."""
         session = self._sessions.get(provider_id)
-        if session is None:
-            return []
-        return list(self._warm_lanes(session, model_name))
+        return list(self._warm_lanes(session, model_name)) if session else []
 
     def _warm_lanes(self, session: ProviderSession, model_name: str):
         return (

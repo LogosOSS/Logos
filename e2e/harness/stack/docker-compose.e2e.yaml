@@ -30,7 +30,7 @@ services:
     # tmpfs, not a named volume: every run starts from an empty database, and
     # nothing survives to be cleaned up between runs.
     tmpfs:
-      - /var/lib/postgresql
+      - /var/lib/postgresql/data
     # Optional host publish for isolated projects (seed scripts / psql). Default
     # 0 = no host bind so concurrent logos-e2e projects do not collide on 5432.
     ports:
@@ -43,8 +43,15 @@ services:
     networks: [e2e]
 
   logos-redis:
-    image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    tmpfs:
+      - /data
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-e", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
     networks: [e2e]
 
   # One-shot: bring the schema up to the same revision the webservice would.
@@ -68,7 +75,7 @@ services:
 
   # One-shot: the admin and developer keys the tests authenticate with.
   seed:
-    image: postgres:18.6-trixie
+    image: postgres:17
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -194,7 +201,7 @@ services:
 
   traefik:
     profiles: [ui]
-    image: traefik:v3.7.19
+    image: traefik:v3.8.0
     command:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
@@ -241,7 +248,7 @@ services:
       keycloak:
         condition: service_healthy
       logos-redis:
-        condition: service_started
+        condition: service_healthy
     environment:
       DB_HOST: logos-db
       DB_PORT: 5432

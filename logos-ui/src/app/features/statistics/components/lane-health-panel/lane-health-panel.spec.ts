@@ -13,6 +13,7 @@ import {
   WORKER_LOCK_LANE_ID,
 } from './lane-health-panel';
 import { LaneSignalData } from '../../statistics.models';
+import { NodeModelInsight } from '../../../../shared/models/node-config.model';
 import { ProviderModel, StatisticsService } from '../../services/statistics.service';
 
 /**
@@ -378,17 +379,19 @@ describe('LaneHealthPanel pending-note baseline', () => {
   let panel: LaneHealthPanel;
   let resolveAdd: (() => void) | undefined;
 
+  const addLane = vi.fn();
+  const getLaneKvInsights = vi.fn();
+
   beforeEach(async () => {
+    addLane.mockReset().mockImplementation(() => new Promise<void>((resolve) => { resolveAdd = resolve; }));
     await TestBed.configureTestingModule({
       imports: [LaneHealthPanel],
       providers: [
         {
           provide: StatisticsService,
           useValue: {
-            addLane: () =>
-              new Promise<void>((resolve) => {
-                resolveAdd = resolve;
-              }),
+            getLaneKvInsights,
+            addLane,
             // The 202 starts the outcome poll, whose first tick lands 2.5 s
             // later — beyond these tests' horizon, but a slow CI must not hit
             // a stub without this method.
@@ -408,6 +411,83 @@ describe('LaneHealthPanel pending-note baseline', () => {
     (panel as unknown as { pickerProviderId: number | null }).pickerProviderId = 1;
     panel.selectedModel.set('foo');
     fixture.detectChanges();
+  });
+
+  it('excludes calibrated cache points below the effective context floor', () => {
+    panel.laneKvInsight.set({
+      min_context_tokens: 98304,
+      calibration: { status: 'calibrated', results: [{ active: true, pairs: [
+        { kv_mb: 4096, max_model_len: 65536, measured: true },
+        { kv_mb: 8192, max_model_len: 131072, measured: true, parallelity: 4.09 },
+      ] }] },
+    } as NodeModelInsight);
+    expect(panel.laneKvOptions()).toEqual([{ mib: 8192, context: 131072, parallelity: 4.09 }]);
+  });
+
+  it('uses only the latest model calibration and retains a valid operator selection', async () => {
+    const select = (value: string) => ({ target: { value } }) as unknown as Event;
+    let resolveLate!: (value: { models: NodeModelInsight[] }) => void;
+    const late = new Promise<{ models: NodeModelInsight[] }>((resolve) => { resolveLate = resolve; });
+    const insight = {
+      model_name: 'bar',
+      calibration: { status: 'calibrated', results: [
+        { active: false, pairs: [{ kv_mb: 1, max_model_len: 1, measured: true }] },
+        { active: true, pairs: [
+          { kv_mb: 8192, max_model_len: 131072, measured: true },
+          { kv_mb: 4096, max_model_len: 65536, measured: true, parallelity: -1 },
+          { kv_mb: 4096, max_model_len: 32768, measured: true },
+          { kv_mb: 2048, max_model_len: 32768, measured: false },
+          { kv_mb: null, max_model_len: 32768, measured: true },
+          { kv_mb: 3072, max_model_len: null, measured: true },
+        ] },
+      ] },
+    } as NodeModelInsight;
+    getLaneKvInsights.mockReset().mockReturnValueOnce(late).mockResolvedValueOnce({ models: [insight] });
+    panel.selectModel(select('foo'));
+    expect(panel.laneKvLoading()).toBe(true);
+    panel.selectModel(select('bar'));
+    await vi.waitFor(() => expect(panel.laneKvLoading()).toBe(false));
+    expect(panel.laneKvOptions()).toEqual([
+      { mib: 4096, context: 65536, parallelity: null }, { mib: 8192, context: 131072, parallelity: null },
+    ]);
+    panel.selectLaneKv(select('8192'));
+    expect(panel.laneKv()).toBe(8192);
+    resolveLate({ models: [] });
+    await late;
+    expect(panel.laneKvInsight()).toBe(insight);
+    expect(panel.laneKv()).toBe(8192);
+
+    panel.laneKvInsight.set({ ...insight, configured_kv: '8GiB' });
+    expect(panel.laneKvOptions()).toEqual([]);
+    panel.laneKvInsight.set({ ...insight, configured_context: '65536' });
+    expect(panel.laneKvOptions().map((option) => option.mib)).toEqual([4096]);
+  });
+
+  it('clears the manual setting when calibration cannot be read and allows automatic sizing', async () => {
+    getLaneKvInsights.mockReset().mockRejectedValueOnce(new Error('Unavailable'));
+    panel.laneKv.set(8192);
+    panel.selectModel({ target: { value: 'foo' } } as unknown as Event);
+    await vi.waitFor(() => expect(panel.laneKvReadFailed()).toBe(true));
+    expect(panel.laneKvLoading()).toBe(false);
+    expect(panel.laneKvOptions()).toEqual([]);
+    expect(panel.laneKv()).toBeUndefined();
+  });
+
+  it('submits a measured cache value and refuses a stale cache override', async () => {
+    panel.laneKvInsight.set({
+      calibration: { status: 'calibrated', results: [{ active: true, pairs: [
+        { kv_mb: 8192, max_model_len: 131072, measured: true },
+      ] }] },
+    } as NodeModelInsight);
+    panel.laneKv.set(4096);
+    await panel.handleAddLane();
+    expect(addLane).not.toHaveBeenCalled();
+    expect(panel.addError()).toContain('no longer available');
+    panel.laneKv.set(8192);
+    const pending = panel.handleAddLane();
+    expect(addLane).toHaveBeenCalledExactlyOnceWith(1, 'foo', 8192);
+    resolveAdd?.();
+    await pending;
   });
 
   it('shows measured VRAM progress and keeps unsampled operations indeterminate', () => {

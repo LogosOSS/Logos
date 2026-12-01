@@ -70,6 +70,7 @@ public class ProviderService {
         m.put("provider_type", p.getProviderType() == null ? null : p.getProviderType().name());
         m.put("cloud_provider_type", p.getCloudProviderType() == null ? null : p.getCloudProviderType().name());
         m.put("eu_processing_verified", p.isEuProcessingVerified());
+        m.put("reserved", p.isReserved());
         m.put("privacy_level", p.getPrivacyLevel() == null ? null : p.getPrivacyLevel().name());
         if (apiKeyChanged) {
             m.put("api_key_replaced", true);
@@ -101,6 +102,7 @@ public class ProviderService {
         p.setCloudProviderType(parseCloudProviderType(req.cloudProviderType()));
         p.setPrivacyLevel(ThresholdLevel.valueOf(req.privacyLevel()));
         p.setEuProcessingVerified(Boolean.TRUE.equals(req.euProcessingVerified()));
+        p.setReserved(reservedSetting(providerType, req.reserved(), false));
 
         p.setApiKey(req.apiKey() == null || req.apiKey().isBlank() ? null : req.apiKey());
 
@@ -174,6 +176,7 @@ public class ProviderService {
         if (req.authName() != null) p.setAuthName(req.authName());
         if (req.authFormat() != null) p.setAuthFormat(req.authFormat());
         p.setProviderType(newType);
+        p.setReserved(reservedSetting(newType, req.reserved(), p.isReserved()));
         if (req.cloudProviderType() != null) p.setCloudProviderType(parseCloudProviderType(req.cloudProviderType()));
         if (req.privacyLevel() != null) {
             if (!VALID_PRIVACY_LEVELS.contains(req.privacyLevel())) {
@@ -358,6 +361,16 @@ public class ProviderService {
         catch (IllegalArgumentException e) { return null; }
     }
 
+    private static boolean reservedSetting(ProviderType type, Boolean requested, boolean current) {
+        if (type != ProviderType.logosnode) {
+            if (Boolean.TRUE.equals(requested)) {
+                throw new IllegalArgumentException("Only local worker providers can be reserved.");
+            }
+            return false;
+        }
+        return requested == null ? current : requested;
+    }
+
     private static Map<String, Object> toProviderMap(ProviderProjection p, boolean admin) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", p.getId());
@@ -370,6 +383,7 @@ public class ProviderService {
         m.put("cloud_provider_type", p.getCloudProviderType());
         m.put("privacy_level", p.getPrivacyLevel());
         m.put("eu_processing_verified", p.getEuProcessingVerified());
+        m.put("reserved", p.getReserved());
         m.put("auth_name", p.getAuthName());
         m.put("auth_format", p.getAuthFormat());
         return m;

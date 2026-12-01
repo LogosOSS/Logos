@@ -69,6 +69,8 @@ class MockLogosNodeFacade:
     def __init__(self):
         self._views = {}  # (model_id, provider_id) -> ModelSchedulerView
         self._reserve_results = {}  # (model_id, provider_id) -> bool
+        self._reservations = {}  # request_id -> (model_id, provider_id)
+        self._reported_reservations = {}
         self._tracking = {}
         self.raise_on_request_start = False
         self._gpu_scores: dict[int, int] = {}  # provider_id -> gpu_performance_score
@@ -77,12 +79,20 @@ class MockLogosNodeFacade:
 
     def set_view(self, model_id, provider_id, view):
         self._views[(model_id, provider_id)] = view
+        self._reported_reservations[(model_id, provider_id)] = self._active_requests(model_id, provider_id)
 
     def set_reserve(self, model_id, provider_id, result):
         self._reserve_results[(model_id, provider_id)] = result
 
     def get_model_scheduler_view(self, model_id, provider_id):
         return self._views.get((model_id, provider_id))
+
+    def get_ready_peer_lanes(self, view):
+        return [
+            lane
+            for lane in view.lanes
+            if lane.runtime_state in {"loaded", "running"} and lane.sleep_state != "sleeping"
+        ]
 
     def get_model_status(self, model_id, provider_id):
         view = self._views.get((model_id, provider_id))
@@ -140,7 +150,19 @@ class MockLogosNodeFacade:
         self._cordoned_providers.add(provider_id)
 
     def try_reserve_capacity(self, model_id, provider_id, request_id):
-        return self._reserve_results.get((model_id, provider_id), True)
+        deployment = (model_id, provider_id)
+        if not self._reserve_results.get(deployment, True):
+            return False
+        self._reservations[request_id] = deployment
+        return True
+
+    def _active_requests(self, model_id, provider_id):
+        return {key for key, deployment in self._reservations.items() if deployment == (model_id, provider_id)}
+
+    def get_peer_occupancy(self, model_id, provider_id, reported):
+        active = self._active_requests(model_id, provider_id)
+        at_report = self._reported_reservations[(model_id, provider_id)]
+        return len(active) + max(0, reported - len(at_report)), len(active - at_report)
 
     def unqueued_context_limit(self, model_id, provider_id):
         return float("inf")
@@ -168,6 +190,7 @@ class MockLogosNodeFacade:
 
     def on_request_complete(self, request_id, **kwargs):
         self._tracking.pop(request_id, None)
+        self._reservations.pop(request_id, None)
 
 
 class MockAzureFacade:

@@ -2,6 +2,7 @@ package de.tum.cit.aet.logos.logoswebservice.operations.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -47,6 +48,17 @@ class PublicStatsCacheTest {
         verify(statsService, times(1)).publicStats("30");
         cache.refreshExpired();
         for (String window : windows) verify(statsService, times(2)).publicStats(window);
+    }
+
+    @Test
+    void servesTheProfileForTheSelectedWindowAndReadsHistoryOncePerWarmup() {
+        var seven = new PublicLocalRequestArrivals(List.of(new PublicLocalRequestArrivals.Hour(14, 2.5, 1, 0)));
+        var month = new PublicLocalRequestArrivals(List.of(new PublicLocalRequestArrivals.Hour(14, 8, 1, 0)));
+        when(statsService.publicLocalRequestArrivals(any(), any())).thenReturn(Map.of("7", seven, "30", month));
+        var cache = new PublicStatsCache(statsService, Duration.ofMinutes(30), now::get);
+        assertThat(cache.get("7")).containsEntry("local_request_arrivals", seven);
+        assertThat(cache.get("30")).containsEntry("local_request_arrivals", month);
+        verify(statsService, times(1)).publicLocalRequestArrivals(any(), any());
     }
 
     @Test

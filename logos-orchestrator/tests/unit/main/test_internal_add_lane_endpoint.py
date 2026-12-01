@@ -168,3 +168,48 @@ async def test_add_lane_has_no_dispatch_timeout_entry(monkeypatch):
     large model reported failure while the worker was still loading it.
     """
     assert "add_lane" not in main_mod._LOGOSNODE_CMD_TIMEOUTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("value", "configured", "calibrated_context", "status"),
+    [
+        (8192, {}, 131072, 202),
+        (8192, {"max_model_len": 131072}, 131072, 202),
+        (8192, {"max_model_len": 32768}, 131072, 409),
+        (8192, {"kv_cache_memory_bytes": "53G"}, 131072, 409),
+        (8192, {}, None, 422),
+        (True, {}, 131072, 422),
+        (0, {}, 131072, 422),
+        ("8192", {}, 131072, 422),
+    ],
+)
+async def test_explicit_manual_kv_is_calibrated_and_respects_worker_overrides(
+    monkeypatch, value, configured, calibrated_context, status
+):
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "correct-secret")
+    model = "org/model-a"
+    monkeypatch.setattr(
+        internal_mod, "_load_node_config", lambda _: {"entries": [{"model_name": model, "overrides": configured}]}
+    )
+    planner = _planner()
+    planner.manual_kv_context.return_value = calibrated_context
+
+    async def _load(provider_id, model_name, *, kv_cache_mib):
+        return True
+
+    planner.load_lane_manually = MagicMock(side_effect=_load)
+    monkeypatch.setattr(main_mod, "_capacity_planner", planner)
+    payload = _payload(provider_id=7, lane={"model": model, "kv_cache_mib": value})
+    request = _make_request("Bearer correct-secret")
+
+    if status == 202:
+        response = await internal_mod.internal_logosnode_add_lane(payload, request)
+        assert response.status_code == 202
+        planner.load_lane_manually.assert_called_once_with(7, model, kv_cache_mib=8192)
+        await asyncio.sleep(0)
+    else:
+        with pytest.raises(HTTPException) as exc_info:
+            await internal_mod.internal_logosnode_add_lane(payload, request)
+        assert exc_info.value.status_code == status
+        planner.load_lane_manually.assert_not_called()

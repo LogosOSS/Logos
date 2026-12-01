@@ -160,6 +160,92 @@ describe('Providers', () => {
     expect(component.rotatedKey()).toBeNull();
   });
 
+  it('creates only worker providers with the selected opt-in access mode', async () => {
+    component.openAddDialog();
+    component.onAddProviderTypeChange('logosnode');
+    expect(component.addReserved()).toBe(false);
+    component.addReserved.set(true);
+    component.addName.set('Reserved Worker');
+    await component.submitAdd();
+    expect(addProvider).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Reserved Worker', provider_type: 'logosnode', reserved: true,
+    }));
+    component.openAddDialog();
+    expect(component.addReserved()).toBe(false);
+    component.addName.set('Cloud');
+    await component.submitAdd();
+    expect(addProvider).toHaveBeenLastCalledWith(expect.objectContaining({
+      provider_type: 'cloud', reserved: undefined,
+    }));
+  });
+
+  it('hides and omits cloud connection fields when adding a worker', async () => {
+    component.openAddDialog();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.querySelector('#add-url')).not.toBeNull();
+    expect(document.querySelector('#add-auth-name')).not.toBeNull();
+    expect(document.querySelector('#add-auth-format')).not.toBeNull();
+    component.addBaseUrl.set('https://vendor.example.test/v1');
+    component.addAuthName.set('X-Example');
+    component.addAuthFormat.set('Example {key}');
+    component.onAddProviderTypeChange('logosnode');
+    component.addName.set('Example worker');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(document.querySelector('#add-url')).toBeNull();
+    expect(document.querySelector('#add-auth-name')).toBeNull();
+    expect(document.querySelector('#add-auth-format')).toBeNull();
+    await component.submitAdd();
+    const payload = addProvider.mock.calls[0][0];
+    expect(payload).not.toHaveProperty('base_url');
+    expect(payload).not.toHaveProperty('auth_name');
+    expect(payload).not.toHaveProperty('auth_format');
+  });
+
+  it('hides and preserves existing connection settings when editing a worker', async () => {
+    component.openEditDialog(makeProvider({
+      provider_type: 'logosnode', privacy_level: 'LOCAL',
+      auth_name: 'X-Example', auth_format: 'Example {key}',
+    }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(document.querySelector('#edit-url')).toBeNull();
+    expect(document.querySelector('#edit-auth-name')).toBeNull();
+    expect(document.querySelector('#edit-auth-format')).toBeNull();
+    expect(document.querySelector('.key-value-row')?.textContent).toContain('Rotate');
+    await component.submitEdit();
+    const payload = updateProvider.mock.calls[0][0];
+    expect(payload).not.toHaveProperty('base_url');
+    expect(payload).not.toHaveProperty('auth_name');
+    expect(payload).not.toHaveProperty('auth_format');
+  });
+
+  it('still shows and submits the connection fields for cloud providers', async () => {
+    component.openEditDialog(makeProvider({ auth_name: 'X-Example', auth_format: 'Example {key}' }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(document.querySelector('#edit-url')).not.toBeNull();
+    expect(document.querySelector('#edit-auth-name')).not.toBeNull();
+    expect(document.querySelector('#edit-auth-format')).not.toBeNull();
+    await component.submitEdit();
+    expect(updateProvider).toHaveBeenCalledWith(expect.objectContaining({
+      base_url: 'https://inference.hetzner.com/api/v1',
+      auth_name: 'X-Example',
+      auth_format: 'Example {key}',
+    }));
+  });
+
+  it('preserves a reserved worker’s access mode on edit', async () => {
+    component.openEditDialog(makeProvider({ provider_type: 'logosnode', privacy_level: 'LOCAL', reserved: true }));
+    expect(component.editReserved()).toBe(true);
+    await component.submitEdit();
+    expect(updateProvider).toHaveBeenCalledWith(expect.objectContaining({ reserved: true }));
+  });
+
   describe('the cloud provider type field', () => {
     it('offers an untyped option for a vendor that is not on the list', () => {
       component.onAddProviderTypeChange('cloud');

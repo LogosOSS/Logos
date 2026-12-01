@@ -11,6 +11,7 @@ import pytest
 from app import auth
 from app.auth import require_agent_operator
 from fastapi import HTTPException, Request
+from sqlalchemy.exc import DBAPIError
 
 
 def _settings(monkeypatch, **overrides):
@@ -132,3 +133,97 @@ class TestTokenAudience:
         with pytest.raises(HTTPException) as excinfo:
             await auth.current_principal(self._request(token))
         assert excinfo.value.status_code == 401
+
+
+class TestSecurityIngest:
+    """Key-based intake authorisation for the designated team."""
+
+    KEY = "lg-secret-key-value"
+
+    @staticmethod
+    def _request(**headers):
+        return SimpleNamespace(headers={k.lower(): v for k, v in headers.items()})
+
+    def _patch(self, monkeypatch, *, key_id, key_team=None, team=3):
+        _settings(monkeypatch, security_ingest_team_id=team)
+        monkeypatch.setattr(auth.db, "ingest_key_id", AsyncMock(return_value=key_id))
+        monkeypatch.setattr(auth.db, "active_key_team", AsyncMock(return_value=key_team))
+
+    async def test_ingest_key_of_designated_team_is_accepted(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        principal = await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert principal.username == "key:7"
+        assert principal.has_role("security_ingest")
+
+    async def test_ingest_key_of_other_team_is_forbidden(self, monkeypatch):
+        self._patch(monkeypatch, key_id=None, key_team=9)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 403
+
+    async def test_inactive_or_unknown_key_is_unauthorized(self, monkeypatch):
+        self._patch(monkeypatch, key_id=None, key_team=None)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 401
+
+    async def test_ingest_key_refused_when_team_unset(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3, team=None)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 401
+
+    async def test_ingest_falls_back_to_operator_bearer(self, monkeypatch):
+        admin = auth.Principal(subject="u", username="admin", roles=frozenset({"logos_admin"}))
+        monkeypatch.setattr(auth, "current_principal", AsyncMock(return_value=admin))
+        assert await auth.require_security_ingest(self._request()) is admin
+
+    async def test_ingest_error_never_echoes_the_key(self, monkeypatch):
+        for key_id, key_team, expected in ((None, 9, 403), (None, None, 401)):
+            self._patch(monkeypatch, key_id=key_id, key_team=key_team)
+            with pytest.raises(HTTPException) as exc:
+                await auth.require_security_ingest(self._request(logos_key=self.KEY))
+            assert exc.value.status_code == expected
+            assert self.KEY not in str(exc.value.detail)
+
+    async def test_hyphenated_ingest_key_header_is_accepted(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        principal = await auth.require_security_ingest(self._request(**{"logos-key": f"  {self.KEY} "}))
+        assert principal.username == "key:7"
+        auth.db.ingest_key_id.assert_awaited_once_with(self.KEY, 3)
+
+    async def test_underscore_header_wins_over_hyphenated_header(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        await auth.require_security_ingest(self._request(**{"logos_key": self.KEY, "logos-key": "other"}))
+        auth.db.ingest_key_id.assert_awaited_once_with(self.KEY, 3)
+
+    async def test_blank_underscore_header_falls_back_to_hyphenated_header(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        await auth.require_security_ingest(self._request(**{"logos_key": "  ", "logos-key": self.KEY}))
+        auth.db.ingest_key_id.assert_awaited_once_with(self.KEY, 3)
+
+    async def test_blank_ingest_key_falls_through_like_a_missing_one(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        admin = auth.Principal(subject="u", username="admin", roles=frozenset({"logos_admin"}))
+        monkeypatch.setattr(auth, "current_principal", AsyncMock(return_value=admin))
+        for headers in ({"logos_key": ""}, {"logos-key": "   "}, {"logos_key": " ", "logos-key": ""}):
+            assert await auth.require_security_ingest(self._request(**headers)) is admin
+        auth.db.ingest_key_id.assert_not_awaited()
+
+    async def test_blank_ingest_key_without_bearer_is_unauthorized(self, monkeypatch):
+        self._patch(monkeypatch, key_id=7, key_team=3)
+        _settings(monkeypatch, auth_disabled=False)
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(**{"logos-key": " "}))
+        assert exc.value.status_code == 401
+        auth.db.ingest_key_id.assert_not_awaited()
+
+    async def test_database_error_does_not_chain_the_key(self, monkeypatch):
+        _settings(monkeypatch, security_ingest_team_id=3)
+        error = DBAPIError("SELECT ... WHERE key = :key", {"key": self.KEY}, Exception("down"))
+        monkeypatch.setattr(auth.db, "ingest_key_id", AsyncMock(side_effect=error))
+        with pytest.raises(HTTPException) as exc:
+            await auth.require_security_ingest(self._request(logos_key=self.KEY))
+        assert exc.value.status_code == 503
+        assert exc.value.__cause__ is None
+        assert exc.value.__suppress_context__

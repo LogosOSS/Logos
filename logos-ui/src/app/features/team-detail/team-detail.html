@@ -65,6 +65,7 @@
           [apiKeys]="apiKeys()"
           [canEdit]="canEdit()"
           (refresh)="refresh()"
+          (keysReloaded)="apiKeys.set($event)"
         />
       }
 
@@ -95,7 +96,7 @@
       }
 
       @if (activeTab() === 'providers') {
-        <app-providers-tab [teamId]="teamId()" [canEdit]="canEdit()" />
+        <app-providers-tab [teamId]="teamId()" [canEdit]="canEdit()" [canManageLocal]="isLogosAdmin()" />
       }
 
       @if (activeTab() === 'models') {

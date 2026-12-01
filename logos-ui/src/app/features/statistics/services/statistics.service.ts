@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
+import { NodeInsights } from '../../../shared/models/node-config.model';
 import { RequestItem, VramV2Payload } from '../statistics.models';
 import { RequestLatencyScope, RequestLatencyStats } from './request-latency.models';
 
@@ -277,10 +278,16 @@ export class StatisticsService {
    * model, which can take minutes — the call simply waits for the server
    * (Spring gives the orchestrator call a ~185 s budget).
    */
-  addLane(providerId: number, model: string): Promise<unknown> {
+  addLane(providerId: number, model: string, kvCacheMib?: number): Promise<unknown> {
     return firstValueFrom(this.http.post<unknown>('/api/logosdb/providers/logosnode/lanes/add', {
       provider_id: providerId,
-      lane: { model },
+      lane: { model, ...(kvCacheMib === undefined ? {} : { kv_cache_mib: kvCacheMib }) },
+    }));
+  }
+
+  getLaneKvInsights(providerId: number): Promise<NodeInsights> {
+    return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', {
+      provider_id: providerId,
     }));
   }
 

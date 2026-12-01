@@ -8,6 +8,9 @@ FROM maven:3.10-eclipse-temurin-25@sha256:4ed0327629de542aefd6ea9fd5da0c52e80143
 COPY install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
+# Allow cold CI builds more time to recover from transient Maven Central
+# throttling. Resolver honors Retry-After and still fails when retries run out.
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=5"
 WORKDIR /build
 COPY pom.xml .
 
@@ -24,6 +27,8 @@ COPY --from=e2e-jdbc /jdbc/postgresql-*.jar /liquibase/lib/
 FROM maven-project AS builder
 COPY src ./src
 RUN --mount=type=cache,target=/root/.m2 mvn package -DskipTests -q
+# Extract dependencies at build time so the JVM loads them directly from disk.
+RUN java -Djarmode=tools -jar target/*.war extract --destination /build/extracted --application-filename app.jar
 
 FROM eclipse-temurin:25-jre-noble@sha256:f3dd0838e69b881cc382237d5901e74ae3705b1056ad964b2e0e523b174fef99
 RUN rm -rf /opt/java/openjdk
@@ -46,10 +51,10 @@ RUN apt-get update -o APT::Update::Error-Mode=any \
        ca-certificates=20260816ubuntu0.24.04.2 \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=builder /build/target/*.war app.war
+COPY --from=builder /build/extracted/ ./
 RUN groupadd --system --gid 10001 logos \
   && useradd --uid 10001 --gid logos --create-home --no-log-init logos
 ENV HOME=/home/logos
 USER 10001:10001
 EXPOSE 8081
-ENTRYPOINT ["java", "-jar", "app.war"]
+ENTRYPOINT ["java", "-jar", "app.jar"]

@@ -10,5 +10,6 @@ public interface CustomPermissionKeyProjection {
     Boolean getIsActive();
     Integer getTeamId();
     String getTeamName();
+    String getPrivacyScope();
     Boolean getModelGrant();
 }

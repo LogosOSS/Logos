@@ -110,6 +110,7 @@ class User(Base):
 
 class Team(Base):
     __tablename__ = "teams"
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
     privacy_scope = Column(String, nullable=False, default="LOCAL")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
@@ -163,6 +164,7 @@ class Model(Base):
 class Provider(Base):
     __tablename__ = "providers"
     eu_processing_verified = Column(Boolean, nullable=False, default=False)
+    reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     base_url = Column(Text, nullable=True)
@@ -196,6 +198,8 @@ class ModelProvider(Base):
 
     api_key = Column(Text, nullable=True, default=None)
     endpoint = Column(Text, nullable=True, default=None)
+    azure_synced_endpoint = Column(Text, nullable=True)
+    azure_synced_provider_url = Column(Text, nullable=True)
     __table_args__ = (UniqueConstraint("model_id", "provider_id", name="uq_model_provider_mapping"),)
 
     provider = relationship("Provider")
@@ -340,6 +344,7 @@ class TeamProviderPermission(Base):
     __tablename__ = "team_provider_permissions"
     team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
+    auto_azure_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class TeamProviderBudget(Base):

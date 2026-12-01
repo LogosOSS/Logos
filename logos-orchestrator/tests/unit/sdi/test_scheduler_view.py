@@ -1,6 +1,10 @@
 """Tests for get_model_scheduler_view, get_all_lane_signals, and get_model_profiles."""
 
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
 from logos import LaneSchedulerSignals, ModelProfile, ModelSchedulerView
+from logos.logosnode_registry import AuthTicket, LogosNodeRuntimeRegistry
 from logos.queue import PriorityQueueManager
 from logos.sdi.logosnode_facade import LogosNodeSchedulingDataFacade
 
@@ -85,6 +89,30 @@ def _build_facade(registry, model_id, model_name, monkeypatch, provider_id=12):
 # ---------------------------------------------------------------------------
 # ModelSchedulerView tests
 # ---------------------------------------------------------------------------
+
+
+async def test_peer_ready_capacity_tracks_placement_exclusions_and_worker_reconnects(monkeypatch):
+    registry = LogosNodeRuntimeRegistry()
+    ticket = AuthTicket(12, "worker", {"m"}, datetime.now(timezone.utc))
+    await registry.attach_session(ticket, AsyncMock())
+    ready = _make_lane(lane_id="ready", model="m")
+    draining = dict(_make_lane(lane_id="draining", model="m"), transition="draining")
+    await registry.update_runtime(12, {"lanes": [ready, draining]})
+    facade = _build_facade(registry, 1, "m", monkeypatch)
+    view = facade.get_model_scheduler_view(1, 12)
+    assert [lane.lane_id for lane in facade.get_ready_peer_lanes(view)] == ["ready"]
+    registry.mark_lane_cold(12, "ready")
+    assert not facade.get_ready_peer_lanes(view)
+    registry.unmark_lane_cold(12, "ready")
+
+    assert facade._providers[12].try_reserve_capacity(1, "reserved")
+    assert facade.get_peer_occupancy(1, 12, 0) == (1, 1)
+    # The replacement session reaches the same revision with a different report.
+    await registry.attach_session(ticket, AsyncMock())
+    await registry.update_runtime(12, {"lanes": [_make_lane(lane_id="replacement", model="m")]})
+    view = facade.get_model_scheduler_view(1, 12)
+    assert [lane.lane_id for lane in facade.get_ready_peer_lanes(view)] == ["replacement"]
+    assert facade.get_peer_occupancy(1, 12, 0) == (1, 0)
 
 
 def test_scheduler_view_loaded_and_sleeping_lanes(monkeypatch):

@@ -9,7 +9,7 @@ export interface RequestLatencyRow {
   modelId: number | null;
   modelName: string;
   providerId: number | null;
-  providerName: string;
+  providerName: string | null;
   /** Whether the provider is a local worker rather than a cloud provider. */
   local: boolean;
   /**
@@ -30,6 +30,18 @@ export interface RequestLatencyRow {
   /** Time to first token, from arrival. */
   ttftP50Ms: number | null;
   ttftP95Ms: number | null;
+  timeline?: RequestPhaseTiming;
+}
+
+/** Non-overlapping phases from the same set of complete, ordered request timestamps. */
+export interface RequestPhaseTiming {
+  samples: number;
+  logosP50Ms: number | null;
+  logosP95Ms: number | null;
+  providerFirstP50Ms: number | null;
+  providerFirstP95Ms: number | null;
+  afterFirstP50Ms: number | null;
+  afterFirstP95Ms: number | null;
 }
 
 export interface RequestLatencyStats {
@@ -37,7 +49,7 @@ export interface RequestLatencyStats {
   rows: RequestLatencyRow[];
 }
 
-/** The page scope the delay table is narrowed to; `null` means "do not narrow by it". */
+/** The scope of the request measurements; `null` means "do not narrow by it". */
 export interface RequestLatencyScope {
   teamId: number | null;
   userId: number | null;

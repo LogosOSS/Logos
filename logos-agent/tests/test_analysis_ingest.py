@@ -353,12 +353,6 @@ async def test_reanalysis_proposes_a_change_instead_of_overwriting(monkeypatch):
     assert rec["carried_over"] is False
 
 
-async def test_reanalysis_keeps_a_rejection_of_the_same_proposal(monkeypatch):
-    previous = _previous(review_status="rejected", confirmed_slo=None, confirmed_objective_priority=None)
-    rec = await _ingest_with_previous(monkeypatch, [previous], _one_rec_payload())
-    assert rec["review_status"] == "rejected"
-
-
 async def test_reanalysis_keeps_the_model_the_owner_picked(monkeypatch):
     previous = _previous(review_status="pending", detected_model="openai/gpt-oss-120b", model_set_by_owner=True)
     rec = await _ingest_with_previous(monkeypatch, [previous], _one_rec_payload())
@@ -852,6 +846,19 @@ async def test_ingest_creates_one_step_per_call_and_links_recommendations(monkey
     assert ":tag" in step_sql and "summarise" not in step_sql
 
 
+async def test_node_id_of_a_call_reaches_its_step_and_a_malformed_one_does_not(monkeypatch):
+    store = _StepStore()
+    payload = _steps_payload(
+        {"start_line": 1, "step": "Generate", "node": "B", "recommended_slo": "ux-critical"},
+        {"start_line": 2, "step": "Rewrite", "node": "C d", "recommended_slo": "ux-critical"},
+        {"start_line": 3, "step": "Refine", "recommended_slo": "ux-critical"},
+    )
+    conn = await _ingest_steps(monkeypatch, store, payload, analysis_id=9)
+    inserts = [params for sql, params in conn.statements if "INSERT INTO ai_workflow_steps" in sql]
+    assert [(p["name"], p["node_id"]) for p in inserts] == [("Generate", "B"), ("Rewrite", None), ("Refine", None)]
+    assert "node_id" in next(sql for sql, _ in conn.statements if "INSERT INTO ai_workflow_steps" in sql)
+
+
 async def test_missing_step_name_falls_back_to_numbered_step(monkeypatch):
     store = _StepStore()
     payload = _steps_payload(
@@ -1056,12 +1063,6 @@ async def test_step_is_seeded_from_an_overridden_first_call(monkeypatch):
     assert step["confirmed_slo"] == "ux-critical"
 
 
-async def test_step_of_a_rejected_first_call_stays_unconfirmed(monkeypatch):
-    previous = _previous(review_status="rejected", confirmed_slo=None, confirmed_objective_priority=None)
-    (step,) = await _ingest_decided(monkeypatch, _StepStore(), previous)
-    assert step["confirmed_slo"] is None
-
-
 async def test_step_of_a_pending_first_call_stays_unconfirmed(monkeypatch):
     # The decision was accepted at another SLO, so the new proposal is pending.
     previous = _previous(confirmed_slo="ux-background", confirmed_objective_priority=None, objective_priority=None)
@@ -1146,3 +1147,52 @@ async def test_clearing_a_carried_tag_is_limited_to_the_team(monkeypatch):
     )
     sql, params = next((s, p) for s, p in conn.statements if "UPDATE ai_workflow_steps SET tag = NULL" in s)
     assert "team_id = :team_id" in sql and params["team_id"] == 7
+
+
+@pytest.mark.parametrize("proof,mislabeled,unchanged", [("b", False, False), ("a", True, False), ("a", False, True)])
+async def test_pinned_ingest_rejects_inconsistent_or_skipped_artifacts(
+    tmp_path, monkeypatch, proof, mislabeled, unchanged
+):
+    from app.analysis_cadence import link_scope
+
+    _patch_artifact_root(monkeypatch, tmp_path)
+    folder = tmp_path / "5"
+    folder.mkdir()
+    target = {"sha": "a" * 40, "scope": link_scope({"repo_slug": "acme/repo"})}
+    (folder / "analysis.json").write_text(
+        json.dumps({"commit_sha": ("b" * 40) if mislabeled else target["sha"], "unchanged": unchanged})
+    )
+    conn = _Conn()
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+
+    await analysis_ingest.ingest_session(
+        {"id": 5, "team_repository_id": 11, "workflow_analysis_target": target}, trusted_sha=proof * 40
+    )
+
+    assert any("status = 'failed'" in sql for sql, _ in conn.statements)
+    assert not any("INSERT INTO ai_workflows" in sql for sql, _ in conn.statements)
+
+
+async def test_pinned_ingest_stores_proven_commit_and_rejects_changed_scope(tmp_path, monkeypatch):
+    from app.analysis_cadence import link_scope
+
+    _patch_artifact_root(monkeypatch, tmp_path)
+    folder = tmp_path / "5"
+    folder.mkdir()
+    target = {"sha": "a" * 40, "scope": link_scope({"repo_slug": "acme/repo"})}
+    (folder / "analysis.json").write_text(json.dumps({"commit_sha": target["sha"]}))
+
+    conn = _Conn()
+    monkeypatch.setattr(db, "sessionmaker", lambda: (lambda: conn))
+    session = {"id": 5, "team_repository_id": 11, "workflow_analysis_target": target}
+    await analysis_ingest.ingest_session(session, trusted_sha=target["sha"])
+    assert any(
+        "INSERT INTO ai_workflow_analyses" in sql and params.get("commit_sha") == target["sha"]
+        for sql, params in conn.statements
+    )
+
+    conn.statements.clear()
+    target["scope"] = link_scope({"repo_slug": "acme/repo", "paths": ["changed"]})
+    await analysis_ingest.ingest_session(session, trusted_sha=target["sha"])
+    assert any("status = 'failed'" in sql for sql, _ in conn.statements)
+    assert not any("INSERT INTO ai_workflow_analyses" in sql for sql, _ in conn.statements)

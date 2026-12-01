@@ -27,7 +27,7 @@ This option updates the central Dev server and leaves the GPU worker unchanged. 
 ## Deployment credentials
 
 Store each host's credentials in its `.env` file.
-Core hosts need the database, Redis, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
+Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
 A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
 Worker hosts need only `LOGOS_API_KEY` in `.env`.
 The worker obtains its Hugging Face token from the orchestrator when it starts.
@@ -60,10 +60,15 @@ Prefer `\password`: it keeps the cleartext value out of command history and SQL 
 See the [PostgreSQL password instructions](https://www.postgresql.org/docs/17/sql-alterrole.html).
 Do not delete the volume to change its password.
 
-Redis uses `requirepass`. The web service and Redis health check use the same `LOGOS_REDIS_PASSWORD`.
-To change the Redis password, update `.env`, then recreate Redis and the web service together.
+Valkey uses `requirepass`. The web service and the Valkey health check use the same `LOGOS_REDIS_PASSWORD`.
+To change the Valkey password, update `.env`, then recreate Valkey and the web service together.
 
-For a PostgreSQL 17 installation, complete the [database upgrade](admin/installation.md#upgrade-postgresql-17-to-18) before you deploy the PostgreSQL 18 image.
+On upgrade from Redis, the core deployment replaces the existing `logos-redis` container in place. Keep the
+existing credentials and Compose project. No backup or import of shared state is necessary: the service
+does not write snapshots or an append-only file. The cache restart clears up to 60 seconds of rate-limit
+history. Requests with a configured limit can temporarily return HTTP 503 while the store is unavailable.
+Live notification pushes between replicas can pause; the persisted inbox remains available. To roll back,
+deploy the previous Logos release with its matching Compose file and the same credentials.
 
 ## Residency policy
 
@@ -120,7 +125,7 @@ It also enables `no-new-privileges`.
 Traefik and the agent runner still mount the host's Docker socket.
 These restrictions do not limit Docker API access through that socket.
 A socket proxy needs a separate design and deployment change.
-PostgreSQL, Redis, nginx, and GPU worker images retain their existing startup users and capabilities.
+PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry
 
@@ -129,7 +134,7 @@ PostgreSQL, Redis, nginx, and GPU worker images retain their existing startup us
 | `logos-orchestrator` | orchestrator |
 | `logos-webservice` | Spring admin/statistics service and public inference gateway (`/v1`, `/openai`, `/jobs`) |
 | `logos-ui` | Angular web application |
-| `logos-db` | PostgreSQL 18 plus `pg_cron` |
+| `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
 | `logos-agent`, `logos-agent-gateway`, `logos-agent-workspace` | the agent stack (only with the `agent` profile) |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
@@ -271,7 +276,8 @@ To send a deploy request, run this command:
 docker exec logos-node-manager node-manager deploy --id manual-1 --tag latest --wait
 ```
 
-The node manager reserves the tag `previous`. Do not deploy that tag.
+The node manager reserves the tags `previous` and `prefetched`. Do not deploy
+these tags.
 
 To see the latest deployment, run `docker exec logos-node-manager node-manager status`.
 
@@ -453,6 +459,12 @@ A deployment has two stages:
    node first. If the new container fails, the worker starts the previous
    version again.
 
+During stage 1, each worker already downloads the new image. The page
+**Deployments** shows this download in the part **Pull** of the worker. The
+download does not change the worker that runs. Then stage 2 is shorter. The core
+and the node manager of the worker need a version that can do this. If one of
+them is older, the worker downloads the image in stage 2.
+
 If the core fails, the workers do not start. A core deployment has no automatic
 rollback. The new web service changes the database structure when it starts. The
 previous version may not work with the new structure. After a failure, fix the
@@ -622,17 +634,18 @@ See [deployment-specific request sources](admin/nightly-benchmarks.md#deployment
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
 
 Nightly benchmarks require updates to the webservice, orchestrator, web application and selected workers.
-The webservice applies changelog `065_nightly_benchmarks.xml` before the new scheduler starts.
-Workers report `supports_benchmark_restart` in their runtime status.
-The activation API rejects workers without this capability.
+Deploy the webservice before the orchestrator so the database schema is ready for the scheduler.
+Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
+These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
+Enabled pairs follow the deployment's 05:00–08:00 Europe/Berlin default until an admin saves a custom window for that pair.
 
-The selected model requires 1 loaded, awake vLLM lane on its worker.
+Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
 A value of `2` permits 2 workers at the same time.
 This limit also applies to manual calibration and benchmarks.
-The scheduler waits for each selected worker's existing requests to finish.
-No spare worker is required. If all workers are reserved, normal requests must wait.
+The scheduler waits for existing requests for the benchmarked model to finish.
+Other models on that worker keep serving. The round waits when the GPU group has insufficient memory for warm-up.
 The old `LOGOS_NIGHTLY_ALLOW_SINGLE_WORKER` variable no longer controls admission.
 
 Each night selects at most `LOGOS_NIGHTLY_MAX_PAIRS` enabled model/worker pairs.
@@ -647,7 +660,7 @@ A run stops after 5 minutes without output content or a successful request compl
 A stalled configuration gets at most 1 retry before 08:00.
 The existing 2-hour measurement timeout also applies.
 
-The scheduler restores the original worker configuration after each round.
+The scheduler restores the original lane configuration or removes the temporary lane after each round.
 The admitted pairs rotate through further rounds until 08:00.
 The daily limit counts distinct pairs. It does not limit the number of rounds.
 Completion is reported only after the final restoration.
@@ -879,7 +892,7 @@ On every deploy, the deploy workflows (`logos_deploy-{dev,test,prod}.yml`) scale
 to this count automatically. The default is **1** when `.env` does not set
 `LOGOS_WEBSERVICE_REPLICAS`. More replicas hide crashes and routine deploys from
 the inference gateway. Cloud RPM and TPM stay shared across replicas through
-Redis (see the options below). Set the count in the `.env` of the core node:
+Valkey (see the options below). Set the count in the `.env` of the core node:
 
 ```bash
 # in the .env next to docker-compose.yaml
@@ -910,12 +923,12 @@ cache stay per-instance state (see `gateway/InferenceGatewayController`).
 Optional `.env` options:
 
 - `LOGOS_WEBSERVICE_REPLICAS` (default `1`) — the number of webservice replicas
-  for the core `docker-compose.yaml`. Redis (`logos-redis`, sliding 60 s window)
+  for the core `docker-compose.yaml`. Valkey (`logos-redis`, sliding 60 s window)
   enforces cloud RPM and TPM, and all replicas share the limits.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
-  Redis restart clears the window (the limits reset for up to 60 s). If a per-key
-  limit is set and Redis is not reachable, then cloud admission fails closed
+  Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
+  limit is set and Valkey is not reachable, then cloud admission fails closed
   (503).
 - `LOGOS_GATEWAY_ENABLED` (default `true`) — if the value is `false`, the gateway
   still accepts the public paths. It proxies every request to the orchestrator
@@ -1027,7 +1040,7 @@ variables:
 | `LOGOS_DOMAIN` | the core node's fully qualified domain | — |
 | `ACME_EMAIL` | the Let's Encrypt contact address | — |
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
-| `LOGOS_REDIS_PASSWORD` | required — Redis password | — |
+| `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |
 | `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service and orchestrator | — |
 | `KEYCLOAK_ISSUER_URI` | your identity provider's issuer (`https://<idp>/realms/<realm>`) | — |
 | `PROMETHEUS_API_KEY` | optional — gates `/metrics`; unset denies all | — |

@@ -1,0 +1,207 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from app.security_fleet_models import InventoryInput
+from pydantic import ValidationError
+
+IMAGE = "sha256:" + "a" * 64
+
+
+def host(key="app01.example.org", **extra):
+    return {"key": key, "kind": "vm", "display_name": key.split(".")[0], **extra}
+
+
+def inventory(hosts=None, observed_at="2026-11-30T10:00:00Z", **extra):
+    return {
+        "source": "fleet-orchestrator",
+        "observed_at": observed_at,
+        "complete": True,
+        "hosts": [host()] if hosts is None else hosts,
+        **extra,
+    }
+
+
+def test_inventory_rejects_duplicate_host_keys():
+    with pytest.raises(ValidationError, match="unique"):
+        InventoryInput(**inventory([host("a.example.org"), host("A.example.org")]))
+
+
+def test_inventory_lowercases_host_keys():
+    body = InventoryInput(**inventory([host("App01.Example.ORG")]))
+    assert body.hosts[0].key == "app01.example.org"
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host("not a host")]))
+
+
+def test_inventory_requires_timezone_and_no_future():
+    with pytest.raises(ValidationError, match="timezone"):
+        InventoryInput(**inventory(observed_at="2026-11-30T10:00:00"))
+    future = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    with pytest.raises(ValidationError, match="future"):
+        InventoryInput(**inventory(observed_at=future))
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+    InventoryInput(**inventory(observed_at=soon))
+
+
+def test_inventory_limits():
+    hosts = [host(f"h{i}.example.org") for i in range(2001)]
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory(hosts))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(groups={f"g{i}": "x" for i in range(9)})]))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(packages={f"p{i}": "1" for i in range(301)})]))
+    containers = [{"name": f"c{i}", "image_id": IMAGE} for i in range(301)]
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(containers=containers)]))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(containers=[{"name": "c", "image_id": "sha256:short"}])]))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory(extra_field=1))
+
+
+async def post(path, headers=None, content=b"{}"):
+    import httpx
+    from app import main
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        return await client.post(path, headers=headers or {}, content=content)
+
+
+async def test_oversized_inventory_is_rejected_before_auth():
+    response = await post("/security/inventory", {"content-length": str(8 * 1024 * 1024 + 1)})
+    assert response.status_code == 413
+    response = await post("/security/scans/trivy", {"content-length": str(16 * 1024 * 1024 + 1)})
+    assert response.status_code == 413
+
+
+async def test_inventory_without_content_length_is_411():
+    async def chunks():
+        yield b"{}"
+
+    assert (await post("/security/inventory", content=chunks())).status_code == 411
+    assert (await post("/security/inventory", {"content-length": "1e3"})).status_code == 411
+
+
+async def test_other_routes_are_not_limited():
+    big = {"content-length": str(64 * 1024 * 1024)}
+    assert (await post("/security/inventory/other", big)).status_code != 413
+    assert (await post("/security/incidents", {"content-length": "2"})).status_code in {401, 403, 422}
+
+
+# --- rating, classification and fingerprint ---
+
+from app.security_fleet import classify_host, effective_rating, evidence_fingerprint  # noqa: E402
+
+OVERRIDE = {"rating": "low", "reason": "Mitigated by the edge proxy configuration."}
+
+
+def test_effective_rating_precedence():
+    assert effective_rating("urgent", OVERRIDE, "CRITICAL", True) == "low"
+    assert effective_rating("not_relevant", None, "CRITICAL", True) == "not_relevant"
+    assert effective_rating("relevant", None, "HIGH", False) == "relevant"
+    assert effective_rating(None, OVERRIDE, "HIGH", False) == "low"
+
+
+def test_unrated_critical_or_kev_is_armed_high_is_pending():
+    assert effective_rating(None, None, "CRITICAL", False) == "unconfirmed"
+    assert effective_rating(None, None, "HIGH", True) == "unconfirmed"
+    assert effective_rating(None, None, "MEDIUM", True) == "unconfirmed"
+    assert effective_rating(None, None, "HIGH", False) is None
+    assert effective_rating(None, None, "MEDIUM", False) is None
+
+
+@pytest.mark.parametrize(
+    "coverage, fully_scanned, ratings, expected",
+    [
+        ("ok", True, ["urgent"], "critical"),
+        ("ok", True, [None, "unconfirmed", "low"], "critical"),
+        ("stale", False, ["unconfirmed"], "critical"),
+        ("failed", True, ["urgent"], "critical"),
+        ("not_covered", False, ["relevant"], "unknown"),
+        ("stale", True, [], "unknown"),
+        ("ok", False, [], "unknown"),
+        ("ok", False, ["relevant"], "unknown"),
+        ("ok", True, ["relevant", "low", None], "relevant"),
+        ("ok", True, ["low", "not_relevant", None], "clean"),
+        ("ok", True, [], "clean"),
+    ],
+)
+def test_classify_host_table(coverage, fully_scanned, ratings, expected):
+    assert classify_host(coverage, fully_scanned, ratings) == expected
+
+
+def test_fingerprint_is_order_independent():
+    first = {
+        "advisory_id": "CVE-2026-1234",
+        "subjects": [
+            {"kind": "image", "key": "sha256:1", "hosts": [{"key": "a.example.org"}, {"key": "b.example.org"}]},
+            {"kind": "host", "key": "c.example.org", "hosts": []},
+        ],
+        "answers": [{"question": "q1", "answer": "a1"}, {"question": "q2", "answer": "a2"}],
+    }
+    second = {
+        "answers": [{"answer": "a2", "question": "q2"}, {"answer": "a1", "question": "q1"}],
+        "subjects": [
+            {"hosts": [], "key": "c.example.org", "kind": "host"},
+            {"hosts": [{"key": "b.example.org"}, {"key": "a.example.org"}], "key": "sha256:1", "kind": "image"},
+        ],
+        "advisory_id": "CVE-2026-1234",
+    }
+    fingerprint = evidence_fingerprint(first)
+    assert len(fingerprint) == 64 and int(fingerprint, 16) >= 0
+    assert evidence_fingerprint(second) == fingerprint
+    assert evidence_fingerprint({**first, "answers": []}) != fingerprint
+
+
+def test_fingerprint_ignores_the_advisory_description_but_not_the_title():
+    evidence = {"advisory_id": "CVE-2026-1234", "advisory": {"title": "Overflow", "description": "Old text."}}
+    fingerprint = evidence_fingerprint(evidence)
+    assert evidence_fingerprint({**evidence, "advisory": {"title": "Overflow", "description": "New text."}}) == (
+        fingerprint
+    )
+    assert evidence_fingerprint({**evidence, "advisory": {"title": "Heap overflow", "description": "Old text."}}) != (
+        fingerprint
+    )
+
+
+def test_critical_is_always_assessed(monkeypatch):
+    from dataclasses import replace
+
+    from app import security_fleet
+
+    for configured, ranks in ((("HIGH",), [4, 5]), ((), [5]), (("LOW", "CRITICAL"), [2, 5])):
+        monkeypatch.setattr(
+            security_fleet, "settings", replace(security_fleet.settings, fleet_assess_severities=configured)
+        )
+        assert security_fleet.assess_ranks() == ranks
+
+
+def test_unknown_assess_severities_are_logged_and_dropped(monkeypatch, caplog):
+    from app import config
+
+    monkeypatch.setenv("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", "high, Severe,medium")
+    with caplog.at_level("WARNING", logger="app.config"):
+        values = config._severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL",))
+    assert values == ("HIGH", "MEDIUM")
+    assert "SEVERE" in caplog.text
+
+
+@pytest.mark.parametrize("role", ["app_admin", "app_developer"])
+async def test_fleet_views_reject_non_logos_admins(role, monkeypatch):
+    import httpx
+    from app import auth, main
+
+    principal = auth.Principal("u", "u", frozenset({role}))
+
+    async def non_admin(request):
+        return principal
+
+    main.app.dependency_overrides[auth.current_principal] = lambda: principal
+    monkeypatch.setattr(auth, "current_principal", non_admin)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            for path in ["/security/fleet", "/security/fleet/hosts/a.example.org", "/security/fleet/summary"]:
+                assert (await client.get(path)).status_code == 403, path
+    finally:
+        main.app.dependency_overrides.clear()

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from logos.calibrated_context import minimum_context_tokens
+
 REQUIRED_PLACEMENT = ("tensor_parallel_size", "kv_cache_memory_bytes", "max_model_len")
 
 
@@ -17,6 +19,12 @@ def is_configured(entry: Mapping[str, Any] | None) -> bool:
         return False
     merged = {**(entry.get("overrides") or {}), **(entry.get("capability") or {})}
     return all(merged.get(key) not in (None, "") for key in REQUIRED_PLACEMENT)
+
+
+def configured_engine_value(entry: Mapping[str, Any] | None, key: str) -> Any:
+    if not entry:
+        return None
+    return {**(entry.get("capability") or {}), **(entry.get("overrides") or {})}.get(key)
 
 
 def placement_of(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -96,7 +104,12 @@ def running_placement(snapshot: Mapping[str, Any] | None, model: str) -> dict[st
 
 def _pairs(raw: Any) -> list[dict[str, Any]]:
     return [
-        {"kv_mb": p.get("kv_mb"), "max_model_len": p.get("max_model_len"), "measured": True}
+        {
+            "kv_mb": p.get("kv_mb"),
+            "max_model_len": p.get("max_model_len"),
+            **({"parallelity": p["parallelity"]} if p.get("parallelity") is not None else {}),
+            "measured": True,
+        }
         for p in raw or []
         if isinstance(p, dict)
     ]
@@ -273,8 +286,15 @@ def build_insights(
     }
     names += sorted((reported | holds_calibration) - set(names))
     models = []
+    live_profiles = ((snapshot or {}).get("runtime") or {}).get("model_profiles") or {}
     for name in names:
         entry = entries.get(name)
+        profile = (profiles.get(name) or {}) | (live_profiles.get(name) or {})
+        floor = minimum_context_tokens(
+            profile.get("min_context_fraction"),
+            profile.get("max_context_length"),
+            profile.get("kv_cache_to_max_model_len_pairs"),
+        )
         models.append(
             {
                 "model_name": name,
@@ -284,6 +304,9 @@ def build_insights(
                 "source": sources.get(name),
                 "configured": is_configured(entry),
                 "placement": placement_of(entry),
+                "configured_kv": configured_engine_value(entry, "kv_cache_memory_bytes"),
+                "configured_context": configured_engine_value(entry, "max_model_len"),
+                "min_context_tokens": floor,
                 "running": running_placement(snapshot, name),
                 "expected": None if is_configured(entry) else expected_placement(profiles.get(name)),
                 "running_settings": running_settings(snapshot, name),

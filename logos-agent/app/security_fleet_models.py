@@ -1,0 +1,197 @@
+"""Validated contracts of the fleet inventory snapshot and of the fleet assessment artifact."""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
+IMAGE_ID = r"^sha256:[a-f0-9]{64}$"
+MAX_HOSTS = 2000
+MAX_CONTAINERS = 300
+MAX_PACKAGES = 300
+MAX_IMAGES = 5000
+MAX_GROUPS = 8
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class FleetOs(Strict):
+    id: str | None = Field(default=None, max_length=64)
+    version_id: str | None = Field(default=None, max_length=64)
+    arch: str | None = Field(default=None, max_length=32)
+    pretty_name: str | None = Field(default=None, max_length=200)
+
+
+class FleetDocker(Strict):
+    version: str | None = Field(default=None, max_length=64)
+    state: str | None = Field(default=None, max_length=64)
+
+
+class FleetContainer(Strict):
+    name: str = Field(min_length=1, max_length=200)
+    image_ref: str | None = Field(default=None, max_length=500)
+    image_id: str = Field(pattern=IMAGE_ID)
+    repo_digests: list[str] = Field(default_factory=list, max_length=20)
+    compose_project: str | None = Field(default=None, max_length=200)
+    compose_service: str | None = Field(default=None, max_length=200)
+
+    @field_validator("repo_digests")
+    @classmethod
+    def short_digests(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 500 for item in value):
+            raise ValueError("repo_digests entries are limited to 500 characters")
+        return value
+
+
+def normalise_host_key(value: str) -> str:
+    """Canonical host key shared by inventory and scan intake."""
+    value = value.strip().lower()
+    if not HOSTNAME.match(value):
+        raise ValueError("Host key must be a hostname")
+    return value
+
+
+class FleetHost(Strict):
+    key: str
+    kind: Literal["vm", "physical"]
+    display_name: str = Field(min_length=1, max_length=200)
+    groups: dict[str, str] = Field(default_factory=dict)
+    inventory_ref: str | None = Field(default=None, max_length=200)
+    coverage: Literal["ok", "stale", "failed", "not_covered"] = "not_covered"
+    coverage_reason: str | None = Field(default=None, max_length=200)
+    os: FleetOs | None = None
+    kernel: str | None = Field(default=None, max_length=200)
+    packages: dict[str, str] = Field(default_factory=dict)
+    docker: FleetDocker | None = None
+    containers: list[FleetContainer] = Field(default_factory=list, max_length=MAX_CONTAINERS)
+
+    @field_validator("key")
+    @classmethod
+    def host_key(cls, value: str) -> str:
+        return normalise_host_key(value)
+
+    @field_validator("groups")
+    @classmethod
+    def bounded_groups(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > MAX_GROUPS:
+            raise ValueError(f"At most {MAX_GROUPS} groups")
+        if any(not k or len(k) > 64 or len(v) > 200 for k, v in value.items()):
+            raise ValueError("Group names are limited to 64 and values to 200 characters")
+        return value
+
+    @field_validator("packages")
+    @classmethod
+    def bounded_packages(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > MAX_PACKAGES:
+            raise ValueError(f"At most {MAX_PACKAGES} packages")
+        if any(not k or len(k) > 200 or len(v) > 200 for k, v in value.items()):
+            raise ValueError("Package names and versions are limited to 200 characters")
+        return value
+
+    @model_validator(mode="after")
+    def unique_containers(self) -> "FleetHost":
+        names = [container.name for container in self.containers]
+        if len(set(names)) != len(names):
+            raise ValueError("Container names must be unique per host")
+        return self
+
+
+class FleetImage(Strict):
+    image_id: str = Field(pattern=IMAGE_ID)
+    repositories: list[str] = Field(default_factory=list, max_length=20)
+    scan: Literal["scanned", "gap"]
+    gap_reason: str | None = Field(default=None, max_length=200)
+    scanned_at: datetime | None = None
+
+    @field_validator("repositories")
+    @classmethod
+    def short_repositories(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 500 for item in value):
+            raise ValueError("repositories entries are limited to 500 characters")
+        return value
+
+
+class InventoryInput(Strict):
+    source: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    observed_at: datetime
+    complete: bool
+    hosts: list[FleetHost] = Field(max_length=MAX_HOSTS)
+    images: list[FleetImage] = Field(default_factory=list, max_length=MAX_IMAGES)
+
+    @field_validator("observed_at")
+    @classmethod
+    def aware_and_not_future(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("observed_at needs a timezone")
+        if value > datetime.now(timezone.utc) + timedelta(minutes=5):
+            raise ValueError("observed_at lies in the future")
+        return value
+
+    @model_validator(mode="after")
+    def unique_keys(self) -> "InventoryInput":
+        keys = [host.key for host in self.hosts]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Host keys must be unique in a request")
+        ids = [image.image_id for image in self.images]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Image IDs must be unique in a request")
+        return self
+
+
+# --- fleet assessment artifact ---------------------------------------------------
+
+MAX_BATCH = 25
+MAX_QUESTIONS = 20
+
+
+class FleetQuestion(Strict):
+    """A fact the evidence lacks that would disarm the finding, and the hosts it concerns."""
+
+    question: str = Field(min_length=20, max_length=2000)
+    hosts: list[str] = Field(min_length=1, max_length=MAX_HOSTS)
+
+
+class FleetItem(Strict):
+    """The model's rating of one assessment pair of its batch."""
+
+    assessment_id: int
+    rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
+    rationale: str = Field(min_length=40, max_length=8000)
+    recommended_action: str = Field(min_length=20, max_length=6000)
+    affected_hosts: list[str] = Field(max_length=MAX_HOSTS)
+    questions: list[FleetQuestion] = Field(default_factory=list, max_length=MAX_QUESTIONS)
+    commit_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40,64}$")
+
+    @model_validator(mode="after")
+    def questions_only_when_unconfirmed(self) -> "FleetItem":
+        if self.rating == "unconfirmed" and not self.questions:
+            raise ValueError("An unconfirmed rating must ask at least one question")
+        if self.rating != "unconfirmed" and self.questions:
+            raise ValueError("Only an unconfirmed rating asks questions")
+        return self
+
+
+class FleetReport(Strict):
+    """The artifact `/artifacts/fleet-assessment.json` of a fleet assessment session."""
+
+    items: list[FleetItem] = Field(min_length=1, max_length=MAX_BATCH)
+
+
+class AnswerInput(Strict):
+    """An admin's answer to one of the questions of an `unconfirmed` rating."""
+
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+
+
+class OverrideInput(Strict):
+    """An admin's rating of a pair, held until its evidence changes."""
+
+    rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
