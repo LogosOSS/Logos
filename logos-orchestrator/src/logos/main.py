@@ -1171,6 +1171,11 @@ def _provider_served_context_windows() -> dict[tuple[int, str], int]:
     across the whole cluster and says nothing about which node is the roomy
     one. A worker running several lanes for the same model is reduced to its
     narrowest, since any of them may take the request.
+
+    A worker that has no lane of a model yet counts with the widest window its
+    profile allows there. A lane loaded for the request cannot be wider than
+    that, so the ceiling is enough to tell that such a worker offers no more
+    room than the ones already serving the model.
     """
     windows: dict[tuple[int, str], int] = {}
     try:
@@ -1188,14 +1193,24 @@ def _provider_served_context_windows() -> dict[tuple[int, str], int]:
         model_profiles = runtime.get("model_profiles")
         if not isinstance(model_profiles, dict):
             model_profiles = {}
+        models_with_lane: set[str] = set()
         for lane in lanes:
             if not isinstance(lane, dict):
                 continue
+            if lane.get("model"):
+                models_with_lane.add(lane["model"])
             window = _lane_served_context_window(lane, model_profiles)
             if window <= 0:
                 continue
             key = (int(provider_id), lane["model"])
             windows[key] = min(windows[key], window) if key in windows else window
+        for model_name, profile in model_profiles.items():
+            # A lane whose window the worker did not report stays unknown.
+            if model_name in models_with_lane or not isinstance(profile, dict):
+                continue
+            ceiling = _profile_native_context_length(profile)
+            if ceiling > 0:
+                windows[(int(provider_id), model_name)] = ceiling
     return windows
 
 
@@ -1221,7 +1236,10 @@ def _prefer_deployments_with_context_room(
 
     * A worker whose window is unknown is always kept. ``max_model_len`` is
       absent for cloud providers and for a vLLM lane the worker has not
-      reported a window for — neither is evidence of a *narrow* window.
+      reported a window for — neither is evidence of a *narrow* window. A
+      worker without a lane of the model is not unknown: it is judged by the
+      widest window its profile allows, so it cannot outlast peers that
+      already serve the model at that same width.
     * A model is never filtered out entirely. If every lane of a model has a
       known window that is too narrow, the widest of them is kept anyway.
       Downstream, proxy mode narrows this list to the requested model and
@@ -1363,6 +1381,7 @@ async def start_pipeline():
         lane_restore_writer=_write_lane_restore_records,
     )
     scheduler.set_worker_lock_check(_capacity_planner.is_worker_locked)
+    scheduler.set_locked_lane_block_check(_capacity_planner.locked_lanes_block_model)
     # Every worker report restores the forwarding gate's budget, so it is
     # also the moment to reconsider requests being held for it.
     _logosnode_registry.set_on_runtime_updated(scheduler.on_worker_report)
