@@ -17,31 +17,16 @@ and stops the moment the capacity is wanted for something else.
 
 ## How it is arranged
 
-```
-        browser ──► /api/agent/* ──► logos-agent ──► Docker Engine
-                                          │              │
-                                          │              └── session container ─┐
-                                          │                   (no socket,       │
-                                          │                    no root,         │
-                                          ▼                    capped)          │
-                                   logos-orchestrator ◄────────────────────────┘
-                                    (models, load)          agent's model traffic
+```text
+Core VM                                   Dedicated agent VM
+UI/API → queue, logs, status  ←── HTTPS ── runner → local Docker socket
+Core model gateway           ←── HTTPS ── relay ← isolated workspace
+                                            verifier: offline
 ```
 
-The runner holds the Docker socket. The sessions it creates do not: they get no
-socket, no root, no capabilities, a read-only root filesystem, and memory, CPU,
-and PID ceilings. That asymmetry is the isolation boundary, and it is set in
-one place — `app/docker_engine.py:create_session_container`.
+The worker connects to its environment and polls the queue. The worker engine applies memory, CPU and PID limits. Each workspace runs without root on a read-only root filesystem. Only its model relay and the allowlisting proxy share its internal network. Core stores the assignment and status. The worker retains the checkout, cache, verifier scratch and new artifacts.
 
-The session network carries the other half of it: an *internal* bridge, with
-no route off the host, so the only thing an agent container can reach is the
-model gateway. The runner verifies that rather than assuming it — a network
-that already exists as a plain bridge stops the service instead of silently
-giving every session external egress.
-
-Agent model traffic goes to the orchestrator like any other caller's, with a
-Logos key. It is authenticated, policy-checked, logged, and billed. Give that
-key **LOW** priority so agent work can never outrank a user at the scheduler.
+Set up the two hosts and migrate existing data with the [dedicated agent worker guide](../docs/admin/agent-worker.md).
 
 ## Capacity, concretely
 
@@ -623,17 +608,14 @@ runner queued has nobody to prepare a working copy for it.
 
 ## Running it
 
-The service is behind a compose profile, so an existing deployment is unchanged
-until you ask for it:
+Enable the Core API after provisioning its environment and worker identity directory:
 
 ```bash
 cd logos
 COMPOSE_PROFILES=agent docker compose up -d logos-agent
 ```
 
-Schema changes ship with the webservice's Liquibase changelog
-(`020_agent_sessions.xml`), so the tables exist as soon as the webservice has
-run its migrations.
+Start `compose.worker.yaml` on the dedicated agent VM. Without a healthy worker, new sessions stay in the Core queue. Apply the webservice's Liquibase migrations before starting Core.
 
 The UI lives at **Agents** in the sidebar (`logos_admin` only): capacity, all
 sessions, live transcripts, screenshots, and pull-request links.

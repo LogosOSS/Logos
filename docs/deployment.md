@@ -136,10 +136,13 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway`, `logos-agent-workspace` | the agent stack (only with the `agent` profile) |
+| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
+
+For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
 
 `REGISTRY` defaults to `ghcr.io/logososs`, and `IMAGE_TAG` defaults to `latest`.
 Deployment workflows write this registry and the selected tag into each node's `.env`.
@@ -816,7 +819,7 @@ service without a limit:
 |---|---|---|
 | `rl-model` | `/v1`, `/openai` | 100 / 200 |
 | `rl-jobs` | `/jobs` | 50 / 100 |
-| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions, agent) | 20 / 40 |
+| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions and agent operator API) | 20 / 40 |
 
 The limiters are defined on the Traefik container itself and not on one of the
 services. Every app container references at least one of them. They must

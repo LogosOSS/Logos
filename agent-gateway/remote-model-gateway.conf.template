@@ -10,6 +10,13 @@ server {
     access_log off;
     client_max_body_size 51m;
 
+    # Worker relays authenticate to Core. Only Core can attest the session
+    # address observed on its worker's isolated bridge.
+    set $agent_client_addr $remote_addr;
+    if ($http_x_logos_worker_proof = "Bearer ${LOGOS_INTERNAL_SECRET_NGINX}") {
+        set $agent_client_addr $http_x_logos_worker_address;
+    }
+
     location = /v1/messages {
         include /etc/nginx/conf.d/includes/remote-model-proxy.conf;
         proxy_pass http://logos-webservice:8081/v1/messages;

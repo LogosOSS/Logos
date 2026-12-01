@@ -6,17 +6,30 @@ Every run uses and removes its own schema; application data is untouched.
 
 import asyncio
 import os
+import time
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
+from xml.etree import ElementTree
 
 import httpx
 import pytest
-from app import analysis_triggers, controls, db, inference_settings, main, model_policy, repository_context, triggers
+from app import (
+    analysis_triggers,
+    controls,
+    db,
+    inference_settings,
+    main,
+    model_policy,
+    repository_context,
+    triggers,
+    worker_store,
+)
 from app.auth import Principal
 from app.schemas import SessionStatus
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -44,7 +57,8 @@ async def database(monkeypatch):
         await conn.execute(text(f"CREATE SCHEMA {schema}"))
     engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
     factory = async_sessionmaker(engine)
-    monkeypatch.setattr(db, "sessionmaker", lambda: factory)
+    monkeypatch.setattr(db, "engine", lambda: engine)
+    monkeypatch.setattr(db, "sessionmaker", lambda: db.worker_transaction.get() or factory)
     try:
         async with engine.begin() as conn:
             await conn.execute(text("CREATE TABLE teams (id SERIAL PRIMARY KEY, name text)"))
@@ -60,6 +74,7 @@ async def database(monkeypatch):
                 created_by text, created_at timestamptz DEFAULT now(), ephemeral boolean DEFAULT FALSE,
                 archived_at timestamptz)"""))
             await conn.execute(text("""CREATE TABLE agent_sessions (
+                worker_id TEXT,
                 id SERIAL PRIMARY KEY, workspace_id integer REFERENCES agent_workspaces(id),
                 task text, model text, status text, created_by text, created_at timestamptz DEFAULT now(),
                 inference_provider_id integer, inference_model_id integer, inference_base_url text,
@@ -93,6 +108,11 @@ async def database(monkeypatch):
                 VALUES (1, 'https://github.com/o/a', 'o/a', 'main', '["github.com"]', TRUE)"""))
             await conn.execute(text("""INSERT INTO agent_workspaces (name, base_branch, volume_name, created_by)
                 VALUES ('ws', 'main', 'v', 'op')"""))
+            migrations = Path(__file__).resolve().parents[2] / "logos-webservice/src/main/resources/liquibase/changelog"
+            raw = await conn.get_raw_connection()
+            await raw.driver_connection.execute(
+                ElementTree.parse(migrations / "122_agent_workers.xml").find(".//{*}sql").text
+            )
         yield engine
     finally:
         await engine.dispose()
@@ -282,7 +302,6 @@ async def test_registry_cloud_settings_manual_queue_and_retries_fail_closed_on_r
     monkeypatch.setattr(db, "agent_inference_selection", REAL_INFERENCE_SELECTION)
     monkeypatch.setattr(db, "agent_cloud_deployments", REAL_CLOUD_DEPLOYMENTS)
     monkeypatch.setattr(db, "has_waiting_remote_sessions", REAL_HAS_WAITING_REMOTE)
-    monkeypatch.setattr(main.manager, "request_scheduler_pass", lambda: None)
     monkeypatch.setattr(model_policy, "_current", model_policy.ModelPolicy(detail="No local models"))
     monkeypatch.setitem(
         main.app.dependency_overrides,
@@ -1120,3 +1139,108 @@ async def test_paused_time_counts_only_recorded_intervals_and_closes_on_cancel(d
     assert ended["paused_seconds"] >= resumed["paused_seconds"]
     events = await db.list_events(sid)
     assert [e["payload"].get("decision") for e in events[-4:]] == ["pause", "resume", "pause", "pause_end"]
+
+
+async def test_worker_claim_result_and_event_replay_are_atomic_and_ownership_survives_disconnect(database):
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "logos-webservice/src/main/resources/liquibase/changelog/123_agent_worker_sessions.xml"
+    )
+    sql = ElementTree.parse(migration).find(".//{*}sql").text
+    async with database.begin() as conn:
+        await conn.execute(text("ALTER TABLE agent_sessions DROP COLUMN worker_id"))
+        raw = await conn.get_raw_connection()
+        await raw.driver_connection.execute(sql)
+    sid = await _queued_job(database, automatic=True)
+    worker = "runner-dev"
+
+    def body(**fields):
+        return {**fields, "_request_id": str(uuid.uuid4()), "_issued_at": int(time.time())}
+
+    claim = body(session_id=sid, max_active=1, memory_mb=1024)
+    with pytest.raises(HTTPException) as unavailable:
+        await worker_store.store("claim_session", claim.copy(), worker)
+    assert unavailable.value.status_code == 503
+    assert (await db.get_session(sid))["status"] == "queued"
+
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""
+            INSERT INTO agent_worker_registry (environment, worker_id, installation_id, last_contact, ready, resources)
+            VALUES ('dev', :worker, :installation, now(), true, '{}')
+        """),
+            {"worker": worker, "installation": uuid.uuid4()},
+        )
+    first, replay = await asyncio.gather(*(worker_store.store("claim_session", claim.copy(), worker) for _ in range(2)))
+    assert first == replay
+    assert first["worker_id"] == worker
+    assert first["status"] == "starting"
+    assert await worker_store.store("claim_session", body(session_id=sid), worker) is None
+    assert [row["id"] for row in await worker_store.store("sessions_in_status", {"status": "starting"}, worker)] == [
+        sid
+    ]
+    assert await worker_store.store("sessions_in_status", {"status": "starting"}, "other") == []
+
+    for op, patch in [
+        ("get_session", {"session_id": sid}),
+        ("transition_session", body(session_id=sid, target="running")),
+        ("egress_grant", {"session_id": sid}),
+        ("analysis_checkout_key", {"session_id": sid}),
+    ]:
+        with pytest.raises(HTTPException) as unassigned:
+            await worker_store.store(op, patch, "other")
+        assert unassigned.value.status_code == 404
+
+    running = body(session_id=sid, target="running", started_at=datetime.now(timezone.utc).isoformat())
+    assert await worker_store.store("transition_session", running.copy(), worker) is True
+    assert await worker_store.store("transition_session", running.copy(), worker) is True
+    terminal = body(session_id=sid, target="succeeded", exit_code=0, finished_at=datetime.now(timezone.utc).isoformat())
+    assert await worker_store.store("transition_session", terminal.copy(), worker) is True
+    assert await worker_store.store("transition_session", terminal.copy(), worker) is True
+    event = body(session_id=sid, kind="status", payload={"status": "succeeded"})
+    await asyncio.gather(*(worker_store.store("add_event", event.copy(), worker) for _ in range(2)))
+    assignment, status = await db.list_events(sid)
+    assert assignment["kind"] == "log"
+    (line,) = assignment["payload"]["lines"]
+    assert line.startswith(f"Assigned to worker {worker}. Last contact ") and line.endswith(" UTC.")
+    assert status["kind"] == "status" and status["payload"]["status"] == "succeeded"
+    with pytest.raises(HTTPException) as collision:
+        await worker_store.store("add_event", {**event, "payload": {"status": "failed"}}, worker)
+    assert collision.value.status_code == 409
+    with pytest.raises(HTTPException) as forbidden_field:
+        await worker_store.store(
+            "transition_session", body(session_id=sid, target="running", worker_id="other"), worker
+        )
+    assert forbidden_field.value.status_code == 422
+    with pytest.raises(HTTPException) as arbitrary:
+        await worker_store.store("create_session", {}, worker)
+    assert arbitrary.value.status_code == 404
+
+    # A runner that crashes after enqueuing a CI repair loses its request ID.
+    # Recovery of the old check watch still resolves to the same successor.
+    successor, replay = await asyncio.gather(
+        *(worker_store.store("retry_session", body(session_id=sid, note="repeat"), worker) for _ in range(2))
+    )
+    assert successor and successor == replay
+    assert (await db.get_session(successor))["worker_id"] is None
+
+
+async def test_archived_volume_cleanup_cannot_remove_a_revived_checkout(database):
+    workspace = await db.create_workspace("ephemeral-volume", "main", "test", ephemeral=True)
+    sid = await db.create_session(**_session(workspace_id=workspace["id"]))
+    owner = db.worker_identity.set("dev-worker")
+    try:
+        # A queued or running session keeps this generation even after a sweep selected it.
+        assert not await db.archive_workspace(workspace["id"], workspace["volume_name"])
+        await db.update_session(sid, status="succeeded")
+        assert await db.archive_workspace(workspace["id"], workspace["volume_name"])
+        revived = await db.create_workspace("ephemeral-volume", "main", "test", ephemeral=True)
+        assert revived["id"] == workspace["id"] and revived["volume_name"] != workspace["volume_name"]
+        assert not await db.archive_workspace(revived["id"], workspace["volume_name"])
+        async with database.begin() as conn:
+            cleanup = (await conn.execute(text("SELECT * FROM agent_worker_cleanup"))).mappings().one()
+            assert cleanup["volume_name"] == workspace["volume_name"]
+            assert cleanup["cache_name"] == db.cache_volume_for(workspace)
+            assert db.cache_volume_for(revived) != cleanup["cache_name"]
+    finally:
+        db.worker_identity.reset(owner)

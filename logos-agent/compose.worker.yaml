@@ -1,0 +1,156 @@
+# Run on a dedicated Linux Docker engine. All four services connect outwards.
+name: logos-agent-worker
+
+x-connection: &connection
+  LOGOS_AGENT_CORE_URL: ${LOGOS_AGENT_CORE_URL:?Set the HTTPS URL ending in /api/agent}
+  LOGOS_AGENT_ENVIRONMENT: ${LOGOS_AGENT_ENVIRONMENT:?Set dev, test, or prod}
+  LOGOS_AGENT_WORKER_ID: ${LOGOS_AGENT_WORKER_ID:?Set the registered worker name}
+  LOGOS_AGENT_WORKER_KEY_FILE: /run/secrets/agent_worker_key
+  LOGOS_AGENT_IDENTITY_DIR: /var/lib/logos-agent/identity
+  SSL_CERT_FILE: ${LOGOS_AGENT_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
+
+x-key-mount: &key-mount
+  type: bind
+  source: ${LOGOS_AGENT_KEY_DIR:-./agent-worker-key}
+  target: /run/secrets
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-worker-service: &worker-service
+  image: ghcr.io/logososs/logos-agent@sha256:${LOGOS_AGENT_IMAGE_SHA256:?Set the 64 hexadecimal digits of the runner digest}
+  restart: unless-stopped
+  environment: *connection
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  user: '65534:65534'
+  volumes:
+    - *key-mount
+    - worker_identity:/var/lib/logos-agent/identity:ro
+
+x-model-health: &model-health
+  test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1/healthz', timeout=3).close()"]
+  interval: 10s
+  timeout: 5s
+  retries: 3
+
+services:
+  # Materialize the exact child image on this engine before the runner starts.
+  workspace-image:
+    image: &workspace-image ghcr.io/logososs/logos-agent-workspace@sha256:${LOGOS_AGENT_WORKSPACE_IMAGE_SHA256:?Set the 64 hexadecimal digits of the workspace digest}
+    network_mode: none
+    entrypoint: [/bin/true]
+    command: []
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  agent-worker:
+    <<: *worker-service
+    command: [python, -m, app.worker]
+    stop_grace_period: 60s
+    user: '0:0'
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    tmpfs: [/tmp]
+    depends_on:
+      workspace-image:
+        condition: service_completed_successfully
+      logos-agent-gateway:
+        condition: service_healthy
+      logos-agent-remote-gateway:
+        condition: service_healthy
+      logos-agent-egress-proxy:
+        condition: service_healthy
+    environment:
+      <<: *connection
+      LOGOS_AGENT_WORKSPACE_IMAGE: *workspace-image
+      LOGOS_AGENT_MAX_PARALLEL_SESSIONS: ${LOGOS_AGENT_MAX_PARALLEL_SESSIONS:-10}
+      LOGOS_AGENT_SESSION_MEMORY_MB: ${LOGOS_AGENT_SESSION_MEMORY_MB:-4096}
+      LOGOS_AGENT_MEMORY_BUDGET_MB: ${LOGOS_AGENT_MEMORY_BUDGET_MB:-0}
+      LOGOS_AGENT_HOST_MEMORY_SHARE: ${LOGOS_AGENT_HOST_MEMORY_SHARE:-0.5}
+      LOGOS_AGENT_SESSION_CPUS: ${LOGOS_AGENT_SESSION_CPUS:-2}
+      LOGOS_AGENT_SESSION_PIDS_LIMIT: ${LOGOS_AGENT_SESSION_PIDS_LIMIT:-512}
+      LOGOS_AGENT_SESSION_UID: ${LOGOS_AGENT_SESSION_UID:-10001}
+      LOGOS_AGENT_SESSION_TIMEOUT_S: ${LOGOS_AGENT_SESSION_TIMEOUT_S:-0}
+      LOGOS_AGENT_SESSION_NETWORK: logos-agent-net
+      LOGOS_AGENT_REMOTE_NETWORK: logos-agent-remote-net
+      LOGOS_AGENT_SESSION_EGRESS_NETWORK: logos-agent-egress-net
+      LOGOS_AGENT_SESSION_MODEL_URL: http://logos-agent-gateway
+      LOGOS_AGENT_EGRESS_PROXY_URL: ${LOGOS_AGENT_EGRESS_PROXY_URL-http://logos-agent-egress-proxy:3128}
+      LOGOS_AGENT_DEFAULT_MODEL: ${LOGOS_AGENT_DEFAULT_MODEL:-}
+      LOGOS_AGENT_ARTIFACT_VOLUME: logos_agent_artifacts
+      LOGOS_AGENT_STATE_VOLUME: logos_agent_state
+      LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME: logos_agent_verifier_scratch
+      LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB: ${LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB:-20}
+      LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB: ${LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB:-10}
+      LOGOS_AGENT_START_BELOW_LOAD: ${LOGOS_AGENT_START_BELOW_LOAD:-0.60}
+      LOGOS_AGENT_PAUSE_ABOVE_LOAD: ${LOGOS_AGENT_PAUSE_ABOVE_LOAD:-0.85}
+      LOGOS_AGENT_TRUSTED_TEAMS: ${LOGOS_AGENT_TRUSTED_TEAMS:-logos-developers,logos-maintainers}
+      LOGOS_AGENT_REVIEW_BOTS: ${LOGOS_AGENT_REVIEW_BOTS-coderabbitai[bot],Claudia-Anthropica}
+      LOGOS_AGENT_PR_REVIEWERS: ${LOGOS_AGENT_PR_REVIEWERS-Claudia-Anthropica}
+      LOGOS_AGENT_REVIEW_TEAMS: ${LOGOS_AGENT_REVIEW_TEAMS-logos-maintainers,logos-developers}
+      LOGOS_AGENT_GITHUB_LOGIN: ${LOGOS_AGENT_GITHUB_LOGIN:-LogosOSSAgent}
+      LOGOS_AGENT_GITHUB_TOKEN: ${LOGOS_AGENT_GITHUB_TOKEN:-}
+      LOGOS_AGENT_SESSION_GITHUB_TOKEN: ${LOGOS_AGENT_SESSION_GITHUB_TOKEN:-}
+      LOGOS_AGENT_REPO_SLUG: ${LOGOS_AGENT_REPO_SLUG:-LogosOSS/Logos}
+      LOGOS_AGENT_REPO_URL: ${LOGOS_AGENT_REPO_URL:-https://github.com/LogosOSS/Logos.git}
+      LOGOS_AGENT_DEV_BASE_URL: ${LOGOS_AGENT_DEV_BASE_URL:-https://logos-dev.aet.cit.tum.de}
+    volumes:
+      - *key-mount
+      - /var/run/docker.sock:/var/run/docker.sock
+      - worker_identity:/var/lib/logos-agent/identity
+      - agent_artifacts:/var/lib/logos-agent/artifacts
+      - agent_state:/var/lib/logos-agent/state
+      - type: volume
+        source: verification_scratch
+        target: /var/lib/logos-agent/verification-scratch
+        volume:
+          nocopy: true
+    healthcheck:
+      test: [CMD, python, -m, app.worker, --healthcheck]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks: [control]
+
+  logos-agent-gateway:
+    <<: *worker-service
+    command: [python, -m, app.worker_model, local]
+    healthcheck: *model-health
+    networks: [control, agent]
+
+  logos-agent-remote-gateway:
+    <<: *worker-service
+    command: [python, -m, app.worker_model, cloud]
+    healthcheck: *model-health
+    networks: [control, agent-remote]
+
+  logos-agent-egress-proxy:
+    <<: *worker-service
+    command: [python, -m, app.egress_proxy, --worker]
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    networks: [control, agent, agent-remote]
+
+volumes:
+  worker_identity:
+    name: logos_agent_worker_identity
+  agent_artifacts:
+    name: logos_agent_artifacts
+  agent_state:
+    name: logos_agent_state
+  verification_scratch:
+    name: logos_agent_verifier_scratch
+
+networks:
+  control: {}
+  agent:
+    name: logos-agent-net
+    internal: true
+  agent-remote:
+    name: logos-agent-remote-net
+    internal: true

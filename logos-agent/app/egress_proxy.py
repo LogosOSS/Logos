@@ -39,6 +39,7 @@ import logging
 import os
 import re
 import socket
+import sys
 import time
 from collections import defaultdict
 from typing import Any
@@ -121,7 +122,8 @@ def authorised(grant: dict[str, Any] | None, token: str, host: str) -> bool:
 
 
 class EgressProxy:
-    def __init__(self) -> None:
+    def __init__(self, *, worker: bool = False) -> None:
+        self._worker = worker
         self._grants: dict[int, tuple[float, dict[str, Any] | None]] = {}
         self._open: dict[int, int] = defaultdict(int)
 
@@ -130,7 +132,18 @@ class EgressProxy:
         now = time.monotonic()
         if cached and now - cached[0] < GRANT_TTL_S:
             return cached[1]
-        grant = await db.egress_grant(session_id)
+        if self._worker:
+            from . import worker_client
+
+            # Losing Core connectivity closes already-open tunnels at the next
+            # grant check. The proxy must never rely on a stale allowlist.
+            try:
+                async with asyncio.timeout(GRANT_TTL_S):
+                    grant = await worker_client.post("store/egress_grant", {"session_id": session_id})
+            except Exception:
+                grant = None
+        else:
+            grant = await db.egress_grant(session_id)
         self._grants[session_id] = (now, grant)
         return grant
 
@@ -268,8 +281,8 @@ class EgressProxy:
             pass
 
 
-async def serve() -> None:
-    proxy = EgressProxy()
+async def serve(*, worker: bool = False) -> None:
+    proxy = EgressProxy(worker=worker)
     server = await asyncio.start_server(proxy.handle, LISTEN_HOST, LISTEN_PORT, limit=HEAD_LIMIT)
     logger.info("egress proxy listening on %s:%s", LISTEN_HOST, LISTEN_PORT)
     async with server:
@@ -278,4 +291,6 @@ async def serve() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
-    asyncio.run(serve())
+    if sys.argv[1:] not in ([], ["--worker"]):
+        raise SystemExit("usage: python -m app.egress_proxy [--worker]")
+    asyncio.run(serve(worker=sys.argv[1:] == ["--worker"]))

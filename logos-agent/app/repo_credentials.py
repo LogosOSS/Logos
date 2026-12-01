@@ -17,7 +17,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
-from . import db
+from . import db, worker_rpc
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,18 @@ def decrypt_pem(encoded: str) -> str:
     return AESGCM(key).decrypt(iv, ct, None).decode("utf-8")
 
 
-async def load_deploy_key_pem(team_repository_id: int) -> str | None:
+@worker_rpc.read
+async def analysis_checkout_key(session_id: int) -> str | None:
+    """Only an assigned, starting read-only analysis receives its own current link's key."""
+    session = await db.get_session(session_id)
+    if not session or session["status"] != "starting" or session.get("trigger_kind") != "analysis":
+        return None
+    if not session.get("no_push") or not session.get("team_repository_id") or not session.get("repo_slug"):
+        return None
+    return await load_deploy_key_pem(int(session["team_repository_id"]), repo_slug=session.get("repo_slug"))
+
+
+async def load_deploy_key_pem(team_repository_id: int, *, repo_slug: str | None = None) -> str | None:
     """Return the decrypted deploy-key PEM for a non-revoked credential, or None."""
     async with db.sessionmaker()() as conn:
         row = (
@@ -65,11 +76,13 @@ async def load_deploy_key_pem(team_repository_id: int) -> str | None:
                     SELECT encrypted_private_key
                       FROM team_repository_credentials
                      WHERE team_repository_id = :id
+                       AND (CAST(:slug AS text) IS NULL OR EXISTS (SELECT 1 FROM team_repositories link
+                            WHERE link.id = team_repository_id AND lower(link.repo_slug) = lower(:slug)))
                        AND revoked_at IS NULL
                        AND encrypted_private_key IS NOT NULL
                        AND encrypted_private_key <> ''
                     """),
-                    {"id": team_repository_id},
+                    {"id": team_repository_id, "slug": repo_slug},
                 )
             )
             .mappings()

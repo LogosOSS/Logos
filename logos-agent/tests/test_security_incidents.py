@@ -10,7 +10,8 @@ import httpx
 import pytest
 from app import auth, main, security_fleet, security_fleet_assess
 from app import security_incidents as incidents
-from app import security_store
+from app import security_store, worker, worker_control
+from app.artifacts import fetch_assessment
 from app.security_models import AssessmentReport, IncidentInput, RepositoryInput
 from app.security_scans import ScanInput, important_findings
 from pydantic import ValidationError
@@ -437,3 +438,45 @@ async def test_ingest_key_may_post_scans_but_not_incidents():
             assert (await client.post("/security/incidents", json={})).status_code == 403
     finally:
         main.app.dependency_overrides.clear()
+
+
+async def test_remote_assessment_uses_its_workers_checkout_and_defers_when_disconnected(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+
+    artifacts = tmp_path / "artifacts" / "7"
+    state = tmp_path / "state" / "7"
+    artifacts.mkdir(parents=True)
+    state.mkdir(parents=True)
+    (artifacts / "security-assessment.json").write_text(json.dumps(report()))
+    (state / "checkout_baseline.json").write_text(json.dumps({"checkout_sha": SHA}))
+    monkeypatch.setattr(
+        worker, "settings", replace(worker.settings, artifact_root=str(artifacts.parent), state_root=str(state.parent))
+    )
+
+    async def dispatch(owner, operation, **arguments):
+        assert owner == "dev-runner"
+        return await worker._execute(operation, arguments)
+
+    monkeypatch.setattr(worker_control, "call", dispatch)
+    proof = await fetch_assessment("dev-runner", 7, "incident", True)
+    assert incidents.read_report(7, proof).outcome == "not_affected"
+    proof["checkout_sha"] = "b" * 40
+    with pytest.raises(ValueError, match="trusted checkout"):
+        incidents.read_report(7, proof)
+    with pytest.raises(ValueError, match="Missing or invalid"):
+        await fetch_assessment("dev-runner", 99, "incident", True)
+    with pytest.raises(ValueError):
+        await fetch_assessment("dev-runner", 7, "../checkout_baseline.json", False)
+
+    monkeypatch.setattr(worker_control, "call", AsyncMock(side_effect=HTTPException(503)))
+    row = {
+        "session_status": "succeeded",
+        "worker_id": "dev-runner",
+        "session_id": 7,
+        "status": "analyzing",
+        "report": None,
+        "pr_url": None,
+    }
+    with pytest.raises(HTTPException) as unavailable:
+        await incidents.reconcile_one(row)
+    assert unavailable.value.status_code == 503

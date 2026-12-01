@@ -63,6 +63,7 @@ services:
       # not exist" for the orchestrator routes until the webservice came up.
       - "traefik.enable=true"
       - "traefik.http.middlewares.strip-api.stripprefix.prefixes=/api"
+      - "traefik.http.middlewares.strip-api-agent.stripprefix.prefixes=/api/agent"
       # The rl-* limiters are referenced by routers on two containers
       # (orchestrator, webservice), so — like strip-api — they live on
       # Traefik itself and outlive any single service's restarts.
@@ -487,7 +488,93 @@ services:
     networks:
       - internal
 
+  # The worker requires trusted HTTPS in Dev. Terminate TLS in front of :18081.
+  logos-agent:
+    build:
+      context: .
+      dockerfile: logos-agent/Dockerfile
+    profiles: [agent]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    restart: unless-stopped
+    depends_on:
+      logos-db:
+        condition: service_healthy
+      logos-agent-gateway:
+        condition: service_healthy
+      logos-agent-remote-gateway:
+        condition: service_healthy
+    environment:
+      LOGOS_AGENT_ENVIRONMENT: dev
+      LOGOS_AGENT_WORKER_KEYS_FILE: /run/secrets/agent_worker_keys
+      DB_HOST: logos-db
+      DB_NAME: logosdb
+      DB_USER: postgres
+      DB_PASSWORD: root
+      LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+      LOGOS_REPO_CREDENTIALS_KEY: ${LOGOS_REPO_CREDENTIALS_KEY:-}
+      LOGOS_REPO_CREDENTIALS_DEV_FALLBACK: ${LOGOS_REPO_CREDENTIALS_DEV_FALLBACK:-true}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://localhost:8085/realms/tum}
+      KEYCLOAK_JWKS_URI: ${KEYCLOAK_JWKS_URI:-http://keycloak:8080/realms/tum/protocol/openid-connect/certs}
+      KEYCLOAK_CLIENT_ID: logos
+      LOGOS_AGENT_DEFAULT_MODEL: ${LOGOS_AGENT_DEFAULT_MODEL:-}
+      LOGOS_AGENT_GITHUB_LOGIN: ${LOGOS_AGENT_GITHUB_LOGIN:-LogosOSSAgent}
+      LOGOS_AGENT_GITHUB_TOKEN: ${LOGOS_AGENT_GITHUB_TOKEN:-}
+      LOGOS_AGENT_SESSION_GITHUB_TOKEN: ${LOGOS_AGENT_SESSION_GITHUB_TOKEN:-}
+      LOGOS_AGENT_TRIGGERS_ENABLED: ${LOGOS_AGENT_TRIGGERS_ENABLED:-false}
+      LOGOS_AGENT_SECURITY_ENABLED: ${LOGOS_AGENT_SECURITY_ENABLED:-false}
+    volumes:
+      - agent_artifacts:/var/lib/logos-agent/artifacts:ro
+      - agent_state:/var/lib/logos-agent/state:ro
+      - type: bind
+        source: ${LOGOS_AGENT_IDENTITIES_DIR:-./agent-worker-identities}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.agent-worker.rule=PathPrefix(`/api/agent/worker/v1/`)"
+      - "traefik.http.routers.agent-worker.entrypoints=internal8090"
+      - "traefik.http.routers.agent-worker.service=logos-agent-svc"
+      - "traefik.http.routers.agent-worker.middlewares=strip-api-agent,rl-model"
+      - "traefik.http.routers.agent-worker.priority=210"
+      - traefik.http.routers.agent-api.rule=PathPrefix(`/api/agent`)
+      - traefik.http.routers.agent-api.entrypoints=internal8090
+      - traefik.http.routers.agent-api.service=logos-agent-svc
+      - traefik.http.routers.agent-api.middlewares=strip-api-agent,rl-admin
+      - traefik.http.routers.agent-api.priority=200
+      - traefik.http.services.logos-agent-svc.loadbalancer.server.port=8082
+    networks: [internal]
+
+  logos-agent-gateway: &agent-model-gateway
+    build:
+      context: .
+      dockerfile: agent-gateway/Dockerfile
+    profiles: [agent]
+    restart: unless-stopped
+    depends_on: [logos-orchestrator, logos-webservice]
+    environment:
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+    healthcheck:
+      test: [CMD-SHELL, "nginx -t && wget -q --spider http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  logos-agent-remote-gateway:
+    <<: *agent-model-gateway
+    environment:
+      LOGOS_AGENT_MODEL_GATEWAY_MODE: remote
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+
 volumes:
+  agent_artifacts:
+  agent_state:
+    name: logos_agent_state
   data_volume:
   postgres_data:
 

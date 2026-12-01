@@ -1,0 +1,132 @@
+# Dedicated agent worker
+
+Each Logos environment has one dedicated Linux Docker engine for agent jobs. Use Docker Engine 26 or later (API 1.45). Core serves the operator API and stores the queue, session status and events in PostgreSQL. The worker runs checkout, workspace, verification, publication and screenshot containers. Its local engine stores their files. GPU inference workers use their existing connection.
+
+## Connection contract
+
+| Setting | Value |
+|---|---|
+| Core origin | `https://<environment-host>:443` by default. A private Dev ingress can use an explicit HTTPS port. |
+| Worker base URL | `LOGOS_AGENT_CORE_URL=https://<environment-host>/api/agent` |
+| Protocol | `/worker/v1/` relative to the base URL. Use the same release of Core, worker, gateways and workspace. |
+| Authentication on every request | `Authorization: Bearer <worker-key>`, `X-Logos-Environment: dev`, `X-Logos-Worker: dev-agent`, `X-Logos-Installation: <uuid>` |
+| Environment | Set `LOGOS_AGENT_ENVIRONMENT` to `dev`, `test` or `prod` on both hosts. Use a separate key per worker and environment. |
+| Worker name | Set `LOGOS_AGENT_WORKER_ID`. Use 1–63 ASCII letters, digits, periods, underscores or hyphens. Start with a letter or digit. |
+| TLS trust | The worker checks the server certificate and hostname. For a private CA, mount its PEM bundle with the key. Set `LOGOS_AGENT_CA_FILE=/run/secrets/ca.pem`. |
+| Availability | The worker sends a heartbeat every 5 s. A ready heartbeat remains valid for 30 s. The queue stays available during an outage. |
+
+The first heartbeat binds the installation UUID to the worker name and environment. The worker stores this UUID and the Docker engine ID on its identity volume. A concurrent installation receives HTTP `409`. Invalid credentials or an incorrect environment receive `401`. A disconnected installation retains its jobs. An expired heartbeat never transfers ownership to a different engine.
+
+All paths below start with `/api/agent/worker/v1`. The worker initiates each connection. The Core ingress accepts streamed request and response bodies up to its configured request limit, 100 MiB by default. It applies the model traffic rate budget to this prefix. Use a 30 min inactivity timeout or longer on the outer ingress for model responses. Keep the clocks on both hosts synchronized.
+
+| Method and path | Request and result |
+|---|---|
+| `POST /heartbeat` | Send `ready` and `resources` in JSON. The reply contains pending operator requests, including bounded artifact reads. |
+| `POST /store/{operation}` | Send named JSON arguments for an allowed operation. Core atomically assigns a queued session and records the worker name. Session updates carry the outcome and publication details. Writes use `_request_id` (UUID) and `_issued_at` (Unix seconds). A replay returns the stored result. Conflicting reuse returns `409`. |
+| `POST /replies/{uuid}?code=<status>` | Return the bytes for an operator request. Core limits the payload for each operation. |
+| `POST /volumes/pending` and `POST /volumes/{id}/removed` | Read workspace deletions and acknowledge local volume cleanup. |
+| `POST /capacity/snapshot` | Return the Core scheduler snapshot for admission. |
+| `/model/local/v1/...` | Relay model traffic to the managed local model gateway on Core. |
+| `POST /model/cloud/v1/messages` | Relay an eligible cloud model request with its separate session grant. |
+| `POST /model/cancel` | Cancel a model request for the worker client address. |
+
+Core stores the assignment before the worker starts the session container. The worker reconciles its labeled containers and stored receipts on restart. A failed result acknowledgement can be replayed. A new job stays queued until the assigned environment has a healthy worker and capacity.
+
+## Provision both hosts
+
+1. On the worker, copy `logos-agent/compose.worker.yaml` to an empty deployment directory.
+2. Create `agent-worker-key` in that directory. Give root and group `65534` read and traverse access to the directory.
+3. Generate a random key in this directory. The trusted model and egress services run with group `65534`.
+
+   ```sh
+   install -d -o root -g 65534 -m 0750 agent-worker-key
+   (umask 077 && openssl rand -hex 32 > agent-worker-key/agent_worker_key)
+   chown root:65534 agent-worker-key/agent_worker_key
+   chmod 0440 agent-worker-key/agent_worker_key
+   tr -d '\n' < agent-worker-key/agent_worker_key | sha256sum
+   ```
+
+4. On Core, create `agent-worker-identities/agent_worker_keys` beside `docker-compose.yaml`. Restrict access to the operator and the Core service.
+5. Store a JSON map in this file. For `dev-agent`, use `{"dev-agent":"<64 lowercase hex digits from sha256sum>"}`. Core needs only the digest.
+6. Set `COMPOSE_PROFILES=agent` and `LOGOS_AGENT_ENVIRONMENT` in the Core `.env`. Set `LOGOS_AGENT_IDENTITIES_DIR` to use another directory.
+7. On the worker, set the connection and release in `.env`. Set `LOGOS_AGENT_KEY_DIR` to use another key directory.
+
+   ```dotenv
+   LOGOS_AGENT_CORE_URL=https://logos-dev.example.org/api/agent
+   LOGOS_AGENT_ENVIRONMENT=dev
+   LOGOS_AGENT_WORKER_ID=dev-agent
+   LOGOS_AGENT_IMAGE_SHA256=<64 hex digits for ghcr.io/logososs/logos-agent>
+   LOGOS_AGENT_WORKSPACE_IMAGE_SHA256=<64 hex digits for ghcr.io/logososs/logos-agent-workspace>
+   LOGOS_AGENT_MAX_PARALLEL_SESSIONS=2
+   LOGOS_AGENT_SESSION_CPUS=2
+   LOGOS_AGENT_SESSION_MEMORY_MB=4096
+   LOGOS_AGENT_MEMORY_BUDGET_MB=8192
+   LOGOS_AGENT_SESSION_PIDS_LIMIT=512
+   ```
+
+   Obtain each digest from `docker buildx imagetools inspect ghcr.io/logososs/<image>:<release>`. Copy the manifest digest for the selected release. Configure the runner GitHub account and tokens on the worker for tasks that publish. Keep Core GitHub credentials for operator and trigger operations. Set the repository URL, slug, default model and reviewer settings on both hosts. To disable workspace internet access, set `LOGOS_AGENT_EGRESS_PROXY_URL` to an empty value on the worker.
+
+8. Permit the connections in the table below. Make the Core ingress certificate available before the worker starts. The local `docker-compose.dev.yaml` entrypoint uses HTTP on `127.0.0.1:18081` and needs a trusted TLS proxy.
+
+| Source | Destination |
+|---|---|
+| Worker daemon | Container registry and its blob hosts on TCP 443 to pull pinned images |
+| Runner and relay services | Environment Core on TCP 443, or the configured HTTPS port. Permit DNS resolution. |
+| Trusted checkout and publication helpers | Configured Git hosts on HTTPS 443 or SSH 22, as required by the repository. Permit GitHub API and the configured Dev origin for requested screenshots. |
+| Workspace | Internal model relay on TCP 80. The egress proxy on TCP 3128 permits authenticated `CONNECT` to approved public destinations on TCP 443. |
+| Verifier | Network mode `none` |
+
+The worker publishes zero host ports. Only the runner mounts its host's `/var/run/docker.sock`. It uses local named volumes `logos_agent_worker_identity`, `logos_agent_state`, `logos_agent_artifacts`, `logos_agent_verifier_scratch`, and per-workspace checkout and cache volumes. Only trusted relay services also read the identity and key. Each workspace receives its own directories. Set `LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB` and `LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB` to control scratch usage. The worker needs enough RAM for the configured limits and disk space for releases, workspaces, caches and verification.
+
+## Cut over and verify
+
+1. On the existing Core, set the Agents admission mode to **Stop new sessions**. Allow paused sessions to resume and finish.
+2. Wait until this query returns zero. Keep queued rows in place.
+
+   ```sql
+   SELECT count(*) FROM agent_sessions
+   WHERE status IN ('starting', 'running', 'paused', 'finalizing');
+   ```
+
+3. Stop the old `logos-agent` service. Confirm `docker ps --filter label=logos.agent.managed=true` shows no active container on Core.
+4. Back up PostgreSQL and all agent volumes. Record the current image digests and Compose configuration. Keep backups encrypted and preserve numeric UIDs, modes and symlinks.
+5. Transfer the stopped workspace and cache volumes to the dedicated engine under their original names. Query `SELECT id, volume_name FROM agent_workspaces` and inspect the old engine's volume labels.
+6. Restore the original runner state into `logos_agent_state` on the worker. Preserve workspace publication receipts and SSH host keys.
+7. Keep the original Core Compose project name and artifact volume. Core mounts that volume and the original `logos_agent_state` volume read-only for historical sessions. Keep the original volumes and the database backup until verification is complete.
+8. Apply the new webservice Liquibase migrations. Start the new Core profile and remove the stopped legacy egress proxy. Confirm the Core agent service has no Docker socket mount.
+9. On the worker, run the following commands. The first service materializes the pinned workspace image. The runner starts when the local relays are healthy.
+
+   ```sh
+   docker compose -f compose.worker.yaml up -d
+   docker compose -f compose.worker.yaml ps
+   docker compose -f compose.worker.yaml exec -T agent-worker python -m app.worker --healthcheck
+   ```
+
+10. Check the worker name and last contact in Agents capacity and in the Core log. Check a previous session transcript and screenshot.
+11. Set admission to **Run**. Submit a test session. Verify its model output, transcript and artifact. Inspect its `logos.agent.session` label on the worker and confirm Core has no container with that label.
+
+## Rotate, revoke or replace
+
+Replace the digest for the same worker name on Core and the plaintext file on the same worker. Write each replacement to a temporary file in the same directory. Set its original ownership and mode, then use `mv` to replace it atomically. The directory mounts make both replacements visible. The next request reads the new credential. A brief `401` during rotation can occur until both files match.
+
+To revoke access, remove that worker from the Core JSON map and replace the map atomically. Every subsequent worker request must authenticate again. To stop ongoing execution, stop the worker and its active session containers on the dedicated host. Revocation controls access to Core. Disconnecting a worker alone does not stop its local processes.
+
+To move to a new engine, drain the old installation first. Stop the old worker and revoke its key. Verify zero active sessions and transfer the stopped workspace, state and artifact volumes. A new engine needs a fresh identity volume and a new credential. Preserve the old worker name so historical artifact requests find the transferred data. An administrator can remove the drained binding in a database transaction before starting the replacement.
+
+```sql
+BEGIN;
+LOCK TABLE agent_worker_registry IN EXCLUSIVE MODE;
+DELETE FROM agent_worker_registry AS w
+WHERE w.worker_id = 'dev-agent' AND w.environment = 'dev'
+  AND NOT EXISTS (SELECT 1 FROM agent_sessions WHERE status IN ('starting','running','paused','finalizing'));
+COMMIT;
+```
+
+## Roll back
+
+1. Drain new work on Core. Wait for all assigned sessions to finish and for the worker to return their results.
+2. Stop the dedicated worker. Revoke its key on Core. Verify that all its workspace and helper containers stopped.
+3. Back up the current database, artifacts, workspace volumes and trusted runner state. Keep the original Core backup.
+4. For a rollback to local execution, restore the latest checkout, cache and state volumes to the stopped old engine. Merge completed session artifact directories into the historical volume by session ID. Verify ownership and checksums before restart.
+5. Restore the previous Compose file and pinned release on Core. Preserve the current database and logs. Keep the admission mode **Stop new sessions** while confirming the previous release can read them.
+6. Verify transcripts, artifacts and published commits from both sides of the cutover. Then enable admission on the one selected runner. Keep the worker volumes until the rollback verification passes.

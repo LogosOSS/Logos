@@ -93,8 +93,7 @@ docker build -t "$REGISTRY/logos-rate-gateway:$IMAGE_TAG" -f rate-limit-gateway/
 
 The full stack needs all eight images. `logos-rate-gateway` is the only router
 on the public entrypoints. Without it, the stack serves no public traffic. If
-the `logos-agent-workspace` image is absent, the agent runner refuses to start
-a session.
+the agent profile is enabled, start the dedicated worker with pinned images. See the [dedicated agent worker guide](agent-worker.md).
 
 Set the same `REGISTRY` and `IMAGE_TAG` in `.env`, then start the stack. Build
 the worker node image on the GPU host instead (see the worker node guide):

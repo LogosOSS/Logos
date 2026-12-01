@@ -164,6 +164,25 @@ def test_gateway_injects_credentials_hides_issuer_and_denies_revoked_identity(ga
     assert exc.value.code == 403
 
 
+@pytest.mark.parametrize("gateway", [(SECRET, "local"), (SECRET, "remote")], indirect=True)
+def test_only_authenticated_core_can_supply_worker_address(gateway):
+    base, _ = gateway
+    address = "fd01::192"
+    for proof in ("invalid", "Bearer " + SECRET):
+        request = Request(
+            base + "/v1/messages",
+            data=b"{}",
+            headers={
+                "Authorization": "Bearer session-grant",
+                "X-Logos-Worker-Address": address,
+                "X-Logos-Worker-Proof": proof,
+            },
+        )
+        with urlopen(request, timeout=5) as response:
+            tag = json.load(response)["tag"]
+        assert (tag == "agent:" + address) == (proof == "Bearer " + SECRET)
+
+
 @pytest.mark.parametrize("gateway", [HOSTILE_SECRET], indirect=True)
 def test_gateway_sends_a_secret_with_configuration_syntax_unchanged(gateway):
     base, upstream = gateway
@@ -249,34 +268,49 @@ def test_public_ingress_cannot_stamp_agent_mode_or_secret(gateway):
     assert authorizations(upstream) == []
 
 
-def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose():
-    compose = Path(__file__).resolve().parents[2] / "docker-compose.yaml"
+def rendered_compose(path, *profiles):
     env = {key: os.environ[key] for key in ("PATH", "HOME", "DOCKER_HOST") if key in os.environ}
-    required = re.findall(r"\$\{([A-Z0-9_]+):\?", compose.read_text())
-    env.update({key: "synthetic-test" for key in required})
-    result = subprocess.check_output(
-        [
-            "docker",
-            "compose",
-            "--env-file",
-            "/dev/null",
-            "-f",
-            str(compose),
-            "--profile",
-            "agent",
-            "config",
-            "--format",
-            "json",
-        ],
-        env=env,
-        text=True,
-    )
-    fixture = json.loads(result)
+    env.update({key: "synthetic-test" for key in re.findall(r"\$\{([A-Z0-9_]+):\?", path.read_text())})
+    for key in ("LOGOS_AGENT_IMAGE_SHA256", "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256"):
+        env[key] = "1" * 64
+    command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path)]
+    for profile in profiles:
+        command.extend(["--profile", profile])
+    return json.loads(subprocess.check_output([*command, "config", "--format", "json"], env=env, text=True))
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.yaml", "docker-compose.dev.yaml"])
+def test_agent_control_plane_has_no_local_execution_mounts(filename):
+    root = Path(__file__).resolve().parents[2]
+    services = rendered_compose(root / filename, "agent")["services"]
+    for name in ("logos-agent", "logos-agent-gateway", "logos-agent-remote-gateway"):
+        assert set(services[name]["networks"]) == {"internal"}
+        assert not services[name].get("ports")
+    core = services["logos-agent"]
+    assert all(mount["read_only"] for mount in core["volumes"])
+    assert {mount["target"] for mount in core["volumes"]} == {
+        "/run/secrets",
+        "/var/lib/logos-agent/artifacts",
+        "/var/lib/logos-agent/state",
+    }
+    assert "logos-agent-egress-proxy" not in services
+
+
+def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose():
+    root = Path(__file__).resolve().parents[2]
+    fixture = rendered_compose(root / "logos-agent/compose.worker.yaml")
     services = fixture["services"]
     assert fixture["networks"]["agent"]["internal"]
     assert fixture["networks"]["agent-remote"]["internal"]
-    assert set(services["logos-agent-gateway"]["networks"]) == {"internal", "agent"}
-    assert set(services["logos-agent-remote-gateway"]["networks"]) == {"internal", "agent-remote"}
-    assert set(services["logos-agent"]["networks"]) == {"internal"}
-    assert set(services["logos-agent-egress-proxy"]["networks"]) == {"internal", "agent", "agent-remote"}
-    assert not services["logos-agent-remote-gateway"].get("ports")
+    assert set(services["logos-agent-gateway"]["networks"]) == {"control", "agent"}
+    assert set(services["logos-agent-remote-gateway"]["networks"]) == {"control", "agent-remote"}
+    assert set(services["agent-worker"]["networks"]) == {"control"}
+    assert set(services["logos-agent-egress-proxy"]["networks"]) == {"control", "agent", "agent-remote"}
+    for name, service in services.items():
+        assert not service.get("ports")
+        assert "@sha256:" in service["image"]
+        assert not any(
+            key.startswith("DB_") or key == "LOGOS_INTERNAL_SECRET" for key in service.get("environment", {})
+        )
+        has_socket = any(m["target"] == "/var/run/docker.sock" for m in service.get("volumes", []))
+        assert has_socket == (name == "agent-worker")

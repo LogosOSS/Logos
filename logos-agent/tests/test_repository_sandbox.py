@@ -679,7 +679,6 @@ class TestManualLinkedSessions:
         monkeypatch.setattr(db, "create_session", create_session)
         monkeypatch.setattr(db, "get_session", get_session)
         monkeypatch.setattr(main, "_summary_fields", lambda row: dict(row))
-        monkeypatch.setattr(main.manager, "request_scheduler_pass", lambda: None)
         return rows
 
     async def test_the_session_targets_the_repository_with_its_instructions(self, created):

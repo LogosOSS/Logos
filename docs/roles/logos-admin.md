@@ -913,6 +913,8 @@ The page has these parts, from top to bottom:
   shows the memory that the sessions reserve and the memory budget of the
   host. **Platform capacity** shows local GPU load and if a local session can start.
   **Cloud admission** shows if a cloud session can start, and the reason.
+  Both capacity tiles show the dedicated agent worker and the UTC time of its last contact.
+  When the worker is offline, new sessions stay in **Queue**.
   The cloud decision does not use local GPU load or slots. Both tiles appear when the queues contain both types of session.
 - **Runner controls.** In **Mode**, select **Run**, **Stop new sessions** or
   **Pause everything**. **Stop new sessions** lets the running sessions
@@ -928,6 +930,7 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
   updates during a pause, and stays visible when the session resumes or finishes. **Run** excludes recorded

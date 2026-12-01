@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from . import db
+from . import db, worker_rpc
 from .analysis_cadence import commit_sha, link_scope
 from .artifacts import read_artifact
 from .config import settings
@@ -99,6 +99,22 @@ async def ingest_session(session: dict[str, Any], *, trusted_sha: str | None = N
         logger.warning("analysis.json for session %s is not an object; skipping", session_id)
         await mark_analysis_failed(session_id, "analysis.json is not an object")
         return
+    if worker_rpc.enabled:
+        await submit_analysis(session_id, payload, trusted_sha)
+    else:
+        await ingest_document(session, payload, trusted_sha)
+
+
+@worker_rpc.write
+async def submit_analysis(session_id: int, payload: dict[str, Any], trusted_sha: str | None) -> None:
+    session = await db.get_session(session_id)
+    if session is None or session.get("trigger_kind") != "analysis" or not session.get("no_push"):
+        raise ValueError("session does not own a read-only analysis")
+    await ingest_document(session, payload, trusted_sha)
+
+
+async def ingest_document(session: dict[str, Any], payload: dict[str, Any], trusted_sha: str | None) -> None:
+    session_id = int(session["id"])
     team_repository_id = session.get("team_repository_id")
     if team_repository_id is None:
         logger.warning("analysis session %s has no team_repository_id; skipping ingest", session_id)
@@ -185,6 +201,7 @@ class ObsoleteLinkError(ValueError):
     """Session analysed a repository the link no longer points at."""
 
 
+@worker_rpc.write
 async def mark_analysis_failed(session_id: int, error: str) -> None:
     """Persist a failed terminal state for the analysis linked to ``session_id``."""
     async with db.sessionmaker()() as conn:
