@@ -396,6 +396,47 @@ def test_an_unlocked_victim_still_makes_the_worker_feasible():
     assert planner._estimate_demand_action_cost(PROVIDER, MODEL, lanes, profiles, capacity) is not None
 
 
+class _SizedFacade(_Facade):
+    """A worker with one lane of another model, 5 GB free, and a 30 GB profile for MODEL."""
+
+    def __init__(self, lanes):
+        super().__init__(lanes)
+
+    def get_model_profiles(self, provider_id):  # noqa: ARG002
+        return {MODEL: _profile(30_000.0)}
+
+    def get_capacity_info(self, provider_id):  # noqa: ARG002
+        return SimpleNamespace(available_vram_mb=5_000.0, total_vram_mb=48_000.0)
+
+
+def test_locked_lanes_that_hold_the_vram_block_the_model():
+    planner = _planner(_SizedFacade([_signal(OTHER_LANE, OTHER_MODEL)]), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+
+    assert planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
+def test_an_unlocked_lane_does_not_block_the_model():
+    planner = _planner(_SizedFacade([_signal(OTHER_LANE, OTHER_MODEL)]))
+
+    assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
+def test_an_awake_lane_of_the_model_is_never_blocked():
+    lanes = [_signal(OTHER_LANE, OTHER_MODEL), _signal(LANE, MODEL)]
+    planner = _planner(_SizedFacade(lanes), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+
+    assert not planner.locked_lanes_block_model(PROVIDER, MODEL)
+
+
+def test_an_unknown_footprint_does_not_block_the_model():
+    planner = _planner(_SizedFacade([_signal(OTHER_LANE, OTHER_MODEL)]), lock_reader=lambda: [(PROVIDER, OTHER_LANE)])
+    planner._refresh_lane_locks()
+
+    assert not planner.locked_lanes_block_model(PROVIDER, "model/without-profile")
+
+
 def test_a_lock_pushed_after_planning_refuses_the_automatic_sleep():
     reads = []
 
