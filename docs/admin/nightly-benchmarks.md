@@ -205,7 +205,7 @@ The orchestrator reads its own configured database. It does not connect Dev to P
 Deploy migration 069, the orchestrator and the user interface together.
 
 Logos stores 1 source selection for the day before calibration or the first Nightly round, whichever comes first.
-The cutoff is 05:00 Europe/Berlin by default. An enabled pair that starts earlier moves the cutoff earlier when the source is first selected.
+The cutoff is the start of the shared maintenance window, 05:00 Europe/Berlin by default. Once Logos freezes the day’s selection, later edits to the window keep that selection and its original cutoff.
 The selection contains the latest 50 successful FULL requests with stored inputs.
 Both request arrival and completion must occur at or before the cutoff.
 The recorded `log_entry.user_id` must match exactly 1 user with the configured username.
