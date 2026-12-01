@@ -6,12 +6,7 @@ from contextlib import contextmanager
 from sqlalchemy import text
 
 from logos.benchmarks.configuration import SPECULATIVE_LABELS, canonical_speculative_config
-from logos.benchmarks.nightly import (
-    CAPACITY_WAITING,
-    MAX_PAIRS_PER_NIGHT,
-    schedule_window,
-    window_changed_since_last_run,
-)
+from logos.benchmarks.nightly import CAPACITY_WAITING, MAX_PAIRS_PER_NIGHT, window_changed_since_last_run
 from logos.dbutils.dbmanager import DBManager, _init_engine
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
 
@@ -77,7 +72,7 @@ def status(pair_id: int) -> dict:
             db.session.execute(
                 text(
                     "SELECT model_provider_id, enabled, last_run_date, status, report, workload_id, optimizer, "
-                    "window_start, window_end, window_revision, last_run_window_revision, "
+                    "window_revision, last_run_window_revision, "
                     "recovery IS NOT NULL AS recovery_required FROM nightly_benchmarks WHERE model_provider_id = :id"
                 ),
                 {"id": pair_id},
@@ -182,25 +177,17 @@ def _trial_value(key: str, value: int | str | bool | None) -> int | str | bool |
     return SPECULATIVE_LABELS.get(canonical_speculative_config(value), "Custom")
 
 
-def set_window(pair_id: int, window: MaintenanceWindow, expected: MaintenanceWindow) -> bool:
-    """Save only the requested pair's window if it still matches the editor."""
+def set_window(window: MaintenanceWindow, expected: MaintenanceWindow) -> bool:
+    """Compare and set the shared window and reopen date claims only after a real edit."""
     default = MaintenanceWindow.from_env()
     with DBManager() as db:
-        db.session.execute(
-            text("INSERT INTO nightly_benchmarks(model_provider_id) VALUES (:id) ON CONFLICT DO NOTHING"),
-            {"id": pair_id},
-        )
         changed = db.session.execute(
             text(
-                "UPDATE nightly_benchmarks SET window_start = :start, window_end = :end, "
-                "window_revision = window_revision + CASE WHEN CAST(:start AS time) <> CAST(:expected_start AS time) "
-                "OR CAST(:end AS time) <> CAST(:expected_end AS time) THEN 1 ELSE 0 END "
-                "WHERE model_provider_id = :id "
+                "UPDATE maintenance_window SET window_start = :start, window_end = :end WHERE singleton "
                 "AND COALESCE(window_start, CAST(:default_start AS time)) = :expected_start "
                 "AND COALESCE(window_end, CAST(:default_end AS time)) = :expected_end"
             ),
             {
-                "id": pair_id,
                 "start": window.start,
                 "end": window.end,
                 "default_start": default.start,
@@ -209,6 +196,8 @@ def set_window(pair_id: int, window: MaintenanceWindow, expected: MaintenanceWin
                 "expected_end": expected.end,
             },
         ).rowcount
+        if changed and expected != window:
+            db.session.execute(text("UPDATE nightly_benchmarks SET window_revision = window_revision + 1"))
         db.session.commit()
         return bool(changed)
 
@@ -251,17 +240,15 @@ def set_enabled(pair_id: int, enabled: bool, expected: bool, workload_id=UNCHANG
 
 def claim(pair_id: int, day, *, window: MaintenanceWindow | None = None) -> bool:
     """Claim a new pair or another restored round; only distinct pairs consume the daily quota."""
-    default = MaintenanceWindow.from_env()
     with DBManager() as db:
+        if window is not None and MaintenanceWindow.read(db, for_share=True) != window:
+            return False
         claimed = bool(
             db.session.execute(
                 text(
                     "UPDATE nightly_benchmarks SET last_run_date = :day, last_run_window_revision = window_revision, "
                     "status = 'running', report = '[]'::jsonb "
                     "WHERE model_provider_id = :id AND enabled AND recovery IS NULL "
-                    "AND (NOT :check_window OR ("
-                    "COALESCE(window_start, CAST(:default_start AS time)) = CAST(:start AS time) AND "
-                    "COALESCE(window_end, CAST(:default_end AS time)) = CAST(:end AS time))) "
                     "AND ((last_run_date = :day AND (window_revision <> last_run_window_revision "
                     "OR status IN ('continuing', :capacity_waiting))) OR "
                     "((last_run_date IS NULL OR last_run_date < :day) "
@@ -272,11 +259,6 @@ def claim(pair_id: int, day, *, window: MaintenanceWindow | None = None) -> bool
                     "day": day,
                     "limit": MAX_PAIRS_PER_NIGHT,
                     "capacity_waiting": CAPACITY_WAITING,
-                    "check_window": window is not None,
-                    "default_start": default.start,
-                    "default_end": default.end,
-                    "start": (window or default).start,
-                    "end": (window or default).end,
                 },
             ).rowcount
         )
@@ -909,6 +891,7 @@ def finalize_continuations(now):
     with cluster_lock() as connection:
         if connection is None:
             return
+        end = MaintenanceWindow.current().bounds(now)[1]
         for row in rows():
             if row["status"] not in {"continuing", CAPACITY_WAITING} or row["recovery"] is not None:
                 continue
@@ -916,7 +899,7 @@ def finalize_continuations(now):
                 not row["enabled"]
                 or row["last_run_date"] != now.date()
                 or window_changed_since_last_run(row)
-                or now >= schedule_window(row).bounds(now)[1]
+                or now >= end
             ):
                 if not row["enabled"]:
                     state = "disabled"

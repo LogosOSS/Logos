@@ -5,7 +5,7 @@ title: Nightly Benchmarks
 # Nightly Benchmarks
 
 Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Automatic benchmarks**.
-Each worker tile shows its schedule status. Select a tile to see its maintenance window and request workload.
+Each worker tile shows its rotation status. Select a tile to see its request workload and the shared maintenance window.
 The scheduler measures the worker's current settings first and uses each result to select a trial.
 
 Schedules are off by default and persist in PostgreSQL. The nightly plan is independent
@@ -27,12 +27,11 @@ for screenshots of the schedule controls.
 6. Check for **Enabled** and a green dot beside the worker.
 
 The schedule persists after a page reload or browser close.
-Use **Edit schedule** to set the daily start and end time. Select **Save**.
+Open **Statistics → Maintenance** to change the daily window for all automatic calibration and nightly benchmarks.
+Use **Typical hourly request load** to choose a time of low demand. Select the start and end in the displayed time zone, then **Save window**.
 The end must be on the same day and more than 10 minutes after the start.
-Until you save a custom window, the pair follows the deployment default of 05:00–08:00 Europe/Berlin.
-An active round keeps its original end time.
-Changing the window allows another run on the same day. It uses the pair's existing daily quota slot.
-To remove the pair from rotation, open **Edit schedule**, select **Disable nightly runs**, then **Disable**.
+The new times apply at the next scheduler check, including the end-of-window rule for an active benchmark. Changing the window can admit a previously tested pair again that day within its existing daily quota slot.
+To remove one pair from rotation, select **Disable nightly runs** on its worker tile, then confirm **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.
@@ -53,6 +52,7 @@ Nightly uses the environment's model selection from **Agents → Runner controls
 
 The model receives candidate parameters, aggregate measurements, and GPU limits. The frozen benchmark workload runs on the benchmark worker.
 If a suggestion is unavailable or invalid, Logos chooses the next candidate using its tuning rules.
+Open the trial in **Timeline**. Under **Changed parameters**, the saved result identifies **Suggested by the Agent model** or **Selected by tuning rules** when the selection source was recorded.
 
 ## Results
 
@@ -81,13 +81,13 @@ parameter configurations, further rounds and bounded retries belong to the same 
 The count persists across application restarts and disabling/re-enabling a
 schedule cannot reset it. The next Berlin calendar date has a fresh quota.
 
-The admission cutoff for each pair can leave fewer than 2 pairs tested. Remaining
+The shared admission cutoff can leave fewer than 2 pairs tested. Remaining
 pairs keep their priority for the next night. Recovery of an interrupted worker
 always happens before selection, even when tonight's quota is already full.
 
 After a successful round, the scheduler stores the candidate and confirms the next production configuration.
 It then gives the other admitted pair its turn.
-Further rounds can refine the candidate with the same saved inputs during that pair's window.
+Further rounds can refine the candidate with the same saved inputs during the shared window.
 The daily quota limits distinct pairs, not rounds.
 A failed baseline or a round without successful variants does not schedule another round.
 If the baseline fails, the scheduler stops the remaining variants and restores the worker.
@@ -96,9 +96,9 @@ Disabling a schedule stops further rounds. Pending recovery always takes priorit
 
 ## Time and Failure Policy
 
-All times use `Europe/Berlin`, including daylight-saving changes.
+Window times use the deployment time zone, which defaults to `Europe/Berlin` and follows daylight-saving changes.
 
-- Start configurations and retries from the pair's start time inclusive to its end time exclusive.
+- Start configurations and retries from the shared start time inclusive to the end time exclusive.
 - At the end of the window, stop an active run with fewer than 50% of its measured requests
   successfully completed. Started requests and output tokens do not count
   toward this percentage. With 50 samples, at least 25 must have completed.
@@ -419,18 +419,19 @@ enabled by the migration or by application startup.
 ## Calibration Priority and Shared Execution
 
 Automatic calibration remains enabled by default, from 05:00 to 08:00 in `Europe/Berlin`.
-The `LOGOS_MAINTENANCE_WINDOW_START`, `LOGOS_MAINTENANCE_WINDOW_END` and `LOGOS_MAINTENANCE_TIMEZONE` variables define the shared window.
+The environment supplies the initial start and end times through `LOGOS_MAINTENANCE_WINDOW_START` and `LOGOS_MAINTENANCE_WINDOW_END`.
+A saved schedule in **Statistics → Maintenance** takes precedence. `LOGOS_MAINTENANCE_TIMEZONE` defines the time zone.
+On upgrade, Logos keeps the previous window if every enabled pair had the same explicit window. With different windows, or no enabled pairs, Logos uses the deployment default until an admin saves the shared window.
 The old `LOGOS_CALIB_WINDOW_*` and `LOGOS_CALIB_TIMEZONE` variables no longer control the window.
 Replace those deployment settings before the update.
 The Performance tab reads the effective times from the status API.
 `LOGOS_CALIB_ENABLED=false` disables automatic calibration. It does not disable manual calibration.
-These shared variables control calibration and benchmarks.
 The window must end on the same day, more than 10 minutes after its start.
 New benchmark configurations stop when the window ends.
 
 Calibration has priority. A healthy worker with pending calibration blocks new benchmarks during the calibration window.
 Each worker gets at most 1 automatic calibration attempt per window.
-Benchmarks that overlap the calibration window wait for these attempts and can start until their own window closes.
+Benchmarks wait for these attempts and may start until the shared window closes.
 If new calibration work appears during a benchmark, the current run finishes first.
 The scheduler restores the worker and stops the remaining benchmark plan with `calibration_pending`.
 
@@ -551,6 +552,8 @@ require the shared internal secret.
 
 | Webservice endpoint | Request |
 |---|---|
+| `GET /logosdb/maintenance/window` | Returns the effective window and deployment time zone. |
+| `PUT /logosdb/maintenance/window` | `{ "start": "02:00", "end": "05:00", "expected_start": "05:00", "expected_end": "08:00" }`. A concurrent edit returns HTTP 409. |
 | `POST /logosdb/model_benchmarks/nightly/overview` | No request body. Returns the next-window candidates and rotation states. |
 | `POST /logosdb/model_benchmarks/nightly/status` | `{ "model_provider_id": 31 }` |
 | `POST /logosdb/model_benchmarks/nightly/configure` | `{ "model_provider_id": 31, "enabled": true, "expected_enabled": false }` |
@@ -579,7 +582,7 @@ last successful measurement. The current pair limit is the code constant
 | `capacity_deferred` | The maintenance window ended while the round waited for GPU capacity. |
 | `continuing` | The production configuration is confirmed. Another round waits for its turn within this window. |
 | `completed` | The night finished. Inspect individual outcomes; this does not mean every configuration succeeded. |
-| `window_closed` | No further configuration can start after the pair's window ends. |
+| `window_closed` | No further configuration can start after the shared window ends. |
 | `window_closed_below_half` | Fewer than half of the current test's requests completed successfully before the benchmark window ended. The UI shows **Stopped · benchmark window ended**. |
 | `preparation_timeout` / `stalled` | Preparation exceeded its budget, or measurement stopped making progress. Inspect the attempt report. |
 | `recovery_required` | The original configuration is not ready. Resolve the worker error; keep the reservation and journal intact. |
@@ -588,7 +591,7 @@ last successful measurement. The current pair limit is the code constant
 
 A restart, a failed run or an opt-in change does not clear the nightly quota.
 If fewer than 2 pairs run, check eligibility, existing manual jobs, recovery
-and each pair's cutoff. One long round can use the available admission window.
+and the shared cutoff. One long round can use the available admission window.
 
 ## Validation
 

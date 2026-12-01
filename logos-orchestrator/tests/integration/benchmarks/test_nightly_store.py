@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from logos.benchmarks import nightly_store as store
 from logos.benchmarks.configuration import NGRAM_CONFIG
-from logos.benchmarks.nightly import CAPACITY_WAITING, NIGHTLY_WINDOW
+from logos.benchmarks.nightly import CAPACITY_WAITING
 from logos.maintenance_window import MaintenanceWindow
 
 pytestmark = pytest.mark.integration
@@ -83,7 +83,11 @@ def database(monkeypatch):
             "{*}changeSet/{*}sql"
         ):
             connection.execute(text(sql.text))
-        for name in ("100_nightly_rotation_window.xml", "101_nightly_window_revision.xml"):
+        for name in (
+            "100_nightly_rotation_window.xml",
+            "101_nightly_window_revision.xml",
+            "122_global_maintenance_window.xml",
+        ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
 
@@ -92,6 +96,9 @@ def database(monkeypatch):
             self.session = Session(engine)
             return self
 
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("logos.maintenance_window"), "DBManager", Database)
     monkeypatch.setattr(store, "DBManager", Database)
     monkeypatch.setattr(store, "_init_engine", lambda: engine)
     from logos.benchmarks import recent_requests
@@ -104,20 +111,44 @@ def database(monkeypatch):
     admin.dispose()
 
 
-def test_rotation_window_is_saved_per_pair_and_rejects_a_stale_editor(database):
+def test_global_window_applies_to_existing_and_new_pairs_and_rejects_a_stale_editor(database):
     default = MaintenanceWindow.from_env()
     custom = MaintenanceWindow(time(11, 15), time(13), default.timezone)
     stale = MaintenanceWindow(time(12), time(14), default.timezone)
     store.set_enabled(31, enabled=True, expected=False)
 
-    assert store.set_window(31, custom, default)
-    assert not store.set_window(31, stale, default)
+    assert store.set_window(custom, default)
+    assert not store.set_window(stale, default)
     row = store.status(31)
     assert row["enabled"]
-    assert (row["window_start"], row["window_end"]) == (custom.start, custom.end)
-    assert store.status(32).get("window_start") is None
+    assert MaintenanceWindow.current() == custom
+    store.set_enabled(32, enabled=True, expected=False)
+    assert not store.claim(32, date(2026, 11, 25), window=default)
+    assert store.claim(32, date(2026, 11, 25), window=custom)
     assert not store.claim(31, date(2026, 11, 25), window=default)
     assert store.claim(31, date(2026, 11, 25), window=custom)
+
+
+def test_calibration_reads_window_edits_without_restarting(database, monkeypatch):
+    from importlib import import_module
+
+    calibration = import_module("logos.capacity.calibration_orchestrator")
+    now = datetime.fromisoformat("2026-11-25T13:15:00+01:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(calibration, "datetime", Clock)
+    service = calibration.CalibrationOrchestrator(registry=None, facade=None)
+    default = MaintenanceWindow.from_env()
+    afternoon = MaintenanceWindow(time(13), time(14), default.timezone)
+    assert not service._is_in_window()
+    assert store.set_window(afternoon, default)
+    assert service._is_in_window()
+    assert store.set_window(default, afternoon)
+    assert not service._is_in_window()
 
 
 def test_active_nightly_trial_is_scoped_to_its_live_job_and_preserves_the_round_baseline(database):
@@ -183,14 +214,14 @@ def test_moving_the_window_can_run_the_same_pair_again_without_spending_another_
     assert store.claim(31, day, window=default)
     store.finish(31, "failed", [], None)
     assert not store.claim(31, day, window=default)
-    assert store.set_window(31, default, default)
+    assert store.set_window(default, default)
     assert not store.claim(31, day, window=default)
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     assert store.claim(31, day, window=afternoon)
     store.finish(31, "completed", [], None)
     assert not store.claim(31, day, window=afternoon)
-    assert store.set_window(31, default, afternoon)
+    assert store.set_window(default, afternoon)
     assert store.claim(31, day, window=default)
     assert store.claimed_today(day) == 1
 
@@ -352,7 +383,7 @@ def test_moving_a_window_keeps_one_completion_per_claimed_revision(database):
     assert store.claim(31, day, window=default)
     store.finish(31, "continuing", [{"configuration": 1, "status": "success"}])
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     store.finalize_continuations(datetime.fromisoformat("2026-11-25T07:00:00+01:00"))
     assert store.claim(31, day, window=afternoon)
     report = [{"configuration": 1, "status": "failed", "reason": "The afternoon baseline failed"}]
@@ -380,7 +411,7 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
     cutoff = early.bounds(now)[0]
     assert recent_requests.freeze(default.bounds(now)[0]) is None
     store.set_enabled(31, True, False)
-    assert store.set_window(31, early, default)
+    assert store.set_window(early, default)
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO users(id, username) VALUES (1, 'source-user')"))
         connection.execute(
@@ -394,15 +425,11 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
             {"cutoff": cutoff},
         )
     assert recent_requests.policy(now)["cutoff"] == cutoff
-    assert recent_requests.freeze(now) is None
-    token = NIGHTLY_WINDOW.set(early)
-    try:
-        workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
-    finally:
-        NIGHTLY_WINDOW.reset(token)
+    assert recent_requests.freeze(now)["cutoff"] == cutoff
+    workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
     assert workload["request_count"] == 50
     assert recent_requests.policy(now)["ready"] is True
-    assert recent_requests.freeze(default.bounds(now)[0])["cutoff"] == cutoff
+    assert recent_requests.freeze(default.bounds(now)[0]) is None
 
 
 @pytest.mark.parametrize("adopt", [False, True])

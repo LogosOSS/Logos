@@ -5,21 +5,15 @@ Angular web application for Logos. Dependency versions are in `package.json`.
 ## Nightly benchmarks in Model Details
 
 The [illustrated admin walkthrough](../docs/roles/logos-admin.md#nightly-benchmarks)
-shows the plan and both confirmation dialogs.
+shows how to opt a model and worker into nightly benchmarks.
 
-A Logos Admin opens **Models → Model Details → Performance**. Each Logos worker
-pair has a **Nightly benchmarks** card above the manual benchmark editor.
+Under **Models → Model Details → Performance → Overview → Automatic benchmarks**, select a worker,
+choose a request workload and select **Enable automatic benchmarks**. Select **Disable nightly runs**
+and confirm with **Disable** to remove the pair from rotation. Disabling an active round restores the worker.
 
-The card shows the model, **Parameters to be tested**, activation state and the
-latest schedule state. It lists concrete values from the status API. Unknown
-serving limits show **Current configuration only**. This preview reflects the
-current worker settings; the scheduler constructs the plan again at run start.
-
-Choose **Enable automatic benchmarks** to add the pair to the rotation. In **Edit schedule**, choose
-**Disable nightly runs** and confirm with **Disable** to remove it. **Cancel** in the confirmation dialog
-returns to the editor with your changes.
-The schedule remains active after closing the page. Disabling also cancels an
-active nightly run and restores the worker before production traffic resumes.
+**Statistics → Maintenance** shows the typical hourly request load and sets one daily window
+for automatic calibration and all enabled benchmark pairs.
+The **Maintenance window** link on each worker opens that setting.
 
 The rotation selects up to two enabled pairs per night, with never-tested pairs
 first and the oldest previous attempt next. Selection is not a guarantee that

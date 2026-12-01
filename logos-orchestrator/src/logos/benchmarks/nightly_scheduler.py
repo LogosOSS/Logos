@@ -4,7 +4,6 @@ import asyncio
 import copy
 import json
 import logging
-from contextvars import copy_context
 from time import monotonic
 
 from starlette.requests import Request
@@ -23,14 +22,12 @@ from logos.benchmarks.nightly import (
     NIGHTLY_BASELINE_CONFIG,
     NIGHTLY_CONTEXT,
     NIGHTLY_GPU_BUDGET_REASON,
-    NIGHTLY_WINDOW,
     NightlyCapacityDeferred,
     NightlyStopped,
     baseline_settings,
     can_start,
     configured_lane_id,
     local_now,
-    schedule_window,
     window_changed_since_last_run,
 )
 from logos.benchmarks.reservations import benchmark_reservations
@@ -111,7 +108,8 @@ class NightlyScheduler:
     async def _tick(self):
         schedules = store.rows()
         now = local_now()
-        if not any(row["recovery"] or (row["enabled"] and schedule_window(row).contains(now)) for row in schedules):
+        window = MaintenanceWindow.current()
+        if not any(row["recovery"] or (row["enabled"] and window.contains(now)) for row in schedules):
             return
         with store.cluster_lock() as connection:
             if connection is None:
@@ -145,7 +143,6 @@ class NightlyScheduler:
                         break
                     if not row["enabled"]:
                         continue
-                    window = schedule_window(row)
                     if not window.contains(now):
                         continue
                     claimed_today = row["last_run_date"] == day
@@ -179,17 +176,13 @@ class NightlyScheduler:
                     if not store.lock_held(connection):
                         return
                     if store.claim(pair_id, day, window=window):
-                        selected.append((pair_id, window))
+                        selected.append(pair_id)
                         providers.add(provider_id)
                 if not selected:
                     return
                 # TaskGroup cancels and awaits every sibling's restoration on failure or shutdown.
                 async with asyncio.TaskGroup() as group:
-                    tasks = []
-                    for pair, window in selected:
-                        context = copy_context()
-                        context.run(NIGHTLY_WINDOW.set, window)
-                        tasks.append(group.create_task(self.run_schedule(pair, connection), context=context))
+                    tasks = [group.create_task(self.run_schedule(pair, connection)) for pair in selected]
                 if not all(task.result() for task in tasks):
                     return
                 remaining = deferred
@@ -653,7 +646,7 @@ class NightlyScheduler:
                     resume_after_recovery=(
                         row.get("last_run_date") == now.date()
                         and not window_changed_since_last_run(row)
-                        and schedule_window(row).contains(now)
+                        and can_start(now)
                     ),
                 )
                 benchmark_reservations.release(-pair_id)
@@ -731,7 +724,7 @@ class NightlyScheduler:
     @staticmethod
     def _remaining_seconds():
         now = local_now()
-        _, end = (NIGHTLY_WINDOW.get() or MaintenanceWindow.from_env()).bounds(now)
+        _, end = MaintenanceWindow.current().bounds(now)
         return end.timestamp() - now.timestamp()
 
     async def _run_schedule(self, pair_id, connection):

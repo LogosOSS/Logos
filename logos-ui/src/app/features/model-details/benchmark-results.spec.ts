@@ -66,6 +66,7 @@ describe('Benchmark result baseline', () => {
   it('shows the linked run in a dialog without expanding history or adding a table row', async () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const baseline = run(1, 40, 1), selected = run(2, 50, 1);
+    Object.assign(selected.configuration['nightly'] as object, { selection_source: 'agent' });
     fixture.componentRef.setInput('runs', [baseline, selected, ...Array.from({ length: 8 }, (_, i) => run(i + 3, 20))]);
     fixture.componentRef.setInput('selectedRunId', 2);
     fixture.detectChanges();
@@ -73,6 +74,7 @@ describe('Benchmark result baseline', () => {
     const result = document.querySelector('[role="dialog"]');
     expect(result?.textContent).toContain('Benchmark #2');
     expect(result?.textContent).toContain('Sequences: 4 → 8');
+    expect(result?.textContent).toContain('Suggested by the Agent model');
     expect(result?.textContent).toContain('+25.0%');
     expect(fixture.nativeElement.querySelector('.run-history').open).toBe(false);
     expect(fixture.nativeElement.querySelectorAll('tbody tr:not(.dataset-heading)')).toHaveLength(5);

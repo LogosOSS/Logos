@@ -34,6 +34,7 @@ export interface SavedNightlyComparison {
   baseline_id?: number;
   eligible_for_selection?: boolean;
   selection_issues?: string[];
+  selection_source?: string;
   parameters?: Record<string, unknown>;
   original?: Record<string, unknown>;
 }
@@ -62,7 +63,7 @@ export function benchmarkResultRow(run: ModelProviderBenchmark, runs: readonly M
       key === 'enable_prefix_caching' || key === 'speculative_config' ? parameterValue(key, value)
         : typeof value === 'object' ? JSON.stringify(value) : value}`);
   return { run, runId: run.id, measuredFrom: Number.isFinite(measured) ? measured : null,
-    before, after, isBaseline, measurement, changes,
+    before, after, isBaseline, measurement, changes, selectionSource: nightly?.selection_source,
     selectionNote: nightly?.eligible_for_selection === false ? 'Not eligible for automatic adoption: ' + (nightly.selection_issues?.join(' · ') || 'workload, output completeness, token counts or p95 latency failed the comparison checks.') : null, baselineId: nightly?.baseline_id,
     comparisonNote: isBaseline ? 'Starting measurement · compared with itself'
       : baseline ? `Compared with baseline #${baseline.id}`

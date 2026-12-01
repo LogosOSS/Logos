@@ -25,7 +25,7 @@ describe('Nightly benchmark management', () => {
   let control: NightlyBenchmarks;
   let http: HttpTestingController;
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
     http = TestBed.inject(HttpTestingController);
     control = TestBed.runInInjectionContext(() => new NightlyBenchmarks());
     control.pairId = 31;
@@ -35,96 +35,23 @@ describe('Nightly benchmark management', () => {
   });
   afterEach(() => { control.ngOnDestroy(); http.verify(); });
 
-  it('saves the selected pair window with its previous bounds and leaves rotation enabled', async () => {
-    control.state.update(state => ({ ...state!, enabled: true }));
-    control.openEditor();
-    expect(control.windowStart).toBe('05:00');
-    expect(control.windowEnd).toBe('08:00');
-    control.windowStart = '11:15';
-    control.windowEnd = '11:25';
-    expect(control.windowInvalid).toBe(true);
-    control.windowEnd = '13:00';
-    expect(control.windowInvalid).toBe(false);
-
-    const operation = control.saveWindow();
-    const request = http.expectOne('/api/logosdb/model_benchmarks/nightly/window');
-    expect(request.request.body).toEqual({
-      model_provider_id: 31, start: '11:15', end: '13:00', expected_start: '05:00', expected_end: '08:00',
-    });
-    request.flush({ window: { ...control.window, start: '11:15', end: '13:00', benchmark_start_cutoff: '13:00' } });
-    await operation;
-    expect(control.editing()).toBe(false);
-    expect(control.state()?.enabled).toBe(true);
-    expect(control.window?.start).toBe('11:15');
-  });
-
-  it('refreshes a conflicting schedule and keeps the draft until the editor is reopened', async () => {
-    control.openEditor();
-    control.windowEnd = '09:00';
-    const operation = control.saveWindow();
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/window').flush({ detail: 'Window changed' }, {
-      status: 409, statusText: 'Conflict',
-    });
-    await operation;
-    const newer = { ...control.window!, end: '10:00', benchmark_start_cutoff: '10:00' };
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...control.state()!, window: newer });
-    await Promise.resolve();
-    expect(control.editing()).toBe(true);
-    expect(control.windowEnd).toBe('09:00');
-    expect(control.windowError()).toBe('Window changed');
-    control.openEditor();
-    expect(control.windowEnd).toBe('10:00');
-    expect(control.windowError()).toBeNull();
-  });
-
-  it('keeps the editor open on a server failure and waits for confirmation before disabling', async () => {
-    control.state.update(state => ({ ...state!, enabled: true }));
-    control.openEditor();
-    await control.saveWindow();
-    http.expectNone('/api/logosdb/model_benchmarks/nightly/window');
-    control.windowEnd = '09:00';
-    const operation = control.saveWindow();
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/window').flush(null, {
-      status: 500, statusText: 'Server Error',
-    });
-    await operation;
-    expect(control.editing()).toBe(true);
-    expect(control.windowError()).toContain('Could not save');
-    control.requestDisable();
-    expect(control.editing()).toBe(true);
-    expect(control.confirming()).toBe(true);
-    http.expectNone('/api/logosdb/model_benchmarks/nightly/configure');
-    const disable = control.confirmDisable();
-    const request = http.expectOne('/api/logosdb/model_benchmarks/nightly/configure');
-    expect(request.request.body).toEqual({ model_provider_id: 31, enabled: false, expected_enabled: true });
-    request.flush({ ...control.state()!, enabled: false, status: 'disabled' });
-    await disable;
-    expect(control.editing()).toBe(false);
-    expect(control.state()?.enabled).toBe(false);
-  });
-
-  it('returns to the unsaved time window when the user cancels disabling', async () => {
+  it('links to the shared maintenance window and asks for confirmation before disabling the pair', async () => {
     const fixture = TestBed.createComponent(NightlySettingsHost);
     fixture.detectChanges();
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...control.state(), enabled: true });
     await fixture.whenStable();
 
-    const worker = fixture.componentInstance.worker();
-    worker.openEditor();
-    worker.windowEnd = '09:30';
+    fixture.detectChanges();
+    const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
+    expect(details.querySelector('a')?.getAttribute('href')).toBe('/statistics?tab=maintenance');
+    const disable = details.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    disable.click();
     await fixture.whenStable();
-    document.querySelector<HTMLButtonElement>('.nightly-editor__disable')!.click();
-    await fixture.whenStable();
-
     const confirmation = document.querySelector('[role="dialog"][aria-label="Disable automatic benchmarks?"]')!;
     confirmation.querySelector<HTMLButtonElement>('.btn-secondary')!.click();
     await fixture.whenStable();
-
-    const endTime = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="time"]')[1];
-    expect(endTime.value).toBe('09:30');
-    expect(worker.state()?.enabled).toBe(true);
+    expect(fixture.componentInstance.worker().state()?.enabled).toBe(true);
     http.expectNone('/api/logosdb/model_benchmarks/nightly/configure');
-    http.expectNone('/api/logosdb/model_benchmarks/nightly/window');
   });
 
   it('labels the rotation status and distinguishes worker recovery', async () => {

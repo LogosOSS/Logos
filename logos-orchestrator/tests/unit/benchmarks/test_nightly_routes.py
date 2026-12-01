@@ -11,7 +11,7 @@ from logos.benchmarks.configuration import QWEN_MTP_MODEL
 from logos.benchmarks.guidellm_runner import extract_serving_configuration
 from logos.benchmarks.nightly import CAPACITY_WAITING
 from logos.benchmarks.worker_limits import nightly_tuning_configuration, worker_limits
-from logos.dbutils.dbrequest import NightlySelectionStatusRequest, NightlyUpdateRequest, NightlyWindowRequest
+from logos.dbutils.dbrequest import MaintenanceWindowRequest, NightlySelectionStatusRequest, NightlyUpdateRequest
 from logos.maintenance_window import MaintenanceWindow
 
 TARGET = {"provider_id": 20, "provider_type": "logosnode", "model_id": 11, "model_name": "model"}
@@ -183,18 +183,21 @@ async def test_only_gpu_budget_capable_workers_can_enable_nightly_rotation(route
     set_enabled.assert_called_once_with(31, True, False)
 
 
-async def test_window_endpoint_reports_the_persisted_pair_window(routes, monkeypatch):
+async def test_window_status_exposes_the_shared_window(routes):
+    router, request, _, _ = routes
+    assert await router.maintenance_window_status(request) == {"window": MaintenanceWindow.current().describe()}
+
+
+async def test_window_endpoint_reports_the_persisted_global_window(routes, monkeypatch):
     router, request, _, _ = routes
     saved = Mock(return_value=True)
     monkeypatch.setattr(router.store, "set_window", saved)
-    data = NightlyWindowRequest(
-        model_provider_id=31, start="13:10", end="13:30", expected_start="05:00", expected_end="08:00"
-    )
+    data = MaintenanceWindowRequest(start="13:10", end="13:30", expected_start="05:00", expected_end="08:00")
     zone = MaintenanceWindow.from_env().timezone
     window = MaintenanceWindow(time(13, 10), time(13, 30), zone)
 
-    assert await router.configure_nightly_window(data, request) == {"window": window.describe()}
-    saved.assert_called_once_with(31, window, MaintenanceWindow(time(5), time(8), zone))
+    assert await router.configure_maintenance_window(data, request) == {"window": window.describe()}
+    saved.assert_called_once_with(window, MaintenanceWindow(time(5), time(8), zone))
 
 
 @pytest.mark.parametrize(("end", "status"), [("13:20", 400), ("13:30", 409)])
@@ -202,12 +205,10 @@ async def test_window_endpoint_rejects_short_and_stale_updates(routes, monkeypat
     router, request, _, _ = routes
     saved = Mock(return_value=False)
     monkeypatch.setattr(router.store, "set_window", saved)
-    data = NightlyWindowRequest(
-        model_provider_id=31, start="13:10", end=end, expected_start="05:00", expected_end="08:00"
-    )
+    data = MaintenanceWindowRequest(start="13:10", end=end, expected_start="05:00", expected_end="08:00")
 
     with pytest.raises(HTTPException) as exc:
-        await router.configure_nightly_window(data, request)
+        await router.configure_maintenance_window(data, request)
 
     assert exc.value.status_code == status
     assert saved.call_count == (1 if status == 409 else 0)

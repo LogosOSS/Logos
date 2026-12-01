@@ -12,6 +12,11 @@
         @if (row.selectionNote) { <p>{{ row.selectionNote }}</p> }
         <p>{{ configuration(row.run) }}</p>
         <h4>Changed parameters</h4>
+        @switch (row.selectionSource) {
+          @case ('agent') { <p>Suggested by the Agent model</p> }
+          @case ('rule') { <p>Selected by tuning rules</p> }
+          @case ('confirmation') { <p>Repeat of the leading configuration</p> }
+        }
         @for (change of row.changes; track change) { <p>{{ change }}</p> }
         @empty { <p>Current settings · no parameter changes</p> }
         <p>Measured {{ (row.measurement?.started_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }} → {{ (row.measurement?.ended_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }}</p>

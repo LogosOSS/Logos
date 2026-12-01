@@ -11,15 +11,15 @@ from logos.benchmarks import nightly_store as store
 from logos.benchmarks import optimization, recent_requests, workloads
 from logos.benchmarks.deployment import deployment_snapshot
 from logos.benchmarks.guidellm_runner import extract_serving_configuration
-from logos.benchmarks.nightly import baseline_settings, local_now, schedule_window
+from logos.benchmarks.nightly import baseline_settings, local_now
 from logos.benchmarks.nightly_overview import overview
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbrequest import (
     BenchmarkWorkloadRequest,
+    MaintenanceWindowRequest,
     NightlySelectionStatusRequest,
     NightlyUpdateRequest,
-    NightlyWindowRequest,
     RecentBenchmarkWorkloadRequest,
 )
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
@@ -45,7 +45,7 @@ async def nightly_status(data: NightlySelectionStatusRequest, request: Request):
     _require_internal_secret(request)
     target = target_for(data.model_provider_id)
     result = store.status(data.model_provider_id)
-    window = schedule_window(result)
+    window = MaintenanceWindow.current()
     result["workload_policy"] = recent_requests.policy(local_now())
     snapshot = main._logosnode_registry.peek_runtime_snapshot(target["provider_id"])
     current = extract_serving_configuration(snapshot, target["model_name"])
@@ -130,7 +130,7 @@ async def configure_nightly(data: NightlyUpdateRequest, request: Request):
             )
         else:
             result = store.set_enabled(data.model_provider_id, data.enabled, data.expected_enabled)
-        result["window"] = schedule_window(result).describe()
+        result["window"] = MaintenanceWindow.current().describe()
         result["workload_policy"] = recent_requests.policy()
         result["max_maintenance_nodes"] = maintenance_node_limit()
         return result
@@ -138,10 +138,15 @@ async def configure_nightly(data: NightlyUpdateRequest, request: Request):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/window")
-async def configure_nightly_window(data: NightlyWindowRequest, request: Request):
+@router.post("/window/status")
+async def maintenance_window_status(request: Request):
     _require_internal_secret(request)
-    target_for(data.model_provider_id)
+    return {"window": MaintenanceWindow.current().describe()}
+
+
+@router.post("/window")
+async def configure_maintenance_window(data: MaintenanceWindowRequest, request: Request):
+    _require_internal_secret(request)
     timezone = MaintenanceWindow.from_env().timezone
     try:
         window = MaintenanceWindow(time.fromisoformat(data.start), time.fromisoformat(data.end), timezone)
@@ -150,8 +155,8 @@ async def configure_nightly_window(data: NightlyWindowRequest, request: Request)
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not store.set_window(data.model_provider_id, window, expected):
-        raise HTTPException(status_code=409, detail="The nightly window changed. Reopen the editor and try again.")
+    if not store.set_window(window, expected):
+        raise HTTPException(status_code=409, detail="The maintenance window changed. Reopen the editor and try again.")
     return {"window": window.describe()}
 
 

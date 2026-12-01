@@ -29,7 +29,8 @@ class NightlyUpdateRequest(NightlyStatusRequest):
 ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
-class NightlyWindowRequest(NightlyStatusRequest):
+class MaintenanceWindowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     start: ClockTime
     end: ClockTime
     expected_start: ClockTime

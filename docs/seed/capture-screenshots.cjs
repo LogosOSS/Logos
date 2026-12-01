@@ -248,7 +248,7 @@ async function setNightly(page, enabled) {
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
-    await openNightlyDisable(page);
+    await button(worker, "Disable nightly runs").click();
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
     await button(dialog, "Disable").evaluate(b => b.click());
   }
@@ -256,10 +256,23 @@ async function setNightly(page, enabled) {
   await page.waitForTimeout(600);
 }
 
-async function openNightlyDisable(page) {
-  await button(page, "Edit schedule").click();
-  const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
-  await button(editor, "Disable nightly runs").click();
+async function maintenanceView(page, withNodeLease = false) {
+  if (withNodeLease) {
+    // Illustrate the lease controls without cordoning the documentation worker.
+    await page.route("**/logosdb/maintenance", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: {
+        ...await response.json(),
+        node_maintenance: [{ provider_id: 1, provider_name: "Docs Local Worker",
+          deployment_id: "docs-worker-update", age_s: 120, remaining_s: 1800 }],
+      } });
+    });
+  }
+  await page.goto(BASE + "/statistics?tab=maintenance");
+  await page.getByLabel("Start time", { exact: true }).waitFor();
+  await page.getByRole("group", { name: "Average local arrivals by hour of day, Europe/Berlin" }).waitFor();
+  if (withNodeLease) await button(page, "Release node lease").waitFor();
 }
 
 async function performance(page, ids, view, query = "") {
@@ -421,6 +434,30 @@ const SHOTS = [
     },
   },
 
+  {
+    file: "roles/logos-admin-maintenance-window.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p, true),
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance-release.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await maintenanceView(p, true);
+      await button(p, "Release node lease").click();
+      await p.getByRole("dialog", { name: "Release the node lease?" }).waitFor();
+    },
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
   {
     file: "roles/logos-admin-statistics.png",
     user: ADMIN,
@@ -840,31 +877,16 @@ const SHOTS = [
     go: (p, ids) => nightlyView(p, ids, false),
   },
   {
-    file: "roles/logos-admin-nightly-edit.png",
-    user: ADMIN,
-    full: true,
-    go: async (p, ids) => {
-      await nightlyView(p, ids, true);
-      await button(p, "Edit schedule").click();
-      await p.getByRole("dialog", { name: "Edit schedule", exact: true }).waitFor();
-    },
-    after: async (p) => {
-      await button(p, "Cancel").click();
-      await setNightly(p, false);
-    },
-  },
-  {
     file: "roles/logos-admin-nightly-disable.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, true);
-      await openNightlyDisable(p);
+      await button(p, "Disable nightly runs").click();
       await p.waitForTimeout(800);
     },
     after: async (p) => {
       await button(p.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true }), "Cancel").click();
-      await button(p.getByRole("dialog", { name: "Edit schedule", exact: true }), "Cancel").click();
       await setNightly(p, false);
     },
   },

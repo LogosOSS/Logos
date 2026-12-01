@@ -114,4 +114,5 @@
     <include file="liquibase/changelog/112_fleet_security.xml"/>
     <include file="liquibase/changelog/120_team_local_provider_access.xml"/>
     <include file="liquibase/changelog/121_reserved_local_providers.xml"/>
+    <include file="liquibase/changelog/122_global_maintenance_window.xml"/>
 </databaseChangeLog>

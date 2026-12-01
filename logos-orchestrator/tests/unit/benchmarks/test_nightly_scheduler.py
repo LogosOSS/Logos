@@ -515,25 +515,23 @@ async def test_rotation_admits_two_pairs_sequentially_and_keeps_daily_cap(schedu
     assert [call.args[0] for call in scheduler.run_schedule.await_args_list] == [31, 32]
 
 
-async def test_rotation_admits_only_the_pair_with_an_open_custom_window(scheduler, rotation, monkeypatch):
+async def test_rotation_admits_every_eligible_pair_inside_the_edited_global_window(scheduler, rotation, monkeypatch):
     rows, claimed = rotation
-    rows[1].update(window_start=time(12), window_end=time(13))
+    monkeypatch.setattr(MaintenanceWindow, "current", lambda: MaintenanceWindow(time(12), time(13)))
     monkeypatch.setattr(module, "local_now", lambda: datetime.fromisoformat("2026-11-25T12:05:00+01:00"))
 
     await scheduler.tick()
 
-    assert claimed == {32}
-    assert scheduler.run_schedule.await_args.args[0] == 32
+    assert claimed == {31, 32}
 
 
 async def test_rotation_can_claim_an_edited_window_after_a_failed_round_today(scheduler, rotation, monkeypatch):
     rows, _ = rotation
     now = datetime.fromisoformat("2026-11-25T13:10:00+01:00")
+    monkeypatch.setattr(MaintenanceWindow, "current", lambda: MaintenanceWindow(time(13, 10), time(13, 30)))
     rows[0].update(
         last_run_date=now.date(),
         status="failed",
-        window_start=time(13, 10),
-        window_end=time(13, 30),
         window_revision=2,
         last_run_window_revision=1,
     )

@@ -53,7 +53,13 @@ The icon then shows the reason.
 
 ### Maintenance Status
 
-Above the workers, the **Maintenance** box shows what holds the maintenance
+Open **Statistics → Maintenance** to manage the daily window for automatic calibration and nightly benchmarks across all workers.
+Use **Typical hourly request load** to find quieter hours, then choose the start and end in the displayed time zone and select **Save window**.
+The end must be more than ten minutes after the start on the same day. Saving updates the deployment without a restart.
+
+![Statistics Maintenance with the daily window and hourly request load](/img/roles/logos-admin-maintenance-window.png)
+
+The **Maintenance** box shows what holds the maintenance
 slot. Calibration, benchmarks and nightly recovery share this slot. While one
 of them holds it, the others cannot start. The box shows the kind of work, the
 worker and the time when the work started. If nothing holds the slot, the box
@@ -93,7 +99,7 @@ By default, a deployment can hold it for at most 2 hours, even with renewals.
 CAUTION: Stop the deployment on the node before you release its lease.
 The node can receive requests again after the release.
 
-1. Open **Statistics → Local Providers**.
+1. Open **Statistics → Maintenance**.
 2. Find the worker and deployment ID in **Maintenance**.
 3. Click **Release node lease**.
 4. Check the worker in the confirmation dialog.
@@ -398,11 +404,7 @@ Close the dialog to return to the same worker and timeline position.
 
 ![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
-Select the worker tile to see the workload and maintenance window.
-Select **Edit schedule** to set the daily start and end time for this model and worker.
-The default is 05:00–08:00 in Europe/Berlin. Select **Save** to apply the change to future rounds.
-
-![Editor with the daily start and end time for the selected worker](../static/img/roles/logos-admin-nightly-edit.png)
+Select the worker tile to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
 Logos checks GPU memory for the benchmark lane and its warm-up before the round.
 If the worker needs more GPU memory, then the schedule shows **Waiting for GPU capacity**.
@@ -420,11 +422,11 @@ See [deployment-specific request sources](../admin/nightly-benchmarks.md#deploym
 To remove the pair from the nightly rotation:
 
 1. Under **Automatic benchmarks**, select the tile for the worker.
-2. Select **Edit schedule**, then **Disable nightly runs**.
+2. Select **Disable nightly runs**.
 3. Read the dialog and select **Disable**.
 4. Check for **Disabled** and a gray dot on the worker tile.
 
-Select **Cancel** in the confirmation dialog to return to the editor with your changes.
+Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.
 
 ![Confirmation dialog to disable nightly benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
