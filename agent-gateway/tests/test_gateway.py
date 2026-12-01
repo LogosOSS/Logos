@@ -99,6 +99,8 @@ def gateway(tmp_path, request):
             identity,
             "-p",
             "127.0.0.1::80",
+            "-v",
+            "/run/logos-agent-model",
             "-e",
             "LOGOS_INTERNAL_SECRET=" + secret,
             "-e",
@@ -117,18 +119,18 @@ def gateway(tmp_path, request):
                 time.sleep(0.1)
         else:
             pytest.fail("Gateway did not become healthy: " + docker("logs", proxy))
-        yield base, upstream
+        yield base, upstream, proxy
     except Exception:
         subprocess.run(["docker", "logs", proxy], check=False)
         raise
     finally:
-        subprocess.run(["docker", "rm", "-f", proxy, upstream], check=False, capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", proxy, upstream], check=False, capture_output=True)
         subprocess.run(["docker", "network", "rm", identity], check=False, capture_output=True)
         subprocess.run(["docker", "image", "rm", identity], check=False, capture_output=True)
 
 
 def test_gateway_injects_credentials_hides_issuer_and_denies_revoked_identity(gateway):
-    base, upstream = gateway
+    base, upstream, _ = gateway
     request = Request(
         base + "/v1/messages",
         data=b"{}",
@@ -166,7 +168,7 @@ def test_gateway_injects_credentials_hides_issuer_and_denies_revoked_identity(ga
 
 @pytest.mark.parametrize("gateway", [(SECRET, "local"), (SECRET, "remote")], indirect=True)
 def test_only_authenticated_core_can_supply_worker_address(gateway):
-    base, _ = gateway
+    base, _, _ = gateway
     address = "fd01::192"
     for proof in ("invalid", "Bearer " + SECRET):
         request = Request(
@@ -183,9 +185,45 @@ def test_only_authenticated_core_can_supply_worker_address(gateway):
         assert (tag == "agent:" + address) == (proof == "Bearer " + SECRET)
 
 
+@pytest.mark.parametrize(
+    "gateway,expected_mode", [((SECRET, "local"), "local"), ((SECRET, "remote"), "cloud")], indirect=["gateway"]
+)
+def test_core_can_use_socket_from_a_container_without_a_network(gateway, expected_mode):
+    _, _, proxy = gateway
+    image = docker("inspect", "--format", "{{.Config.Image}}", proxy)
+    response = docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--volumes-from",
+        proxy + ":ro",
+        "--entrypoint",
+        "curl",
+        image,
+        "--fail",
+        "--silent",
+        "--unix-socket",
+        "/run/logos-agent-model/gateway.sock",
+        "-d",
+        "{}",
+        "-H",
+        "Authorization: Bearer session-grant",
+        "-H",
+        "X-Logos-Worker-Address: fd01::7",
+        "-H",
+        "X-Logos-Worker-Proof: Bearer " + SECRET,
+        "http://localhost/v1/messages",
+    )
+    model = json.loads(response)
+    assert model["mode"] == expected_mode and model["tag"] == "agent:fd01::7"
+    token = "session-grant" if expected_mode == "cloud" else "test-short-lived-token"
+    assert model["authorization"] == "Bearer " + token
+
+
 @pytest.mark.parametrize("gateway", [HOSTILE_SECRET], indirect=True)
 def test_gateway_sends_a_secret_with_configuration_syntax_unchanged(gateway):
-    base, upstream = gateway
+    base, upstream, _ = gateway
     with urlopen(Request(base + "/v1/messages", data=b"{}"), timeout=5) as response:
         assert json.load(response)["authorization"] == "Bearer test-short-lived-token"
         assert response.headers["X-Test-Received-Agent-Secret"] == HOSTILE_SECRET
@@ -212,7 +250,7 @@ def test_gateway_refuses_a_secret_that_is_not_one_line_of_printable_ascii():
 
 @pytest.mark.parametrize("gateway", [(SECRET, "remote")], indirect=True)
 def test_remote_gateway_only_exposes_messages_and_replaces_control_headers(gateway):
-    base, upstream = gateway
+    base, upstream, _ = gateway
     request_headers = {
         "Authorization": "Bearer opaque-session-grant",
         "Content-Type": "application/json",
@@ -253,7 +291,7 @@ def test_remote_gateway_only_exposes_messages_and_replaces_control_headers(gatew
 
 @pytest.mark.parametrize("gateway", [(SECRET, "public")], indirect=True)
 def test_public_ingress_cannot_stamp_agent_mode_or_secret(gateway):
-    base, upstream = gateway
+    base, upstream, _ = gateway
     request_headers = {
         "Authorization": "Bearer ordinary-api-key",
         "X-Logos-Agent-Inference": "cloud",

@@ -34,7 +34,7 @@ All paths below start with `/api/agent/worker/v1`. The worker initiates each con
 | `POST /model/cloud/v1/messages` | Relay an eligible cloud model request with its separate session grant. |
 | `POST /model/cancel` | Cancel a model request for the worker client address. |
 
-Core stores the assignment before the worker starts the session container. The worker reconciles its labeled containers and stored receipts on restart. A failed result acknowledgement can be replayed. A new job stays queued until the assigned environment has a healthy worker and capacity.
+Core stores the assignment before the worker starts the session container. The worker reconciles its labeled containers and stored receipts on restart. A failed result acknowledgement can be replayed. When the runner reattaches to a container, historical stdout lines may reappear in the session log. Use the Docker container ID and the Git ref to verify execution and publication. A new job stays queued until the assigned environment has a healthy worker and capacity.
 
 ## Provision both hosts
 
