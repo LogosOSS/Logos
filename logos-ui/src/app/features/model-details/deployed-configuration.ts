@@ -8,7 +8,7 @@ import { BenchmarkSelectionMetrics, selectionMetric } from '../../shared/models/
 import { NightlyStatus } from './nightly-benchmarks';
 import { benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
 import {
-  benchmarkResultRow, displayParameterChange, NightlyParameterChange, recordedNightlyChanges, SavedNightlyComparison,
+  benchmarkResultRow, displayParameterChange, NightlyParameterChange,
 } from './benchmark-result-row';
 import { benchmarkProgress, recordConfiguration } from './benchmark-progress';
 import { comparisonValue } from './benchmark-comparison';
@@ -41,11 +41,30 @@ export interface DeploymentSnapshot {
   active_replicas?: number;
   mixed_configuration?: boolean;
   configured_settings?: Record<string, unknown>;
-  observed_at?: string;
+  replicas?: { lane_id: string | null; configuration: Record<string, unknown> }[];
+  observed_at?: string | null;
   lane_state?: string;
   maintenance: boolean;
   series_key?: string | null;
   configuration: Record<string, unknown>;
+}
+
+const NIGHTLY_SETTINGS = ['max_num_seqs', 'max_num_batched_tokens', 'kv_cache_dtype', 'enable_prefix_caching', 'speculative_config'];
+
+function reportedSettings(configuration: Record<string, unknown>, laneId?: string | null) {
+  const parameters = servingConfigurationItems({ configuration: { serving: configuration } });
+  const primary = NIGHTLY_SETTINGS.map(key => parameters.find(item => item.key === key)!)
+    .map(item => item.key === 'max_num_seqs' && item.value === '0' ? { ...item, value: 'Auto' } : item);
+  const additional = parameters.filter(item => item.captured && !NIGHTLY_SETTINGS.includes(item.key));
+  const rawSpeculation = configuration['speculative_config'];
+  if (typeof rawSpeculation === 'string' && rawSpeculation.startsWith('{')) {
+    additional.push({ key: 'speculative_config_json', label: 'Speculative decoding configuration', value: rawSpeculation, captured: true });
+  }
+  const devices = configuration['gpu_devices'];
+  if (Array.isArray(devices) && devices.length) {
+    additional.push({ key: 'gpu_devices', label: 'GPU devices', value: devices.join(', '), captured: true });
+  }
+  return { laneId, primary, additional };
 }
 
 function canonical(value: unknown): string {
@@ -58,8 +77,8 @@ function canonical(value: unknown): string {
 
 /** A recorded winner alone does not establish what the worker serves now. */
 export function deployedMeasurement(deployment: DeploymentSnapshot | undefined, runs: readonly ModelProviderBenchmark[], sameEnvironment = true) {
-  if (!deployment?.available || deployment.maintenance || deployment.mixed_configuration
-    || (sameEnvironment && !deployment.series_key) || !Object.keys(deployment.configuration).length) return null;
+  if (!deployment?.available || deployment.maintenance || deployment.mixed_configuration || (sameEnvironment && !deployment.series_key)) return null;
+  if (reportedSettings(deployment.configuration).primary.some(item => !item.captured || item.value === 'Custom')) return null;
   const current = canonical(deployment.configuration);
   return [...runs].sort((a, b) => Date.parse(b.recorded_at) - Date.parse(a.recorded_at) || b.id - a.id).find(run => {
     const nightly = run.configuration['nightly'] as { series_key?: string } | undefined;
@@ -94,6 +113,7 @@ export class DeployedConfiguration implements OnDestroy {
   private readonly http = inject(HttpClient);
   readonly state = signal<DeploymentStatus | null>(null);
   readonly error = signal(false);
+  readonly refreshing = signal(false);
   readonly answerLengthDetails = signal<ReadonlyMap<number, AnswerLengthDetails>>(new Map());
   readonly datasetLabel = benchmarkDatasetLabel;
   readonly deployment = computed(() => this.state()?.deployment);
@@ -101,12 +121,15 @@ export class DeployedConfiguration implements OnDestroy {
     const deployment = this.deployment();
     if (this.error()) return 'Status check failed';
     if (!this.state()) return 'Checking…';
-    if (deployment?.maintenance) return 'Benchmark maintenance';
-    if (deployment?.available) return (deployment.active_replicas ?? 0) > 1 ? `Active · ${deployment.active_replicas} replicas` : 'Active';
+    if (deployment?.available) {
+      if (deployment.maintenance) return 'Benchmark maintenance';
+      return (deployment.active_replicas ?? 0) > 1 ? `Serving · ${deployment.active_replicas} replicas` : 'Serving';
+    }
     const labels: Record<string, string> = {
       offline: 'Worker offline', waiting: 'Waiting for telemetry', sleeping: 'Model sleeping', cold: 'Model cold',
-      starting: 'Model starting', configured: 'Configured on worker', stopped: 'Model stopped',
+      starting: 'Model starting', configured: 'Configured · no active replica', stopped: 'Model stopped',
       no_lane: 'No model lane reported', error: 'Worker reported a model error', not_ready: 'Model not ready',
+      stale: 'Worker report expired', unreachable: 'Worker unreachable', transitioning: 'Deployment in progress',
     };
     return labels[deployment?.status ?? ''] ?? 'No live status';
   });
@@ -116,44 +139,52 @@ export class DeployedConfiguration implements OnDestroy {
   });
   readonly deployedRun = computed(() => {
     const adopted = this.adoptionRun();
-    if (!adopted || this.hasUnreportedBatchingLimit()) return this.measurement();
+    if (!adopted) return this.measurement();
     // The ring identifies the applied settings. Live throughput still requires the same measurement series.
     return deployedMeasurement(this.deployment(), [adopted], false) ?? this.measurement();
   });
   readonly historicalMeasurement = computed(() => this.measurement() ?? deployedMeasurement(this.deployment(),
     this.runs().filter(run => run.model_provider_id === this.pairId()), false));
   readonly result = computed(() => this.historicalMeasurement() ? deployedResult(this.historicalMeasurement()!, this.runs()) : null);
-  readonly benchmarkParameterChanges = computed(() => {
-    const state = this.state();
-    if (!state) return null;
-    if (state.active_trial) return {
-      baselineId: state.active_trial.baseline_id,
-      run: null,
-      changes: state.active_trial.changes.map(displayParameterChange),
-    };
-
-    const runs = this.runs().filter(run => run.model_provider_id === this.pairId())
-      .sort((a, b) => Date.parse(b.recorded_at) - Date.parse(a.recorded_at) || b.id - a.id);
-    for (const run of runs) {
-      const nightly = run.configuration['nightly'] as SavedNightlyComparison | undefined;
-      const baselineId = nightly?.baseline_id;
-      if (!baselineId || baselineId === run.id) continue;
-      const changes = recordedNightlyChanges(run);
-      if (changes.length) return { baselineId, run, changes };
+  readonly trialChanges = computed(() => this.state()?.active_trial?.changes.map(displayParameterChange) ?? []);
+  readonly settingsGroups = computed(() => {
+    const current = this.deployment();
+    if (!current) return [];
+    if (current.mixed_configuration) {
+      return (current.replicas ?? []).map(lane => reportedSettings(lane.configuration, lane.lane_id));
     }
-    return null;
+    if (current.available) return [reportedSettings(current.configuration)];
+    if (current.configured_settings && Object.keys(current.configured_settings).length) {
+      const settings = reportedSettings(current.configured_settings);
+      if (current.status === 'configured') {
+        const overrides = [...settings.primary.filter(item => item.captured), ...settings.additional];
+        return overrides.length ? [{ ...settings, primary: overrides, additional: [] }] : [];
+      }
+      return [settings];
+    }
+    return [];
   });
-  private readonly servingParameters = computed(() => servingConfigurationItems({
-    configuration: { serving: this.deployment()?.configuration },
-  }).map(item => item.key === 'max_num_seqs' && item.value === '0' ? { ...item, value: 'Auto' } : item));
-  readonly parameters = computed(() => this.servingParameters().filter(item => item.captured));
-  readonly configuredParameters = computed(() => servingConfigurationItems({
-    configuration: { serving: this.deployment()?.configured_settings },
-  }).filter(item => item.captured));
-  readonly keyParameters = computed(() => this.servingParameters()
-    .filter(item => ['max_num_seqs', 'max_num_batched_tokens'].includes(item.key)
-      || (item.captured && ['enable_prefix_caching', 'speculative_config'].includes(item.key))));
-  readonly hasUnreportedBatchingLimit = computed(() => this.keyParameters().some(item => !item.captured));
+  readonly hasUnverifiedSettings = computed(() => this.settingsGroups().some(group => group.primary.some(item => !item.captured || item.value === 'Custom')));
+  readonly settingsHeading = computed(() => {
+    const current = this.deployment();
+    if (current?.available) return current.maintenance ? 'Settings during maintenance' : 'Active serving settings';
+    return 'Worker-configured settings';
+  });
+  readonly statusMessage = computed(() => {
+    const current = this.deployment();
+    if (!current) return 'No worker report is available for this model.';
+    if (current.available) return current.maintenance ? 'The worker is in benchmark maintenance. Production settings await confirmation.' : '';
+    switch (current.status) {
+      case 'offline': return 'The worker is offline. Its current serving settings are unknown.';
+      case 'stale': return 'The last runtime report has expired. Refresh to request a new report.';
+      case 'waiting': return 'Waiting for a timestamped runtime report from the worker.';
+      case 'unreachable': return 'The worker did not answer the status request.';
+      case 'transitioning': return 'The worker is updating its model lanes. Current settings are awaiting confirmation.';
+      case 'configured': return 'Serving settings will be available when a lane starts running this model.';
+      case 'no_lane': return 'The worker has no lane for this model.';
+      default: return 'No replica is currently confirmed to be serving this model.';
+    }
+  });
   readonly selection = computed(() => this.state()?.selection);
   readonly selectionMetric = selectionMetric;
   readonly comparisonsWithNotes = computed(() => this.selection()?.comparisons.filter(comparison => comparison.issues.length || comparison.length_mismatches) ?? []);
@@ -205,18 +236,25 @@ export class DeployedConfiguration implements OnDestroy {
     this.answerLengthDetails.update(current => new Map(current).set(benchmarkId, details));
   }
   ngOnDestroy(): void { this.destroyed = true; this.generation++; clearTimeout(this.timer); }
-  private async load(id: number, generation: number): Promise<void> {
+  refresh(): void {
+    if (!this.refreshing()) void this.load(this.pairId(), this.generation, true);
+  }
+  private async load(id: number, generation: number, requestWorkerReport = false): Promise<void> {
+    this.refreshing.set(true);
     clearTimeout(this.timer);
     try {
       const state = await firstValueFrom(this.http.post<DeploymentStatus>(
-        '/api/logosdb/model_benchmarks/nightly/status', { model_provider_id: id }));
+        '/api/logosdb/model_benchmarks/nightly/status', { model_provider_id: id, ...(requestWorkerReport ? { refresh_deployment: true } : {}) }));
       if (this.destroyed || generation !== this.generation) return;
       this.state.set(state); this.error.set(false);
     } catch {
       if (this.destroyed || generation !== this.generation) return;
       this.state.set(null); this.error.set(true);
     } finally {
-      if (!this.destroyed && generation === this.generation) this.timer = setTimeout(() => void this.load(id, generation), 15000);
+      if (!this.destroyed && generation === this.generation) {
+        this.refreshing.set(false);
+        this.timer = setTimeout(() => void this.load(id, generation), 15000);
+      }
     }
   }
 }

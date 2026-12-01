@@ -306,10 +306,11 @@ The example replaces documentation measurements with a saved request workload.
 It adds **Docs Secondary Worker** for the worker selection on this model.
 The throughput values remain illustrative. They are not GPU results.
 This example worker supplies telemetry for **Docs Local Worker** and
-the 3 example models. It uses sequence limit 20 and batch-token limit 4096.
+the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
+The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
 These are not GPU measurements.
-It rejects inference and control commands. Authentication, schedule changes,
+It answers runtime queries and rejects inference and lane changes. Authentication, schedule changes,
 parameter plans and dataset previews use the local application services.
 
 Open **llama-3.1-8b-instruct → Performance** as `tobias.wasner`.
@@ -374,7 +375,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — run details and expanded configuration | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-glossary.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — glossary groups | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Configuration & selection details** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** with two example workers at the same reasoning effort | `roles/logos-admin.md#models` |
 | `logos-admin-providers.png` | `tobias.wasner` | `/providers` | `roles/logos-admin.md` |
 | `logos-admin-provider-connections.png` | `tobias.wasner` | `/providers` — a cloud provider expanded, connected models with their **Batch** labels | `roles/logos-admin.md` |

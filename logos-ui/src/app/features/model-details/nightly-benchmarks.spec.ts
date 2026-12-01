@@ -446,7 +446,7 @@ describe('Nightly worker selection', () => {
     expect(workers[1].getAttribute('aria-pressed')).toBe('true');
     expect(deployed()?.textContent).toContain('Worker 32');
     expect(timelineRunIds()).toEqual(['1', '2']);
-    expect(deploymentNote()).toBe('Live benchmark unverified · Batching limit not reported');
+    expect(deploymentNote()).toBe('Worker report has insufficient detail to match a benchmark');
     expect(root.querySelector('#performance-timeline .timeline-run--deployed')).toBeNull();
 
     workers[2].click();

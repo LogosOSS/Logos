@@ -303,7 +303,8 @@ The **Timeline** shows up to 6 complete runs for the selected worker and workloa
 It includes the current deployment when a matching measurement is available.
 Read the runs from left to right in completion order.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
-A blue ring marks the benchmark for the active configuration. Select **Deployed** to find it in a long timeline.
+A blue ring marks a benchmark with the same settings as the active worker.
+Select **Matches active settings** to find it in a long timeline.
 Select **Last adoption** when available to find the last confirmed adoption if the live settings cannot be matched.
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
@@ -320,27 +321,30 @@ Select the same column again to reverse the order. Missing values stay at the en
 ![Performance overview with nightly rotation tiles, a worker selection, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
 
 Read **Currently deployed** below **Automatic benchmarks** in **Performance → Overview**.
-**Parameter changes** shows the values that differ from the round baseline for the active or latest saved trial.
-If no trial changes are available, then the summary shows the live batching limits and any reported prefix caching and speculative decoding settings.
-Expand **Configuration & selection details** for **Run selection**.
-Expand **Serving settings** to see the full worker configuration.
-The view identifies measurements with matching settings and the same measurement environment.
-Measurements from another environment appear with a historical label. They do not verify current performance.
-If a batching limit is unavailable, it shows **Not reported**.
-If no benchmark matches, then **Last confirmed adoption** can show the last adopted result and link to its benchmark.
-If a limit is unavailable and there is no saved adoption, then the summary shows **Live benchmark unverified**.
-The measurement includes its benchmark number, baseline throughput, result throughput and percentage change.
-Temporary benchmark settings and recovery states do not establish the production configuration.
-The status distinguishes an offline worker, a sleeping model and a model waiting to start. A sleeping model can still show its configured settings. Active replicas with different settings are identified separately.
-Manual measurements can show their change from the first comparable dataset baseline. The summary labels this baseline as **Starting baseline**.
-**Run selection** shows the fastest measured run, the fastest run that passed the checks and the last confirmed adoption when those results are available.
+Check which worker reported the state and when it sent its runtime report.
+Select **Refresh** to request the current state from this worker.
+For an active replica, check the following settings.
+
+- The maximum number of sequences.
+- The maximum number of tokens per batch.
+- The data type for the KV cache.
+- The prefix caching setting.
+- The speculative decoding configuration.
+
+A sleeping or stopped lane can still report configured values.
+If the model has no active lane, then only configured values can appear.
+**Not reported** identifies settings missing from an active replica's report.
+The card identifies temporary benchmark settings and differences between replicas.
+
+Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+Select a run in **Timeline** to compare its parameters with the round baseline.
 Expand **Warnings and exclusions** to see warnings and failed checks for each run.
 Open **Answer length changes** to see the token counts for each answer with a length warning.
 A fresh comparison must verify a historical candidate before automatic adoption.
 
-![Current worker configuration and its measured result](../static/img/roles/logos-admin-deployed-configuration.png)
+![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-Configuration details and benchmark history start closed on desktop and mobile.
+The reported settings are visible on desktop and mobile. Benchmark history starts closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.

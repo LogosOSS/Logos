@@ -1,7 +1,7 @@
 from contextlib import nullcontext
-from datetime import time
+from datetime import datetime, time, timezone
 from importlib import import_module
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException, Request
@@ -12,6 +12,7 @@ from logos.benchmarks.guidellm_runner import extract_serving_configuration
 from logos.benchmarks.nightly import CAPACITY_WAITING
 from logos.benchmarks.worker_limits import nightly_tuning_configuration, worker_limits
 from logos.dbutils.dbrequest import MaintenanceWindowRequest, NightlySelectionStatusRequest, NightlyUpdateRequest
+from logos.logosnode_registry import LogosNodeOfflineError
 from logos.maintenance_window import MaintenanceWindow
 
 TARGET = {"provider_id": 20, "provider_type": "logosnode", "model_id": 11, "model_name": "model"}
@@ -31,6 +32,7 @@ def routes(monkeypatch):
     registry.peek_runtime_snapshot.return_value = {
         "session_id": "worker-session",
         "runtime": {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "supports_benchmark_restart": True,
             "supports_nightly_gpu_budget": True,
             "lanes": [
@@ -42,6 +44,9 @@ def routes(monkeypatch):
             ],
         },
     }
+    registry.inspect_runtime_snapshot = AsyncMock(
+        side_effect=lambda *a, **kw: registry.peek_runtime_snapshot.return_value
+    )
     scheduler = Mock()
     scheduler.preview_configuration.return_value = PREVIEW
     monkeypatch.setattr(main, "_logosnode_registry", registry)
@@ -85,7 +90,7 @@ async def test_status_uses_a_future_plan_without_presenting_it_as_the_live_deplo
     assert result["plan"][0]["serving_overrides"]["max_num_batched_tokens"] == expected_plan["max_num_batched_tokens"]
     assert result["deployment"]["configuration"] == LIVE
     assert result["deployment"]["maintenance"] is not use_preview
-    assert bool(result["deployment"]["series_key"]) is not use_preview
+    assert result["deployment"]["series_key"] is None
     assert result["worker_ready"] is True
     assert result["active_trial"] is None
     selection.assert_called_once_with(31, WORKLOAD["id"], length_comparison_id=42)
@@ -95,6 +100,31 @@ async def test_status_uses_a_future_plan_without_presenting_it_as_the_live_deplo
         )
     else:
         scheduler.preview_configuration.assert_not_called()
+
+
+async def test_manual_refresh_queries_only_deployment_and_hides_failed_read(routes, monkeypatch):
+    router, request, _, registry = routes
+    monkeypatch.setattr(router.store, "status", Mock(return_value={"status": "disabled", "recovery_required": False}))
+    monkeypatch.setattr(router.store, "selection_summary", Mock(return_value={}))
+    monkeypatch.setattr(router.workloads, "list_for_model", Mock(return_value=[]))
+    data = NightlySelectionStatusRequest(model_provider_id=31, refresh_deployment=True)
+    latest = {
+        "session_id": "worker-session",
+        "runtime": {"timestamp": datetime.now(timezone.utc).isoformat(), "lanes": []},
+    }
+    registry.inspect_runtime_snapshot = AsyncMock(return_value=latest)
+
+    fresh = await router.nightly_status(data, request)
+    registry.inspect_runtime_snapshot.assert_awaited_once_with(20, refresh=True)
+    assert fresh["deployment"]["status"] == "no_lane"
+    assert fresh["deployment"]["configuration"] == {}
+    assert registry.peek_runtime_snapshot.return_value["runtime"]["lanes"][0]["lane_config"]["vllm_config"] == LIVE
+
+    registry.inspect_runtime_snapshot.side_effect = LogosNodeOfflineError("Command timeout")
+    failed = await router.nightly_status(data, request)
+    assert failed["deployment"]["status"] == "unreachable"
+    assert failed["deployment"]["configuration"] == {}
+    assert failed["deployment"]["replicas"] == []
 
 
 @pytest.mark.parametrize(("job_id", "reserved"), [(41, True), (41, False), (-31, True)])

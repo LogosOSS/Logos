@@ -22,6 +22,7 @@ from logos.dbutils.dbrequest import (
     NightlyUpdateRequest,
     RecentBenchmarkWorkloadRequest,
 )
+from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
 from logos.routers.internal import _require_internal_secret
 
@@ -44,10 +45,19 @@ def worker_ready(snapshot, online):
 async def nightly_status(data: NightlySelectionStatusRequest, request: Request):
     _require_internal_secret(request)
     target = target_for(data.model_provider_id)
+    registry = main._logosnode_registry
+    refresh_failed = False
+    try:
+        deployment_runtime = await registry.inspect_runtime_snapshot(
+            target["provider_id"], refresh=data.refresh_deployment
+        )
+    except (LogosNodeOfflineError, LogosNodeCommandError):
+        deployment_runtime = registry.peek_runtime_snapshot(target["provider_id"])
+        refresh_failed = True
     result = store.status(data.model_provider_id)
     window = MaintenanceWindow.current()
     result["workload_policy"] = recent_requests.policy(local_now())
-    snapshot = main._logosnode_registry.peek_runtime_snapshot(target["provider_id"])
+    snapshot = registry.peek_runtime_snapshot(target["provider_id"])
     current = extract_serving_configuration(snapshot, target["model_name"])
     scheduler = main._nightly_scheduler
     preview = (
@@ -89,12 +99,13 @@ async def nightly_status(data: NightlySelectionStatusRequest, request: Request):
             ),
             {"provider_id": target["provider_id"]},
         ).scalar()
-    online = main._logosnode_registry.is_provider_online(target["provider_id"])
+    online = registry.is_provider_online(target["provider_id"])
     result["worker_ready"] = worker_ready(snapshot, online)
     result["deployment"] = deployment_snapshot(
-        snapshot,
+        deployment_runtime,
         target["model_name"],
         online=online,
+        refresh_failed=refresh_failed,
         series_key=search["series_key"] if search else None,
         maintenance=bool(active_benchmark)
         or result["recovery_required"]

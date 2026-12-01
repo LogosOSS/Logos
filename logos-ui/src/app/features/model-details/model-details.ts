@@ -810,7 +810,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     const pairId = this.selectedNightlyPairId();
     return this.nightlyWorkers().find(worker => worker.pairId === pairId);
   });
-  private readonly deployedConfiguration = viewChild(DeployedConfiguration);
+  protected readonly deployedConfiguration = viewChild(DeployedConfiguration);
   readonly deployedBenchmarkIds = computed(() => {
     const run = this.deployedConfiguration()?.deployedRun();
     return new Set(run ? [run.id] : []);
@@ -819,9 +819,9 @@ export class ModelDetails implements OnInit, OnDestroy {
     const configuration = this.deployedConfiguration();
     const live = configuration?.deployment();
     if (!live?.available || live.maintenance || live.mixed_configuration || this.deployedBenchmarkIds().size) return null;
-    return configuration?.hasUnreportedBatchingLimit()
-      ? 'Live benchmark unverified · Batching limit not reported'
-      : 'Live benchmark unverified';
+    return configuration?.hasUnverifiedSettings()
+      ? 'Worker report has insufficient detail to match a benchmark'
+      : 'No benchmark matches the active settings';
   });
   readonly performanceViews = [
     { id: 'results', label: 'Overview', icon: 'pi-chart-line' },

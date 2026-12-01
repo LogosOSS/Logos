@@ -447,8 +447,8 @@ describe('Nightly progress', () => {
     const jump = timeline.querySelector<HTMLButtonElement>('.timeline-deployment')!;
     expect(timeline.querySelectorAll('.timeline-run')).toHaveLength(6);
     expect(marked()?.textContent).toContain('#8');
-    expect(marked()?.getAttribute('aria-label')).toContain('Currently deployed');
-    expect(jump.textContent).toContain('Deployed · #8');
+    expect(marked()?.getAttribute('aria-label')).toContain('Matches active settings');
+    expect(jump.textContent).toContain('Matches active settings · #8');
 
     timeline.querySelector<HTMLButtonElement>('.timeline-toggle')?.click();
     fixture.detectChanges();
@@ -483,7 +483,7 @@ describe('Nightly progress', () => {
 
     const content = fixture.nativeElement as HTMLElement;
     const picker = content.querySelector<HTMLSelectElement>('.timeline-dataset')!;
-    expect(picker.selectedOptions[0].textContent).toContain('Deployed ·');
+    expect(picker.selectedOptions[0].textContent).toContain('Matches active settings ·');
     expect(content.querySelector('.timeline-run--deployed')?.textContent).toContain('#2');
 
     picker.value = picker.options[0].value;

@@ -949,7 +949,7 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await resultsView(p, ids, ["Configuration & selection details"]);
+      await resultsView(p, ids, ["Benchmark history"]);
       const notes = p.locator(".excluded-runs > summary");
       if (await notes.isVisible()) {
         await notes.click();

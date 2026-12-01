@@ -284,17 +284,22 @@ The vertical axis shows output tokens per second (tok/s). Each stem starts at ze
 Trials show their change from the baseline of the same round, if available.
 Slower runs and excluded trials remain visible. Select a run to open its configuration and result in a dialog.
 The collapsed timeline shows up to six runs, including the current deployment when measured.
-A blue ring marks its benchmark. Select **Deployed** to find it or **Show all** to see the full timeline.
+A blue ring marks a benchmark with the same settings as the active worker.
+Select **Matches active settings** to find it or **Show all** to see the full timeline.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
 The timeline separates workloads and test settings. Measurements can span worker releases.
 Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
-**Parameter changes** under **Currently deployed** shows only the values that differ from the round baseline.
-It shows the active trial during a benchmark or the latest saved trial for the selected worker.
-Expand **Configuration & selection details** for **Run selection**.
-Expand **Serving settings** inside these details to see the full worker configuration.
-If a batching limit is unavailable, it shows **Not reported**.
-If no benchmark matches, then **Last confirmed adoption** can show the last adopted result and link to its benchmark.
-If a limit is unavailable and there is no saved adoption, then the summary shows **Live benchmark unverified**.
+**Currently deployed** shows the worker's latest runtime report for the selected model.
+Check the worker state and the time of its report.
+Select **Refresh** to request the current state from the worker.
+
+For an active replica, the card shows the reported serving settings.
+A sleeping or stopped lane can still report its configuration.
+If the model has no active lane, then the card shows any explicit settings the worker reports for it.
+During a benchmark or recovery, the card identifies temporary settings.
+
+Expand **Benchmark history** to inspect saved results and past adoption decisions.
+Select a trial in **Timeline** to compare its parameters with the round baseline.
 Open **Warnings and exclusions** to see a length warning or the reason Logos excluded a run.
 **Answer length changes** shows the baseline and trial token counts for each answer more than 20% shorter or longer. Request numbers follow the saved dataset order.
 A completed eligible winner is saved before the next trial starts.

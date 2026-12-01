@@ -16,6 +16,7 @@ class NightlyStatusRequest(BaseModel):
 
 
 class NightlySelectionStatusRequest(NightlyStatusRequest):
+    refresh_deployment: StrictBool = False
     length_comparison_id: int | None = Field(default=None, gt=0)
 
 
