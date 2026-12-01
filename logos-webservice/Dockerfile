@@ -14,7 +14,9 @@ ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=5"
 WORKDIR /build
 COPY pom.xml .
 
-RUN --mount=type=cache,target=/root/.m2 mvn dependency:go-offline -q
+# Maven caches missing releases. Recheck Central once if resolution failed.
+RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline \
+    || { sleep 5 && mvn -B -q -U dependency:go-offline; }
 
 FROM maven-project AS e2e-jdbc
 # Reuse the service's resolved dependencies when building the migration image.
