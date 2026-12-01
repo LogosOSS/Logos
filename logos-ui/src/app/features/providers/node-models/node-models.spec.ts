@@ -112,6 +112,16 @@ describe('NodeModels', () => {
     expect(cells[2].getAttribute('title')).toBe('Needs more memory.');
   });
 
+  it('says that a model with only an old calibration is not configured on the node', async () => {
+    await create(insights([model({ model_name: 'org/old', row: false, reported: false, configured: false, placement: null })]));
+
+    const root = fixture.nativeElement as HTMLElement;
+    const place = root.querySelector('[data-label="Placement"] .status')!;
+    expect(place.textContent?.replace(/\s+/g, ' ').trim()).toBe('Not configured');
+    expect(place.getAttribute('title')).toContain('does not list the model');
+    expect(root.querySelector('[data-label="Calibration"] .status')!.getAttribute('title')).toContain('Measured earlier');
+  });
+
   it('shows whether the worker is online', async () => {
     await create(insights([model()], false));
     expect(text()).toContain('Worker offline');
@@ -181,6 +191,14 @@ describe('NodeModels', () => {
       expect(component.connectOpen()).toBe(true);
       expect(component.connectOptions().map((o) => o.value)).toEqual(['org/m', 'org/z']);
       expect(component.catalogLoading()).toBe(false);
+    });
+
+    it('offers a model again that only an old calibration keeps in the list', async () => {
+      await create(insights([model(), model({ model_name: 'org/z', row: false, reported: false, configured: false })]));
+
+      await component.openConnect();
+
+      expect(component.connectOptions().map((o) => o.value)).toEqual(['org/m', 'org/z']);
     });
 
     it('adds the model without a placement and shows the new list', async () => {

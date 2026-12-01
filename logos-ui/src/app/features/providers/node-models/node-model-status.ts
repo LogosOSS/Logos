@@ -41,6 +41,11 @@ export function hasTuning(model: NodeModelInsight, stored: Record<string, unknow
   );
 }
 
+/** The node neither lists nor reports the model: only a calibration is left. */
+export function isUnlisted(model: NodeModelInsight): boolean {
+  return !model.row && !model.reported;
+}
+
 /** Calibration status of a model. */
 export function calibrationLabel(model: NodeModelInsight): CalibrationLabel {
   const { status, reason } = model.calibration;
@@ -48,7 +53,8 @@ export function calibrationLabel(model: NodeModelInsight): CalibrationLabel {
     return { text: 'Unsupported', tone: 'err', title: reason };
   }
   if (status === 'calibrated') {
-    return { text: 'Calibrated', tone: 'ok', title: null };
+    const title = isUnlisted(model) ? 'Measured earlier. The model is not in the configuration of this node.' : null;
+    return { text: 'Calibrated', tone: 'ok', title };
   }
   if (model.calibrating) {
     return { text: 'Calibrating…', tone: 'warn', title: null };
@@ -73,6 +79,15 @@ export interface PlacementLabel {
  */
 export function placementLabel(model: NodeModelInsight): PlacementLabel {
   const { status, reason } = model.calibration;
+  if (isUnlisted(model)) {
+    return {
+      text: 'Not configured',
+      tone: 'warn',
+      title:
+        'The configuration of this node does not list the model, so the worker does not offer it and no lane '
+        + 'can be loaded. Connect the model to add it again.',
+    };
+  }
   if (status === 'unsupported') {
     return { text: 'Not loadable', tone: 'err', title: reason };
   }

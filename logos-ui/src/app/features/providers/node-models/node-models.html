@@ -78,7 +78,8 @@
 <app-modal-form [visible]="connectOpen()" (visibleChange)="$event || closeConnect()" title="Connect model">
   <div class="form-body">
     <p class="form-intro">
-      Add a model from the Logos catalog to this node. It shows up in the list as not calibrated.
+      Add a model from the Logos catalog to this node. It uses a stored calibration if there is one, and shows up
+      as not calibrated otherwise.
     </p>
     <div class="form-field">
       <label class="field-label" for="connect-model">Model <span class="required">*</span></label>
