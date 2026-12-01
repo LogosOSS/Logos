@@ -196,31 +196,9 @@
   color: rgb(var(--color-typography-300));
 }
 
-.lg-input {
-  width: 100%;
-  height: 36px;
-  padding: 0 14px;
-  border-radius: 8px;
-  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
-  background: rgb(var(--input-fill) / var(--input-fill-opacity));
-  color: rgb(var(--color-typography-0));
-  font-size: var(--font-size-md);
-  outline: none;
-
-  &::placeholder {
-    color: rgb(var(--nav-item-text) / var(--nav-item-text-opacity));
-  }
-  &:focus {
-    border-color: rgb(var(--color-text-accent));
-    box-shadow: 0 0 0 3px rgb(var(--color-primary-400) / var(--opacity-soft));
-  }
-  &:disabled {
-    opacity: var(--opacity-disabled);
-    cursor: not-allowed;
-  }
-  &--mono {
-    font-family: var(--font-family-mono, ui-monospace, monospace);
-  }
+/* The list of builds opens over the panels below. */
+.lg-panel--open {
+  overflow: visible;
 }
 
 .new {
@@ -230,9 +208,26 @@
   gap: 12px;
 }
 
-.new__tag {
-  width: 320px;
-  flex: none;
+.new__build {
+  flex: 0 1 640px;
+  min-width: 0;
+}
+
+/* ── Dialog of a deployment ────────────────────────────────────────────── */
+.confirm-build {
+  margin: 0 0 8px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-100));
+  overflow-wrap: anywhere;
+}
+
+.confirm-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+  text-align: left;
 }
 
 .hints {
@@ -470,7 +465,10 @@
     padding-top: 40px;
   }
 
-  .new__tag,
+  .new__build {
+    flex-basis: 100%;
+  }
+
   .add__name {
     width: 100%;
   }

@@ -347,8 +347,43 @@ function prepareDeployments() {
   sql("UPDATE deployers SET last_seen_at = now() WHERE name IN ('Docs core host', 'Docs Local Worker')");
 }
 
-async function deploymentsPage(page) {
+// The list of builds comes from GitHub and the container registry, and so does the check of a tag. The documentation
+// stack asks neither: the browser answers both requests with these examples.
+const hoursAgo = (hours) => new Date(Date.now() - hours * 3600 * 1000).toISOString();
+const exampleBuild = (sha, title, hours) => ({ tag: sha, sha, title, committed_at: hoursAgo(hours), pull_request: null });
+const EXAMPLE_BUILDS = [
+  exampleBuild("9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e", "Show queue times for each provider", 1),
+  exampleBuild("4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c", "Add a filter to the permission audit log", 6),
+  exampleBuild("c1d8e5f2a9b6c3d0e7f4a1b8c5d2e9f6a3b0c7d4", "Speed up the statistics page", 28),
+  exampleBuild("27a9c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8", "Let an app admin rename a team", 76),
+];
+const REFUSAL =
+  "This Logos refuses the build, because it lacks database changes of the version that runs now " +
+  "(110_provider_monthly_spend_cap.xml). To undo a release, revert its code, keep its database change, " +
+  "and deploy the new build.";
+
+async function mockBuilds(page, refusal = null) {
+  await page.unroute("**/api/deployments/builds**");
+  await page.unroute("**/api/deployments/check**");
+  await page.route("**/api/deployments/builds**", (route) =>
+    route.fulfill({ json: { builds: EXAMPLE_BUILDS, error: null } }),
+  );
+  await page.route("**/api/deployments/check**", (route) => {
+    const tag = new URL(route.request().url()).searchParams.get("tag");
+    return route.fulfill({ json: { tag, refusal, warnings: [] } });
+  });
+}
+
+// Puts the part "New deployment" at the top of the viewport.
+async function showNewDeployment(page) {
+  await page
+    .locator('section[aria-label="New deployment"]')
+    .evaluate((section) => section.scrollIntoView({ block: "start" }));
+}
+
+async function deploymentsPage(page, refusal = null) {
   prepareDeployments();
+  await mockBuilds(page, refusal);
   await page.goto(BASE + "/deployments");
   await page.locator("table.deployers").waitFor();
   await page.locator("table.deployers .lg-dot--succeeded").nth(1).waitFor();
@@ -631,7 +666,8 @@ const SHOTS = [
     full: true,
     go: async (p) => {
       await deploymentsPage(p);
-      await p.fill("#deploy-tag", "1.0.3");
+      // The field fills with the newest build of main.
+      await p.waitForFunction(() => document.querySelector("#deploy-tag")?.value.length === 40);
     },
   },
   {
@@ -640,22 +676,45 @@ const SHOTS = [
     go: async (p) => {
       prepareDeployments();
       psql(RUNNING_DEPLOYMENT);
+      await mockBuilds(p);
       await p.goto(BASE + "/deployments");
       await p.locator(".node").nth(1).waitFor();
     },
     after: () => sql("DELETE FROM deployment_plans WHERE number = 143"),
   },
   {
+    file: "roles/logos-admin-deployments-picker.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await showNewDeployment(p);
+      await p.locator("#deploy-tag").click();
+      await p.getByRole("option").nth(3).waitFor();
+    },
+    after: (p) => p.keyboard.press("Escape"),
+  },
+  {
     file: "roles/logos-admin-deployments-confirm.png",
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);
-      await p.fill("#deploy-tag", "1.0.3");
       await button(p, "Deploy").click();
-      await p.getByText("Deploy 1.0.3?").waitFor();
+      await p.getByText("Deploy 9f2c4e1?").waitFor();
     },
     // Never confirm: the dialog would start a deployment.
     after: (p) => button(p, "Cancel").evaluate((b) => b.click()),
+  },
+  {
+    file: "roles/logos-admin-deployments-refused.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p, REFUSAL);
+      await showNewDeployment(p);
+      await p.locator("#deploy-tag").click();
+      await p.getByRole("option", { name: /Speed up the statistics page/ }).click();
+      await button(p, "Deploy").click();
+      await p.getByText("This Logos refuses the build").waitFor();
+    },
   },
   { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
   { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
