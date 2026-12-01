@@ -62,7 +62,15 @@ class LaneRestoreService:
         return len(entries)
 
     def forget(self, provider_id: int, lane_id: str | None = None) -> None:
-        """An operator unloads the lane on purpose: it is not put back."""
+        """An operator unloads the lane on purpose: it is not put back.
+
+        A restore step that already holds the lane's row stops at its next dispatch.
+        """
+        if lane_id is None:
+            fenced = [row["lane_id"] for row in journal.rows() if row["provider_id"] == provider_id]
+        else:
+            fenced = [lane_id]
+        self._dismissed.update((provider_id, lane) for lane in fenced)
         journal.forget(provider_id, lane_id)
         self._release(provider_id, lane_id)
 

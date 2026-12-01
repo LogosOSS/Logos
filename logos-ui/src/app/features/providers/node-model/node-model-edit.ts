@@ -1,4 +1,8 @@
-import { CalibrationPair, CalibrationResult, NodeConfigEntry } from '../../../shared/models/node-config.model';
+import {
+  CalibrationPair,
+  CalibrationResult,
+  NodeConfigEntry,
+} from '../../../shared/models/node-config.model';
 import { errorDetail } from '../../../shared/utils/error-detail';
 import { AdvancedDraft, applyAdvanced } from './node-model-advanced';
 
@@ -26,7 +30,9 @@ export interface SaveFailure {
 }
 
 /** Whole GB the KV slider may take, inside the measured window. */
-export function kvWindowGb(result: CalibrationResult | null): { min: number; max: number } | null {
+export function kvWindowGb(
+  result: CalibrationResult | null,
+): { min: number; max: number } | null {
   if (!result || result.kv_min_mb == null || result.kv_max_mb == null) {
     return null;
   }
@@ -42,7 +48,11 @@ export function kvWindowGb(result: CalibrationResult | null): { min: number; max
  * nothing about a smaller one. Logos and the worker judge a placement by the same rule, so a context
  * offered here is never marked outdated at once.
  */
-export function contextCapacity(pairs: CalibrationPair[], kvGb: number, limit: number | null | undefined): number | null {
+export function contextCapacity(
+  pairs: CalibrationPair[],
+  kvGb: number,
+  limit: number | null | undefined,
+): number | null {
   const points = pairs
     .filter((p) => p.kv_mb != null && p.max_model_len != null)
     .map((p) => ({ kv: p.kv_mb as number, len: p.max_model_len as number }));
@@ -54,21 +64,62 @@ export function contextCapacity(pairs: CalibrationPair[], kvGb: number, limit: n
   const len = reachable.length > 0 ? Math.max(...reachable) : 0;
   const capped = limit ? Math.min(len, limit) : len;
   // One step is the smallest context to offer, but never more than the model itself allows.
-  const stepped = Math.max(CONTEXT_STEP, Math.floor(capped / CONTEXT_STEP) * CONTEXT_STEP);
+  const stepped = Math.max(
+    CONTEXT_STEP,
+    Math.floor(capped / CONTEXT_STEP) * CONTEXT_STEP,
+  );
   return limit ? Math.min(stepped, limit) : stepped;
 }
 
-export function samePlacement(a: Placement | null, b: Placement | null): boolean {
-  return a !== null && b !== null && a.tp === b.tp && a.kvGb === b.kvGb && a.ctx === b.ctx;
+export function samePlacement(
+  a: Placement | null,
+  b: Placement | null,
+): boolean {
+  return (
+    a !== null &&
+    b !== null &&
+    a.tp === b.tp &&
+    a.kvGb === b.kvGb &&
+    a.ctx === b.ctx
+  );
+}
+
+const PLACEMENT_KEYS = [
+  'tensor_parallel_size',
+  'kv_cache_memory_bytes',
+  'max_model_len',
+];
+
+/** Whether any of TP, KV cache and context is stored, even when the others are not. */
+export function hasStoredPlacement(
+  entry: NodeConfigEntry | undefined,
+): boolean {
+  return (
+    !!entry &&
+    PLACEMENT_KEYS.some(
+      (key) => key in entry.capability || key in entry.overrides,
+    )
+  );
 }
 
 /** The list without TP, KV cache and context of one model. */
-export function withoutPlacement(entries: NodeConfigEntry[], model: string): NodeConfigEntry[] {
-  const keys = ['tensor_parallel_size', 'kv_cache_memory_bytes', 'max_model_len'];
+export function withoutPlacement(
+  entries: NodeConfigEntry[],
+  model: string,
+): NodeConfigEntry[] {
+  const keys = PLACEMENT_KEYS;
   const without = (values: Record<string, unknown>) =>
-    Object.fromEntries(Object.entries(values).filter(([key]) => !keys.includes(key)));
+    Object.fromEntries(
+      Object.entries(values).filter(([key]) => !keys.includes(key)),
+    );
   return entries.map((e) =>
-    e.model_name === model ? { ...e, capability: without(e.capability), overrides: without(e.overrides) } : e,
+    e.model_name === model
+      ? {
+          ...e,
+          capability: without(e.capability),
+          overrides: without(e.overrides),
+        }
+      : e,
   );
 }
 
@@ -102,12 +153,23 @@ export function withPlacement(
   if (entries.some((e) => e.model_name === model)) {
     return entries.map((e) => (e.model_name === model ? placed(e) : e));
   }
-  return [...entries, placed({ model_name: model, capability: {}, overrides: {} })];
+  return [
+    ...entries,
+    placed({ model_name: model, capability: {}, overrides: {} }),
+  ];
 }
 
 /** The list with the settings of one model changed and its placement left as it is. */
-export function withSettings(entries: NodeConfigEntry[], model: string, advanced: AdvancedDraft): NodeConfigEntry[] {
-  const current = entries.find((e) => e.model_name === model) ?? { model_name: model, capability: {}, overrides: {} };
+export function withSettings(
+  entries: NodeConfigEntry[],
+  model: string,
+  advanced: AdvancedDraft,
+): NodeConfigEntry[] {
+  const current = entries.find((e) => e.model_name === model) ?? {
+    model_name: model,
+    capability: {},
+    overrides: {},
+  };
   const changed = applyAdvanced(current, advanced);
   return entries.some((e) => e.model_name === model)
     ? entries.map((e) => (e.model_name === model ? changed : e))
@@ -116,13 +178,25 @@ export function withSettings(entries: NodeConfigEntry[], model: string, advanced
 
 /** What a failed save means for the editor, from the HTTP answer of Logos. */
 export function saveFailure(e: unknown): SaveFailure {
-  const response = (e as { status?: number; error?: { error?: string; errors?: ErrorItem[] }; message?: string }) ?? {};
-  const text = response.error?.error || response.message || 'The configuration could not be saved.';
+  const response =
+    (e as {
+      status?: number;
+      error?: { error?: string; errors?: ErrorItem[] };
+      message?: string;
+    }) ?? {};
+  const text =
+    response.error?.error ||
+    response.message ||
+    'The configuration could not be saved.';
   switch (response.status) {
     case 409:
       return { kind: 'conflict', message: text, items: [] };
     case 400:
-      return { kind: 'rejected', message: text, items: response.error?.errors ?? [] };
+      return {
+        kind: 'rejected',
+        message: text,
+        items: response.error?.errors ?? [],
+      };
     case 0:
     case 502:
     case 503:
@@ -134,5 +208,7 @@ export function saveFailure(e: unknown): SaveFailure {
 
 /** Why a page could not load: the message of the server, else the transport's, else the page's own wording. */
 export function loadFailure(e: unknown, fallback: string): string {
-  return errorDetail(e) || (e as { message?: string } | null)?.message || fallback;
+  return (
+    errorDetail(e) || (e as { message?: string } | null)?.message || fallback
+  );
 }

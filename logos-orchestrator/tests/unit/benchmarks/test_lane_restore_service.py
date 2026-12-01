@@ -529,6 +529,44 @@ def test_a_dismissal_while_the_notification_is_sent_stops_the_load(table, monkey
     assert table.rows == {}
 
 
+def test_an_operator_unload_while_the_notification_is_sent_stops_the_load(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    holder = {}
+
+    async def slow_notify(*args, **kwargs):  # noqa: ARG001
+        holder["entered"].set()
+        await holder["event"].wait()
+        return True
+
+    service = _service([_lane()], planner=_Planner(locked={LANE}), notify=slow_notify)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+    table.rows[(PROVIDER, LANE)].update(attempts=1)  # a notification is due
+
+    async def run():
+        holder["event"], holder["entered"] = asyncio.Event(), asyncio.Event()
+        await service.kick()
+        await holder["entered"].wait()
+        await asyncio.to_thread(service.forget, PROVIDER, LANE)  # the planner's unload path
+        holder["event"].set()
+        await asyncio.gather(*service._tasks.values())
+
+    asyncio.run(run())
+
+    assert restorer.added == []
+    assert table.rows == {}
+
+
+def test_unloading_a_whole_worker_fences_every_journaled_lane(table):
+    service = _service([_lane()])
+    service.journal_lanes(PROVIDER)
+
+    service.forget(PROVIDER)
+
+    assert (PROVIDER, LANE) in service._dismissed
+
+
 def test_a_dismissal_is_forgotten_once_the_lane_is_journaled_again(table, monkeypatch):
     restorer = _Restorer()
     _use(monkeypatch, restorer)
