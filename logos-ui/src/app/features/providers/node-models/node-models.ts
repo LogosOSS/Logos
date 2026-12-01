@@ -11,7 +11,7 @@ import { AppSelectOption, SelectComponent } from '../../../shared/components/sel
 import { loadFailure, saveFailure } from '../node-model/node-model-edit';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { describePlacement } from '../node-model/node-model-format';
-import { CalibrationLabel, calibrationLabel, PlacementLabel, placementLabel } from './node-model-status';
+import { CalibrationLabel, calibrationLabel, isUnlisted, PlacementLabel, placementLabel } from './node-model-status';
 
 /** The models of one logosnode: calibration and configuration state. */
 @Component({
@@ -43,9 +43,9 @@ export class NodeModels implements OnInit {
   readonly catalogLoading = signal(false);
   private readonly catalogNames = signal<string[]>([]);
 
-  /** Catalog models this node does not list yet. */
+  /** Catalog models the node does not list; an unlisted one may return. */
   readonly connectOptions = computed<AppSelectOption[]>(() => {
-    const listed = new Set(this.models().map((m) => m.model_name));
+    const listed = new Set(this.models().filter((m) => !isUnlisted(m)).map((m) => m.model_name));
     return this.catalogNames()
       .filter((name) => !listed.has(name))
       .map((name) => ({ value: name, label: name }));

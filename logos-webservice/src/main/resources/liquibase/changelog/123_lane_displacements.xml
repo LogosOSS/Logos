@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- Lanes a maintenance run may stop on a worker, kept until each one
+         serves again. The orchestrator writes a row before the run starts and
+         deletes it once the lane is confirmed ready, or an operator dismisses
+         it. A row whose restore keeps failing stays, with its last error. -->
+    <changeSet id="123-lane-displacements" author="LogosOSS">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="lane_displacements"/></not>
+        </preConditions>
+        <sql>
+            CREATE TABLE lane_displacements (
+                provider_id     INTEGER NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
+                lane_id         TEXT NOT NULL,
+                model_name      TEXT NOT NULL,
+                lane_config     JSONB NOT NULL,
+                sleeping        BOOLEAN NOT NULL DEFAULT false,
+                reason          TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'failed')),
+                attempts        INTEGER NOT NULL DEFAULT 0,
+                last_error      TEXT,
+                next_attempt_at TIMESTAMPTZ,
+                notified_at     TIMESTAMPTZ,
+                displaced_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (provider_id, lane_id)
+            );
+        </sql>
+        <rollback>
+            <sql>DROP TABLE IF EXISTS lane_displacements;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

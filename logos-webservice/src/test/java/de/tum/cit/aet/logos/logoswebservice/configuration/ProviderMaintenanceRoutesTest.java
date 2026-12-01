@@ -82,6 +82,36 @@ class ProviderMaintenanceRoutesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"/logosdb/maintenance", "/logosdb/providers/logosnode/maintenance"})
+    void laneRestoreRetryAndDismissForwardTheLane(String path) throws Exception {
+        when(workerAdminClient.retryLaneRestore(12, "lane-a"))
+            .thenReturn(ResponseEntity.ok(Map.of("retrying", true)));
+        when(workerAdminClient.dismissLaneRestore(12, "lane-a"))
+            .thenReturn(ResponseEntity.ok(Map.of("dismissed", true)));
+
+        mvc.perform(post(path + "/lane_restore/retry")
+                .contentType("application/json")
+                .content("{\"provider_id\":12,\"lane_id\":\"lane-a\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.retrying").value(true));
+        mvc.perform(post(path + "/lane_restore/dismiss")
+                .contentType("application/json")
+                .content("{\"provider_id\":12,\"lane_id\":\"lane-a\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dismissed").value(true));
+        verify(workerAdminClient).retryLaneRestore(12, "lane-a");
+        verify(workerAdminClient).dismissLaneRestore(12, "lane-a");
+    }
+
+    @Test
+    void laneRestoreNeedsProviderAndLane() throws Exception {
+        mvc.perform(post("/logosdb/maintenance/lane_restore/retry")
+                .contentType("application/json").content("{\"provider_id\":12}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("provider_id and lane_id are required"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/logosdb/maintenance", "/logosdb/providers/logosnode/maintenance"})
     void recoveryReleaseForwardsTheDeploymentAndForce(String path) throws Exception {
         when(workerAdminClient.releaseRecovery(31, true))
             .thenReturn(ResponseEntity.ok(Map.of("released", true, "forced", true)));

@@ -33,7 +33,9 @@ public enum NotificationType {
     /** Benchmark results are ready for review (audience: Logos admin). */
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
-    calibration_failed;
+    calibration_failed,
+    /** A lane a calibration stopped did not return (audience: Logos admin). */
+    lane_restore_failed;
 
     /** @return the type whose value equals {@code value}, if any. */
     public static Optional<NotificationType> fromValue(String value) {

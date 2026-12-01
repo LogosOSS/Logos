@@ -25,6 +25,7 @@ def _request(authorization: str = "Bearer secret") -> MagicMock:
 @pytest.fixture
 def coordinator(monkeypatch):
     service = MagicMock()
+    service.lane_restore = None
     monkeypatch.setattr(module, "_INTERNAL_SECRET", "secret")
     monkeypatch.setattr(module._main, "_maintenance_coordinator", service)
     monkeypatch.setattr(module, "_resolve_provider_name", lambda pid: f"worker-{pid}")
@@ -160,3 +161,60 @@ async def test_node_release_forwards_selected_identity(coordinator, monkeypatch)
     )
     assert result == {"released": True}
     service.admin_release.assert_called_once_with(1, "d1")
+
+
+@pytest.fixture
+def lane_restore(coordinator):
+    coordinator.lane_restore = MagicMock()
+    coordinator.lane_restore.status = AsyncMock(return_value=[{"lane_id": "a"}])
+    coordinator.lane_restore.retry = AsyncMock(return_value=True)
+    coordinator.lane_restore.dismiss = AsyncMock(return_value=1)
+    return coordinator.lane_restore
+
+
+async def test_status_lists_the_lanes_still_to_come_back(coordinator, lane_restore):
+    coordinator.slot_status.return_value = {"calibrations": [], "benchmarks": [], "recoveries": []}
+    status = await module.internal_maintenance_status(_request())
+    assert status["lane_restores"] == [{"lane_id": "a"}]
+
+
+async def test_retry_and_dismiss_reach_the_restore_service(lane_restore):
+    body = module.InternalLaneRestoreRequest(provider_id=3, lane_id="a")
+    assert (await module.internal_retry_lane_restore(body, _request()))["retrying"] is True
+    assert (await module.internal_dismiss_lane_restore(body, _request()))["dismissed"] is True
+    lane_restore.retry.assert_awaited_once_with(3, "a")
+    lane_restore.dismiss.assert_awaited_once_with(3, "a")
+
+
+async def test_retry_and_dismiss_of_a_lane_that_is_gone_answer_404(lane_restore):
+    lane_restore.retry.return_value = False
+    lane_restore.dismiss.return_value = 0
+    body = module.InternalLaneRestoreRequest(provider_id=3, lane_id="a")
+    for call in (module.internal_retry_lane_restore, module.internal_dismiss_lane_restore):
+        with pytest.raises(HTTPException) as exc:
+            await call(body, _request())
+        assert exc.value.status_code == 404
+
+
+async def test_retry_and_dismiss_need_the_secret_and_the_service(coordinator, monkeypatch):
+    body = module.InternalLaneRestoreRequest(provider_id=3, lane_id="a")
+    for call in (module.internal_retry_lane_restore, module.internal_dismiss_lane_restore):
+        with pytest.raises(HTTPException) as exc:
+            await call(body, _request("Bearer wrong"))
+        assert exc.value.status_code == 401
+        coordinator.lane_restore = None
+        with pytest.raises(HTTPException) as exc:
+            await call(body, _request())
+        assert exc.value.status_code == 503
+
+
+async def test_a_dismissal_the_planner_cannot_record_answers_409_and_keeps_the_lane(lane_restore):
+    from logos.capacity.capacity_planner import RestoreRecordError
+
+    lane_restore.dismiss.side_effect = RestoreRecordError("the record could not be updated")
+    body = module.InternalLaneRestoreRequest(provider_id=3, lane_id="a")
+
+    with pytest.raises(HTTPException) as exc:
+        await module.internal_dismiss_lane_restore(body, _request())
+
+    assert exc.value.status_code == 409

@@ -207,6 +207,24 @@ def test_a_saved_configuration_is_stored_and_pushed_to_the_worker(env):
     assert registry.sent == [(7, SYNC_NODE_CONFIG_ACTION, _STORED)]
 
 
+def test_a_save_keeps_the_form_of_numbers_that_did_not_change(env, monkeypatch):
+    db, registry = env()
+    stored = {
+        "revision": 3,
+        "yaml_imported": True,
+        "entries": [{"model_name": "org/a", "capability": {"min_context_fraction": 1.0}, "overrides": {}}],
+    }
+    monkeypatch.setattr(db, "get_node_config", lambda provider_id: dict(stored))
+
+    _replace([_entry(capability={"min_context_fraction": 1}, overrides={"max_num_seqs": 8})])
+
+    saved = db.replaced[0][1][0]
+    assert repr(saved["capability"]["min_context_fraction"]) == "1.0"
+    assert saved["overrides"] == {"max_num_seqs": 8}
+    checked = registry.validated[0][1]["entries"][0]
+    assert repr(checked["capability"]["min_context_fraction"]) == "1.0"
+
+
 def test_an_invalid_configuration_is_rejected_before_anything_is_written(env):
     db, _ = env()
     status, body = _body(_replace([_entry(capability={"tensor_parallel_size": 0})]))
