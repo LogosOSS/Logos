@@ -101,7 +101,7 @@
                     type="button"
                     class="btn-lane-lock"
                     [class.btn-lane-lock--locked]="locked"
-                    [disabled]="lockingLaneId() !== null"
+                    [disabled]="lockingLaneId() !== null || unloadingLaneIds().has(row.laneId)"
                     [attr.aria-pressed]="locked"
                     [attr.aria-label]="(locked ? 'Unlock lane ' : 'Lock lane warm ') + row.laneId"
                     [title]="locked
@@ -199,19 +199,26 @@
             }
 
             <div class="lane-stats">
-              @if (row.lane.gpu_cache_usage_percent != null) {
+              @let usage = row.lane.gpu_cache_usage_percent;
+              @let budget = row.lane.kv_cache_bytes_per_gpu;
+              @if (usage != null || budget) {
                 <div class="kv-section">
                   <div class="kv-header">
-                    <span class="stat-label" title="Share of the GPU KV block pool held by in-flight requests. Idle prefix-cached blocks are not included in this gauge (vLLM does not expose a separate prefix-cache fill metric yet).">KV cache</span>
-                    <span class="stat-value" [style.color]="row.kvColor">{{ row.lane.gpu_cache_usage_percent.toFixed(1) }}%</span>
+                    <span class="stat-label">
+                      KV cache
+                      @if (budget) {
+                        <span class="stat-value neutral" title="Cache budget per GPU when this lane is awake">({{ budget / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB/GPU)</span>
+                      }
+                    </span>
+                    @if (usage != null) {
+                      <span class="stat-value" [style.color]="row.kvColor" title="Share of the GPU KV block pool held by in-flight requests">{{ usage.toFixed(1) }}%</span>
+                    }
                   </div>
-                  <div class="bar-track">
-                    <div
-                      class="bar-fill"
-                      [style.width.%]="minKvPct(row.lane.gpu_cache_usage_percent)"
-                      [style.background]="row.kvColor"
-                    ></div>
-                  </div>
+                  @if (usage != null) {
+                    <div class="bar-track">
+                      <div class="bar-fill" [style.width.%]="minKvPct(usage)" [style.background]="row.kvColor"></div>
+                    </div>
+                  }
                 </div>
               }
               <div class="metrics-row">
@@ -278,10 +285,19 @@
                 @if (selectedModel() && laneKvOptions().length) {
                   <label class="lane-load__field">
                     <span>KV cache per GPU</span>
-                    <select class="lane-load__select" [value]="laneKv() ?? ''" (change)="selectLaneKv($event)">
-                      <option value="">Auto (worker default)</option>
+                    <select class="lane-load__select" (change)="selectLaneKv($event)">
+                      @if (!laneKvDefault()?.measured) {
+                        <option value="" [selected]="laneKvSelection() === ''" [disabled]="!laneKvDefault()">
+                          @if (laneKvDefault(); as fallback) {
+                            {{ fallback.bytes / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB
+                            @if (fallback.context) { · {{ fallback.context | number }} tokens }
+                          } @else {
+                            Worker default not reported
+                          }
+                        </option>
+                      }
                       @for (choice of laneKvOptions(); track choice.mib) {
-                        <option [value]="choice.mib">
+                        <option [value]="choice.mib" [selected]="laneKvSelection() === choice.mib">
                           {{ choice.mib / 1024 | number: '1.0-2' }} GiB · {{ choice.context | number }} tokens
                           @if (choice.parallelity !== null) {
                             · {{ choice.parallelity | number: '1.1-2' }}×
@@ -294,20 +310,30 @@
               </div>
               @if (selectedModel()) {
                 @if (laneKvOptions().length) {
-                  <span class="lane-load__hint">× estimates parallel requests at the shown context length.</span>
+                  <span class="lane-load__hint">
+                    @if (laneKvDefault(); as fallback) {
+                      Worker default: {{ fallback.bytes / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB per GPU.
+                    }
+                    × estimates parallel requests at the shown context length.
+                  </span>
                 } @else if (laneKvLoading()) {
                   <span class="lane-load__hint">Checking calibrated KV cache options…</span>
-                } @else if (laneKvInsight()?.configured_kv; as pinned) {
-                  <span class="lane-load__hint">This model uses the worker’s fixed KV cache ({{ pinned }}).</span>
+                } @else if (laneKvDefault(); as fallback) {
+                  <span class="lane-load__hint">
+                    {{ laneKvInsight()?.configured_kv ? 'Fixed worker KV cache' : 'Worker default KV cache' }}:
+                    {{ fallback.bytes / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB per GPU.
+                  </span>
                 } @else if (laneKvReadFailed()) {
-                  <span class="lane-load__hint">KV cache options could not be loaded. Auto is still available.</span>
+                  <span class="lane-load__hint">KV cache options could not be loaded. The worker will size the cache.</span>
+                } @else {
+                  <span class="lane-load__hint">No numeric default reported. The worker will size the cache.</span>
                 }
               }
               <div class="lane-load__actions">
                 <button
                   class="btn-load"
                   type="button"
-                  [disabled]="selectedModel() == null || addingLane()"
+                  [disabled]="selectedModel() == null || addingLane() || laneKvLoading()"
                   (click)="handleAddLane()"
                 >
                   @if (addingLane()) {

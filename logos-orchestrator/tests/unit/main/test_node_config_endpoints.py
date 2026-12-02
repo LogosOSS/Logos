@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 from logos.dbutils.dbrequest import (
+    InternalNodeConfigInsightsRequest,
     InternalNodeConfigReplaceRequest,
     InternalNodeConfigRequest,
     LogosNodeConfigGetRequest,
@@ -485,7 +486,9 @@ def test_the_insights_gather_profiles_benchmarks_and_the_live_worker(internal, m
     monkeypatch.setattr(internal_mod, "extract_serving_configuration", lambda snapshot, model: {"max_model_len": 1})
 
     result = asyncio.run(
-        internal_mod.internal_logosnode_node_config_insights(InternalNodeConfigRequest(provider_id=7), request=None)
+        internal_mod.internal_logosnode_node_config_insights(
+            InternalNodeConfigInsightsRequest(provider_id=7), request=None
+        )
     )
 
     (model,) = result["models"]
@@ -499,6 +502,8 @@ def test_the_insights_gather_profiles_benchmarks_and_the_live_worker(internal, m
 def test_the_insights_of_an_unknown_node_answer_404(internal):
     internal(_FakeDB(provider_exists=False))
     response = asyncio.run(
-        internal_mod.internal_logosnode_node_config_insights(InternalNodeConfigRequest(provider_id=7), request=None)
+        internal_mod.internal_logosnode_node_config_insights(
+            InternalNodeConfigInsightsRequest(provider_id=7), request=None
+        )
     )
     assert response.status_code == 404

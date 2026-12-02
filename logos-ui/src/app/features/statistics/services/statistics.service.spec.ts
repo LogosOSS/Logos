@@ -117,8 +117,8 @@ describe('manual lane calibration API', () => {
 
   it('requests calibration for the selected worker', async () => {
     const http = TestBed.inject(HttpTestingController);
-    const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7);
-    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/node_config/insights' });
+    const pending = TestBed.inject(StatisticsService).getLaneKvInsights(7, 'org/model-a');
+    const request = http.expectOne({ method: 'POST', url: '/api/logosdb/node_config/insights?laneModel=org/model-a' });
     expect(request.request.body).toEqual({ provider_id: 7 });
     request.flush({ models: [] });
     expect((await pending).models).toEqual([]);
