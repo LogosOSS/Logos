@@ -4939,6 +4939,9 @@ class LaneManager:
             active_requests=active_requests,
             loaded_models=loaded_models,
             lane_config=lc,
+            nightly_engine_fingerprint=(
+                getattr(handle, "nightly_engine_fingerprint", None) if collect_telemetry else None
+            ),
             nightly_vllm_version=nightly_vllm_version,
             nightly_prefix_caching_checked=nightly_vllm_version is not None,
             nightly_blocked_vllm_fields=nightly_blocked_vllm_fields,

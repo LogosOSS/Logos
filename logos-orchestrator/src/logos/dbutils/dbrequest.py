@@ -304,6 +304,10 @@ class InternalNodeConfigRequest(BaseModel):
     provider_id: int
 
 
+class InternalNodeConfigInsightsRequest(InternalNodeConfigRequest):
+    lane_model: str | None = None
+
+
 class InternalNodeConfigReplaceRequest(InternalNodeConfigRequest):
     # The admin's user id from the JWT; None stores no author
     user_id: Optional[int] = None

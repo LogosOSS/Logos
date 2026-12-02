@@ -142,11 +142,15 @@ again.
 
 1. Open **Statistics → Local Providers**.
 2. Click **Load lane** and select the model.
-3. Select **Auto**, or select a calibrated size under **KV cache per GPU**.
+3. Keep the preselected worker default or select another calibrated size under **KV cache per GPU**.
 4. Click **Load**.
 
 Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
-The estimate does not show live capacity. A fixed worker KV cache takes priority over this choice.
+The estimate does not show live capacity. The worker default previews the current placement plan and can change before
+the load starts if available GPU memory changes. A fixed worker KV cache takes priority over this choice.
+Once the lane is loaded, its reported budget appears beside **KV cache** in GiB per GPU. The percentage and bar show current usage when available.
+Manually unloading a lane clears that lane’s lock; a new load must be locked again if it should stay warm.
+A worker-wide lock is unaffected.
 
 ![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
 
@@ -310,7 +314,7 @@ Select a run to open the benchmark dialog with its settings and any reason for e
 Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
 Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
-Automatic adoption requires a lower median response time and a p95 at or below the same-round baseline.
+Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
@@ -395,7 +399,9 @@ The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
 Each night measures production settings and searches around the previous winner.
 Eligible improvements over the current baseline apply automatically after the worker confirms its configuration and model readiness.
-Otherwise, production settings return after each round. The pairs take turns until the window ends.
+The scheduler tests each worker’s selected models in sequence.
+Rounds for the same model can share the measured baseline within the window.
+The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
 The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
