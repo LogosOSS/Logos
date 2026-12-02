@@ -5,14 +5,19 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
 import com.sun.net.httpserver.HttpServer;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -30,6 +35,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -59,6 +65,7 @@ import static org.mockito.Mockito.when;
 
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.LaneLockService;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.PriceUpdaterService;
+import de.tum.cit.aet.logos.logoswebservice.configuration.service.ProviderService;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.ModelCapabilitiesUpdaterService;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorModelSyncClient;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorNotificationService;
@@ -85,6 +92,8 @@ class ProviderControllerTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired DataSource dataSource;
+    @Autowired TransactionTemplate transactions;
+    @Autowired ProviderService providerService;
     @Autowired LaneLockService laneLockService;
     @MockitoBean JwtDecoder jwtDecoder;
     // Mocked so the price refresh triggered by connect_model_provider does not
@@ -127,6 +136,33 @@ class ProviderControllerTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0].id").value(6001))
             .andExpect(jsonPath("$[1].id").value(5900));
+    }
+
+    @Test
+    void providerOrderAndConcurrentCloudKeyReplacementBothCommit() throws Exception {
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, auth_name, auth_format)
+            VALUES (6002, 'Example second provider', 'https://example.invalid', 'cloud', '', '')
+            """);
+        List<Integer> expected = List.of(6001, 6002);
+        List<Integer> reordered = List.of(6002, 6001);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            Future<?> orderChange = transactions.execute(transaction -> {
+                // Hold the row at the point where key replacement has read the provider for update.
+                int editorPid = jdbc.queryForObject(
+                    "SELECT pg_backend_pid() FROM providers WHERE id = 6001 FOR UPDATE", Integer.class);
+                var pending = executor.submit(() -> providerService.setCloudProviderOrder(expected, reordered));
+                Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))",
+                    Boolean.class, editorPid));
+                providerService.replaceCloudKey(6001, null, "updated-test-key", false);
+                return pending;
+            });
+            orderChange.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals("updated-test-key", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        assertEquals(reordered, jdbc.queryForList(
+            "SELECT id FROM providers WHERE provider_type = 'cloud' ORDER BY cloud_routing_position", Integer.class));
     }
 
     @Test

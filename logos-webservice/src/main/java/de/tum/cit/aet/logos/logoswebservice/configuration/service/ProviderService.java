@@ -97,8 +97,8 @@ public class ProviderService {
             throw new IllegalArgumentException("The new order must contain each expected cloud provider once.");
         }
         // Concurrent inserts, deletes, type changes and reorder requests must agree on membership.
-        // Ordinary gateway reads continue while the administrator changes the order.
-        jdbc.execute("LOCK TABLE providers IN SHARE ROW EXCLUSIVE MODE");
+        // Wait for row-locking editors before acquiring the table lock. Plain gateway reads can continue.
+        jdbc.execute("LOCK TABLE providers IN EXCLUSIVE MODE");
         List<Integer> current = jdbc.queryForList(
             "SELECT id FROM providers WHERE provider_type = 'cloud' ORDER BY cloud_routing_position", Integer.class);
         if (!expectedIds.equals(current)) {
