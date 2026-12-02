@@ -33,6 +33,17 @@ def main() -> int:
     agent = nixl.nixl_agent("logos-capability-probe", nixl.nixl_agent_config(backends=["UCX"]))
     if "VRAM_SEG" not in agent.get_backend_mem_types("UCX"):
         return 1
+    # Exercise the same per-tensor registration path used by ModelExpress.
+    # This agent keeps its metadata local and starts no peer listener.
+    tensor = torch.empty(4096, dtype=torch.uint8, device="cuda:0")
+    handle = agent.register_memory([tensor], backends=["UCX"])
+    if handle is None:
+        return 1
+    try:
+        if not agent.get_agent_metadata():
+            return 1
+    finally:
+        agent.deregister_memory(handle, backends=["UCX"])
     identity = (
         version("vllm"),
         str(torch.__version__),

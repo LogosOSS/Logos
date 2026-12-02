@@ -119,6 +119,9 @@ async def test_attach_routes_drains_sleeps_and_wakes(engine_api):
         assert lane.routing_url == "http://127.0.0.1:8000"
         assert lane.vram_source == "unknown"
         await manager.decrement_active_requests("engine")
+        with pytest.raises(ValueError, match="level 2"):
+            await manager.sleep_lane("engine", level=2)
+        assert "/sleep" not in engine_api.paths
         assert (await manager.sleep_lane("engine")).runtime_state == "sleeping"
         with pytest.raises(LaneNotServingError):
             await manager.acquire_lane_for_infer("engine")
@@ -166,6 +169,7 @@ async def test_runtime_health_uses_actual_engine_and_central_profile(engine_api)
         status = await build_runtime_status(app)
         assert status.devices.mode == "none" and not status.devices.telemetry_available
         assert not status.devices.devices and not status.supports_nightly_gpu_budget
+        assert status.reserved_engine_lane_id == "engine" and not status.supports_benchmark_restart
         assert status.capacity.free_memory_mb == 0
         assert status.node_health["sensors"]["engine"]["state"] == "ok"
         assert "gpu" not in status.node_health["sensors"]
@@ -203,3 +207,30 @@ async def test_lifespan_never_starts_local_gpu_processes(engine_api, monkeypatch
         assert isinstance(app.state.lane_manager, AttachedLaneManager)
         assert (await app.state.lane_manager.get_all_statuses())[0].runtime_state == "loaded"
     assert app.state.lane_manager.engine._http is None
+
+
+@pytest.mark.asyncio
+async def test_central_drift_revokes_inference_until_a_new_matching_revision(engine_api):
+    cfg = config()
+    entry = {"model_name": MODEL, "capability": {}, "overrides": {}}
+    cfg.logos.node_entries = [entry]
+    app = main.create_app()
+    manager = lane_manager()
+    app.state.config = cfg
+    app.state.lane_manager = manager
+    bridge = LogosBridgeClient(app, cfg.logos)
+    await manager.attach()
+    try:
+        assert not (await bridge._handle_sync_node_config({"revision": 3, "entries": []}))["ok"]
+        assert not (await bridge._handle_sync_node_config({"revision": 2, "entries": [entry]}))["ok"]
+        with pytest.raises(LaneNotServingError):
+            await manager.acquire_lane_for_infer("engine")
+        assert (await bridge._handle_sync_node_config({"revision": 4, "entries": [entry]}))["ok"]
+        assert cfg.logos.capabilities_models == [MODEL]
+        assert not (await bridge._handle_sync_node_settings({"revision": 1, "settings": {"gpu_devices": "0"}}))["ok"]
+        assert cfg.logos.capabilities_models == []
+        assert (await bridge._handle_sync_node_settings({"revision": 2, "settings": {}}))["ok"]
+        assert (await manager.acquire_lane_for_infer("engine")).runtime_state == "loaded"
+        await manager.decrement_active_requests("engine")
+    finally:
+        await manager.close()

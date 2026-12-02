@@ -2,15 +2,23 @@
 
 import re
 
+from logos_worker_node.model_express_transport import transport_unsupported
+
 
 class PeerLoadEvidence:
     def __init__(self) -> None:
         self._main = False
         self._transferred = False
         self.verified = False
+        self.transport_rejected = False
 
     def observe(self, line: str) -> None:
         """Track the transfer, subsequent strategy fallback and final loader result."""
+        if transport_unsupported(line):
+            self.transport_rejected = True
+            self.verified = False
+        if self.transport_rejected:
+            return
         _, rank, message = line.partition("[Worker 0] ")
         if not rank:
             return

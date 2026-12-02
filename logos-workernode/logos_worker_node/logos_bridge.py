@@ -814,7 +814,6 @@ class LogosBridgeClient:
             return False
         self._last_runtime_signature = signature
         self._last_runtime_payload = payload
-        self._last_status_sent_at = datetime.now(timezone.utc)
         message: dict[str, Any] = {
             "type": "status",
             "worker_id": self.worker_id,
@@ -827,6 +826,7 @@ class LogosBridgeClient:
         if report and report != self._last_key_report:
             message["key_report"] = report
         await self._send_json(ws, message)
+        self._last_status_sent_at = datetime.now(timezone.utc)
         self._last_key_report = report
         return True
 

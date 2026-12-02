@@ -40,6 +40,19 @@ class ServingTests(unittest.TestCase):
         }
         self.cluster.get.side_effect = lambda kind, _: self.snapshot if kind == SNAPSHOTS else {}
 
+    def test_interrupted_capture_can_retry_without_overwriting_a_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "receipt.json"
+            with self.assertRaises(SnapshotError), serve.new_receipt(path) as output:
+                output.write("{")
+                raise SnapshotError("capture interrupted")
+            self.assertFalse(path.exists())
+            with serve.new_receipt(path) as output:
+                json.dump(self.receipt, output)
+            with self.assertRaises(FileExistsError), serve.new_receipt(path):
+                self.fail("existing receipt accepted")
+            self.assertEqual(json.loads(path.read_text()), self.receipt)
+
     def deploy(self):
         with patch.object(serve, "engine_identity", return_value=self.fingerprint):
             return serve.serve(
@@ -52,6 +65,29 @@ class ServingTests(unittest.TestCase):
                 "worker-state",
                 17,
             )
+
+    def test_static_profile_refuses_conflicting_parameters_and_untyped_overrides(self):
+        for flag in (
+            "--revision=other",
+            "--tokenizer_revision=other",
+            "--model=other",
+            "--served-model-name=other",
+            "--tensor-parallel-size=2",
+            "-tp=2",
+            "--pipeline-parallel-size=2",
+            "--max-num-seqs=20",
+            "--host=example",
+            "--no-enable-sleep-mode",
+            "--config=other",
+            "--generation-config=other",
+            "--kv-cache-memory-bytes=auto",
+            "--gpu-memory-utilization=nan",
+            "--max-model-len=0",
+        ):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                serve.calibration_config(replace(self.cfg, engine_args=(flag,)))
+        with self.assertRaisesRegex(ValueError, "only once"):
+            serve.calibration_config(replace(self.cfg, engine_args=("--seed", "2", "--seed=3")))
 
     def test_restore_serves_only_after_controller_artifact_and_engine_checks(self):
         self.assertEqual(self.deploy()["mode"], "restore")
@@ -79,6 +115,9 @@ class ServingTests(unittest.TestCase):
         self.assertEqual(config["attached_calibration_id"], 17)
         self.assertNotIn("nvidia.com/gpu", worker.get("resources", {}).get("limits", {}))
         self.assertFalse(pod["spec"]["automountServiceAccountToken"])
+        self.assertTrue(worker["securityContext"]["runAsNonRoot"])
+        self.assertTrue(worker["securityContext"]["readOnlyRootFilesystem"])
+        self.assertIn({"name": "worker-tmp", "mountPath": "/tmp"}, worker["volumeMounts"])
 
     def test_stale_uid_changed_args_or_invalid_artifact_go_directly_to_normal_start(self):
         for key in ("uid", "source_uid", "content"):
@@ -154,10 +193,18 @@ class ServingTests(unittest.TestCase):
             "spec": {"podSelector": {"matchLabels": {"app.kubernetes.io/name": serve.POD}}, "policyTypes": ["Ingress"]}
         }
         node = {
+            "status": {
+                "nodeInfo": {
+                    "kernelVersion": "6.8",
+                    "containerRuntimeVersion": "containerd://2.1",
+                    "architecture": "amd64",
+                }
+            },
             "metadata": {
                 "uid": "node-one",
                 "labels": {
                     "nvidia.com/gpu.count": "1",
+                    "nvidia.com/mig.capable": "false",
                     "nvidia.com/gpu.product": "example-gpu",
                     "nvidia.com/gpu.memory": "24000",
                     "nvidia.com/gpu.compute.major": "8",
@@ -165,7 +212,7 @@ class ServingTests(unittest.TestCase):
                     "nvidia.com/cuda.driver-version.full": "580.105.08",
                     "nvidia.com/cuda.runtime-version.full": "13.1",
                 },
-            }
+            },
         }
         pvc = {"metadata": {"uid": "claim-one"}, "spec": {"volumeName": "pv-one"}}
         self.cluster.get.side_effect = lambda kind, _: {"networkpolicies": policy, "nodes": node, "pvc": pvc}[kind]
@@ -185,6 +232,14 @@ class ServingTests(unittest.TestCase):
             with patch.dict(labels, {key: "changed"}):
                 self.assertNotEqual(original, serve.engine_identity(self.cluster, self.cfg))
             with patch.dict(labels, {key: ""}), self.assertRaisesRegex(SnapshotError, "Feature Discovery"):
+                serve.engine_identity(self.cluster, self.cfg)
+        with patch.dict(labels, {"nvidia.com/mig.capable": "true", "nvidia.com/mig.config": "all-disabled"}):
+            with self.assertRaisesRegex(SnapshotError, "MIG"):
+                serve.engine_identity(self.cluster, self.cfg)
+            labels["nvidia.com/mig.config.state"] = "success"
+            self.assertEqual(original, serve.engine_identity(self.cluster, self.cfg))
+            labels["nvidia.com/mig.config"] = "all-enabled"
+            with self.assertRaisesRegex(SnapshotError, "MIG"):
                 serve.engine_identity(self.cluster, self.cfg)
         node["metadata"]["uid"] = "new-node"
         self.assertNotEqual(original, serve.engine_identity(self.cluster, self.cfg))

@@ -7,7 +7,7 @@ import uuid
 
 from logos_snapshot_resources import ENGINE_PORT
 
-RUN_LABEL = "logos-pilot-run"
+RUN_LABEL = "logos.ai/snapshot-run"
 SNAPSHOTS = "podsnapshots.nvidia.com"
 
 

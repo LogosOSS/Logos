@@ -31,6 +31,8 @@ class ModelExpressTests(unittest.TestCase):
         values = {row["name"]: row for row in engine["env"]}
         self.assertEqual(values["MX_SERVER_ADDRESS"]["value"], SERVER)
         self.assertEqual(values["MX_P2P_METADATA"]["value"], "1")
+        self.assertEqual(values["UCX_TLS"]["value"], "rc,cuda_copy")
+        self.assertEqual(values["NIXL_UCX_TLS"]["value"], values["UCX_TLS"]["value"])
         self.assertEqual(values["MX_MODEL_REVISION"]["value"], "a" * 40)
         domain = values["MX_P2P_TOPOLOGY_DOMAIN"]["value"]
         self.assertRegex(json.loads(values["MX_P2P_TOPOLOGY"]["value"])[domain], r"^[0-9a-f]{64}$")
@@ -59,6 +61,8 @@ class ModelExpressTests(unittest.TestCase):
         self.assertTrue(model_express_peer_loaded(logs))
         for lines in (
             (START, DONE),
+            ("NVIDIA GPU(s) were detected, but UCX CUDA support was not found!", START, WIRE, DONE),
+            (START, WIRE, DONE, "IB device(s) were detected, but accelerated IB support was not found!"),
             (START, WIRE),
             (START, WIRE.replace("12 tensors", "0 tensors"), DONE),
             (START, WIRE.replace("[Worker 0]", "[Worker 1]"), DONE),

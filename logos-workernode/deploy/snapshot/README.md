@@ -2,16 +2,16 @@
 
 The operator starts one fixed model on one dedicated Kubernetes NVIDIA GPU. A fresh Logos worker connects to the orchestrator and forwards traffic to vLLM over the pod's loopback interface. The Snapshot contains only the vLLM engine. Logos credentials, provider identity, and WebSocket connections enter the serving pod through a separate worker container.
 
-Use this path when the model, engine arguments, GPU and calibration are known ahead of time. A running pod supports normal inference and level-1 sleep/wake. To change the model, drain the worker and start a new pod. The statically attached worker never spawns a second engine to reclaim its GPU. Existing standalone and multi-model workers retain their usual lifecycle.
+Use this path when the model, engine arguments, GPU and calibration are known ahead of time. A running pod supports text generation and level-1 sleep/wake. Level 2 discards model parameters and requires a separate weight reload, so this lane accepts only level 1. [vLLM sleep levels](https://docs.vllm.ai/en/v0.34.0/features/sleep_mode/#sleep-levels) To change the model, drain the worker and start a new pod. The statically attached worker never spawns a second engine to reclaim its GPU. Existing standalone and multi-model workers retain their usual lifecycle.
 
 ## Prepare the namespace, artifacts and provider
 
-- Provide a dedicated node with exactly one unshared NVIDIA GPU, MIG disabled, GPU Operator 26.3+, driver 580+, current GPU Feature Discovery product/memory/compute and full driver/CUDA-version labels, the NVIDIA runtime class and its `profiles/block-iouring.json` seccomp profile. Install Snapshot v0.3.0 with a working checkpoint store and node agent. Use Linux with a compatible driver and runtime. [Snapshot installation and prerequisites](https://github.com/ai-dynamo/snapshot/tree/v0.3.0)
-- Stage the model and tokenizer at one immutable Hugging Face commit in the model PVC under `/cache/huggingface/hub`. Keep that revision's objects intact. The engine writes its compiler caches on this PVC. Supply a separate writable PVC for the worker's `/app/data`. Use a vLLM 0.34.0 image with the checkpoint control API and a Logos worker image containing attached-engine support, both by digest.
+- Provide a dedicated node with exactly one unshared NVIDIA GPU, MIG disabled (on MIG-capable cards the GPU Operator must report `all-disabled` and `success`), GPU Operator 26.3+, driver 580+, current GPU Feature Discovery product/memory/compute and full driver/CUDA-version labels, the NVIDIA runtime class and its `profiles/block-iouring.json` seccomp profile. Install Snapshot v0.3.0 with a working checkpoint store and node agent. Use Linux with a compatible driver and runtime. [Snapshot installation and prerequisites](https://github.com/ai-dynamo/snapshot/tree/v0.3.0)
+- Stage the model and tokenizer at one immutable Hugging Face commit in the model PVC under `/cache/huggingface/hub`. Keep that revision's objects intact. The engine writes its compiler caches on this PVC. Supply a separate PVC for the worker's `/app/data`, writable by UID/GID 65534. The worker runs with a read-only root filesystem and uses a private temporary volume. Use a vLLM 0.34.0 image with the checkpoint control API and a Logos worker image containing attached-engine support, both by digest.
 - Use an existing Logos provider identity dedicated to this worker. In the regular worker configuration, calibrate the same model on the same GPU, vLLM version, model revision and effective settings. Record the active central calibration ID for that provider and model. Keep the active central model list, overrides and vLLM node settings consistent with the fixed pod configuration. The static lane advertises one concurrent request. Drain and stop the regular worker before transferring the identity to this pod. The attached worker requires a current, calibrated model profile with that ID and positive measured residency.
 - In the namespace create a Secret containing the normal `LOGOS_URL` and `LOGOS_API_KEY` entries for this provider. Keep values in your credential-management workflow. Only the worker container receives these keys.
 - Use a CNI enforcing Kubernetes NetworkPolicy. Apply the supplied ingress policy in the dedicated namespace. The Snapshot v0.3.0 agent uses the node network. Confirm node-local kubelet probes and agent hooks are reachable while unrelated pods cannot reach either container. Check that other additive policies in the namespace do not open ingress. Both normal data and control traffic to Logos use the worker's outbound connection. [Upstream node-agent manifest](https://github.com/ai-dynamo/snapshot/blob/v0.3.0/charts/snapshot/templates/daemonset.yaml)
-- Run the commands from the repository root with Python 3.10+ and kubectl. The operator reads the selected Node, PVC and policy. Grant create/get/list/watch/delete on pods and namespaced PodSnapshots and create on pods/exec in the dedicated namespace. Reconciliation deletes an individual namespaced pod through the ordinary pods API with UID and resourceVersion preconditions. A concurrent change returns HTTP 409 and prevents replacement. [Kubernetes DeleteOptions](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#deleteoptions-v1-meta) It never needs permission to read the Secret's values.
+- Run the commands from the repository root on Linux or macOS with Python 3.10+ and kubectl. Keep receipt and reconciliation files on a local filesystem with POSIX file locking. The operator reads the selected Node, PVC and policy. Grant create/get/list/watch/delete on pods and namespaced PodSnapshots and create on pods/exec in the dedicated namespace. Reconciliation deletes an individual namespaced pod through the ordinary pods API with UID and resourceVersion preconditions. A concurrent change returns HTTP 409 and prevents replacement. [Kubernetes DeleteOptions](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#deleteoptions-v1-meta) It never needs permission to read the Secret's values.
 
 ```bash
 kubectl --context "$SNAPSHOT_CONTEXT" --namespace "$SNAPSHOT_NAMESPACE" \
@@ -23,7 +23,28 @@ engine=(--context "$SNAPSHOT_CONTEXT" --namespace "$SNAPSHOT_NAMESPACE" \
 operator=logos-workernode/deploy/snapshot/serve.py
 ```
 
-Append any additional vLLM arguments to the `engine` array before capture, for example `--engine-arg=--max-model-len --engine-arg=4096`. Use the same array when serving.
+## Calibrate the exact engine configuration
+
+Set the resource budget for this model and GPU once. For example, a two-GiB KV cache with a 4096-token context can be requested as follows:
+
+```bash
+engine+=(--engine-arg=--kv-cache-memory-bytes=2G --engine-arg=--max-model-len=4096)
+python3 "$operator" calibration-config "${engine[@]}" > "$CALIBRATION_CONFIG"
+```
+
+The exported JSON is a complete normal-worker `config.yml`. It can be generated offline. Use this file on the dedicated normal calibration worker, providing its ordinary `LOGOS_URL` and `LOGOS_API_KEY` separately. Use the same `engine` array for capture, restore and recovery. If Logos already holds this provider's model configuration, update its model entry and overrides to the generated values in Logos before calibrating. A change to an already-imported local file alone does not update the central entry. Keep node-wide extra arguments empty.
+
+The supported profile fixes TP=1, max-num-seqs=1, one advertised concurrent request, prefix caching on and level-1 sleep enabled. Select sleep level 1 for the calibration run. The defaults are dtype `auto`, GPU memory utilization `0.9`, a fixed `1G` KV cache, auto-sized context, `TRITON_ATTN` attention and CUDA graphs enabled. The worker's calibration plan carries the model and tokenizer revision in `model_overrides.extra_args`. Capture and cold fallback pass those same revisions and memory settings to vLLM.
+
+| Engine argument supported by the operator | Values |
+| --- | --- |
+| `--kv-cache-memory-bytes` | Positive whole MiB (`M`) or GiB (`G`). Choose a budget that fits model weights and the selected context on this GPU. |
+| `--max-model-len` | `auto` or a positive token count. The attached engine's actual context must agree with the measured central profile. |
+| `--gpu-memory-utilization` | `0.1` through `1.0`. Keep the same reservation threshold during calibration and serving. |
+| `--dtype`, `--attention-config.backend` | `auto`, `float16` or `bfloat16`; choose a supported attention backend from `TRITON_ATTN`, `FLASH_ATTN`, `FLASHINFER`. |
+| `--enforce-eager`, `--seed` | Optionally disable CUDA graphs or pass one integer seed to both engines. |
+
+The supported profile uses models' built-in generation settings and has automatic tool choice disabled. Other flags, including model aliases, alternate weights or tokenizers, parallelism overrides and configuration files, are rejected. After calibration, record the active central calibration ID for this provider and model. The sidecar checks the measured TP, fixed KV size, eager mode, actual context and any sequence cap returned by calibration before reporting capacity.
 
 ## Capture once, then serve
 

@@ -3,15 +3,15 @@
 import argparse
 import hashlib
 import json
-import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 from logos_snapshot_cluster import RUN_LABEL, SNAPSHOTS, Cluster, SnapshotError
 from logos_snapshot_resources import ENGINE_PORT, EngineConfig, pod_snapshot, restore_pod, source_pod
+from serving_profile import calibration_config, engine_arguments
+from snapshot_journal import SCOPE_ANNOTATION, DeploymentJournal, new_receipt
 
 POD = "logos-snapshot-lane"
 FINGERPRINT = "logos.ai/engine-sha256"
@@ -67,6 +67,15 @@ class ServingCluster(Cluster):
             time.sleep(1)
         raise SnapshotError("terminated pod has not released its name")
 
+    def discard_pending(self, namespace, uid):
+        pod = self.get("pods", POD)
+        if not pod:
+            return
+        meta = pod["metadata"]
+        if meta["uid"] != uid or meta.get("labels", {}).get(RUN_LABEL) != self.run_id:
+            raise SnapshotError("pending pod was replaced; refusing to remove it")
+        self.retire_terminated(namespace, pod)
+
     def wait_engine(self, uid, *, restored):
         if restored:
             self.wait("pods", POD, ["nvidia.com/Restored"])
@@ -98,6 +107,24 @@ class ServingCluster(Cluster):
             or not result.get("choices")
         ):
             raise SnapshotError("engine did not complete the one-token request with the configured model")
+
+    def activated(self, uid):
+        output = self.command(
+            "exec",
+            POD,
+            "-c",
+            "worker",
+            "--",
+            "python3",
+            "-c",
+            "import os,pathlib,sys\nif os.environ['LOGOS_SNAPSHOT_POD_UID'] != sys.argv[1]: sys.exit('pod changed')"
+            "\nprint('active' if pathlib.Path(sys.argv[2]).is_file() else 'waiting')",
+            uid,
+            ACTIVATE,
+        ).strip()
+        if output not in {"active", "waiting"}:
+            raise SnapshotError("cannot establish whether this worker has been activated")
+        return output == "active"
 
     def activate(self, uid):
         pod = self.get("pods", POD)
@@ -153,11 +180,23 @@ def engine_identity(cluster, cfg):
         raise SnapshotError(
             "a dedicated single GPU with GPU Feature Discovery hardware, driver and CUDA labels is required"
         )
+    mig_capable = labels.get("nvidia.com/mig.capable")
+    if mig_capable not in {"true", "false"} or (
+        mig_capable == "true"
+        and (
+            labels.get("nvidia.com/mig.config") != "all-disabled"
+            or labels.get("nvidia.com/mig.config.state") != "success"
+        )
+    ):
+        raise SnapshotError("a GPU with confirmed disabled MIG is required")
     info = node.get("status", {}).get("nodeInfo", {})
+    runtime = {k: info.get(k) for k in ("kernelVersion", "containerRuntimeVersion", "architecture")}
+    if not all(runtime.values()):
+        raise SnapshotError("node kernel, container runtime and architecture are required")
     identity = {
         "gpu": gpu,
-        "runtime": {k: info.get(k) for k in ("kernelVersion", "containerRuntimeVersion", "architecture")},
-        "spec": source_pod(cfg)["spec"],
+        "runtime": runtime,
+        "spec": engine_pod(cfg, "")["spec"],
         "namespace": cfg.namespace,
         "node_uid": node_uid,
         "cache_uid": claim_uid,
@@ -168,6 +207,8 @@ def engine_identity(cluster, cfg):
 
 def engine_pod(cfg, fingerprint, snapshot=None):
     pod = restore_pod(cfg) if snapshot else source_pod(cfg)
+    if not snapshot:
+        pod["spec"]["containers"][0]["args"] = engine_arguments(cfg)
     pod["metadata"]["name"] = POD
     pod["metadata"]["labels"]["app.kubernetes.io/name"] = "logos-snapshot-lane"
     pod["spec"]["containers"][0]["env"].append(POD_UID_ENV)
@@ -181,19 +222,37 @@ def engine_pod(cfg, fingerprint, snapshot=None):
 def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, *, snapshot=None):
     pod = engine_pod(cfg, fingerprint, snapshot)
     config_path = "/tmp/logos-worker-config.yml"
-    worker_config = {
-        "attached_engine_port": ENGINE_PORT,
-        "attached_calibration_id": calibration_id,
-        "worker": {"port": 8080, "max_lanes": 1, "prefetch_missing_models": False, "models_path": "/cache"},
-        "logos": {"enabled": True, "capabilities_models": [{"model": cfg.model, "tensor_parallel_size": 1}]},
-        "static_lanes": [
-            {"lane_id": "engine", "model": cfg.model, "num_parallel": 1, "vllm_config": {"enable_sleep_mode": True}}
+    worker_config = calibration_config(cfg)
+    settings = worker_config["engines"]["vllm"]["model_overrides"][cfg.model]
+    capability = worker_config["logos"]["capabilities_models"][0]
+    worker_config.update(
+        attached_engine_port=ENGINE_PORT,
+        attached_calibration_id=calibration_id,
+        static_lanes=[
+            {
+                "lane_id": "engine",
+                "model": cfg.model,
+                "num_parallel": 1,
+                "vllm_config": {
+                    **settings,
+                    "tensor_parallel_size": capability["tensor_parallel_size"],
+                    "kv_cache_memory_bytes": capability["kv_cache_memory_bytes"],
+                },
+            }
         ],
-    }
+    )
     pod["spec"]["containers"].append(
         {
             "name": "worker",
             "image": worker_image,
+            "securityContext": {
+                "runAsNonRoot": True,
+                "runAsUser": 65534,
+                "runAsGroup": 65534,
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+            },
             "command": ["python3", "-c", START_WORKER],
             "args": [json.dumps(worker_config), ACTIVATE],
             "env": [
@@ -210,11 +269,13 @@ def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, cali
             ],
             "volumeMounts": [
                 {"name": "worker-state", "mountPath": "/app/data"},
+                {"name": "worker-tmp", "mountPath": "/tmp"},
                 {"name": "model-cache", "mountPath": "/cache", "readOnly": True},
             ],
             "readinessProbe": {"httpGet": {"path": "/health/attached", "port": 8080}, "periodSeconds": 2},
         }
     )
+    pod["spec"]["volumes"].append({"name": "worker-tmp", "emptyDir": {"sizeLimit": "64Mi"}})
     pod["spec"]["volumes"].append({"name": "worker-state", "persistentVolumeClaim": {"claimName": state_claim}})
     return pod
 
@@ -280,52 +341,69 @@ def capture(cluster, cfg, fingerprint):
 
 
 def serve(
-    cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, *, remember=None
+    cluster,
+    cfg,
+    fingerprint,
+    receipt,
+    worker_image,
+    worker_secret,
+    state_claim,
+    calibration_id,
+    *,
+    journal=None,
+    pending_uid=None,
+    start_mode="restore",
 ):
     if receipt.get("fingerprint") != fingerprint:
         raise SnapshotError("hardware or engine configuration changed; recalibrate and capture this deployment")
-    if cluster.get("pods", POD):
+    if not pending_uid and cluster.get("pods", POD):
         raise SnapshotError("lane pod already exists; drain the dedicated worker before replacing it")
-    mode = "restore"
     reason = None
-    created = False
-    try:
-        snapshot = verify_snapshot(cluster, receipt, fingerprint)
-        manifest = serving_pod(
-            cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, snapshot=snapshot
-        )
-        # A conflicting create is an operator conflict, not a reason to delete a foreign pod.
-        uid = cluster.create(manifest)
-        created = True
-        cluster.wait_engine(uid, restored=True)
-        cluster.check_engine(cfg.model, uid, restored=True, container="worker")
-        verify_snapshot(cluster, receipt, fingerprint)
-    except SnapshotError as exc:
-        reason = str(exc)
-        if created:
-            cluster.delete_pod()
-        elif cluster.get("pods", POD):
-            raise
-        mode = "cold"
-        uid = cluster.create(serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id))
+    for mode in (("restore", "cold") if start_mode == "restore" else ("cold",)):
+        restored = mode == "restore"
+        uid = pending_uid
+        pending_uid = None
         try:
-            cluster.wait_engine(uid, restored=False)
-            cluster.check_engine(cfg.model, uid, container="worker")
-        except (SnapshotError, KeyboardInterrupt):
-            cluster.delete_pod()
-            raise
-    except KeyboardInterrupt:
-        if created:
-            cluster.delete_pod()
-        raise
-    # From here the bridge can accept real requests. Retain the pod on timeout,
-    # including central profile or authentication failures, for the operator to drain.
+            snapshot = verify_snapshot(cluster, receipt, fingerprint) if restored else None
+            if uid is None:
+                manifest = serving_pod(
+                    cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, snapshot=snapshot
+                )
+                if journal:
+                    manifest["metadata"].setdefault("annotations", {})[SCOPE_ANNOTATION] = journal.scope
+                    journal.write("creating", cluster.run_id, mode)
+                uid = cluster.create(manifest)
+            if journal:
+                journal.write("verifying", cluster.run_id, mode, uid)
+            cluster.wait_engine(uid, restored=restored)
+            cluster.check_engine(cfg.model, uid, restored=restored, container="worker")
+            if restored:
+                verify_snapshot(cluster, receipt, fingerprint)
+        except (SnapshotError, KeyboardInterrupt) as exc:
+            if uid:
+                if journal:
+                    cluster.discard_pending(cfg.namespace, uid)
+                else:
+                    cluster.delete_pod()
+            elif cluster.get("pods", POD):
+                # create may have reached the API before the client lost its reply; resolve from the journal.
+                raise
+            if isinstance(exc, KeyboardInterrupt) or not restored:
+                raise
+            reason = str(exc)
+            continue
+        break
     if engine_identity(cluster, cfg) != fingerprint:
-        cluster.delete_pod()
+        if journal:
+            cluster.discard_pending(cfg.namespace, uid)
+        else:
+            cluster.delete_pod()
         raise SnapshotError("hardware or engine configuration changed during startup")
-    if remember:
-        remember(uid, cluster.run_id)
+    if journal:
+        journal.write("activating", cluster.run_id, mode, uid)
     cluster.activate(uid)
+    if journal:
+        journal.write("active", cluster.run_id, mode, uid)
     try:
         cluster.wait("pods", POD, ["Ready"])
     except SnapshotError as exc:
@@ -334,55 +412,64 @@ def serve(
 
 
 def reconcile(cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, state_file):
-    # A local ownership record stays with the supervisor across process restarts. One
-    # state file is reserved per namespace/worker. It contains no worker credentials.
+    args = (cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id)
     desired = serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id)
     scope = hashlib.sha256(json.dumps([desired, receipt], sort_keys=True).encode()).hexdigest()
-    state = json.loads(state_file.read_text()) if state_file.exists() else {}
-    if state and state.get("scope") != scope:
-        raise SnapshotError("ownership record belongs to a different deployment; inspect before replacing it")
-    pod = cluster.get("pods", POD)
-    if pod:
-        meta = pod["metadata"]
-        if not state or meta["uid"] != state.get("uid") or meta.get("labels", {}).get(RUN_LABEL) != state.get("run"):
-            raise SnapshotError("existing pod has no matching local ownership record")
-        status = pod.get("status", {})
-        ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", []))
-        if ready:
-            return {"pod": POD, "uid": meta["uid"], "status": "ready"}
-        # Never recycle a functioning bridge because of a probe or network outage.
-        # restartPolicy Never means an exited engine or worker cannot rejoin.
-        exited = any(
-            c.get("name") in {"engine", "worker"} and "terminated" in c.get("state", {})
-            for c in status.get("containerStatuses", [])
-        )
-        if meta.get("deletionTimestamp") or not exited:
-            raise SnapshotError("owned lane is not ready; no confirmed process exit, retained for inspection")
-        cluster.retire_terminated(cfg.namespace, pod)
-
-    def remember(uid, run):
-        with tempfile.NamedTemporaryFile(mode="w", dir=state_file.parent, delete=False) as output:
-            json.dump({"scope": scope, "uid": uid, "run": run}, output)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(output.name, state_file)
-
-    return serve(
-        cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, remember=remember
-    )
+    with DeploymentJournal.open(state_file, scope) as journal:
+        state = journal.state
+        pod = cluster.get("pods", POD)
+        phase = state.get("phase", "active")  # Previous journals recorded the UID immediately before activation.
+        mode = state.get("mode", "restore")
+        if pod:
+            intended = desired
+            if mode == "restore":
+                intended = serving_pod(
+                    cfg,
+                    fingerprint,
+                    worker_image,
+                    worker_secret,
+                    state_claim,
+                    calibration_id,
+                    snapshot=receipt.get("snapshot"),
+                )
+            uid = journal.identify(pod, intended)
+            meta = pod["metadata"]
+            if meta.get("deletionTimestamp"):
+                raise SnapshotError("owned lane deletion has not completed")
+            status = pod.get("status", {})
+            exited = any(
+                c.get("name") in {"engine", "worker"} and "terminated" in c.get("state", {})
+                for c in status.get("containerStatuses", [])
+            )
+            if phase in {"creating", "verifying", "activating"}:
+                cluster.run_id = state["run"]
+                # Before the touch the worker only waits. After the touch it may be serving live requests:
+                # never replay a canary, replace the pod or wake a model on the strength of an ambiguous timeout.
+                active = phase == "activating" and (exited or cluster.activated(uid))
+                if not active:
+                    return serve(*args, journal=journal, pending_uid=uid, start_mode=mode)
+                journal.write("active", cluster.run_id, mode, uid)
+            if any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", [])):
+                return {"pod": POD, "uid": uid, "status": "ready"}
+            if not exited:
+                raise SnapshotError("owned lane is not ready; no confirmed process exit, retained for inspection")
+            cluster.retire_terminated(cfg.namespace, pod)
+        elif phase in {"creating", "verifying"}:
+            # Retry a possibly in-flight create using the same operation identity.
+            cluster.run_id = state["run"]
+            return serve(*args, journal=journal, start_mode=mode)
+        return serve(*args, journal=journal)
 
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("capture", "serve", "reconcile"))
+    parser.add_argument("operation", choices=("calibration-config", "capture", "serve", "reconcile"))
     for name in ("context", "namespace", "node", "image", "model", "revision", "cache-claim"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument(
         "--engine-arg", action="append", default=[], help="Additional vLLM argument, one token per flag"
     )
-    parser.add_argument(
-        "--receipt", required=True, type=Path, help="Local capture receipt, created exclusively on capture"
-    )
+    parser.add_argument("--receipt", type=Path, help="Local capture receipt, created exclusively on capture")
     parser.add_argument("--worker-image")
     parser.add_argument("--worker-secret")
     parser.add_argument("--state-file", type=Path, help="Local persistent pod ownership record for reconcile")
@@ -392,7 +479,9 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.timeout < 1 or not DIGEST_IMAGE.fullmatch(args.image):
         parser.error("select an engine image by sha256 digest and a positive timeout")
-    if args.operation != "capture":
+    if args.operation != "calibration-config" and not args.receipt:
+        parser.error("capture and serving require --receipt")
+    if args.operation in {"serve", "reconcile"}:
         if args.operation == "reconcile" and (not args.state_file or args.state_file == args.receipt):
             parser.error("reconcile requires a separate --state-file")
         if not DIGEST_IMAGE.fullmatch(args.worker_image or "") or not args.worker_secret or not args.state_claim:
@@ -410,10 +499,13 @@ def main(argv=None):
         cfg = EngineConfig(
             args.namespace, args.node, args.image, args.model, args.revision, args.cache_claim, tuple(args.engine_arg)
         )
+        if args.operation == "calibration-config":
+            print(json.dumps(calibration_config(cfg), indent=2))
+            return 0
         cluster = ServingCluster(args.context, args.namespace, args.timeout)
         fingerprint = engine_identity(cluster, cfg)
         if args.operation == "capture":
-            with args.receipt.open("x", encoding="utf-8") as output:
+            with new_receipt(args.receipt) as output:
                 result = capture(cluster, cfg, fingerprint)
                 json.dump(result, output, indent=2)
                 output.write("\n")

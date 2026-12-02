@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from logos_worker_node.model_express_evidence import PeerLoadEvidence
 from logos_worker_node.models import LaneConfig, ProcessState, ProcessStatus, VllmConfig, VllmEngineConfig, WorkerConfig
 from logos_worker_node.vllm_process import VllmProcessHandle
 
@@ -78,12 +79,16 @@ async def test_failed_peer_attempt_is_quiesced_before_regular_lane_start(monkeyp
 @pytest.mark.asyncio
 async def test_peer_load_requires_a_completed_one_token_response(tmp_path):
     handle = serving_handle(tmp_path)
+    handle._peer_evidence = PeerLoadEvidence()
     response = Mock()
     handle._http = SimpleNamespace(post=AsyncMock(return_value=response))
     response.json.return_value = {"choices": [], "usage": {"completion_tokens": 0}}
     assert not await handle._check_peer_loaded_model(MODEL)
     response.json.return_value = {"model": MODEL, "choices": [{"text": "3"}], "usage": {"completion_tokens": 1}}
     assert await handle._check_peer_loaded_model(MODEL)
+    handle._peer_evidence.observe("1 NVIDIA GPU(s) were detected, but UCX CUDA support was not found!")
+    assert not await handle._check_peer_loaded_model(MODEL)
+    handle._peer_evidence = PeerLoadEvidence()
     response.json.return_value["model"] = "example/other-model"
     assert not await handle._check_peer_loaded_model(MODEL)
 

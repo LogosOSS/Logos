@@ -483,9 +483,11 @@ class LogosNodeDataProvider:
         self.refresh_data()
         runtime_free_mb = None
         runtime_total_mb = None
+        reserved_lane = None
         if self._runtime_registry is not None:
             snap = self._runtime_registry.peek_runtime_snapshot(self.provider_id)
             runtime = (snap or {}).get("runtime") or {}
+            reserved_lane = runtime.get("reserved_engine_lane_id")
             devices = runtime.get("devices") or {}
             if isinstance(devices, dict):
                 # Accept Metal telemetry too — see the note in main.py. Without
@@ -503,7 +505,11 @@ class LogosNodeDataProvider:
                 runtime_total_mb if runtime_total_mb is not None and runtime_total_mb > 0 else self.total_vram_mb
             )
             available_vram_mb = runtime_free_mb if runtime_free_mb is not None else max(0, total_vram_mb - used_vram_mb)
+            if reserved_lane:
+                # The pod retains the device while asleep. Database capacity is not spare capacity.
+                available_vram_mb = total_vram_mb = 0
             return WorkerCapacity(
+                reserved_engine_lane_id=reserved_lane,
                 available_vram_mb=available_vram_mb,
                 total_vram_mb=total_vram_mb,
                 loaded_models=list(self._loaded_models.keys()),

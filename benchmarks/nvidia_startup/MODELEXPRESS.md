@@ -1,6 +1,6 @@
 # ModelExpress peer weight loading
 
-The optional startup arm times a fresh vLLM process receiving model weights from a running replica over NIXL. Both replicas use one NVIDIA GPU (TP=1). The receiver starts with the same model revision, local cache layout and engine arguments as the cold baseline. JIT artifact transfer is disabled so the comparison isolates weight loading. Logos' ordinary workers do not need ModelExpress.
+The optional startup arm times a fresh vLLM process receiving model weights from a running replica over NIXL. Both replicas use one NVIDIA GPU (TP=1). Their UCX data transport uses reliable-connection verbs across hosts with GPUDirect RDMA enabled and CUDA copy for device memory; TCP remains available for control traffic. On a receiver, a negative UCX CUDA or RDMA diagnostic invalidates the sample even if the Python API advertises VRAM. A cross-host sample also requires putting the seed and receiver on distinct fabric-connected nodes. The receiver starts with the same model revision, local cache layout and engine arguments as the cold baseline. JIT artifact transfer is disabled so the comparison isolates weight loading. Logos' ordinary workers do not need ModelExpress.
 
 ## Prepare the client, metadata server and source
 

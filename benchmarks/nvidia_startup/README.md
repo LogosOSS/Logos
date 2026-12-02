@@ -42,6 +42,6 @@ A failed restore frees the destination GPU and triggers a new startup. When Mode
 
 Record snapshot size and storage bandwidth from your snapshot store for the same run. Repeat with representative warm and cold storage/cache conditions and keep those samples in separate groups. A successful response after a restore failure is reported separately. Logos' existing `cold_load_time_s` starts at process spawn with a warm OS page cache. The Kubernetes measurement also includes scheduling and polling. [Logos worker calibration](../../logos-workernode/logos_worker_node/calibration.py)
 
-The runner removes its namespaced resources using a unique run label. The snapshot store follows the installed operator's artifact retention settings. If the workstation terminates before cleanup, inspect the lock and the resources carrying its `logos-pilot-run` label in the test namespace before removing them. The pre-staged PVC and the separate ModelExpress donor are managed by the operator.
+The runner removes its namespaced resources using a unique run label. The snapshot store follows the installed operator's artifact retention settings. If the workstation terminates before cleanup, inspect the lock and the resources carrying its `logos.ai/snapshot-run` label in the test namespace before removing them. The pre-staged PVC and the separate ModelExpress donor are managed by the operator.
 
 Run the GPU-free regression tests from the repository root with `python3 -m unittest discover -s benchmarks/nvidia_startup -v`.

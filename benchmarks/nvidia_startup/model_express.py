@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 
 from snapshot_resources import ENGINE_CONTAINER, PilotConfig, source_pod
 
-# The pilot runs as a standalone script from a checkout. Only this small
-# standard-library module is shared with the engine log consumer in the worker.
+# The standalone pilot shares transport settings and log evidence with the worker.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "logos-workernode"))
 from logos_worker_node.model_express_evidence import PeerLoadEvidence  # noqa: E402
+from logos_worker_node.model_express_transport import UCX_ENVIRONMENT  # noqa: E402
 
 MODEL_EXPRESS_VERSION = "0.8.0"
 _EXTENDED_RESOURCE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?")
@@ -62,6 +62,7 @@ def configure_model_express(pod: dict, *, image: str, server_address: str, rdma_
     domain = hashlib.sha256(json.dumps([image.rsplit("@", 1)[1], engine["args"]]).encode()).hexdigest()
     engine["args"].extend(["--load-format", "modelexpress"])
     settings = {
+        **UCX_ENVIRONMENT,
         "MX_MODEL_REVISION": engine["args"][revision_index + 1],
         "MX_MODEL_NAME_OVERRIDE": "",
         "MX_P2P_TOPOLOGY": json.dumps({"logos-pilot": domain}),

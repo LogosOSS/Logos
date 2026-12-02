@@ -85,7 +85,7 @@ def _pod(config: EngineConfig, *, restored: bool) -> dict:
             {"name": "VLLM_WORKER_MULTIPROC_METHOD", "value": "spawn"},
             {"name": "VLLM_NO_USAGE_STATS", "value": "1"},
             # The L1 sleep/wake control endpoints need dev mode. Run in a dedicated
-            # pilot namespace with restricted pod access; the runner uses no Service.
+            # namespace with restricted pod access. Engine traffic uses the pod network.
             {"name": "VLLM_SERVER_DEV_MODE", "value": "1"},
             {"name": "VLLM_CACHE_ROOT", "value": "/cache/vllm"},
             {"name": "TORCHINDUCTOR_CACHE_DIR", "value": "/cache/torch_inductor"},

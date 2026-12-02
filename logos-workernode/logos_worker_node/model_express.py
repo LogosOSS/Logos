@@ -9,10 +9,10 @@ import re
 import socket
 import subprocess
 from collections.abc import Sequence
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from logos_worker_node.model_express_transport import fabric_environment, transport_unsupported
 from logos_worker_node.sharded_checkpoint import resolve_vllm_python
 
 logger = logging.getLogger(__name__)
@@ -48,10 +48,9 @@ def matches_pinned_revision(extra_args: Sequence[str], revision: str) -> bool:
     return pinned_model
 
 
-@lru_cache(maxsize=32)
-def _check_runtime(python: str, sleep_enabled: bool, cuda_visible_devices: str | None) -> str:
-    """Cache successful probes for the worker lifetime. A failed runtime can recover."""
-    env = os.environ.copy()
+def _check_runtime(python: str, sleep_enabled: bool, cuda_visible_devices: str | None, fabric: dict[str, str]) -> str:
+    """Check current GPU registration and native transport diagnostics before every peer attempt."""
+    env = {**os.environ, **fabric}
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     if cuda_visible_devices is not None:
         env["CUDA_VISIBLE_DEVICES"] = cuda_visible_devices
@@ -61,6 +60,8 @@ def _check_runtime(python: str, sleep_enabled: bool, cuda_visible_devices: str |
     result = subprocess.run(
         argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=True, text=True
     )
+    if transport_unsupported(result.stderr) or transport_unsupported(result.stdout):
+        raise ValueError("NIXL or UCX rejected the selected GPU or RDMA transport")
     fingerprint = re.search(r"^LOGOS_MODELEXPRESS_DOMAIN=([0-9a-f]{64})$", result.stdout, re.MULTILINE)
     if not fingerprint:
         raise ValueError("missing ModelExpress runtime fingerprint")
@@ -122,7 +123,8 @@ def eligible_environment(
     try:
         validate_server_address(server)
         metadata_port, grpc_port = _peer_ports(lane_port, lane_port_start, lane_port_end, peer_port_start)
-        fingerprint = _check_runtime(resolve_vllm_python(vllm_binary), sleep_enabled, cuda_visible_devices)
+        fabric = fabric_environment(os.environ.get("UCX_NET_DEVICES", ""))
+        fingerprint = _check_runtime(resolve_vllm_python(vllm_binary), sleep_enabled, cuda_visible_devices, fabric)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         logger.info(
             "Using the local vLLM loader because the ModelExpress capability check failed (%s)", type(exc).__name__
@@ -130,6 +132,7 @@ def eligible_environment(
         return None
     domain = hashlib.sha256(f"{digest}:{fingerprint}".encode()).hexdigest()
     return {
+        **fabric,
         "MX_WORKER_HOST": host,
         "MX_METADATA_PORT": str(metadata_port),
         "MX_WORKER_GRPC_PORT": str(grpc_port),
@@ -140,7 +143,6 @@ def eligible_environment(
         "MODEL_EXPRESS_URL": server,
         "MX_METADATA_BACKEND": "server",
         "MX_P2P_METADATA": "1",
-        "MX_NIXL_BACKEND": "UCX",
         "MX_MODEL_REVISION": revision,
         "MX_MODEL_NAME_OVERRIDE": "",
         "MX_ARTIFACT_TRANSFER": "0",

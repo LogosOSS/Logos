@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import httpx
 
+from logos_worker_node.config import _parse_kv_to_mb
 from logos_worker_node.lane_manager import LaneManager
 from logos_worker_node.model_profiles import ModelProfileRegistry
 from logos_worker_node.models import (
@@ -50,6 +51,11 @@ class AttachedEngine(VllmProcessHandle):
 
     async def stop(self):
         raise ValueError("Kubernetes owns the engine process")
+
+    async def sleep(self, level: int = 1, mode: str = "wait"):
+        if level != 1:
+            raise ValueError("The static engine supports level 1 sleep; level 2 discards its model parameters")
+        return await super().sleep(level=level, mode=mode)
 
     async def attach(self) -> None:
         # The operator releases the worker only after the restore condition is true.
@@ -114,6 +120,20 @@ class AttachedLaneManager(LaneManager):
 
     def calibrated(self) -> bool:
         profile = self._model_profiles.get_profile(self.engine.lane_config.model)
+        options = self.engine.lane_config.vllm_config
+        # A fixed KV budget is measured by the ordinary calibrator on one actual
+        # start. Compare its resulting parameters even when the calibration ID matches.
+        if profile and options.kv_cache_memory_bytes:
+            if (
+                profile.tensor_parallel_size != options.tensor_parallel_size
+                or profile.calibrated_kv_mb != _parse_kv_to_mb(options.kv_cache_memory_bytes)
+                or profile.enforce_eager_at_calibration != options.enforce_eager
+                or profile.calibration_max_num_seqs not in (None, options.max_num_seqs)
+            ):
+                return False
+            context = self.engine.context_length or options.max_model_len
+            if context and profile.calibration_max_model_len != context:
+                return False
         return bool(
             self.model_config_matches
             and self.node_settings_match
@@ -130,6 +150,8 @@ class AttachedLaneManager(LaneManager):
             raise ValueError("Attached engine requires its matching active central calibration")
         await self.engine.init()
         await self.engine.attach()
+        if not self.calibrated():
+            raise ValueError("Attached engine context differs from its calibrated measurement")
         self._remember_sleep_state(self.engine.lane_id, "awake")
 
     async def get_all_statuses(self) -> list[LaneStatus]:

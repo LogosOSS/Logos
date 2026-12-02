@@ -803,7 +803,9 @@ class VllmProcessHandle:
             response.raise_for_status()
             body = response.json()
             return (
-                isinstance(body, dict)
+                self._peer_evidence is not None
+                and not self._peer_evidence.transport_rejected
+                and isinstance(body, dict)
                 and body.get("model") == model
                 and isinstance(body.get("choices"), list)
                 and len(body["choices"]) == 1

@@ -129,6 +129,7 @@ class WorkerCapacity:
     available_vram_mb: int
     total_vram_mb: int
     loaded_models: List[str]
+    reserved_engine_lane_id: str | None = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
