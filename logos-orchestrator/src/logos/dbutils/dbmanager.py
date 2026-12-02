@@ -436,7 +436,8 @@ _SETTLED_COST_SNAPSHOT_SQL = """
     SET (settled_cost_micro_cents, billing_issue) = (
         WITH priced AS MATERIALIZED (
             SELECT logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
-                       COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, CAST(le.result_status AS text)) AS amount
+                       COALESCE(le.timestamp_response, le.timestamp_request),
+                       le.service_tier, CAST(le.result_status AS text)) AS amount
         )
         SELECT amount, CASE WHEN amount IS NULL AND le.result_status = 'success'
                             AND EXISTS (SELECT 1 FROM providers p
