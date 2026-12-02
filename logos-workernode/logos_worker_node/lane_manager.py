@@ -4947,6 +4947,8 @@ class LaneManager:
             effective_vram_mb=effective_vram_mb,
             host_ram_mb=host_ram_mb,
             host_ram_source=host_ram_source,
+            startup_loader=getattr(handle, "startup_loader", None),
+            model_express_peer_verified=getattr(handle, "model_express_peer_verified", None),
             last_cold_load_s=getattr(handle, "last_cold_load_s", None),
             last_wake_from_sleep_s=getattr(handle, "last_wake_from_sleep_s", None),
         )

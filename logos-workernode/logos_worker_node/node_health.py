@@ -255,7 +255,7 @@ _SENSORS: tuple[tuple[str, Callable[[], SensorResult]], ...] = (
 )
 
 
-def evaluate_node_health() -> NodeHealthStatus:
+def evaluate_node_health(*, engine_probe: Callable[[], SensorResult] | None = None) -> NodeHealthStatus:
     """Run every registered sensor and produce a fresh aggregated status.
 
     Stateless — call each heartbeat. The first failing sensor's reason
@@ -268,6 +268,9 @@ def evaluate_node_health() -> NodeHealthStatus:
     healthy = True
 
     for name, check in _SENSORS:
+        if name == "gpu" and engine_probe is not None:
+            # A bridge container can observe EngineCore over HTTP while its peer owns the GPU device.
+            name, check = "engine", engine_probe
         t0 = time.perf_counter()
         try:
             result = check()

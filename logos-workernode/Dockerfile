@@ -1,7 +1,8 @@
 # =============================================================================
 # Logos Worker Node
 #
-# Single build target — vLLM is always installed. Build args:
+# vLLM is always installed. Use --target worker-modelexpress for peer loading.
+# Build args:
 #   BASE_IMAGE      (default ubuntu:24.04 — a base whose default Python is 3.12)
 #
 # Design notes
@@ -100,7 +101,7 @@ FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 #   Python and fully supported by vLLM). All CUDA libraries, compilers and
 #   headers come from vLLM's pip dependency tree (see design notes above).
 # ---------------------------------------------------------------------------
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS worker
 
 # snapshot.ubuntu.com serves HTTPS only, and the bare Ubuntu base has no CA
 # bundle yet (the ca-certificates package below installs the real one).
@@ -315,3 +316,14 @@ ENV NCCL_DEBUG=WARN
 EXPOSE ${WORKER_PORT:-80}
 
 CMD ["python3", "-m", "logos_worker_node.main"]
+
+# Opt-in Linux/NVIDIA image for compatible peer-loading lanes. This overlay
+# was resolved against the complete worker lock, including the serving engine.
+FROM worker AS worker-modelexpress
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=bind,source=requirements-modelexpress.lock,target=/tmp/requirements-modelexpress.lock \
+    uv pip install --no-cache --no-deps --require-hashes -r /tmp/requirements-modelexpress.lock \
+    && uv pip check
+
+# Builds without --target use the ordinary worker, without optional packages.
+FROM worker AS default

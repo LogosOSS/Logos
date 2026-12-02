@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from model_express import MODEL_EXPRESS_IMAGE_CHECK, configure_model_express, model_express_peer_loaded
@@ -30,6 +31,14 @@ class ModelExpressTests(unittest.TestCase):
         values = {row["name"]: row for row in engine["env"]}
         self.assertEqual(values["MX_SERVER_ADDRESS"]["value"], SERVER)
         self.assertEqual(values["MX_P2P_METADATA"]["value"], "1")
+        self.assertEqual(values["MX_MODEL_REVISION"]["value"], "a" * 40)
+        domain = values["MX_P2P_TOPOLOGY_DOMAIN"]["value"]
+        self.assertRegex(json.loads(values["MX_P2P_TOPOLOGY"]["value"])[domain], r"^[0-9a-f]{64}$")
+        altered = configure_model_express(self.baseline, image=IMAGE.replace("f" * 64, "e" * 64), server_address=SERVER)
+        other_values = {row["name"]: row for row in altered["spec"]["containers"][0]["env"]}
+        self.assertNotEqual(values["MX_P2P_TOPOLOGY"], other_values["MX_P2P_TOPOLOGY"])
+        self.assertEqual(values["MX_P2P_TOPOLOGY_ENFORCEMENT"]["value"], "required")
+        self.assertEqual(values["MX_WORKER_HOST"]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
         self.assertEqual(values["MX_ARTIFACT_TRANSFER"]["value"], "0")
         self.assertEqual(values["POD_IP"]["valueFrom"]["fieldRef"]["fieldPath"], "status.podIP")
 

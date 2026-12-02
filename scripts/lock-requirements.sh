@@ -129,6 +129,24 @@ if [ -n "$runtime" ]; then
 fi
 finish "$WORKERNODE/requirements.lock" "$dir"
 
+# ModelExpress's optional image layer shares the worker's CUDA/torch/vLLM
+# stack. Resolve against every installed base package with protobuf left
+# open: ModelExpress 0.8 requires protobuf <7. Emit only the changes that
+# the opt-in target installs on top of the ordinary image.
+dir="$WORK/modelexpress"
+mkdir -p "$dir"
+cp "$WORKERNODE/requirements-modelexpress.txt" "$dir/"
+cat "$WORK/image/image.in" "$WORK/image/requirements.txt" > "$dir/worker-inputs.txt"
+sed -nE '/^protobuf==/!s/^([a-zA-Z0-9._-]+==[^ ]+) .*/\1/p' "$WORK/image/out.lock" > "$dir/base-constraints.txt"
+omit_base=()
+while IFS= read -r pin; do
+  omit_base+=(--no-emit-package "${pin%%==*}")
+done < "$dir/base-constraints.txt"
+compile "$WORKERNODE/requirements-modelexpress.lock" "$dir" \
+  --python-version 3.12 --python-platform x86_64-manylinux_2_39 \
+  --constraint base-constraints.txt "${omit_base[@]}" worker-inputs.txt requirements-modelexpress.txt
+finish "$WORKERNODE/requirements-modelexpress.lock" "$dir"
+
 # ── Standalone worker (macOS, CI) ─────────────────────────────────────────────
 dir="$WORK/standalone"
 mkdir -p "$dir"

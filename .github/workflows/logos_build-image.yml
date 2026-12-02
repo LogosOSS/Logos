@@ -12,6 +12,9 @@ on:
       file:
         required: true
         type: string
+      target:
+        type: string
+        default: ""
       push:
         required: true
         type: boolean
@@ -78,6 +81,7 @@ jobs:
           github-token: ""
           context: ${{ inputs.context }}
           file: ${{ inputs.file }}
+          target: ${{ inputs.target }}
           platforms: linux/amd64
           push: ${{ inputs.push }}
           tags: ${{ steps.meta.outputs.tags }}

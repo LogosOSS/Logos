@@ -295,6 +295,12 @@ engines:
     # If one slips in here it is auto-routed to the model profile registry with
     # a warning; the documented home is an inline entry under
     # logos.capabilities_models (see above).
+    # Optional NVIDIA ModelExpress metadata service for single-GPU, revision-pinned generation lanes.
+    # An empty allowlist keeps normal vLLM weight loading. Configure both fields on each participating worker.
+    # The served model must also have this exact --revision in its effective extra_args.
+    model_express_server: ""
+    model_express_port_start: 22000
+    model_express_models: {}
     model_overrides:
       Qwen/Qwen2.5-Coder-7B-Instruct-AWQ:
         quantization: awq

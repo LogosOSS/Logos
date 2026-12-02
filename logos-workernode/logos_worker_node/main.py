@@ -17,9 +17,10 @@ if TYPE_CHECKING:
     from logos_worker_node.models import AppConfig, LaneConfig
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from logos_worker_node.attached_engine import AttachedDevices, AttachedLaneManager
 from logos_worker_node.cache_planner import CacheCandidate, CachePlan, plan_cache_order
 from logos_worker_node.config import get_state_dir, load_config
 from logos_worker_node.gpu import GpuMetricsCollector
@@ -241,6 +242,8 @@ async def _load_central_node_config(cfg: AppConfig, logos_bridge: LogosBridgeCli
             logger.warning("Waiting for the model configuration from Logos (%s); retrying in %.0fs", exc, delay)
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60.0)
+    if cfg.attached_engine_port and central["entries"] != from_yaml:
+        raise ValueError("Central model configuration differs from the immutable engine pod configuration")
     apply_node_config(cfg, central["entries"], central["revision"])
     logger.info("Loaded %d model(s) from Logos (revision %d)", len(central["entries"]), central["revision"])
     drift = yaml_drift(from_yaml, central["entries"])
@@ -275,6 +278,8 @@ async def _load_central_node_settings(cfg: AppConfig, logos_bridge: LogosBridgeC
         logger.info("Logos does not store node settings yet; config.yml stays in force")
         return
     changed = apply_node_settings(cfg, central["settings"], central["revision"])
+    if cfg.attached_engine_port and changed:
+        raise ValueError(f"Central node settings differ from the immutable engine pod: {', '.join(changed)}")
     logger.info(
         "Loaded node settings from Logos (revision %d, changed: %s)", central["revision"], ", ".join(changed) or "none"
     )
@@ -303,13 +308,14 @@ async def _load_central_profiles(
     Profiles live only in Logos' database, so the worker waits for Logos
     instead of guessing; with the bridge disabled it starts empty.
     """
-    snapshot = await gpu_collector.get_snapshot()
-    plans = plans_from_app_config(cfg)
-    model_profiles.set_calibration_keys(
-        node_calibration_keys(cfg, plans, list(snapshot.devices)),
-        node_config_fingerprints(cfg, plans),
-    )
-    model_profiles.set_slice_gpu_counts(node_slice_gpu_counts(cfg, plans, list(snapshot.devices)))
+    if not cfg.attached_engine_port:
+        snapshot = await gpu_collector.get_snapshot()
+        plans = plans_from_app_config(cfg)
+        model_profiles.set_calibration_keys(
+            node_calibration_keys(cfg, plans, list(snapshot.devices)),
+            node_config_fingerprints(cfg, plans),
+        )
+        model_profiles.set_slice_gpu_counts(node_slice_gpu_counts(cfg, plans, list(snapshot.devices)))
     if not (cfg.logos and cfg.logos.enabled):
         logger.info("Logos bridge disabled — starting without model profiles")
         return
@@ -1118,11 +1124,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.exception("Failed to load configuration")
         sys.exit(1)
 
-    _log_storage_layout(cfg)
+    if cfg.attached_engine_port is None:
+        _log_storage_layout(cfg)
 
     logos_bridge = LogosBridgeClient(app, cfg.logos)
     await _load_central_node_settings(cfg, logos_bridge)
     await _load_central_node_config(cfg, logos_bridge)
+    if cfg.attached_engine_port is not None:
+        cfg.validate_attached_engine()
+        if not cfg.logos.enabled:
+            raise ValueError("An attached engine requires the Logos connection")
+        devices = AttachedDevices()
+        profiles = ModelProfileRegistry()
+        await _load_central_profiles(cfg, logos_bridge, profiles, devices)
+        manager = AttachedLaneManager(cfg, profiles)
+        _init_ram_cache_replan_state(app, cfg, manager, profiles, _DisabledModelRamCache())
+        app.state.gpu_collector = devices
+        app.state.logos_bridge = logos_bridge
+        app.state.hf_home = cfg.worker.models_path
+        try:
+            await manager.attach()
+            await logos_bridge.start()
+            yield
+        finally:
+            await logos_bridge.stop()
+            await manager.close()
+        return
     await logos_bridge.bootstrap_hf_token()
 
     # Device telemetry. Both collectors expose the same surface, so everything
@@ -1515,6 +1542,23 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.get("/health/attached", include_in_schema=False)
+    async def attached_health() -> dict[str, str]:
+        manager = getattr(app.state, "lane_manager", None)
+        if not isinstance(manager, AttachedLaneManager):
+            raise HTTPException(404)
+        bridge = app.state.logos_bridge.transport_status()
+        if (
+            not bridge.connected
+            or not bridge.last_status_sent_at
+            or (bridge.last_connected_at and bridge.last_status_sent_at < bridge.last_connected_at)
+        ):
+            raise HTTPException(503, "Waiting for the Logos connection and first status")
+        status = await manager.get_lane_status(manager.engine.lane_id)
+        if status.runtime_state not in {"loaded", "running", "sleeping"}:
+            raise HTTPException(503, "Engine or central calibration unavailable")
+        return {"lane_id": status.lane_id, "model": status.model, "state": status.runtime_state}
 
     @app.get("/", tags=["root"])
     async def root() -> dict[str, str]:

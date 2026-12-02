@@ -1,0 +1,444 @@
+"""Capture or start one persistent, statically attached Logos lane on a dedicated Snapshot node."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from logos_snapshot_cluster import RUN_LABEL, SNAPSHOTS, Cluster, SnapshotError
+from logos_snapshot_resources import ENGINE_PORT, EngineConfig, pod_snapshot, restore_pod, source_pod
+
+POD = "logos-snapshot-lane"
+FINGERPRINT = "logos.ai/engine-sha256"
+ACTIVATE = "/tmp/logos-activate-worker"
+POD_UID_ENV = {"name": "LOGOS_SNAPSHOT_POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}}
+DIGEST_IMAGE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+SNAPSHOT_NAME = re.compile(r"logos-snapshot-[0-9a-f]{32}")
+
+# The worker image's normal entry point runs only after the client has verified this
+# particular restore. A failed operation can never register an unverified snapshot.
+START_WORKER = """import os, pathlib, sys, time
+pathlib.Path(os.environ["LOGOS_WORKER_NODE_CONFIG"]).write_text(sys.argv[1])
+while not pathlib.Path(sys.argv[2]).is_file():
+    time.sleep(0.25)
+os.execv(sys.executable, [sys.executable, "-m", "logos_worker_node.main"])
+"""
+
+
+class ServingCluster(Cluster):
+    def get(self, kind, name):
+        raw = self.command("get", kind, name, "--ignore-not-found", "-o", "json")
+        return json.loads(raw) if raw.strip() else {}
+
+    def delete_pod(self):
+        # The run label prevents deletion of a pre-existing worker. Verify the name
+        # is free after finalizers and graceful termination before trying another GPU pod.
+        self.delete("pods", POD)
+        if self.get("pods", POD):
+            raise SnapshotError("lane pod name is still occupied; inspect it before retrying")
+
+    def retire_terminated(self, namespace, pod):
+        meta = pod["metadata"]
+        # Apply the UID *and* the exact observed terminal state atomically at the API server.
+        self.command(
+            "delete",
+            "--raw",
+            f"/api/v1/namespaces/{namespace}/pods/{POD}",
+            "-f",
+            "-",
+            data={
+                "apiVersion": "v1",
+                "kind": "DeleteOptions",
+                "preconditions": {"uid": meta["uid"], "resourceVersion": meta["resourceVersion"]},
+            },
+        )
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            current = self.get("pods", POD)
+            if not current:
+                return
+            if current["metadata"]["uid"] != meta["uid"]:
+                raise SnapshotError("a different pod now occupies this lane")
+            time.sleep(1)
+        raise SnapshotError("terminated pod has not released its name")
+
+    def wait_engine(self, uid, *, restored):
+        if restored:
+            self.wait("pods", POD, ["nvidia.com/Restored"])
+        deadline = time.monotonic() + self.timeout
+        while time.monotonic() < deadline:
+            pod = self.get("pods", POD)
+            if pod.get("metadata", {}).get("uid") != uid or pod["metadata"].get("deletionTimestamp"):
+                raise SnapshotError("engine pod disappeared or was replaced")
+            status = pod.get("status", {})
+            if status.get("phase") in {"Failed", "Succeeded"}:
+                raise SnapshotError("engine pod exited before activation")
+            if any(c["name"] == "engine" and c.get("ready") for c in status.get("containerStatuses", [])):
+                return
+            time.sleep(1)
+        raise SnapshotError("timed out waiting for the engine container")
+
+    def check_engine(self, model, uid, *, restored=False, container="engine"):
+        result = self.post(
+            POD,
+            "/v1/completions",
+            {"model": model, "prompt": "One", "max_tokens": 1, "temperature": 0},
+            recovering=restored,
+            expected_uid=uid,
+            container=container,
+        )
+        if (
+            result.get("model") != model
+            or result.get("usage", {}).get("completion_tokens") != 1
+            or not result.get("choices")
+        ):
+            raise SnapshotError("engine did not complete the one-token request with the configured model")
+
+    def activate(self, uid):
+        pod = self.get("pods", POD)
+        if pod.get("metadata", {}).get("uid") != uid or pod["metadata"].get("labels", {}).get(RUN_LABEL) != self.run_id:
+            raise SnapshotError("serving pod changed before worker activation")
+        self.command(
+            "exec",
+            POD,
+            "-c",
+            "worker",
+            "--",
+            "python3",
+            "-c",
+            "import os, pathlib, sys\nif os.environ['LOGOS_SNAPSHOT_POD_UID'] != sys.argv[1]: sys.exit('pod changed')"
+            "\npathlib.Path(sys.argv[2]).touch()",
+            uid,
+            ACTIVATE,
+        )
+
+
+def engine_identity(cluster, cfg):
+    policy = cluster.get("networkpolicies", POD).get("spec", {})
+    if (
+        policy.get("podSelector") != {"matchLabels": {"app.kubernetes.io/name": POD}}
+        or "Ingress" not in policy.get("policyTypes", [])
+        or policy.get("ingress")
+    ):
+        raise SnapshotError("install the supplied ingress NetworkPolicy for the Snapshot lane")
+    node = cluster.get("nodes", cfg.node_name)
+    claim = cluster.get("pvc", cfg.cache_claim)
+    node_uid = node.get("metadata", {}).get("uid")
+    claim_uid = claim.get("metadata", {}).get("uid")
+    if not node_uid or not claim_uid or not claim.get("spec", {}).get("volumeName"):
+        raise SnapshotError("select an existing dedicated node and bound model cache claim")
+    labels = node["metadata"].get("labels", {})
+    gpu = {
+        k: labels.get("nvidia.com/" + k)
+        for k in (
+            "gpu.product",
+            "gpu.count",
+            "gpu.memory",
+            "gpu.compute.major",
+            "gpu.compute.minor",
+            "cuda.driver-version.full",
+            "cuda.runtime-version.full",
+        )
+    }
+    if (
+        not all(gpu.values())
+        or gpu["gpu.count"] != "1"
+        or labels.get("nvidia.com/gpu.sharing-strategy", "none") != "none"
+    ):
+        raise SnapshotError(
+            "a dedicated single GPU with GPU Feature Discovery hardware, driver and CUDA labels is required"
+        )
+    info = node.get("status", {}).get("nodeInfo", {})
+    identity = {
+        "gpu": gpu,
+        "runtime": {k: info.get(k) for k in ("kernelVersion", "containerRuntimeVersion", "architecture")},
+        "spec": source_pod(cfg)["spec"],
+        "namespace": cfg.namespace,
+        "node_uid": node_uid,
+        "cache_uid": claim_uid,
+        "cache_volume": claim["spec"]["volumeName"],
+    }
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def engine_pod(cfg, fingerprint, snapshot=None):
+    pod = restore_pod(cfg) if snapshot else source_pod(cfg)
+    pod["metadata"]["name"] = POD
+    pod["metadata"]["labels"]["app.kubernetes.io/name"] = "logos-snapshot-lane"
+    pod["spec"]["containers"][0]["env"].append(POD_UID_ENV)
+    annotations = pod["metadata"].setdefault("annotations", {})
+    annotations[FINGERPRINT] = fingerprint
+    if snapshot:
+        annotations["nvidia.com/restore-from"] = snapshot
+    return pod
+
+
+def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, *, snapshot=None):
+    pod = engine_pod(cfg, fingerprint, snapshot)
+    config_path = "/tmp/logos-worker-config.yml"
+    worker_config = {
+        "attached_engine_port": ENGINE_PORT,
+        "attached_calibration_id": calibration_id,
+        "worker": {"port": 8080, "max_lanes": 1, "prefetch_missing_models": False, "models_path": "/cache"},
+        "logos": {"enabled": True, "capabilities_models": [{"model": cfg.model, "tensor_parallel_size": 1}]},
+        "static_lanes": [
+            {"lane_id": "engine", "model": cfg.model, "num_parallel": 1, "vllm_config": {"enable_sleep_mode": True}}
+        ],
+    }
+    pod["spec"]["containers"].append(
+        {
+            "name": "worker",
+            "image": worker_image,
+            "command": ["python3", "-c", START_WORKER],
+            "args": [json.dumps(worker_config), ACTIVATE],
+            "env": [
+                POD_UID_ENV,
+                {"name": "LOGOS_WORKER_NODE_CONFIG", "value": config_path},
+                {"name": "LOGOS_STATE_DIR", "value": "/app/data"},
+                {"name": "HF_HOME", "value": "/cache/huggingface"},
+                {"name": "HF_HUB_OFFLINE", "value": "1"},
+                {"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"},
+                *[
+                    {"name": key, "valueFrom": {"secretKeyRef": {"name": worker_secret, "key": key}}}
+                    for key in ("LOGOS_URL", "LOGOS_API_KEY")
+                ],
+            ],
+            "volumeMounts": [
+                {"name": "worker-state", "mountPath": "/app/data"},
+                {"name": "model-cache", "mountPath": "/cache", "readOnly": True},
+            ],
+            "readinessProbe": {"httpGet": {"path": "/health/attached", "port": 8080}, "periodSeconds": 2},
+        }
+    )
+    pod["spec"]["volumes"].append({"name": "worker-state", "persistentVolumeClaim": {"claimName": state_claim}})
+    return pod
+
+
+def verify_snapshot(cluster, receipt, fingerprint):
+    name = receipt.get("snapshot")
+    if not isinstance(name, str) or not SNAPSHOT_NAME.fullmatch(name):
+        raise SnapshotError("expected a receipt from this capture command")
+    item = cluster.get(SNAPSHOTS, name)
+    meta = item.get("metadata", {})
+    status = item.get("status", {})
+    conditions = {c["type"]: c["status"] for c in status.get("conditions", [])}
+    source = item.get("spec", {}).get("source", {}).get("podRef", {})
+    expected = (receipt.get("uid"), receipt.get("source_uid"), receipt.get("content"), fingerprint)
+    observed = (
+        meta.get("uid"),
+        source.get("uid"),
+        status.get("boundSnapshotContentName"),
+        meta.get("annotations", {}).get(FINGERPRINT),
+    )
+    if (
+        not all(expected)
+        or expected != observed
+        or receipt.get("fingerprint") != fingerprint
+        or meta.get("deletionTimestamp")
+        or conditions.get("Ready") != "True"
+        or conditions.get("Failed") == "True"
+        or source.get("name") != POD
+        or source.get("containers") != ["engine"]
+    ):
+        raise SnapshotError("snapshot binding, readiness or engine configuration differs from the capture receipt")
+    return name
+
+
+def capture(cluster, cfg, fingerprint):
+    name = "logos-snapshot-" + cluster.run_id
+    source_uid = cluster.create(engine_pod(cfg, fingerprint))
+    try:
+        cluster.wait("pods", POD, ["Ready"])
+        cluster.check_engine(cfg.model, source_uid)
+        cluster.post(POD, "/checkpoint/prepare?mode=wait", expected_uid=source_uid)
+        snapshot = pod_snapshot(cfg, source_uid)
+        snapshot["metadata"].update(name=name, annotations={FINGERPRINT: fingerprint})
+        snapshot["spec"]["source"]["podRef"]["name"] = POD
+        uid = cluster.create(snapshot)
+        try:
+            cluster.wait(SNAPSHOTS, name, ["Ready"])
+            status = cluster.get(SNAPSHOTS, name).get("status", {})
+            receipt = dict(
+                snapshot=name,
+                uid=uid,
+                source_uid=source_uid,
+                content=status.get("boundSnapshotContentName"),
+                fingerprint=fingerprint,
+            )
+            verify_snapshot(cluster, receipt, fingerprint)
+        except (SnapshotError, KeyboardInterrupt):
+            cluster.delete(SNAPSHOTS, name)
+            raise
+    finally:
+        cluster.delete_pod()
+    return receipt
+
+
+def serve(
+    cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, *, remember=None
+):
+    if receipt.get("fingerprint") != fingerprint:
+        raise SnapshotError("hardware or engine configuration changed; recalibrate and capture this deployment")
+    if cluster.get("pods", POD):
+        raise SnapshotError("lane pod already exists; drain the dedicated worker before replacing it")
+    mode = "restore"
+    reason = None
+    created = False
+    try:
+        snapshot = verify_snapshot(cluster, receipt, fingerprint)
+        manifest = serving_pod(
+            cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, snapshot=snapshot
+        )
+        # A conflicting create is an operator conflict, not a reason to delete a foreign pod.
+        uid = cluster.create(manifest)
+        created = True
+        cluster.wait_engine(uid, restored=True)
+        cluster.check_engine(cfg.model, uid, restored=True, container="worker")
+        verify_snapshot(cluster, receipt, fingerprint)
+    except SnapshotError as exc:
+        reason = str(exc)
+        if created:
+            cluster.delete_pod()
+        elif cluster.get("pods", POD):
+            raise
+        mode = "cold"
+        uid = cluster.create(serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id))
+        try:
+            cluster.wait_engine(uid, restored=False)
+            cluster.check_engine(cfg.model, uid, container="worker")
+        except (SnapshotError, KeyboardInterrupt):
+            cluster.delete_pod()
+            raise
+    except KeyboardInterrupt:
+        if created:
+            cluster.delete_pod()
+        raise
+    # From here the bridge can accept real requests. Retain the pod on timeout,
+    # including central profile or authentication failures, for the operator to drain.
+    if engine_identity(cluster, cfg) != fingerprint:
+        cluster.delete_pod()
+        raise SnapshotError("hardware or engine configuration changed during startup")
+    if remember:
+        remember(uid, cluster.run_id)
+    cluster.activate(uid)
+    try:
+        cluster.wait("pods", POD, ["Ready"])
+    except SnapshotError as exc:
+        raise SnapshotError(f"engine passed via {mode}, worker readiness failed; pod retained: {exc}") from exc
+    return {"pod": POD, "uid": uid, "mode": mode, "restore_error": reason}
+
+
+def reconcile(cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, state_file):
+    # A local ownership record stays with the supervisor across process restarts. One
+    # state file is reserved per namespace/worker. It contains no worker credentials.
+    desired = serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id)
+    scope = hashlib.sha256(json.dumps([desired, receipt], sort_keys=True).encode()).hexdigest()
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    if state and state.get("scope") != scope:
+        raise SnapshotError("ownership record belongs to a different deployment; inspect before replacing it")
+    pod = cluster.get("pods", POD)
+    if pod:
+        meta = pod["metadata"]
+        if not state or meta["uid"] != state.get("uid") or meta.get("labels", {}).get(RUN_LABEL) != state.get("run"):
+            raise SnapshotError("existing pod has no matching local ownership record")
+        status = pod.get("status", {})
+        ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions", []))
+        if ready:
+            return {"pod": POD, "uid": meta["uid"], "status": "ready"}
+        # Never recycle a functioning bridge because of a probe or network outage.
+        # restartPolicy Never means an exited engine or worker cannot rejoin.
+        exited = any(
+            c.get("name") in {"engine", "worker"} and "terminated" in c.get("state", {})
+            for c in status.get("containerStatuses", [])
+        )
+        if meta.get("deletionTimestamp") or not exited:
+            raise SnapshotError("owned lane is not ready; no confirmed process exit, retained for inspection")
+        cluster.retire_terminated(cfg.namespace, pod)
+
+    def remember(uid, run):
+        with tempfile.NamedTemporaryFile(mode="w", dir=state_file.parent, delete=False) as output:
+            json.dump({"scope": scope, "uid": uid, "run": run}, output)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(output.name, state_file)
+
+    return serve(
+        cluster, cfg, fingerprint, receipt, worker_image, worker_secret, state_claim, calibration_id, remember=remember
+    )
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", choices=("capture", "serve", "reconcile"))
+    for name in ("context", "namespace", "node", "image", "model", "revision", "cache-claim"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument(
+        "--engine-arg", action="append", default=[], help="Additional vLLM argument, one token per flag"
+    )
+    parser.add_argument(
+        "--receipt", required=True, type=Path, help="Local capture receipt, created exclusively on capture"
+    )
+    parser.add_argument("--worker-image")
+    parser.add_argument("--worker-secret")
+    parser.add_argument("--state-file", type=Path, help="Local persistent pod ownership record for reconcile")
+    parser.add_argument("--state-claim")
+    parser.add_argument("--calibration-id", type=int, help="Pre-measured Logos calibration ID for this exact lane")
+    parser.add_argument("--timeout", type=int, default=900, help="Deadline per cluster operation in seconds")
+    args = parser.parse_args(argv)
+    if args.timeout < 1 or not DIGEST_IMAGE.fullmatch(args.image):
+        parser.error("select an engine image by sha256 digest and a positive timeout")
+    if args.operation != "capture":
+        if args.operation == "reconcile" and (not args.state_file or args.state_file == args.receipt):
+            parser.error("reconcile requires a separate --state-file")
+        if not DIGEST_IMAGE.fullmatch(args.worker_image or "") or not args.worker_secret or not args.state_claim:
+            parser.error("serve requires --worker-image by digest, --worker-secret and --state-claim")
+        if not args.calibration_id or args.calibration_id < 1:
+            parser.error("serve requires the matching positive --calibration-id")
+        if args.state_claim == args.cache_claim:
+            parser.error("provide a dedicated worker state claim, separate from the model cache")
+    return args
+
+
+def main(argv=None):
+    args = arguments(argv)
+    try:
+        cfg = EngineConfig(
+            args.namespace, args.node, args.image, args.model, args.revision, args.cache_claim, tuple(args.engine_arg)
+        )
+        cluster = ServingCluster(args.context, args.namespace, args.timeout)
+        fingerprint = engine_identity(cluster, cfg)
+        if args.operation == "capture":
+            with args.receipt.open("x", encoding="utf-8") as output:
+                result = capture(cluster, cfg, fingerprint)
+                json.dump(result, output, indent=2)
+                output.write("\n")
+        else:
+            receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict):
+                raise ValueError("the local receipt must contain a JSON object")
+            operation = reconcile if args.operation == "reconcile" else serve
+            result = operation(
+                cluster,
+                cfg,
+                fingerprint,
+                receipt,
+                args.worker_image,
+                args.worker_secret,
+                args.state_claim,
+                args.calibration_id,
+                **({"state_file": args.state_file} if args.operation == "reconcile" else {}),
+            )
+        print(json.dumps(result, indent=2))
+    except (SnapshotError, ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

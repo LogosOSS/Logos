@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import run
-from snapshot_resources import PilotConfig
+from snapshot_resources import RUN_LABEL, PilotConfig
 
 
 class StartupMeasurementTests(unittest.TestCase):
@@ -53,7 +53,7 @@ class StartupMeasurementTests(unittest.TestCase):
     def test_restore_failure_condition_is_terminal_and_does_not_wait_for_timeout(self):
         cluster = run.Cluster("test-context", "startup-test", 60)
         conditions = [{"type": "nvidia.com/Restored", "status": "False", "reason": "RestoreIncompatible"}]
-        observed = {"metadata": {"labels": {run.RUN_LABEL: cluster.run_id}}, "status": {"conditions": conditions}}
+        observed = {"metadata": {"labels": {RUN_LABEL: cluster.run_id}}, "status": {"conditions": conditions}}
         with patch.object(cluster, "command", return_value=json.dumps(observed)) as kube:
             with self.assertRaisesRegex(run.PilotError, "RestoreIncompatible"):
                 cluster.wait("pods", "restored", ["Ready", "nvidia.com/Restored"])
@@ -69,7 +69,7 @@ class StartupMeasurementTests(unittest.TestCase):
             self.assertIn("http://127.0.0.1:8000/v1/completions", kube.call_args.args)
             cluster.delete("pods", "source")
             self.assertIn("metadata.name=source", kube.call_args.args)
-            self.assertIn(f"{run.RUN_LABEL}={cluster.run_id}", kube.call_args.args)
+            self.assertIn(f"{RUN_LABEL}={cluster.run_id}", kube.call_args.args)
 
 
 if __name__ == "__main__":

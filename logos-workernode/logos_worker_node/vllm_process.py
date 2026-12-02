@@ -38,6 +38,7 @@ from typing import Any, AsyncIterator, Callable, ClassVar
 
 import httpx
 
+from logos_worker_node.model_express_evidence import PeerLoadEvidence
 from logos_worker_node.model_profiles import ModelProfileRegistry, reconfigured_vram_mb
 from logos_worker_node.models import (
     _DEFAULT_LANE_CONTEXT_LENGTH,
@@ -732,6 +733,10 @@ class VllmProcessHandle:
         # loader, so the retry serves the full checkpoint instead of rebuilding
         # the same unusable shards. Reset at the top of every spawn().
         self._skip_sharded_checkpoint: bool = False
+        self._peer_loader_env: dict[str, str] | None = None
+        self._peer_start_pid: int | None = None
+        self._peer_evidence: PeerLoadEvidence | None = None
+        self.startup_loader: str | None = None
         # Consecutive liveness-probe failures observed by is_sleeping().
         # The lane manager reads this to escalate to a restart when the API
         # server is alive (/v1/models, /health) but the EngineCore RPC is
@@ -749,6 +754,63 @@ class VllmProcessHandle:
     # ------------------------------------------------------------------
     # Process lifecycle
     # ------------------------------------------------------------------
+
+    async def _resolve_peer_loader(self, lane: LaneConfig) -> dict[str, str] | None:
+        engine = self._vllm_engine_config
+        revision = engine.model_express_models.get(lane.model)
+        vc = lane.vllm_config
+        if not revision or not engine.model_express_server or vc is None or vc.parallel_gpu_count != 1:
+            return None
+
+        from logos_worker_node.metal import is_metal_backend
+        from logos_worker_node.model_express import eligible_environment, matches_pinned_revision
+
+        flags = [*vc.extra_args, *engine.global_extra_args]
+        devices = lane.gpu_devices or self._global_config.gpu_devices
+        if (
+            is_metal_backend()
+            or devices == "none"
+            or vc.env_overrides
+            or vc.speculative_config
+            or not matches_pinned_revision(flags, revision)
+        ):
+            return None
+
+        binary = self._resolve_vllm_binary(vc.vllm_binary)[0]
+        return await asyncio.to_thread(
+            eligible_environment,
+            binary,
+            engine.model_express_server,
+            revision=revision,
+            sleep_enabled=vc.enable_sleep_mode,
+            cuda_visible_devices=None if devices == "all" else devices,
+            lane_port=self.port,
+            lane_port_start=self._global_config.lane_port_start,
+            lane_port_end=self._global_config.lane_port_end,
+            peer_port_start=engine.model_express_port_start,
+        )
+
+    async def _check_peer_loaded_model(self, model: str) -> bool:
+        """Make the engine execute a real decode before the lane is offered to clients."""
+        if self._http is None:
+            return False
+        try:
+            response = await self._http.post(
+                f"{self._base_url()}/v1/completions",
+                json={"model": model, "prompt": "The number after two is", "max_tokens": 1, "temperature": 0},
+                timeout=60.0,
+            )
+            response.raise_for_status()
+            body = response.json()
+            return (
+                isinstance(body, dict)
+                and body.get("model") == model
+                and isinstance(body.get("choices"), list)
+                and len(body["choices"]) == 1
+                and (body.get("usage") or {}).get("completion_tokens") == 1
+            )
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return False
 
     async def spawn(self, lane_config: LaneConfig) -> ProcessStatus:
         """Spawn the vLLM process for this lane.
@@ -792,14 +854,28 @@ class VllmProcessHandle:
         purged_once = False
         unsharded_once = False
         self._skip_sharded_checkpoint = False
+        self.startup_loader = None
+        self._peer_loader_env = await self._resolve_peer_loader(lane_config)
         spawn_loop = asyncio.get_running_loop()
         while True:
             try:
                 status = await self._spawn_once(lane_config)
+                self.startup_loader = "modelexpress" if self._peer_loader_env is not None else "vllm"
                 self._write_compile_cache_stamp()
                 self._write_lane_cache_meta(lane_config)
                 return status
             except RuntimeError:
+                if self._peer_loader_env is not None:
+                    self._peer_loader_env = None
+                    if self._peer_start_pid is None:
+                        raise
+                    await self._release_failed_peer_engine(self._peer_start_pid)
+                    if self.has_stuck_vram or self.has_fatal_cuda_errors:
+                        raise
+                    logger.warning(
+                        "[%s] Peer loader failed, retrying the same revision with the native loader", self.lane_id
+                    )
+                    continue
                 # Checked before the compile cache: a sharded-loader failure
                 # can name a file under the compile cache too, and purging
                 # that leaves the actual cause in place for the retry.
@@ -868,6 +944,8 @@ class VllmProcessHandle:
     async def _spawn_once(self, lane_config: LaneConfig) -> ProcessStatus:
         """A single vLLM spawn attempt; raises on startup failure."""
         self._recent_logs.clear()
+        self._peer_start_pid = None
+        self._peer_evidence = PeerLoadEvidence() if self._peer_loader_env is not None else None
         self._lane_config = lane_config
         # Resolve (and, if needed, build) a sharded checkpoint for TP>1 lanes
         # BEFORE building the command — sets self._sharded_model_dir on success.
@@ -895,6 +973,9 @@ class VllmProcessHandle:
         )
 
         process_env = self._build_process_env(lane_config, env, cmd)
+        if self._peer_loader_env is not None:
+            cmd.extend(["--load-format", "modelexpress"])
+            process_env.update(self._peer_loader_env)
         _spawn_t0 = asyncio.get_event_loop().time()
         self._process = await asyncio.create_subprocess_exec(
             *cmd,
@@ -906,6 +987,8 @@ class VllmProcessHandle:
         # Cache the process group ID so we can kill the whole tree even after
         # the root process exits (os.getpgid would fail on a dead PID).
         self._process_group_id = self._process.pid
+        if self._peer_loader_env is not None:
+            self._peer_start_pid = self._process.pid
 
         if self._log_task is not None and not self._log_task.done():
             self._log_task.cancel()
@@ -914,11 +997,14 @@ class VllmProcessHandle:
         logger.info("[%s] vLLM process spawned (pid=%d)", self.lane_id, self._process.pid)
 
         ready = await self._wait_for_ready(timeout=_READY_TIMEOUT)
+        if ready and self._peer_loader_env is not None:
+            ready = await self._check_peer_loaded_model(lane_config.model)
         if not ready:
             failure = self._format_startup_failure(_READY_TIMEOUT)
             logger.error(failure)
             self._persist_failure_logs("startup_failed")
-            await self._kill_process()
+            if self._peer_loader_env is None:
+                await self._kill_process()
             raise RuntimeError(failure)
 
         self._last_cold_load_s = asyncio.get_event_loop().time() - _spawn_t0
@@ -940,6 +1026,22 @@ class VllmProcessHandle:
 
         return self.status()
 
+    async def _release_failed_peer_engine(self, pid: int) -> None:
+        """Quiesce the current process group before attempting a second loader on the same GPU."""
+        children = self._known_child_pids | await self._discover_child_pids(pid)
+        self._known_child_pids.update(children)
+        await self._kill_process()
+        if self._process.returncode is not None:
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                if await self._verify_vram_released(pid, require_telemetry=True, child_pids=children):
+                    return
+            except PermissionError:
+                pass
+        self._stuck_vram = True
+        raise RuntimeError("Cannot verify that the failed peer loader released its process group and GPU")
+
     async def stop(self) -> ProcessStatus:
         if self._process is None or self._process.returncode is not None:
             return self.status()
@@ -957,6 +1059,12 @@ class VllmProcessHandle:
         else:
             self._stuck_vram = False
         return self.status()
+
+    @property
+    def model_express_peer_verified(self) -> bool | None:
+        if self.startup_loader != "modelexpress" or self._peer_evidence is None:
+            return None
+        return self._peer_evidence.verified
 
     @property
     def last_cold_load_s(self) -> float | None:
@@ -2791,6 +2899,9 @@ class VllmProcessHandle:
         pid: int,
         timeout: float = 10.0,
         poll_interval: float = 1.0,
+        *,
+        require_telemetry: bool = False,
+        child_pids: set[int] | None = None,
     ) -> bool:
         """Poll nvidia-smi to confirm the killed process no longer holds VRAM.
 
@@ -2800,7 +2911,7 @@ class VllmProcessHandle:
         """
         deadline = asyncio.get_event_loop().time() + timeout
         # Collect known child PIDs to also watch for
-        check_pids = {pid} | self._known_child_pids
+        check_pids = {pid} | self._known_child_pids | (child_pids or set())
 
         while asyncio.get_event_loop().time() < deadline:
             try:
@@ -2813,17 +2924,19 @@ class VllmProcessHandle:
                 )
                 stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
             except (FileNotFoundError, asyncio.TimeoutError, OSError):
-                return True  # Can't verify — assume clean
+                return not require_telemetry
 
             if proc.returncode != 0:
-                return True  # nvidia-smi failed — can't verify
+                return not require_telemetry
 
             found_leaked = False
             for raw_line in stdout.decode("utf-8", errors="replace").splitlines():
                 line = raw_line.strip()
-                if not line or "," not in line:
+                if not line:
                     continue
                 pid_str = line.split(",", 1)[0].strip()
+                if require_telemetry and ("," not in line or not pid_str.isdigit()):
+                    return False
                 if pid_str.isdigit() and int(pid_str) in check_pids:
                     found_leaked = True
                     break
@@ -2864,6 +2977,8 @@ class VllmProcessHandle:
                 line = line_bytes.decode("utf-8", errors="replace").rstrip()
                 if line:
                     self._recent_logs.append(line)
+                    if self._peer_evidence is not None:
+                        self._peer_evidence.observe(line)
                     if any(frag in line for frag in self._SUPPRESSED_LOG_FRAGMENTS):
                         continue
                     logger.info("[vllm:%s] %s", self.lane_id, line)

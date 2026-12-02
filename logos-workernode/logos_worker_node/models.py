@@ -327,6 +327,32 @@ class VllmEngineConfig(BaseModel):
             "(EXT4 over rbd-nbd / kernel block layer rather than NFS/Lustre)."
         ),
     )
+    model_express_server: str = Field(
+        default="", description="Operator-managed ModelExpress metadata host:port for optional CUDA peer loading."
+    )
+    model_express_port_start: int = Field(
+        default=22000, ge=1024, le=65534, description="First of two reserved peer ports per worker lane port."
+    )
+    model_express_models: dict[str, str] = Field(
+        default_factory=dict,
+        description="Generative models eligible for peer loading, mapped to the exact served Hugging Face commit.",
+    )
+
+    @field_validator("model_express_server")
+    @classmethod
+    def _model_express_address(cls, value: str) -> str:
+        from logos_worker_node.model_express import validate_server_address
+
+        return validate_server_address(value)
+
+    @field_validator("model_express_models")
+    @classmethod
+    def _model_express_revisions(cls, value: dict[str, str]) -> dict[str, str]:
+        for model, revision in value.items():
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", model) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+                raise ValueError("model_express_models requires owner/model keys and full lowercase commit hashes")
+        return value
+
     sharded_checkpoint_enabled: bool = Field(
         default=True,
         description=(
@@ -718,12 +744,33 @@ class AppConfig(BaseModel):
     engines: EnginesConfig = Field(default_factory=EnginesConfig)
     lanes: list[LaneConfig] = Field(default_factory=list)
     static_lanes: list[LaneConfig] = Field(default_factory=list)
+    attached_engine_port: int | None = Field(default=None, ge=1, le=65535)
+    attached_calibration_id: int | None = Field(default=None, ge=1)
     model_profile_overrides: dict[str, dict] = Field(
         default_factory=dict,
         description="Per-model VRAM profile overrides for niche models with "
         "incorrect or unavailable HF metadata. Keys are model names; values are "
         "dicts with fields like base_residency_mb, kv_per_token_bytes, etc.",
     )
+
+    @model_validator(mode="after")
+    def validate_attached_engine(self):
+        if self.attached_engine_port is None:
+            if self.attached_calibration_id is not None:
+                raise ValueError("attached_calibration_id requires attached_engine_port")
+            return self
+        if self.attached_calibration_id is None:
+            raise ValueError("attached_engine_port requires the central attached_calibration_id")
+        if self.worker.max_lanes != 1 or self.worker.port == self.attached_engine_port:
+            raise ValueError("An attached engine requires max_lanes=1 and a separate worker port")
+        if self.lanes or len(self.static_lanes) != 1:
+            raise ValueError("An attached engine requires one static lane and no dynamic lanes")
+        lane = self.static_lanes[0]
+        if not lane.lane_id or not lane.vllm_config or not lane.vllm_config.enable_sleep_mode:
+            raise ValueError("The attached static lane requires a lane_id and vLLM sleep mode")
+        if self.logos.capabilities_models != [lane.model]:
+            raise ValueError("Logos capabilities_models must match the one attached model")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -1006,6 +1053,8 @@ class LaneStatus(BaseModel):
     # Wall-clock seconds from process spawn to first healthy response.
     # None until the first successful cold load has been observed.
     # Consumed by the orchestrator LatencyStore to learn per-model load times.
+    startup_loader: Literal["vllm", "modelexpress"] | None = None
+    model_express_peer_verified: bool | None = None
     last_cold_load_s: float | None = None
     # Wall-clock seconds of the most recent /wake_up call (sleep → awake).
     # None until at least one wake has completed. Consumed by the orchestrator
@@ -1022,6 +1071,8 @@ class LaneTransferStatus(BaseModel):
 
 
 class WorkerRuntimeStatus(BaseModel):
+    # A dedicated engine pod keeps its GPU allocation when the static lane sleeps.
+    reserved_engine_lane_id: str | None = None
     supports_benchmark_restart: bool = True
     supports_nightly_gpu_budget: bool = False
     worker_name: str

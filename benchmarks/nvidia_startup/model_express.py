@@ -1,12 +1,20 @@
 """ModelExpress weight-transfer arm for the single-GPU Kubernetes startup pilot."""
 
 import argparse
+import hashlib
 import json
 import re
+import sys
 from copy import deepcopy
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from snapshot_resources import ENGINE_CONTAINER, PilotConfig, source_pod
+
+# The pilot runs as a standalone script from a checkout. Only this small
+# standard-library module is shared with the engine log consumer in the worker.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "logos-workernode"))
+from logos_worker_node.model_express_evidence import PeerLoadEvidence  # noqa: E402
 
 MODEL_EXPRESS_VERSION = "0.8.0"
 _EXTENDED_RESOURCE = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?")
@@ -46,11 +54,19 @@ def configure_model_express(pod: dict, *, image: str, server_address: str, rdma_
 
     manifest = deepcopy(pod)
     engine = next(container for container in manifest["spec"]["containers"] if container["name"] == ENGINE_CONTAINER)
-    if any(arg.partition("=")[0] == "--load-format" for arg in engine["args"]):
+    if any(arg.partition("=")[0].replace("_", "-") == "--load-format" for arg in engine["args"]):
         raise ValueError("The ModelExpress pilot supplies --load-format itself")
     engine["image"] = image
+    # The source builder appends its immutable model pin after any optional engine arguments.
+    revision_index = len(engine["args"]) - 1 - engine["args"][::-1].index("--revision")
+    domain = hashlib.sha256(json.dumps([image.rsplit("@", 1)[1], engine["args"]]).encode()).hexdigest()
     engine["args"].extend(["--load-format", "modelexpress"])
     settings = {
+        "MX_MODEL_REVISION": engine["args"][revision_index + 1],
+        "MX_MODEL_NAME_OVERRIDE": "",
+        "MX_P2P_TOPOLOGY": json.dumps({"logos-pilot": domain}),
+        "MX_P2P_TOPOLOGY_DOMAIN": "logos-pilot",
+        "MX_P2P_TOPOLOGY_ENFORCEMENT": "required",
         "MX_SERVER_ADDRESS": server_address,
         "MODEL_EXPRESS_URL": server_address,
         "MX_METADATA_BACKEND": "server",
@@ -59,6 +75,7 @@ def configure_model_express(pod: dict, *, image: str, server_address: str, rdma_
         "MODEL_EXPRESS_LOG_LEVEL": "INFO",
     }
     pod_fields = {
+        "MX_WORKER_HOST": "status.podIP",
         "POD_IP": "status.podIP",
         "POD_NAME": "metadata.name",
         "POD_NAMESPACE": "metadata.namespace",
@@ -81,22 +98,10 @@ def configure_model_express(pod: dict, *, image: str, server_address: str, rdma_
 
 def model_express_peer_loaded(logs: str) -> bool:
     """Require a completed main-model RDMA load on rank zero, including any fallback decision."""
-    main = transferred = finished = False
+    evidence = PeerLoadEvidence()
     for line in logs.splitlines():
-        _, rank, message = line.partition("[Worker 0] ")
-        if not rank:
-            continue
-        if message.startswith("MxModelLoader starting"):
-            main = "p2p_enabled=True, p2p_role=main)" in message
-            transferred = finished = False
-        elif main:
-            if message.startswith(("Trying strategy:", "Strategy rdma failed", "Strategy rdma raised")):
-                transferred = finished = False
-            elif re.match(r"\[TIMING\] RDMA transfer complete: [1-9][0-9]* tensors\b", message):
-                transferred = True
-            elif message.startswith("MxModelLoader.load_model() COMPLETE"):
-                finished = transferred
-    return finished
+        evidence.observe(line)
+    return evidence.verified
 
 
 if __name__ == "__main__":

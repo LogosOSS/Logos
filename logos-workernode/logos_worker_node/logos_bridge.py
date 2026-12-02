@@ -33,6 +33,7 @@ except Exception:  # noqa: BLE001
 from logos_worker_node import perf_trace as worker_perf
 from logos_worker_node import prometheus_metrics as prom
 from logos_worker_node.asyncio_tasks import cancel_and_wait, finish_shielded
+from logos_worker_node.attached_engine import AttachedLaneManager
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
 from logos_worker_node.lane_manager import (
     NightlyGpuBudgetUnavailable,
@@ -1138,6 +1139,13 @@ class LogosBridgeClient:
     async def _execute_command(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         lane_manager = self._app.state.lane_manager
 
+        if isinstance(lane_manager, AttachedLaneManager) and action in {
+            "start_calibration_session",
+            "run_compatibility_precheck",
+            "check_nightly_gpu_budget",
+        }:
+            return {"ok": False, "error": "The engine pod owns the GPU; use the GPU-owning worker for this probe"}
+
         slice_safe = action in {"add_lane", "wake_lane"} and bool(getattr(lane_manager, "calibration_gpu_subset", None))
         if action in _VRAM_GROWING_ACTIONS and self._calibration_session_is_live() and not slice_safe:
             # Last line of defence, at the resource itself. The server excludes
@@ -1296,6 +1304,18 @@ class LogosBridgeClient:
         current = self._app.state.config.logos.node_config_revision
         if config["revision"] <= current:
             return {"ok": True, "applied": False, "revision": current}
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            if config["revision"] <= manager.checked_model_revision:
+                return {"ok": manager.model_config_matches, "applied": False, "revision": current}
+            manager.checked_model_revision = config["revision"]
+            manager.model_config_matches = config["entries"] == self._cfg.node_entries
+            self._announce_calibrated_capabilities()
+            manager.mark_status_dirty()
+            if not manager.model_config_matches:
+                return {"ok": False, "error": "Model configuration changed; redeploy the engine pod"}
+            self._cfg.node_config_revision = config["revision"]
+            return {"ok": True, "applied": True, "revision": config["revision"]}
         if self._calibration_session_is_live():
             pending = self._pending_node_config
             if pending is None or config["revision"] > pending["revision"]:
@@ -1318,6 +1338,19 @@ class LogosBridgeClient:
         current = self._app.state.config.logos.node_settings_revision
         if config["revision"] <= current:
             return {"ok": True, "applied": False, "revision": current}
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            if config["revision"] <= manager.checked_settings_revision:
+                return {"ok": manager.node_settings_match, "applied": False, "revision": current}
+            manager.checked_settings_revision = config["revision"]
+            candidate = self._app.state.config.model_copy(deep=True)
+            manager.node_settings_match = not apply_node_settings(candidate, config["settings"], config["revision"])
+            self._announce_calibrated_capabilities()
+            manager.mark_status_dirty()
+            if not manager.node_settings_match:
+                return {"ok": False, "error": "Node settings changed; redeploy the engine pod"}
+            self._cfg.node_settings_revision = config["revision"]
+            return {"ok": True, "applied": True, "revision": config["revision"]}
         if self._calibration_session_is_live():
             pending = self._pending_node_settings
             if pending is None or config["revision"] > pending["revision"]:
@@ -1426,6 +1459,10 @@ class LogosBridgeClient:
         Models are only ever added here, mirroring the re-announce after a
         calibration; startup decides which models are left out.
         """
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            self._cfg.capabilities_models = [manager.engine.lane_config.model] if manager.calibrated() else []
+            return
         model_profiles = self._app.state.model_profiles
         current = list(self._cfg.capabilities_models)
         for model_name in self._cfg.configured_models:

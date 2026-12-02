@@ -2,6 +2,8 @@
 
 Use this pilot to decide how to start a fully unloaded Logos model on an NVIDIA worker. It runs one vLLM engine at a time on a dedicated Kubernetes test GPU, using the same weights and persistent cache for every arm. The operator runs it from a workstation with Python 3.10+ and kubectl. The engine is the only checkpointed process. The Logos worker bridge, credentials and scheduler live outside the experiment.
 
+To serve a real static Logos lane from a reusable checkpoint, follow the [Snapshot worker deployment](../../logos-workernode/deploy/snapshot/README.md).
+
 ## Prepare a test namespace
 
 - Install [Snapshot v0.3.0](https://github.com/ai-dynamo/snapshot/releases/tag/v0.3.0) in a test cluster with a configured snapshot store. The release requires a compatible NVIDIA driver, GPU Operator, container runtime and a GPU with MIG disabled. Use a single GPU on one node for this pilot. Verify the chart's node agent installed the `profiles/block-iouring.json` seccomp profile on that node and the cluster provides the `nvidia` RuntimeClass.
