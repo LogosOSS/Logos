@@ -51,6 +51,7 @@ from logos_worker_node.models import (
     model_uses_sharded_checkpoint,
 )
 from logos_worker_node.request_content import DISABLED_MEDIA_DOMAIN
+from logos_worker_node.serving_settings import launch_settings, observed_cache_dtype
 from logos_worker_node.vllm_compat import (
     _SCRUBBED_ENV_VARS,
     _VLLM_DEV_MODE_LOG_FRAGMENTS,
@@ -691,6 +692,7 @@ class VllmProcessHandle:
         self._model_profiles = model_profiles
         self._per_gpu_total_mb = per_gpu_total_mb or (lambda: 0.0)
         self._lane_config: LaneConfig | None = None
+        self.launch_settings: dict[str, str] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._http: httpx.AsyncClient | None = None
         self._log_task: asyncio.Task | None = None
@@ -868,6 +870,7 @@ class VllmProcessHandle:
     async def _spawn_once(self, lane_config: LaneConfig) -> ProcessStatus:
         """A single vLLM spawn attempt; raises on startup failure."""
         self._recent_logs.clear()
+        self.launch_settings = None
         self._lane_config = lane_config
         # Resolve (and, if needed, build) a sharded checkpoint for TP>1 lanes
         # BEFORE building the command — sets self._sharded_model_dir on success.
@@ -921,6 +924,7 @@ class VllmProcessHandle:
             await self._kill_process()
             raise RuntimeError(failure)
 
+        self.launch_settings = launch_settings(cmd)
         self._last_cold_load_s = asyncio.get_event_loop().time() - _spawn_t0
         logger.info(
             "[%s] Cold load completed in %.1f s",
@@ -1675,9 +1679,13 @@ class VllmProcessHandle:
             _ttft_count: float = self._prev_ttft_count
             _tpot_sum: float = self._prev_tpot_sum
             _tpot_count: float = self._prev_tpot_count
+            cache_dtypes = set()
             for raw_line in resp.text.splitlines():
                 line = raw_line.strip()
                 if not line or line.startswith("#"):
+                    continue
+                if line.startswith("vllm:cache_config_info{"):
+                    cache_dtypes.add(observed_cache_dtype(line))
                     continue
                 if " " not in line:
                     continue
@@ -1734,6 +1742,8 @@ class VllmProcessHandle:
                     if 'le="' in name:
                         bucket = name.split('le="', 1)[1].split('"', 1)[0]
                     metrics["e2e_latency_histogram"][bucket] = value
+            if len(cache_dtypes) == 1 and None not in cache_dtypes:
+                metrics["resolved_kv_cache_dtype"] = cache_dtypes.pop()
             # vLLM 0.20+: compute prefix hit rate from counters when the legacy
             # gauge was not present.
             if metrics["prefix_cache_hit_rate"] is None and _prefix_queries > 0:

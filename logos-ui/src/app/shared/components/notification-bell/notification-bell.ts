@@ -9,15 +9,18 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { TumAetUiDialogComponent } from '@tumaet/ui-angular';
 import {
   AppNotification,
   NotificationService,
   notificationMeta,
 } from '../../../core/services/notification.service';
-import { formatRelativeTime } from '../../utils/date';
+import { formatDateTime, formatRelativeTime } from '../../utils/date';
 import { RouterLink } from '@angular/router';
-import { notificationBody, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
+import { notificationBody, notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
 
 const PAGE_SIZE = 15;
 /** Start loading the next page this close (px) to the end of the list. */
@@ -36,7 +39,7 @@ const LOAD_MORE_THRESHOLD_PX = 80;
 @Component({
   selector: 'app-notification-bell',
   standalone: true,
-  imports: [RouterLink],
+  imports: [NgTemplateOutlet, RouterLink, TumAetUiDialogComponent],
   templateUrl: './notification-bell.html',
   styleUrl: './notification-bell.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -44,10 +47,14 @@ const LOAD_MORE_THRESHOLD_PX = 80;
 export class NotificationBell implements OnInit, OnDestroy {
   notifications = inject(NotificationService);
   private host = inject(ElementRef<HTMLElement>);
+  private bellButton = viewChild.required<ElementRef<HTMLButtonElement>>('bellButton');
+  private unreadFilter = viewChild<ElementRef<HTMLButtonElement>>('unreadFilter');
+  private detailTrigger?: HTMLButtonElement;
 
   open = signal(false);
   unreadOnly = signal(false);
   items = signal<AppNotification[]>([]);
+  detail = signal<AppNotification | null>(null);
   loading = signal(false);
   hasMore = signal(false);
   error = signal<string | null>(null);
@@ -61,9 +68,11 @@ export class NotificationBell implements OnInit, OnDestroy {
 
   readonly meta = notificationMeta;
   readonly age = formatRelativeTime;
+  readonly dateTime = formatDateTime;
   readonly target = notificationTarget;
   readonly externalUrl = notificationExternalUrl;
-  readonly body = notificationBody;
+  readonly previewFor = notificationPreview;
+  readonly bodyFor = notificationBody;
 
   constructor() {
     effect(() => {
@@ -151,7 +160,23 @@ export class NotificationBell implements OnInit, OnDestroy {
 
   followBenchmark(item: AppNotification): void {
     void this.markRead(item);
+    this.detail.set(null);
+    this.detailTrigger = undefined;
     this.open.set(false);
+  }
+
+  showDetails(item: AppNotification, trigger: HTMLButtonElement): void {
+    this.detailTrigger = trigger;
+    this.detail.set(item);
+    void this.markRead(item);
+  }
+
+  closeDetails(): void {
+    this.detail.set(null);
+    // Marking an item read can remove its opener even after this dialog closes.
+    const trigger = this.unreadOnly() ? this.unreadFilter()?.nativeElement : this.detailTrigger;
+    (trigger?.isConnected ? trigger : this.bellButton().nativeElement).focus();
+    this.detailTrigger = undefined;
   }
 
   async markRead(item: AppNotification): Promise<void> {
@@ -185,13 +210,15 @@ export class NotificationBell implements OnInit, OnDestroy {
 
   @HostListener('document:click', ['$event'])
   onDocumentClick(event: MouseEvent): void {
-    if (this.open() && !this.host.nativeElement.contains(event.target as Node)) {
+    if (this.open() && !this.detail() && !this.host.nativeElement.contains(event.target as Node)) {
       this.open.set(false);
     }
   }
 
-  @HostListener('document:keydown.escape')
-  onEscape(): void {
+  @HostListener('document:keydown.escape', ['$event'])
+  onEscape(event: Event): void {
+    if (!this.open() || this.detail() || event.defaultPrevented) return;
     this.open.set(false);
+    this.bellButton().nativeElement.focus();
   }
 }

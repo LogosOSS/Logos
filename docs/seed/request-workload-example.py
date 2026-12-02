@@ -2,7 +2,8 @@
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from zoneinfo import ZoneInfo
 
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
@@ -167,6 +168,15 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "baseline_p95_latency_ms": p95_latency(baseline),
             },
         }
+        latest_date = runs[-1]["recorded_at"].date()
+        latest_runs = [run for run in runs if run["recorded_at"].date() == latest_date]
+        optimizer["nightly_session"] = {
+            "date": latest_date.isoformat(),
+            "rounds": len({run["configuration"]["nightly"]["baseline_id"] for run in latest_runs}),
+            "successful_configurations": len(latest_runs),
+        }
+        if best["recorded_at"].date() == latest_date:
+            optimizer["nightly_session"]["production_adoption"] = optimizer["production_adoption"]
         cursor.execute(
             "UPDATE nightly_benchmarks SET workload_id=%s, optimizer=%s WHERE model_provider_id=%s",
             (workload["id"], Json(optimizer), model["pair_id"]),
@@ -202,6 +212,11 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
         window_ended = os.environ.get("LOGOS_DOCS_WINDOW_ENDED") == "true"
         if window_ended or os.environ.get("LOGOS_DOCS_ACTIVE_BENCHMARK") == "true":
             # Status illustration only. These rows do not submit inference tasks.
+            recorded_at = (
+                datetime.combine(latest_date, time(8, 0, 1), ZoneInfo("Europe/Berlin"))
+                if window_ended
+                else datetime.now(timezone.utc)
+            )
             marker = "docs-performance-status"
             cursor.execute("DELETE FROM jobs WHERE request_payload->>'purpose' = %s", (marker,))
             cursor.execute(
@@ -238,8 +253,8 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                         }
                     ),
                     "window_closed_below_half" if window_ended else None,
-                    datetime(2026, 11, 5, 7, 0, 1, tzinfo=timezone.utc) if window_ended else datetime.now(timezone.utc),
-                    datetime(2026, 11, 5, 7, 0, 1, tzinfo=timezone.utc) if window_ended else datetime.now(timezone.utc),
+                    recorded_at,
+                    recorded_at,
                 ),
             )
         print(json.dumps({"workload": workload["id"], "reference": reference, "illustrative_runs": len(runs)}))

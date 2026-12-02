@@ -8,14 +8,8 @@ h4 { margin: 0; font-size: 1.125rem; font-weight: 500; }
 .worker-state { display: inline-flex; align-items: center; gap: 8px; color: rgb(var(--color-typography-500)); font-size: .875rem; }
 .worker-state .status-dot { width: 8px; height: 8px; }
 .deployed > p, .deployment-benchmark p { margin: 0; line-height: 1.5; }
-.refresh-worker {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px;
-  color: inherit; background: transparent; border: 1px solid rgb(var(--color-outline-200)); border-radius: 6px;
-  font: inherit; font-size: .875rem; cursor: pointer;
-  &:hover:enabled { background: rgb(var(--color-surface-50)); }
-  &:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px; }
-  &:disabled { opacity: .6; cursor: wait; }
-}
+.deployment-match { font-size: .875rem; }
+.deployment-match a { color: rgb(var(--color-text-accent)); }
 .reported-settings {
   display: grid; gap: 12px; padding: 16px;
   border: 1px solid rgb(var(--color-outline-200) / var(--opacity-border)); border-radius: 8px;

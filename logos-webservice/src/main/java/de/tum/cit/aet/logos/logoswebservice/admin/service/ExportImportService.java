@@ -212,6 +212,10 @@ public class ExportImportService {
                 }
                 copy.put(String.valueOf(entry.getKey()), entry.getValue());
             }
+            if ("providers".equals(table) && "cloud".equals(copy.get("provider_type"))) {
+                // Older exports used provider ID order for named cloud requests.
+                copy.putIfAbsent("cloud_routing_position", copy.get("id"));
+            }
             if ("models".equals(table) && copy.get("profile_ratings") == null) {
                 copy.put("profile_ratings", Map.of());
             }

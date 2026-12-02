@@ -77,7 +77,7 @@ public class GatewayRouteResolver {
                 return GatewayRouteDecision.orchestrator("anthropic-dialect");
             }
         }
-        // All cloud and OpenAI-shaped: pick the first (lowest provider id from SQL ORDER BY).
+        // All cloud and OpenAI-shaped: pick the first permitted provider in the configured routing order.
         GatewayDeployment chosen = deployments.get(0);
         return GatewayRouteDecision.cloud(chosen, "all-cloud");
     }

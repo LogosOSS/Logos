@@ -11,6 +11,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -25,6 +26,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddProviderRequest
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CalibrateUncalibratedRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceNodeSettingsRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CloudProviderOrderDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ConnectModelProviderRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteProviderRequestDTO;
@@ -82,6 +84,13 @@ public class ProviderController {
     @PostMapping("/get_providers")
     public ResponseEntity<?> getProviders(@RequestAttribute("authContext") AuthContext auth) {
         return ResponseEntity.ok(providerService.getProviders(auth));
+    }
+
+    @PutMapping("/providers/cloud-order")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<Void> setCloudProviderOrder(@RequestBody CloudProviderOrderDTO order) {
+        providerService.setCloudProviderOrder(order.expectedProviderIds(), order.providerIds());
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/add_provider")
