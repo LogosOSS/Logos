@@ -1506,6 +1506,9 @@ async def test_spawn_uses_new_process_session(monkeypatch) -> None:
     assert handle.launch_settings == {"kv_cache_dtype": "auto", "speculative_config": ""}
     assert captured["kwargs"]["start_new_session"] is True
     assert handle._process_group_id == 4242
+    assert handle.nightly_engine_fingerprint
+    handle._vllm_engine_config.global_extra_args.append("--enforce-eager")
+    assert handle.nightly_engine_fingerprint is None
 
 
 @pytest.mark.asyncio

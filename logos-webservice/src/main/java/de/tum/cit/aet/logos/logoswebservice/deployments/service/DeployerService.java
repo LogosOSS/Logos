@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,7 +23,7 @@ import de.tum.cit.aet.logos.logoswebservice.deployments.repository.DeployerRepos
 /**
  * The deployers that obey this Logos: making them, checking their keys, and noting when they were seen.
  *
- * <p>A core deployer has a key of its own. It is found by the hash of the key, and the key itself is only ever in the
+ * <p>A core or agent-worker deployer has a key of its own. It is found by the hash of the key, and the key itself is only ever in the
  * answer to the request that made it.
  *
  * <p>A worker deployer has no key of its own. It presents the worker key of its provider (LOGOS_API_KEY), the key that
@@ -58,10 +59,14 @@ public class DeployerService {
     /** All deployers, the core one first. */
     @Transactional(readOnly = true)
     public List<Deployer> list() {
-        return deployers.findAllByOrderByKindAscNameAsc();
+        return deployers.findInDeploymentOrder();
     }
 
-    /** Make a core deployer, with a key of its own. A worker needs no deployer made: see {@link #authenticate}. */
+    public boolean hasRegisteredAgentWorker() {
+        return deployers.hasRegisteredAgentWorker();
+    }
+
+    /** Enroll a host with a dedicated deployer key. GPU workers register in {@link #authenticate}. */
     @Transactional
     public Created create(String name, String kind, Integer createdBy) {
         String cleanName = name == null ? "" : name.strip();
@@ -69,7 +74,7 @@ public class DeployerService {
             throw new IllegalArgumentException(
                 "The name needs 1 to 100 letters, digits, spaces, '.', '_' or '-', and must start with a letter or digit.");
         }
-        requireCore(kind);
+        DeployerKind hostKind = enrolledKind(kind);
         if (deployers.existsByNameIgnoreCase(cleanName)) {
             throw new ConflictException("A deployer called '" + cleanName + "' exists already.");
         }
@@ -77,18 +82,26 @@ public class DeployerService {
         Deployer deployer = new Deployer();
         deployer.setId(UUID.randomUUID());
         deployer.setName(cleanName);
-        deployer.setKind(DeployerKind.core);
+        deployer.setKind(hostKind);
         deployer.setKeyHash(DeployerKeys.hash(key));
         deployer.setCreatedAt(clock.instant());
         deployer.setCreatedBy(createdBy);
-        return new Created(deployers.save(deployer), key);
+        try {
+            return new Created(deployers.saveAndFlush(deployer), key);
+        } catch (DataIntegrityViolationException e) {
+            if (e.getCause() instanceof org.hibernate.exception.ConstraintViolationException constraint
+                    && "uq_deployers_agent_worker".equals(constraint.getConstraintName())) {
+                throw new ConflictException("An agent-worker deployer is already enrolled.");
+            }
+            throw e;
+        }
     }
 
-    /** Give a core deployer a new key. The old key stops working at once. A worker has no key of its own. */
+    /** Give an enrolled host a new key. The old key stops working at once. A worker has no key of its own. */
     @Transactional
     public Created replaceKey(UUID id) {
         Deployer deployer = deployers.findById(id).orElseThrow(() -> new NotFoundException("There is no such deployer."));
-        if (deployer.getKind() != DeployerKind.core) {
+        if (deployer.getKind() == DeployerKind.worker) {
             throw new IllegalArgumentException(
                 "A worker has no deployer key. Its key is the worker key of its provider: change it on the page Providers.");
         }
@@ -118,8 +131,7 @@ public class DeployerService {
         if (key.isEmpty() || key.length() > 200) {
             return Optional.empty();
         }
-        Optional<Deployer> core = deployers.findByKeyHash(DeployerKeys.hash(key));
-        return core.isPresent() ? core : workerWithKey(key);
+        return deployers.findByKeyHash(DeployerKeys.hash(key)).or(() -> workerWithKey(key));
     }
 
     /**
@@ -170,17 +182,19 @@ public class DeployerService {
             && deployer.getLastSeenAt().isAfter(now.minus(properties.onlineAfter()));
     }
 
-    /** Only a core deployer is made. A request without a kind means core. */
-    private static void requireCore(String kind) {
+    private static DeployerKind enrolledKind(String kind) {
         String clean = kind == null ? "" : kind.strip();
         if (clean.isEmpty() || clean.equals(DeployerKind.core.name())) {
-            return;
+            return DeployerKind.core;
+        }
+        if (clean.equals(DeployerKind.agent_worker.name())) {
+            return DeployerKind.agent_worker;
         }
         if (clean.equals(DeployerKind.worker.name())) {
             throw new IllegalArgumentException(
                 "A worker needs no deployer made. It uses the worker key of its provider (LOGOS_API_KEY) and shows up "
                     + "here after its node manager asked Logos for orders.");
         }
-        throw new IllegalArgumentException("The kind must be 'core'.");
+        throw new IllegalArgumentException("The kind must be 'core' or 'agent_worker'.");
     }
 }

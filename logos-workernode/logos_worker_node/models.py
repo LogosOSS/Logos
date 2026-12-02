@@ -989,6 +989,7 @@ class LaneStatus(BaseModel):
     active_requests: int = Field(default=0, ge=0)
     loaded_models: list[LoadedModel] = Field(default_factory=list)
     lane_config: LaneConfig | None = None
+    nightly_engine_fingerprint: str | None = None
     nightly_vllm_version: str | None = None
     nightly_prefix_caching_checked: bool = False
     nightly_blocked_vllm_fields: list[str] = Field(default_factory=list)

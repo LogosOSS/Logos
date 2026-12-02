@@ -270,6 +270,11 @@ def deployment():
         s.comp(
             x, y, 270, 76, None, name, sub or (), dashed=dashed, name_size=f if len(name) > 22 else f + 2, icon=False
         )
+    s.node(0, 495, 270, 185, "«device»", "Agent worker VM")
+    s.comp(25, 584, 220, 76, None, "agent-worker", "session containers", dashed=True, icon=False)
+    s.wire("M 270 605 H 420")
+    s.text(345, 570, "HTTPS 443", f + 1, 600)
+    s.text(345, 593, "outbound", f, 400, MUTED)
     # GPU worker node
     s.node(1190, 40, 290, 330, "«device»", "GPU worker node")
     s.text(1335, 400, "0 … N per core node", f, 400, MUTED)

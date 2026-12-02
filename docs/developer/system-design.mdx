@@ -58,20 +58,19 @@ Traefik then selects the service from the request path.
 Inference requests go to a gateway replica. Management requests go to the Webservice.
 The gateway replicas share the cloud rate limits in Valkey.
 
-The optional agent runner starts isolated session containers. Their nginx bridges send model requests to the inference gateway on the internal network.
+The dedicated agent worker sends model requests over HTTPS to Core. The Core model gateways forward them to `logos-gateway`.
 
 ## Deployment
 
 A typical deployment has the entire core stack on one **core node**. It has
 zero or more **worker nodes** on GPU machines. The diagram uses the same
-«device» style as the Artemis documentation. The clients are on the left, the
-main server is in the center, and the specialized workers are on the right.
+«device» style as the Artemis documentation. The core node is in the center. The optional agent worker connects to it from a separate machine.
 The boxes are the containers of the compose files. Dashed boxes are optional
 profiles.
 
 <img
   src={useBaseUrl('/img/system-design/deployment.svg')}
-  alt="UML deployment diagram of Logos — user device, core node with its containers, GPU worker nodes, cloud AI provider and organisation IdP"
+  alt="UML deployment diagram of Logos — user device, core node with its containers, GPU worker nodes, dedicated agent worker, cloud AI provider and organisation IdP"
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
@@ -82,6 +81,7 @@ profiles.
 - **Worker nodes** open an **outbound WebSocket** to the orchestrator. The core
   does not connect into a worker. Thus NAT and locked-down GPU networks work
   without inbound ports.
+- The **agent worker** pulls jobs over HTTPS. Its Docker engine holds the workspace, verifier and session artifacts.
 - In production, you can replace the bundled Keycloak with the existing IdP of
   the organisation (see [installation](../admin/installation.md)).
 

@@ -20,14 +20,13 @@ and the backend.
 
 ## Subsystem Decomposition
 
-Logos has two kinds of machine and one optional add-on:
+A Logos environment can use these hosts:
 
 - A **core node** is one machine that runs the core stack below. Clients
   connect only to this machine.
 - A **worker node** is a separate GPU machine that serves local models and
   connects *out* to the core node. Logos can have any number of worker nodes.
-- The optional **agent stack** is a set of services on the core node. These
-  services run coding agents on spare serving capacity.
+- An optional **agent worker** connects to Core over HTTPS and runs coding sessions on its own Docker engine.
 
 ### Core Stack (One Machine)
 
@@ -49,12 +48,18 @@ Logos has two kinds of machine and one optional add-on:
 | **Worker node** | `logos-workernode/` | The outbound worker for local inference. It runs one **lane** (a `vllm serve` process) for each configured model. It keeps a WebSocket session open to the orchestrator. It reports the runtime state, so that the orchestrator can schedule against warm and cold capacity. It also calibrates the model memory profiles automatically. |
 | **Node manager** | `logos-node-manager/` | An optional service on a worker host. It replaces the worker container with a new image and checks the new container. If the new container does not become healthy, it starts the previous version again. On a worker that drains, it first asks the orchestrator to cordon the worker, so that the requests that run on it finish. |
 
-### Agent Stack (Optional, Core Node)
+<a id="agent-stack-optional-core-node" />
 
-| Subsystem | Directory | What it is |
+### Optional agent worker
+
+| Host | Component | Responsibility |
 |---|---|---|
-| **Agent runner** | `logos-agent/` | Runs coding agents in isolated containers with a resource cap. The containers use serving capacity that Logos does not use for other work. The agent runner releases this capacity when a user needs it. |
-| **Agent gateway** | `agent-gateway/` | An nginx bridge sends model requests from agent sessions to the inference gateway. The bridge supplies the internal credentials. |
+| Core | Agent API | Accepts new jobs, assigns sessions and records status in PostgreSQL. |
+| Core | Model gateways | Authenticate model requests and forward them to the inference gateway. |
+| Dedicated worker | Agent runner | Runs sandbox and verifier containers with local CPU and RAM limits. The worker stores workspaces and artifacts. |
+| Dedicated worker | Model and egress proxies | Connect each isolated sandbox to its permitted model and network destinations. |
+
+The [worker runbook](../admin/agent-worker.md) covers the connection and the transfer of existing sessions.
 
 These internal engineering references are optional. You do not need them to use Logos:
 the

@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
 
 from . import db
-from .artifacts import read_artifact
+from .artifacts import assessment_evidence, fetch_assessment
 from .config import settings
 from .security_fleet import PRESENT_CTE, evidence_fingerprint, pair_evidence, record_events
 from .security_fleet_models import MAX_BATCH, FleetReport
@@ -300,14 +299,15 @@ async def queue_batch(batch: dict) -> None:
         await conn.commit()
 
 
-def read_fleet_report(session_id: int, batch: dict) -> FleetReport:
+def read_fleet_report(session_id: int, batch: dict, evidence: dict | None = None) -> FleetReport:
     """The session's validated artifact; anything outside the batch rejects the whole report.
 
     `batch` holds `assessment_ids`, `hosts` (assessment id → the hosts its evidence named) and
     `checkout` (whether the session had a repository checkout).
     """
-    raw = read_artifact(Path(settings.artifact_root) / str(session_id), "fleet-assessment.json", limit=256_000)
-    report = FleetReport.model_validate_json(raw)
+    if evidence is None:
+        evidence = assessment_evidence(session_id, "fleet", batch["checkout"], settings)
+    report = FleetReport.model_validate(evidence["document"])
     ids = [item.assessment_id for item in report.items]
     if len(set(ids)) != len(ids) or set(ids) != set(batch["assessment_ids"]):
         raise ValueError("Fleet assessment items must be exactly the batch's assessments")
@@ -316,8 +316,7 @@ def read_fleet_report(session_id: int, batch: dict) -> FleetReport:
         if not named <= set(batch["hosts"][item.assessment_id]):
             raise ValueError(f"Fleet assessment {item.assessment_id} names hosts outside its evidence")
     if batch["checkout"]:
-        baseline = json.loads((Path(settings.state_root) / str(session_id) / "checkout_baseline.json").read_text())
-        if any(item.commit_sha != baseline["checkout_sha"] for item in report.items):
+        if any(item.commit_sha != evidence["checkout_sha"] for item in report.items):
             raise ValueError("Fleet assessment does not describe the trusted checkout commit")
     return report
 
@@ -326,7 +325,8 @@ async def reconcile_fleet() -> None:
     """Store the ratings of finished fleet sessions, or fail their whole batch for a retry later."""
     async with db.sessionmaker()() as conn:
         sessions = (await conn.execute(text("""
-                    SELECT DISTINCT a.session_id, s.status AS session_status, s.error AS session_error, s.repo_url
+                    SELECT DISTINCT a.session_id, s.status AS session_status, s.error AS session_error,
+                           s.repo_url, s.worker_id
                     FROM security_fleet_assessments a LEFT JOIN agent_sessions s ON s.id = a.session_id
                     WHERE a.status = 'analyzing' ORDER BY a.session_id NULLS FIRST"""))).mappings().all()
     for session in sessions:
@@ -363,7 +363,9 @@ async def _reconcile_session(session: dict) -> None:
             "checkout": bool(session["repo_url"]),
         }
         try:
-            items = {item.assessment_id: item for item in read_fleet_report(int(session_id), batch).items}
+            owner = session.get("worker_id")
+            evidence = await fetch_assessment(owner, int(session_id), "fleet", batch["checkout"]) if owner else None
+            items = {item.assessment_id: item for item in read_fleet_report(int(session_id), batch, evidence).items}
         except (OSError, ValueError, KeyError) as exc:
             error = f"Invalid fleet assessment: {exc}"[:2000]
     # Only a row still analysing for this session changes, so a concurrent change is never overwritten.

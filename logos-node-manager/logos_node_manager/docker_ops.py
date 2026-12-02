@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -61,6 +62,8 @@ class ContainerInfo:
     project: str | None = None
     service: str | None = None
     config_files: str | None = None
+    # Only an older core with a local session runner still needs this image after a prune.
+    workspace_image: str = ""
 
 
 def split_image_ref(ref: str) -> tuple[str, str | None]:
@@ -94,6 +97,10 @@ def _container_from_inspect(raw: dict) -> ContainerInfo:
         project=str(labels[PROJECT_LABEL]) if labels.get(PROJECT_LABEL) else None,
         service=str(labels[SERVICE_LABEL]) if labels.get(SERVICE_LABEL) else None,
         config_files=str(labels[CONFIG_FILES_LABEL]) if labels.get(CONFIG_FILES_LABEL) else None,
+        workspace_image=next(
+            (v.partition("=")[2] for v in config.get("Env") or [] if v.startswith("LOGOS_AGENT_WORKSPACE_IMAGE=")),
+            "",
+        ),
     )
 
 
@@ -366,7 +373,9 @@ class ProjectDocker(Docker):
 
     def services(self) -> list[str]:
         """The services of the project that should run: those of the active profiles."""
-        result = self._runner.run(self._compose("config", "--services"), timeout_s=CONFIG_TIMEOUT_S)
+        result = self._runner.run(
+            self._compose("config", "--services"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(None)
+        )
         if not result.ok:
             raise DockerError(f"docker compose config failed: {result.tail()}")
         return [line.strip() for line in result.stdout.splitlines() if line.strip()]
@@ -412,7 +421,9 @@ class ProjectDocker(Docker):
         if not services:
             return ""
         result = self._runner.run(
-            self._compose("logs", "--no-color", "--tail", str(lines), *services), timeout_s=QUERY_TIMEOUT_S
+            self._compose("logs", "--no-color", "--tail", str(lines), *services),
+            timeout_s=QUERY_TIMEOUT_S,
+            env=self._tag_env(None),
         )
         return "\n".join(part for part in (result.stdout.rstrip(), result.stderr.rstrip()) if part)
 
@@ -423,3 +434,52 @@ class ProjectDocker(Docker):
     def pull_image(self, reference: str) -> CommandResult:
         """Download one image by name. For an image that is not a service of the project."""
         return self._runner.run(["docker", "pull", reference], timeout_s=self._settings.pull_timeout_s)
+
+
+class AgentWorkerDocker(ProjectDocker):
+    """Apply the runner and workspace digests of the ordered build to every Compose command, also after a restart."""
+
+    def __init__(self, settings: Settings, runner: Runner) -> None:
+        super().__init__(settings, runner)
+        self._release_env: dict[str, str] = {}
+
+    def use_release(self, image_env: dict[str, str]) -> None:
+        self._release_env = image_env
+
+    def _tag_env(self, tag: str | None) -> dict[str, str]:
+        return {**(super()._tag_env(tag) or {}), **self._release_env}
+
+    def resolve_images(self, tag: str) -> dict[str, str]:
+        registry = read_env_value(self._settings.env_file, "REGISTRY") or DEFAULT_REGISTRY
+        return {
+            "REGISTRY": registry,
+            "LOGOS_AGENT_IMAGE_SHA256": self._digest(f"{registry}/logos-agent", tag),
+            "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": self._digest(f"{registry}/logos-agent-workspace", tag),
+        }
+
+    def _digest(self, repository: str, tag: str) -> str:
+        reference = f"{repository}:{tag}"
+        result = self.pull_image(reference)
+        if not result.ok:
+            raise DockerError(f"could not pull {reference}: {result.tail(4)}")
+        # Docker reports the distribution manifest digest for the requested tag. A local image can have several
+        # RepoDigests (including several indexes pointing at the same platform image).
+        match = re.search(r"^Digest: sha256:([a-f0-9]{64})$", result.stdout, re.MULTILINE)
+        if match:
+            return match.group(1)
+        inspected = self._runner.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", reference], timeout_s=QUERY_TIMEOUT_S
+        )
+        if inspected.ok:
+            try:
+                refs = json.loads(inspected.stdout)
+            except ValueError:
+                refs = None
+            if isinstance(refs, list):
+                prefix = f"{repository}@sha256:"
+                digests = {ref[len(prefix) :] for ref in refs if isinstance(ref, str) and ref.startswith(prefix)}
+                if len(digests) == 1:
+                    digest = digests.pop()
+                    if re.fullmatch(r"[a-f0-9]{64}", digest):
+                        return digest
+        raise DockerError(f"could not determine the manifest digest of {reference}")

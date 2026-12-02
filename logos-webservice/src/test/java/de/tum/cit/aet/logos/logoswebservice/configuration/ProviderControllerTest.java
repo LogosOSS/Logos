@@ -48,6 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -1575,6 +1577,21 @@ class ProviderControllerTest {
         laneLockService.unlock(6001, "lane-1");
         laneLockService.lock(null, 6001, "lane-1", "embed-model");
         assertEquals(0, restoreRecords());
+    }
+
+    @Test
+    void confirmingUnloadCannotClearANewerLockOrTheWorkerLock() {
+        laneLockService.lock(null, 6001, "lane-1", "embed-model");
+        long oldRevision = laneLockService.lockedRevision(6001, "lane-1");
+        laneLockService.unlock(6001, "lane-1");
+        laneLockService.lock(null, 6001, "lane-1", "embed-model");
+        laneLockService.lock(null, 6001, LaneLockService.WORKER_LANE_ID, null);
+
+        assertFalse(laneLockService.unlockIfUnchanged(6001, "lane-1", oldRevision));
+        assertTrue(laneLockService.unlockIfUnchanged(6001, "lane-1",
+            laneLockService.lockedRevision(6001, "lane-1")));
+        assertNull(laneLockService.lockedRevision(6001, "lane-1"));
+        assertNotNull(laneLockService.lockedRevision(6001, LaneLockService.WORKER_LANE_ID));
     }
 
     private int restoreRecords() {

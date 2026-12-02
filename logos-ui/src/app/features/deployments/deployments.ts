@@ -15,6 +15,7 @@ import {
   Build,
   Deployer,
   DeployerCreated,
+  KeyedDeployerKind,
   DeploymentOverview,
   DeploymentPlan,
   PLAN_STATUS_LABEL,
@@ -75,8 +76,8 @@ export class Deployments implements OnInit {
   readonly shortTag = shortTag;
   /** What a protected Logos tells the admin, in the banner and again in the dialog before a deployment starts. */
   readonly liveWarning =
-    'This Logos serves real traffic. Each node leaves service while it drains and is replaced. ' +
-    'A worker that fails its checks is rolled back. The core has no automatic rollback.';
+    'This Logos serves real traffic. Each node leaves service while its containers are replaced. ' +
+    'A GPU worker that fails its checks is rolled back. The core has no automatic rollback.';
 
   readonly statusChips: { value: 'all' | PlanStatus; label: string }[] = [
     { value: 'all', label: 'All' },
@@ -121,6 +122,7 @@ export class Deployments implements OnInit {
   // ── deployers ────────────────────────────────────────────────────────────
   addOpen = signal(false);
   newName = signal('');
+  newKind = signal<KeyedDeployerKind>('core');
   creating = signal(false);
   createError = signal<string | null>(null);
   /** The key of a deployer that was just made or given a new key. It is shown once. */
@@ -299,7 +301,7 @@ export class Deployments implements OnInit {
     this.creating.set(true);
     this.createError.set(null);
     try {
-      const created = await this.service.createDeployer(name);
+      const created = await this.service.createDeployer(name, this.newKind());
       this.createdKey.set(created);
       this.keyCopied.set(false);
       this.addOpen.set(false);

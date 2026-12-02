@@ -409,22 +409,19 @@ def test_the_images_stay_after_a_failure(make_core, project):
     assert not [call for call in project.calls if call[0] == "pull_image"]
 
 
-def test_the_agent_image_is_pulled_after_the_prune(core_settings, make_core, project):
-    core_settings.env_file.write_text('COMPOSE_PROFILES="agent"\nREGISTRY="registry.example/logos"\n', encoding="utf-8")
-
+def test_a_legacy_core_runner_keeps_its_configured_workspace_image(make_core, project):
+    reference = "registry.example/logos/logos-agent-workspace:v2"
+    project.on_up = lambda: project.containers.append(
+        ProjectContainer("logos-agent", container("legacy-runner", workspace_image=reference))
+    )
     run(make_core)
-
-    assert project.calls[-2:] == [
-        ("prune_images",),
-        ("pull_image", "registry.example/logos/logos-agent-workspace:v2"),
-    ]
+    assert project.calls[-2:] == [("prune_images",), ("pull_image", reference)]
 
 
-def test_no_agent_image_is_pulled_without_the_agent_profile(core_settings, make_core, project):
-    core_settings.env_file.write_text("COMPOSE_PROFILES=monitoring\n", encoding="utf-8")
-
+def test_a_dedicated_worker_environment_needs_no_core_workspace_pull(core_settings, make_core, project):
+    core_settings.env_file.write_text("COMPOSE_PROFILES=agent\n", encoding="utf-8")
+    project.on_up = lambda: project.containers.append(ProjectContainer("logos-agent", container("relay")))
     run(make_core)
-
     assert not [call for call in project.calls if call[0] == "pull_image"]
 
 

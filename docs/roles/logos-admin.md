@@ -142,11 +142,15 @@ again.
 
 1. Open **Statistics → Local Providers**.
 2. Click **Load lane** and select the model.
-3. Select **Auto**, or select a calibrated size under **KV cache per GPU**.
+3. Keep the preselected worker default or select another calibrated size under **KV cache per GPU**.
 4. Click **Load**.
 
 Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
-The estimate does not show live capacity. A fixed worker KV cache takes priority over this choice.
+The estimate does not show live capacity. The worker default previews the current placement plan and can change before
+the load starts if available GPU memory changes. A fixed worker KV cache takes priority over this choice.
+Once the lane is loaded, its reported budget appears beside **KV cache** in GiB per GPU. The percentage and bar show current usage when available.
+Manually unloading a lane clears that lane’s lock; a new load must be locked again if it should stay warm.
+A worker-wide lock is unaffected.
 
 ![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
 
@@ -310,7 +314,7 @@ Select a run to open the benchmark dialog with its settings and any reason for e
 Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
 Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
-Automatic adoption requires a lower median response time and a p95 at or below the same-round baseline.
+Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
@@ -395,7 +399,9 @@ The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
 Each night measures production settings and searches around the previous winner.
 Eligible improvements over the current baseline apply automatically after the worker confirms its configuration and model readiness.
-Otherwise, production settings return after each round. The pairs take turns until the window ends.
+The scheduler tests each worker’s selected models in sequence.
+Rounds for the same model can share the measured baseline within the window.
+The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
 The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
@@ -745,17 +751,15 @@ The page has these parts:
   **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
   dialog asks you to confirm: click **Deploy** in the dialog to start, or
   **Cancel** to not start. Dev and Test start at once, unless the check of the tag
-  has a warning. The button is off, with a reason, when the core deployer is not
-  online or a deployment runs.
+  has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
 * **Deployers.** The deployers of this Logos, when each was seen, and its
-  version. A worker appears in this list when its node manager asks Logos for
-  orders for the first time. It uses its worker key. Click **Add a core
-  deployer** to make the core deployer. Logos shows its key once.
+  version. A GPU worker appears in this list when its node manager asks Logos for
+  orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
 
 ### Start a deployment
 
@@ -821,6 +825,8 @@ happened.
 
 ![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
 
+The **Agent worker** row records the update of its runner and workspace image. Read the Verify events to see which checks passed.
+
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
 check. For a worker, the events also show how long the node waited for its
@@ -836,19 +842,22 @@ If the core fails, the workers do not start. They have the status **Not
 started**. A core deployment has no automatic rollback. Fix the cause and deploy
 again.
 
-### Add a core deployer
+### Add a core or agent worker deployer
 
-1. In the part **Deployers**, click **Add a core deployer**.
-2. Enter the name of the core host.
+1. In the part **Deployers**, click **Add a deployer**.
+2. Select **Core node** or **Agent worker** and enter its name.
 3. Click **Make the deployer**.
 4. Copy the key. Logos shows the key one time.
 5. Click **I have copied the key**.
 
+Choose **Agent worker** for the host that runs agent sessions. Use the resulting key for the node manager on that host.
+
+![Agent worker selected in the deployer form](../static/img/roles/logos-admin-deployer-agent-worker.png)
+
 ![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
-Store the key as the secret `LOGOS_DEPLOYER_KEY` of the core host. If you lose a
-key, click **New key** for the deployer. The old key stops at once. A worker
-needs no key. It appears in the list when its node manager asks Logos for
+Store the key as the secret `LOGOS_DEPLOYER_KEY` of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
+key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
 orders.
 
 
@@ -951,6 +960,8 @@ The page has these parts, from top to bottom:
   shows the memory that the sessions reserve and the memory budget of the
   host. **Platform capacity** shows local GPU load and if a local session can start.
   **Cloud admission** shows if a cloud session can start, and the reason.
+  Both capacity tiles show the dedicated agent worker and the UTC time of its last contact.
+  When the worker is offline, new sessions stay in **Queue**.
   The cloud decision does not use local GPU load or slots. Both tiles appear when the queues contain both types of session.
 - **Runner controls.** In **Mode**, select **Run**, **Stop new sessions** or
   **Pause everything**. **Stop new sessions** lets the running sessions
@@ -966,6 +977,7 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
   updates during a pause, and stays visible when the session resumes or finishes. **Run** excludes recorded
