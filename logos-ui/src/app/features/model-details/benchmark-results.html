@@ -23,6 +23,16 @@
           @if (row.selectionNote) { <p>{{ row.selectionNote }}</p> }
           @else if (row.eligible === true && !row.isBaseline) { <p>Passed the recorded adoption checks.</p> }
           @else if (row.isNightlyTrial && row.eligible == null) { <p>Adoption decision unavailable.</p> }
+          @if (row.isNightlyTrial && !row.historicalPolicy) {
+            <p>@if (row.isConfirmation) {
+                Confirmation run @if (row.confirmsId) { for trial #{{ row.confirmsId }} }.
+              } @else if (row.confirmationId) { Confirmation run #{{ row.confirmationId }}. }
+              @else { No confirmation recorded. }
+              @if (lastAdoptionId() === row.run.id || (row.confirmationId && lastAdoptionId() === row.confirmationId)) {
+                Automatic adoption confirmed.
+              } @else { Automatic adoption unverified. }
+            </p>
+          }
           @if (row.lengthWarnings) {
             <p>Answer length warning · {{ row.lengthWarnings }} of {{ row.run.sample_size }} responses differed in length by more than 20%.</p>
           }
@@ -54,13 +64,14 @@
   <section class="benchmark-progress" aria-label="Performance timeline">
     <h3><i class="pi pi-chart-line" aria-hidden="true"></i> Timeline</h3>
     @if (activeProgress(); as chart) {
+      <p class="results-note" [title]="datasetLabel(chart.reference)">{{ chart.context }}</p>
       @if (progress().length > 1) {
         <select class="timeline-dataset" aria-label="Timeline dataset" [value]="chart.key" (change)="progressKey.set($any($event.target).value)">
           @for (group of progress(); track group.key) {
             <option [value]="group.key" [selected]="group.key === chart.key">{{ deploymentGroups().has(group.key) ? 'Matches active settings · ' : '' }}{{ group.label }}</option>
           }
         </select>
-      } @else { <p class="results-note">{{ chart.context }}</p> }
+      }
 
       <figure class="timeline-chart">
         <figcaption>
@@ -70,9 +81,7 @@
               [attr.aria-label]="'Show benchmark matching the active settings, #' + deployed.run.id">Matches active settings · #{{ deployed.run.id }}</button>
           } @else if (lastAdoptionPoint(); as adopted) {
             <button type="button" class="timeline-deployment timeline-deployment--historical" (click)="focusTimelineBenchmark(adopted.run.id)"
-              [attr.title]="deploymentNote()" [attr.aria-label]="'Show last confirmed adoption, benchmark #' + adopted.run.id">Last adoption · #{{ adopted.run.id }}</button>
-          } @else if (deploymentNote(); as note) {
-            <span role="status">{{ note }}</span>
+              [attr.aria-label]="'Show last confirmed adoption, benchmark #' + adopted.run.id">Last adoption · #{{ adopted.run.id }}</button>
           }
         </figcaption>
         <div class="timeline-axes">
@@ -86,7 +95,7 @@
               <ol class="timeline-runs" aria-label="Benchmark runs in completion order">
                 @for (point of timelineRuns(); track point.run.id) {
                   @let isDeployed = deployedBenchmarkIds().has(point.run.id);
-                  @let kind = point.isBaseline ? 'Baseline' : point.run.configuration['nightly'] ? 'Trial' : 'Manual run';
+                  @let kind = point.isBaseline ? 'Baseline' : point.isConfirmation ? 'Confirmation' : point.run.configuration['nightly'] ? 'Trial' : 'Manual run';
                   @let change = point.gain === null ? '' : (point.gain > 0 ? '+' : '') + (point.gain | number:'1.1-1') + '%';
                   @let rate = point.rate | number:'1.1-1';
                   @let description = kind + ' #' + point.run.id + ' · ' + rate + ' tok/s · ' + (point.time | date:'dd MMM yyyy, HH:mm') +
@@ -116,7 +125,7 @@
       </figure>
       @if (chart.points.length > timelineLimit) {
         <button type="button" class="timeline-toggle" [attr.aria-expanded]="expandedTimeline() === chart.key"
-          (click)="expandedTimeline.set(expandedTimeline() === chart.key ? null : chart.key)">
+          (click)="toggleTimeline(chart.key)">
           {{ expandedTimeline() === chart.key ? 'Show recent runs' : 'Show all ' + chart.points.length + ' runs' }}
         </button>
       }

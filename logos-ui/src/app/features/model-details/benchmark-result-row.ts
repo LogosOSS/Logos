@@ -38,6 +38,7 @@ export interface SavedNightlyComparison {
   eligible_for_selection?: boolean;
   selection_issues?: string[];
   selection_source?: string;
+  confirms_benchmark_id?: number;
   parameters?: Record<string, unknown>;
   original?: Record<string, unknown>;
 }
@@ -83,13 +84,15 @@ export function benchmarkResultRow(run: ModelProviderBenchmark, runs: readonly M
     historicalPolicy: !!nightly && !nightly.selection_policy && typeof nightly.eligible_for_selection === 'boolean',
     eligible: nightly?.eligible_for_selection,
     isNightlyTrial: !!nightly && !isBaseline,
+    confirmsId: nightly?.confirms_benchmark_id,
+    isConfirmation: nightly?.selection_source === 'confirmation',
     lengthWarnings: nightly?.selection_policy === RESPONSE_TIME_POLICY ? nightly.length_mismatches : undefined,
     selectionNote: nightly?.eligible_for_selection === false ? 'Not eligible for automatic adoption: ' + (nightly.selection_issues?.join(' · ') || 'the recorded checks failed.') : null, baselineId: nightly?.baseline_id,
     comparisonNote: isBaseline ? 'Starting measurement · compared with itself'
       : baseline ? `Compared with baseline #${baseline.id}`
       : nightly?.baseline_id ? `Baseline #${nightly.baseline_id} is no longer available` : 'No comparison baseline was recorded',
     currentSettings: !nightly && requested !== undefined && Object.keys(requested).length === 0,
-    kind: nightly ? (isBaseline ? 'Nightly baseline' : 'Nightly variant') : 'Benchmark',
+    kind: nightly ? (isBaseline ? 'Nightly baseline' : nightly.selection_source === 'confirmation' ? 'Nightly confirmation' : 'Nightly variant') : 'Benchmark',
     delta: relativeChange(before, after),
     metrics: [
       { label: 'Median response time (s)', before: responseTime(baseline, 'p50'), after: responseTime(run, 'p50') },

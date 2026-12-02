@@ -4797,6 +4797,7 @@ class LaneManager:
         gpu_devices = ""
         nightly_vllm_version = None
         nightly_blocked_vllm_fields = []
+        launch_settings = None
 
         if lc is not None:
             model = lc.model
@@ -4828,6 +4829,8 @@ class LaneManager:
                         await asyncio.to_thread(cached_vllm_version, lc.vllm_config.vllm_binary) or None
                     )
                     nightly_blocked_vllm_fields = self._nightly_blocked_vllm_fields(lc.vllm_config)
+                    if ps.state == ProcessState.RUNNING:
+                        launch_settings = getattr(handle, "launch_settings", None)
         if collect_telemetry and hasattr(handle, "get_backend_metrics"):
             try:
                 backend_metrics.update(await handle.get_backend_metrics())
@@ -4939,6 +4942,7 @@ class LaneManager:
             nightly_vllm_version=nightly_vllm_version,
             nightly_prefix_caching_checked=nightly_vllm_version is not None,
             nightly_blocked_vllm_fields=nightly_blocked_vllm_fields,
+            launch_settings=launch_settings,
             backend_metrics=backend_metrics,
             reported_vram_mb=vram_reported_mb,
             pid_vram_mb=vram_by_pid_mb,
@@ -4959,9 +4963,15 @@ class LaneManager:
             for arg in (*self._vllm_engine_config.global_extra_args, *config.extra_args)
         }
         fields = {"kv_cache_dtype", "speculative_config"}
-        if flags & {"--config", "--kv-transfer-config", "--attention-config", "--attention-backend"}:
+        if flags & {"--config", "-c", "--kv-transfer-config", "--attention-config", "-ac", "--attention-backend"}:
             return sorted(fields | {"enable_prefix_caching"})
         blocked = {field for field in fields if "--" + field.replace("_", "-") in flags}
+        if "--kv-cache-dtype-skip-layers" in flags:
+            blocked.add("kv_cache_dtype")
+        if flags & {"-sc", "--spec-method", "--spec-model", "--spec-tokens"} or any(
+            flag.startswith(("--speculative-config.", "-sc.")) for flag in flags
+        ):
+            blocked.add("speculative_config")
         if flags & {"--enable-prefix-caching", "--no-enable-prefix-caching"}:
             blocked.add("enable_prefix_caching")
         return sorted(blocked)

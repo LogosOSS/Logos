@@ -3,7 +3,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from logos.benchmarks.configuration import NGRAM_CONFIG
 from logos.benchmarks.deployment import deployment_snapshot
+from logos.benchmarks.guidellm_runner import extract_serving_configuration
 from logos.logosnode_registry import (
     LogosNodeCommandError,
     LogosNodeOfflineError,
@@ -180,3 +182,40 @@ async def test_runtime_inspection_keeps_newest_observation_in_its_session_separa
     probe.side_effect = reconnect
     with pytest.raises(LogosNodeOfflineError):
         await registry.inspect_runtime_snapshot(5, refresh=True)
+
+
+def test_live_lane_and_benchmark_capture_the_same_launched_controls():
+    live = snapshot()
+    lane = live["runtime"]["lanes"][0]
+    lane["lane_config"]["vllm_config"].update(kv_cache_dtype="", speculative_config="")
+    lane["nightly_blocked_vllm_fields"] = ["speculative_config"]
+    lane["launch_settings"] = {"kv_cache_dtype": "auto", "speculative_config": NGRAM_CONFIG, "secret": "private"}
+    lane["backend_metrics"] = {"resolved_kv_cache_dtype": "bfloat16"}
+    result = deployment_snapshot(live, "test-model", online=True)
+    serving = extract_serving_configuration(live, "test-model")
+    assert result["configuration"] == serving
+    assert serving["kv_cache_dtype"] == "auto" and serving["speculative_config"] == NGRAM_CONFIG
+    assert "secret" not in serving and "resolved_kv_cache_dtype" not in serving
+    assert result["resolved_kv_cache_dtype"] == result["replicas"][0]["resolved_kv_cache_dtype"] == "bfloat16"
+    lane["launch_settings"] = {}
+    serving = extract_serving_configuration(live, "test-model")
+    assert "kv_cache_dtype" not in serving and "speculative_config" not in serving
+    lane["launch_settings"] = {"speculative_config": "", "kv_cache_dtype": "private"}
+    serving = extract_serving_configuration(live, "test-model")
+    assert serving["speculative_config"] == "" and "kv_cache_dtype" not in serving
+    del lane["launch_settings"]
+    lane["nightly_blocked_vllm_fields"] = []
+    lane["lane_config"]["vllm_config"]["speculative_config"] = None
+    assert "speculative_config" not in extract_serving_configuration(live, "test-model")
+
+
+def test_replicas_only_report_a_shared_resolved_precision_when_observed_for_all():
+    live = snapshot()
+    lane = live["runtime"]["lanes"][0]
+    lane["backend_metrics"] = {"resolved_kv_cache_dtype": "float16"}
+    other = {**lane, "lane_id": "other", "backend_metrics": {}}
+    live["runtime"]["lanes"].append(other)
+    result = deployment_snapshot(live, "test-model", online=True)
+    assert "resolved_kv_cache_dtype" not in result and not result["mixed_configuration"]
+    other["backend_metrics"]["resolved_kv_cache_dtype"] = "bfloat16"
+    assert deployment_snapshot(live, "test-model", online=True)["mixed_configuration"]
