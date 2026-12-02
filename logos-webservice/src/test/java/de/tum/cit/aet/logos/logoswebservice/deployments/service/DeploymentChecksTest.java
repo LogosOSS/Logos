@@ -33,7 +33,7 @@ class DeploymentChecksTest {
     private final DeploymentStepRepository steps = mock(DeploymentStepRepository.class);
 
     private DeploymentChecks checks(boolean protect) {
-        DeploymentProperties properties = new DeploymentProperties(protect, null, null, null, null, null);
+        DeploymentProperties properties = new DeploymentProperties(protect, null, null, null, null, null, false);
         return new DeploymentChecks(properties, new TagPolicy(properties), builds, database, source, plans, steps);
     }
 

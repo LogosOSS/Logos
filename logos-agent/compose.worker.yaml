@@ -18,7 +18,7 @@ x-key-mount: &key-mount
     create_host_path: false
 
 x-worker-service: &worker-service
-  image: ghcr.io/logososs/logos-agent@sha256:${LOGOS_AGENT_IMAGE_SHA256:?Set the 64 hexadecimal digits of the runner digest}
+  image: ${REGISTRY:-ghcr.io/logososs}/logos-agent@sha256:${LOGOS_AGENT_IMAGE_SHA256:?Set the 64 hexadecimal digits of the runner digest}
   restart: unless-stopped
   environment: *connection
   read_only: true
@@ -38,7 +38,7 @@ x-model-health: &model-health
 services:
   # Materialize the exact child image on this engine before the runner starts.
   workspace-image:
-    image: &workspace-image ghcr.io/logososs/logos-agent-workspace@sha256:${LOGOS_AGENT_WORKSPACE_IMAGE_SHA256:?Set the 64 hexadecimal digits of the workspace digest}
+    image: &workspace-image ${REGISTRY:-ghcr.io/logososs}/logos-agent-workspace@sha256:${LOGOS_AGENT_WORKSPACE_IMAGE_SHA256:?Set the 64 hexadecimal digits of the workspace digest}
     network_mode: none
     entrypoint: [/bin/true]
     command: []

@@ -166,6 +166,8 @@ class Deployment:
     compose_sha256: str = ""
     # Whether it is settled which compose file the deployment uses, so that a step that is repeated does not ask again.
     compose_settled: bool = False
+    # The registry and both immutable digests selected together before replacing an agent-worker project.
+    agent_image_env: dict[str, str] = field(default_factory=dict)
     # Worker only: the compose file that ran before, which the rollback needs. Empty means the compose file of the host.
     previous_compose_file: str = ""
 

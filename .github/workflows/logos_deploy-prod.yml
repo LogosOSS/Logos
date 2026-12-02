@@ -354,6 +354,12 @@ jobs:
       - name: Clean up old images
         if: ${{ !matrix.node-manager }}
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        env:
+          # Through the environment rather than into the script text: this
+          # value comes from whoever dispatched the workflow, and a shell
+          # command built by string substitution is a command they get to
+          # help write.
+          WORKSPACE_IMAGE_TAG: ${{ inputs.image-tag || 'latest' }}
         with:
           host: ${{ vars.VM_HOST }}
           username: ${{ vars.VM_USERNAME }}
@@ -362,8 +368,17 @@ jobs:
           proxy_username: ${{ vars.DEPLOYMENT_GATEWAY_USER }}
           proxy_key: ${{ secrets.DEPLOYMENT_GATEWAY_SSH_KEY }}
           proxy_port: ${{ vars.DEPLOYMENT_GATEWAY_PORT }}
+          envs: WORKSPACE_IMAGE_TAG
           script: |
             docker image prune -af
+            # After the prune, not before it. The session image is not a
+            # compose service — the runner starts containers from it through
+            # the Docker socket — so nothing references it between sessions
+            # and `prune -af` deletes it. That is how a host ends up failing
+            # every launch with a 404 for an image the deploy just pulled.
+            if grep -q '^COMPOSE_PROFILES=.*agent' ${{ matrix.base-path }}/.env; then
+              docker pull "ghcr.io/logososs/logos-agent-workspace:$WORKSPACE_IMAGE_TAG"
+            fi
 
       # The condition of a step cannot read a secret, so this step turns "the host has a key" into an output. The
       # output says true or false. It never holds the key.

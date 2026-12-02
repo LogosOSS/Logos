@@ -460,11 +460,13 @@ A deployment has two stages:
 
 1. The core deployer replaces the services of the core. It checks that all
    services run and that Logos answers.
-2. If the core succeeded, all worker deployers start. Each worker drains its
+2. If the core succeeded, all worker deployers start. Each GPU worker drains its
    node first. If the new container fails, the worker starts the previous
    version again.
 
-During stage 1, each worker already downloads the new image. The page
+A registered dedicated agent worker updates the runner, workspace image and relays from the same build. Its node manager reports the outcome on **Deployments**. See [Deploy a build from Logos](admin/agent-worker.md#deploy-a-build-from-logos) for enrollment and upgrades.
+
+During stage 1, each GPU worker already downloads the new image. The page
 **Deployments** shows this download in the part **Pull** of the worker. The
 download does not change the worker that runs. Then stage 2 is shorter. The core
 and the node manager of the worker need a version that can do this. If one of
@@ -506,7 +508,7 @@ and a worker host need different steps, because a worker needs no key of its own
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
    environment, for example **Logos - Deploy to Dev**. The page shows no deployer
    yet.
-3. On the page, click **Add a core deployer**. Enter the name of the core host.
+3. On the page, click **Add a deployer** and select **Core node**. Enter the name of the core host.
    Copy the key. Logos shows the key once.
 4. In the GitHub environment of the core host, set the secret `LOGOS_DEPLOYER_KEY`
    to the key.
@@ -532,7 +534,8 @@ made for the core host. Do not give a host a key of another environment.
 | `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
 | `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
-| `LOGOS_DEPLOYER_KEY` | Core host | The key that the Logos of the environment made for the core deployer. |
+| `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
+| `LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED` | Core | Set to `true` to require an agent deployer before first enrollment. A bound agent worker also requires its deployer. |
 | `LOGOS_API_KEY` | Worker host | The worker key. The node manager of the worker uses it to ask the Logos of the environment for orders. A worker needs no `LOGOS_DEPLOYER_KEY`. |
 
 ### Change the settings of a host

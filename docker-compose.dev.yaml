@@ -327,6 +327,7 @@ services:
       # to false on Dev and Test. LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the
       # list of builds. See docs/deployment.md#deployments-from-logos.
       LOGOS_DEPLOYMENTS_PROTECTED: "${LOGOS_DEPLOYMENTS_PROTECTED:-true}"
+      LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
       LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
       # See prod docker-compose.yaml for why this must be set: browsers send an

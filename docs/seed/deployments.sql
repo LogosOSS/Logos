@@ -196,7 +196,15 @@ BEGIN
                 pg_temp.ev(base, 221, 'verifying', 'the worker is connected to the orchestrator'),
                 pg_temp.ev(base, 221, 'done',
                            'succeeded: now running ghcr.io/logososs/logos-workernode-vllm:4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c')),
-         jsonb_build_object('drained_requests', 2, 'drain_seconds', 12, 'sole_replica_models', sole));
+         jsonb_build_object('drained_requests', 2, 'drain_seconds', 12, 'sole_replica_models', sole)),
+        (gen_random_uuid(), plan, 2, 'agent_worker', NULL, 'Docs agent host', 'succeeded', 'done',
+         base + interval '101 seconds', base + interval '130 seconds', base + interval '130 seconds',
+         jsonb_build_array(
+             pg_temp.ev(base, 101, 'queued', 'using the compose file agent-worker.yaml of the selected build'),
+             pg_temp.ev(base, 102, 'pulling', 'pulling the runner and workspace images'),
+             pg_temp.ev(base, 108, 'swapping', 'starting the services with the selected image digests'),
+             pg_temp.ev(base, 115, 'verifying', 'waiting for the selected images and service health: agent-worker'),
+             pg_temp.ev(base, 130, 'done', 'succeeded: now running the selected build')), '{}'::jsonb);
 END $$;
 
 -- The next deployment gets the number after the last one.

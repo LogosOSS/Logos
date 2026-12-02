@@ -38,7 +38,7 @@ Core stores the assignment before the worker starts the session container. The w
 
 ## Provision both hosts
 
-1. On the worker, copy `logos-agent/compose.worker.yaml` to an empty deployment directory.
+1. On the worker, create the project directory `/opt/logos-agent-worker`. For an existing installation, use its original project directory and volumes.
 2. Create `agent-worker-key` in that directory. Give root and group `65534` read and traverse access to the directory.
 3. Generate a random key in this directory. The trusted model and egress services run with group `65534`.
 
@@ -52,15 +52,15 @@ Core stores the assignment before the worker starts the session container. The w
 
 4. On Core, create `agent-worker-identities/agent_worker_keys` beside `docker-compose.yaml`. Restrict access to the operator and the Core service.
 5. Store a JSON map in this file. For `dev-agent`, use `{"dev-agent":"<64 lowercase hex digits from sha256sum>"}`. Core needs only the digest.
-6. Set `COMPOSE_PROFILES=agent` and `LOGOS_AGENT_ENVIRONMENT` in the Core `.env`. Set `LOGOS_AGENT_IDENTITIES_DIR` to use another directory. If the deployment workflow generates the Core `.env`, set these values as GitHub configuration variables for that Core environment.
-7. On the worker, set the connection and release in `.env`. Set `LOGOS_AGENT_KEY_DIR` to use another key directory.
+6. Set `COMPOSE_PROFILES=agent` and `LOGOS_AGENT_ENVIRONMENT` in the Core `.env`. Set `LOGOS_AGENT_IDENTITIES_DIR` to use another directory. On an installation that requires an agent worker, set `LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED=true` before first enrollment. Logos also requires the deployer once the runtime worker is bound.
+7. On Core, open **Deployments → Add a deployer**. Choose **Agent worker**, name the host and copy its one-time deployer key. On the worker, protect the project `.env` and configure both connections. Set `LOGOS_AGENT_KEY_DIR` to use another key directory.
 
    ```dotenv
+   LOGOS_URL=https://logos-dev.example.org
+   LOGOS_DEPLOYER_KEY=<agent worker deployer key>
    LOGOS_AGENT_CORE_URL=https://logos-dev.example.org/api/agent
    LOGOS_AGENT_ENVIRONMENT=dev
    LOGOS_AGENT_WORKER_ID=dev-agent
-   LOGOS_AGENT_IMAGE_SHA256=<64 hex digits for ghcr.io/logososs/logos-agent>
-   LOGOS_AGENT_WORKSPACE_IMAGE_SHA256=<64 hex digits for ghcr.io/logososs/logos-agent-workspace>
    LOGOS_AGENT_MAX_PARALLEL_SESSIONS=2
    LOGOS_AGENT_SESSION_CPUS=2
    LOGOS_AGENT_SESSION_MEMORY_MB=4096
@@ -68,7 +68,7 @@ Core stores the assignment before the worker starts the session container. The w
    LOGOS_AGENT_SESSION_PIDS_LIMIT=512
    ```
 
-   Obtain each digest from `docker buildx imagetools inspect ghcr.io/logososs/<image>:<release>`. Copy the manifest digest for the selected release. Configure the runner GitHub account and tokens on the worker for tasks that publish. Keep Core GitHub credentials for operator and trigger operations. Set the repository URL, slug, default model and reviewer settings on both hosts. To disable workspace internet access, set `LOGOS_AGENT_EGRESS_PROXY_URL` to an empty value on the worker.
+   Configure the runner GitHub account and tokens on the worker for tasks that publish. Keep Core GitHub credentials for operator and trigger operations. Set the repository URL, slug, default model and reviewer settings on both hosts. To disable workspace internet access, set `LOGOS_AGENT_EGRESS_PROXY_URL` to an empty value on the worker.
 
 8. Permit the connections in the table below. Make the Core ingress certificate available before the worker starts. The local `docker-compose.dev.yaml` entrypoint uses HTTP on `127.0.0.1:18081` and needs a trusted TLS proxy.
 
@@ -81,6 +81,18 @@ Core stores the assignment before the worker starts the session container. The w
 | Verifier | Network mode `none` |
 
 The model relays listen on the internal sandbox bridges. On Core, the agent API contacts the local and cloud gateways through separate Unix sockets mounted at `/run/logos-agent-local/gateway.sock` and `/run/logos-agent-cloud/gateway.sock`. The worker publishes zero host ports. Only the runner mounts its host's `/var/run/docker.sock`. It uses local named volumes `logos_agent_worker_identity`, `logos_agent_state`, `logos_agent_artifacts`, `logos_agent_verifier_scratch`, and per-workspace checkout and cache volumes. Only trusted relay services also read the identity and key. Each workspace receives its own directories. Set `LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB` and `LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB` to control scratch usage. The worker needs enough RAM for the configured limits and disk space for releases, workspaces, caches and verification.
+
+## Deploy a build from Logos
+
+On an older installation, upgrade Core to a build that supports the **Agent worker** deployer. On a new dedicated host, install its polling node manager once from that build. Use a published release version or full build tag.
+
+```sh
+sudo logos-node-manager/install-agent-worker-deployer.sh <build-tag> /opt/logos-agent-worker
+```
+
+Wait until **Deployments → Deployers** shows the agent worker online. Choose a build and click **Deploy**. Core updates first. The agent deployer then resolves the runner and workspace images for that build, pins their digests, and updates the existing Compose project. The step succeeds when the workspace image has been installed and the runner and its relays are healthy. Open **View details** for the step outcome. If it fails, correct the reported cause and deploy again. Keep the same project directory, worker identity and volumes across updates.
+
+The runtime connects to the dedicated HTTPS path `/api/agent/worker/v1/`. The node manager polls the deployment API with its own credential. Neither service needs an inbound listener on the worker.
 
 ## Cut over and verify
 
@@ -118,14 +130,7 @@ The model relays listen on the internal sandbox bridges. On Core, the agent API 
 6. Restore the original runner state into `logos_agent_state` on the worker. Preserve workspace publication receipts and SSH host keys.
 7. Keep the original Core Compose project name and artifact volume. Core mounts that volume and the original `logos_agent_state` volume read-only for historical sessions. Keep the original volumes and the database backup until verification is complete.
 8. Apply the new webservice Liquibase migrations. Start the new Core profile and remove the stopped legacy egress proxy. Confirm the Core agent service has no Docker socket mount.
-9. On the worker, run the following commands. The first service materializes the pinned workspace image. The runner starts when the local relays are healthy.
-
-   ```sh
-   docker compose -f compose.worker.yaml up -d
-   docker compose -f compose.worker.yaml ps
-   docker compose -f compose.worker.yaml exec -T agent-worker python -m app.worker --healthcheck
-   ```
-
+9. Install the polling deployer on the restored host and deploy the selected build from **Deployments** as described above. Wait for the agent worker step to succeed.
 10. Check the worker name and last contact in Agents capacity and in the Core log. Check a previous session transcript and screenshot.
 11. Set admission to **Run**. Submit a test session. Verify its model output, transcript and artifact. Inspect its `logos.agent.session` label on the worker and confirm Core has no container with that label.
 

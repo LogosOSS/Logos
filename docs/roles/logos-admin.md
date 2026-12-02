@@ -734,17 +734,15 @@ The page has these parts:
   **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
   dialog asks you to confirm: click **Deploy** in the dialog to start, or
   **Cancel** to not start. Dev and Test start at once, unless the check of the tag
-  has a warning. The button is off, with a reason, when the core deployer is not
-  online or a deployment runs.
+  has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
 * **Deployers.** The deployers of this Logos, when each was seen, and its
-  version. A worker appears in this list when its node manager asks Logos for
-  orders for the first time. It uses its worker key. Click **Add a core
-  deployer** to make the core deployer. Logos shows its key once.
+  version. A GPU worker appears in this list when its node manager asks Logos for
+  orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
 
 ### Start a deployment
 
@@ -810,6 +808,8 @@ happened.
 
 ![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
 
+The **Agent worker** row records the update of its runner and workspace image. Read the Verify events to see which checks passed.
+
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
 check. For a worker, the events also show how long the node waited for its
@@ -825,19 +825,22 @@ If the core fails, the workers do not start. They have the status **Not
 started**. A core deployment has no automatic rollback. Fix the cause and deploy
 again.
 
-### Add a core deployer
+### Add a core or agent worker deployer
 
-1. In the part **Deployers**, click **Add a core deployer**.
-2. Enter the name of the core host.
+1. In the part **Deployers**, click **Add a deployer**.
+2. Select **Core node** or **Agent worker** and enter its name.
 3. Click **Make the deployer**.
 4. Copy the key. Logos shows the key one time.
 5. Click **I have copied the key**.
 
+Choose **Agent worker** for the host that runs agent sessions. Use the resulting key for the node manager on that host.
+
+![Agent worker selected in the deployer form](../static/img/roles/logos-admin-deployer-agent-worker.png)
+
 ![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
-Store the key as the secret `LOGOS_DEPLOYER_KEY` of the core host. If you lose a
-key, click **New key** for the deployer. The old key stops at once. A worker
-needs no key. It appears in the list when its node manager asks Logos for
+Store the key as the secret `LOGOS_DEPLOYER_KEY` of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
+key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
 orders.
 
 
