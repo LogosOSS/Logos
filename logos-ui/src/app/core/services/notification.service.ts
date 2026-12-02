@@ -218,8 +218,10 @@ export class NotificationService {
       try {
         const msg = JSON.parse(event.data);
         if (msg?.event === 'notification' && msg.notification) {
-          this.latest.set(msg.notification as AppNotification);
-          this.adjustUnreadCount((n) => n + 1);
+          const item = msg.notification as AppNotification;
+          this.latest.set(item);
+          if (item.read) void this.refreshUnreadCount();
+          else this.adjustUnreadCount((n) => n + 1);
         }
       } catch {
         // Ignore frames this client does not understand.

@@ -54,6 +54,12 @@ public class Notification {
     @Column(nullable = false)
     private Instant createdAt;
 
+    /** The underlying incident is closed for every recipient, including future role members. */
+    private Instant resolvedAt;
+
+    public Instant getResolvedAt() { return resolvedAt; }
+    public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
+
     public Long getId() { return id; }
     public NotificationType getType() { return type; }
     public String getTitle() { return title; }

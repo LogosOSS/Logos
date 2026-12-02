@@ -3,14 +3,13 @@ package de.tum.cit.aet.logos.logoswebservice.notifications.service;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -20,17 +19,25 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.NotificationTargetDTO;
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.PublishNotificationRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
+import de.tum.cit.aet.logos.logoswebservice.notifications.realtime.NotificationEvent;
+import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRepository;
 
 /** Deliver grouped accounting issues through the existing Logos administrator inbox. */
 @Service
 public class BillingIssueNotices {
-    private static final DateTimeFormatter UTC = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withZone(ZoneOffset.UTC);
     private final JdbcTemplate jdbc;
     private final NotificationService notifications;
+    private final NotificationRepository repository;
+    private final NotificationMapper mapper;
+    private final ApplicationEventPublisher events;
 
-    public BillingIssueNotices(JdbcTemplate jdbc, NotificationService notifications) {
+    public BillingIssueNotices(JdbcTemplate jdbc, NotificationService notifications, NotificationRepository repository,
+                               NotificationMapper mapper, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.notifications = notifications;
+        this.repository = repository;
+        this.mapper = mapper;
+        this.events = events;
     }
 
     /** Claim the oldest pending rows regardless of age, including batches settled after the hour closed. */
@@ -39,6 +46,7 @@ public class BillingIssueNotices {
     public void publishPending() {
         if (!Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT pg_try_advisory_xact_lock(hashtextextended('logos.billing_notices', 0))", Boolean.class))) return;
+        closeResolvedNotices();
         var groups = jdbc.query("""
             WITH pending AS MATERIALIZED (
                 SELECT id, billing_issue, model_id, model_name, provider_id, timestamp_response, settled_cost_micro_cents
@@ -51,19 +59,33 @@ public class BillingIssueNotices {
                    CASE WHEN iu.log_entry_id IS NOT NULL THEN COALESCE(im.name, 'Unknown image model') END AS image_model,
                    l.provider_id, COALESCE(p.name, 'Unknown provider') AS provider_name,
                    date_trunc('hour', l.timestamp_response, 'UTC') AS window_start, array_agg(l.id) AS ids,
-                   COALESCE(sum(l.settled_cost_micro_cents), 0) AS amount
+                   COALESCE(sum(l.settled_cost_micro_cents), 0) AS amount,
+                   CASE WHEN count(DISTINCT m.id) = 1 THEN min(m.id) END AS model_id,
+                   CASE WHEN count(DISTINCT im.id) = 1 THEN min(im.id) END AS image_model_id
             FROM pending l LEFT JOIN models m ON m.id = l.model_id LEFT JOIN providers p ON p.id = l.provider_id
             LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = l.id LEFT JOIN models im ON im.id = iu.model_id
             GROUP BY 1, 2, 3, 4, 5, 6
             """, (rs, row) -> new Group(rs.getString("billing_issue"), rs.getString("model_name"),
                 rs.getString("image_model"), rs.getObject("provider_id", Integer.class), rs.getString("provider_name"),
                 rs.getTimestamp("window_start").toInstant(), List.of((Integer[]) rs.getArray("ids").getArray()),
-                rs.getBigDecimal("amount")));
+                rs.getBigDecimal("amount"), rs.getObject("model_id", Integer.class),
+                rs.getObject("image_model_id", Integer.class)));
         for (Group group : groups) publish(group);
     }
 
+    private void closeResolvedNotices() {
+        var closed = repository.findClosedBillingIncidents();
+        for (var notice : closed) {
+            notice.setResolvedAt(Instant.now());
+            // A later exceptional settlement in the same historical hour is a new actionable incident.
+            notice.setEventKey(null);
+            events.publishEvent(new NotificationEvent(notice.getId(), mapper.toWire(mapper.toDto(notice, true))));
+        }
+        if (!closed.isEmpty()) repository.flush();
+    }
+
     private record Group(String reason, String model, String imageModel, Integer providerId, String provider, Instant window,
-                         List<Integer> ids, BigDecimal amount) {
+                         List<Integer> ids, BigDecimal amount, Integer modelId, Integer imageModelId) {
         String eventKey() {
             // Keep the key bounded for arbitrary model names. The log retains the name after model deletion.
             String models = model + "\0" + (imageModel == null ? "" : imageModel);
@@ -86,36 +108,32 @@ public class BillingIssueNotices {
         BigDecimal amount = group.amount().add(previous.map(Previous::amount).orElse(BigDecimal.ZERO));
         Instant end = group.window().plus(1, ChronoUnit.HOURS);
         boolean unknown = "unknown_price".equals(group.reason());
-        String reason = switch (group.reason()) {
-            case "fallback_missing_usage" -> "Logos did not record billable usage.";
-            case "fallback_missing_price" -> "The reported usage had no complete price.";
-            case "unknown_price" -> "A complete price could not be calculated from the available usage and tariffs.";
-            default -> throw new IllegalStateException("Unrecognized cloud billing issue");
-        };
-        String models = group.imageModel() == null ? group.model() : group.model() + " with image model " + group.imageModel();
-        String body = "%d successful %s for %s at %s, %s to %s UTC. %s".formatted(count,
-            count == 1 ? "request" : "requests", models, group.provider(),
-            UTC.format(group.window()), UTC.format(end), reason);
-        if (!unknown) body += " Logos booked $" + amount.movePointLeft(8).stripTrailingZeros().toPlainString() + " as a fallback.";
+        String title = unknown ? "No charge could be calculated" : "Estimated charge booked";
+        String requests = count + (count == 1 ? " request" : " requests");
+        String body = unknown ? "Cost unavailable for " + requests + "."
+            : "$" + amount.movePointLeft(8).stripTrailingZeros().toPlainString() + " estimated for " + requests + ".";
         long noticeId;
         if (previous.isPresent()) {
             noticeId = previous.get().id();
             // Keep the original creation time and read state as the same incident grows.
             jdbc.update("""
-                UPDATE notifications SET body = ?,
+                UPDATE notifications SET title = ?, body = ?,
                     payload = payload || jsonb_strip_nulls(jsonb_build_object(
-                        'request_count', ?::bigint, 'fallback_micro_cents', ?::numeric, 'provider', ?::text))
+                        'request_count', ?::bigint, 'fallback_micro_cents', ?::numeric, 'provider', ?::text,
+                        'model_id', ?::integer, 'image_model_id', ?::integer))
                 WHERE id = ?
-                """, body, count, unknown ? null : amount, group.provider(), noticeId);
+                """, title, body, count, unknown ? null : amount, group.provider(), group.modelId(), group.imageModelId(), noticeId);
         } else {
             var payload = new LinkedHashMap<String, Object>(Map.of(
                 "model", group.model(), "provider", group.provider(), "reason", group.reason(), "request_count", count,
                 "window_start", group.window().toString(), "window_end", end.toString()));
+            if (group.modelId() != null) payload.put("model_id", group.modelId());
+            if (group.imageModelId() != null) payload.put("image_model_id", group.imageModelId());
             if (group.imageModel() != null) payload.put("image_model", group.imageModel());
             if (!unknown) payload.put("fallback_micro_cents", amount);
             var request = new PublishNotificationRequestDTO(
                 (unknown ? NotificationType.cloud_billing_unknown : NotificationType.cloud_billing_fallback).name(),
-                unknown ? "Unknown cloud charge" : "Estimated cloud charge", body, payload, "webservice", null,
+                title, body, payload, "webservice", null,
                 List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
             noticeId = notifications.publishOnce(request, eventKey);
         }

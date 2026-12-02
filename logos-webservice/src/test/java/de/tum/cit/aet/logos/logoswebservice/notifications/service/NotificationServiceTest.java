@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -67,6 +68,7 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.realtime.NotificationS
 class NotificationServiceTest {
 
     @Autowired NotificationService service;
+    @Autowired BillingIssueNotices billing;
     @Autowired JdbcTemplate jdbc;
     @Autowired NotificationSocketHandler sockets;
     @MockitoBean JwtDecoder jwtDecoder;
@@ -242,6 +244,31 @@ class NotificationServiceTest {
         } finally {
             sockets.afterConnectionClosed(appAdmin, CloseStatus.NORMAL);
             sockets.afterConnectionClosed(outsider, CloseStatus.NORMAL);
+        }
+    }
+
+    @Test
+    void resolvedBillingNoticePushesTheSameItemAsReadAfterCommit() throws Exception {
+        WebSocketSession admin = openSocket("billing-reader", 1003);
+        int rowId = jdbc.queryForObject("""
+            INSERT INTO log_entry(timestamp_request, timestamp_response, result_status, model_name, billing_issue, cost_finalized)
+            VALUES (now(), now(), 'success', 'example-socket', 'unknown_price', true) RETURNING id
+            """, Integer.class);
+        try {
+            billing.publishPending();
+            jdbc.update("UPDATE log_entry SET settled_cost_micro_cents = 0, billing_issue = NULL WHERE id = ?", rowId);
+            billing.publishPending();
+            var frames = ArgumentCaptor.forClass(TextMessage.class);
+            verify(admin, timeout(2000).times(2)).sendMessage(frames.capture());
+            var json = new com.fasterxml.jackson.databind.ObjectMapper();
+            var created = json.readTree(frames.getAllValues().getFirst().getPayload()).get("notification");
+            var resolved = json.readTree(frames.getAllValues().getLast().getPayload()).get("notification");
+            assertThat(created.get("read").asBoolean()).isFalse();
+            assertThat(resolved.get("id")).isEqualTo(created.get("id"));
+            assertThat(resolved.get("read").asBoolean()).isTrue();
+        } finally {
+            jdbc.update("DELETE FROM log_entry WHERE id = ?", rowId);
+            sockets.afterConnectionClosed(admin, CloseStatus.NORMAL);
         }
     }
 

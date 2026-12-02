@@ -826,8 +826,8 @@ const SHOTS = [
       await settle(p);
       await p.getByRole("button", { name: /^Notifications,/ }).click();
       const inbox = p.getByRole("dialog", { name: "Notifications" });
-      await inbox.getByText("Estimated cloud charge", { exact: true }).first().waitFor();
-      await inbox.getByText("Unknown cloud charge", { exact: true }).first().waitFor();
+      await inbox.getByText("Estimated charge booked", { exact: true }).first().waitFor();
+      await inbox.getByText("No charge could be calculated", { exact: true }).first().waitFor();
     },
   },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },

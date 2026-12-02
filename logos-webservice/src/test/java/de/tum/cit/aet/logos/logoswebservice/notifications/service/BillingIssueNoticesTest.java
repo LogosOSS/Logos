@@ -16,6 +16,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
+import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayCloudAccounting;
 
 @SpringBootTest
 @Import(TestContainersConfig.class)
@@ -28,6 +29,7 @@ class BillingIssueNoticesTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired BillingIssueNotices notices;
     @Autowired NotificationService inbox;
+    @Autowired GatewayCloudAccounting gateway;
     @MockitoBean JwtDecoder jwtDecoder;
 
     @Test
@@ -49,8 +51,10 @@ class BillingIssueNoticesTest {
         assertThat(inbox.listMine(2, "app_admin", List.of(), false, page).getContent()).isEmpty();
         assertThat(inbox.listMine(3, "app_developer", List.of(), false, page).getContent()).isEmpty();
         String body = jdbc.queryForObject("SELECT body FROM notifications WHERE payload->>'request_count' = '2'", String.class);
-        assertThat(body).contains("2 successful requests", "example-model", "Example West", "2001-02-01 10:00",
-            "2001-02-01 11:00 UTC", "$0.02", "did not record billable usage");
+        assertThat(body).isEqualTo("$0.02 estimated for 2 requests.");
+        assertThat(jdbc.queryForObject("SELECT payload::text FROM notifications WHERE payload->>'request_count' = '2'",
+            String.class)).contains("example-model", "Example West", "2001-02-01T10:00", "2001-02-01T11:00",
+                "fallback_missing_usage");
 
         // A later batch settlement in the same historical hour extends the existing notice.
         insert(1, "2001-02-01 10:11Z", "example-model", first, "fallback_missing_usage", 1_000_000L);
@@ -59,7 +63,7 @@ class BillingIssueNoticesTest {
         notices.publishPending();
         assertThat(inbox.listMine(1, "logos_admin", List.of(), false, page).getTotalElements()).isEqualTo(6);
         assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE payload->>'request_count' = '3'",
-            String.class)).contains("3 successful requests", "$0.03");
+            String.class)).isEqualTo("$0.03 estimated for 3 requests.");
         assertThat(jdbc.queryForObject("""
             SELECT payload->>'request_count' FROM notifications
             WHERE type = 'cloud_billing_unknown' AND NOT (payload ? 'fallback_micro_cents')
@@ -76,17 +80,22 @@ class BillingIssueNoticesTest {
     void unknownToolChargesNameTheImageModelAndKeepTheSourceRequestPrivate() {
         int provider = resource("Example region");
         int image = jdbc.queryForObject("INSERT INTO models(name) VALUES ('example-image') RETURNING id", Integer.class);
+        int chat = jdbc.queryForObject("INSERT INTO models(name) VALUES ('example-chat') RETURNING id", Integer.class);
         insert(1, "2001-02-01 10:00Z", "example-chat", provider, "unknown_price", null);
+        jdbc.update("UPDATE log_entry SET model_id = ? WHERE provider_id = ?", chat, provider);
         jdbc.update("""
             INSERT INTO log_entry_image_usage(log_entry_id, model_id, quantities)
             SELECT id, ?, '{}'::jsonb FROM log_entry WHERE provider_id = ?
             """, image, provider);
         notices.publishPending();
         assertThat(jdbc.queryForObject("SELECT body FROM notifications", String.class))
-            .contains("example-chat with image model example-image", "Example region")
-            .doesNotContain("synthetic-sensitive-input", "synthetic-private-header");
+            .isEqualTo("Cost unavailable for 1 request.");
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications", String.class))
+            .isEqualTo("No charge could be calculated");
+        assertThat(jdbc.queryForMap("SELECT (payload->>'model_id')::integer AS chat, (payload->>'image_model_id')::integer AS image FROM notifications"))
+            .containsEntry("chat", chat).containsEntry("image", image);
         assertThat(jdbc.queryForObject("SELECT payload::text FROM notifications", String.class))
-            .contains("example-image").doesNotContain("synthetic-sensitive-input", "synthetic-private-header");
+            .contains("example-chat", "example-image", "Example region").doesNotContain("synthetic-sensitive-input", "synthetic-private-header");
     }
 
     @Test
@@ -99,6 +108,88 @@ class BillingIssueNoticesTest {
         notices.publishPending();
         assertThat(jdbc.queryForObject("SELECT count(DISTINCT billing_notice_id) FROM log_entry", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("SELECT payload->>'request_count' FROM notifications", String.class)).isEqualTo("1001");
+    }
+
+    @Test
+    void closesForAllRecipientsOnlyAfterEveryLinkedChargeIsActuallyCorrected() {
+        int provider = resource("Example reconciled");
+        int model = jdbc.queryForObject("INSERT INTO models(name) VALUES ('example-priced') RETURNING id", Integer.class);
+        int reader = jdbc.queryForObject("""
+            INSERT INTO users(username, prename, name, role) VALUES ('example-reader', 'Example', 'Reader', 'logos_admin')
+            RETURNING id
+            """, Integer.class);
+        insert(2, "2001-02-01 10:05Z", "example-priced", provider, "fallback_missing_price", 1_000_000L);
+        var ids = jdbc.queryForList("SELECT id FROM log_entry WHERE provider_id = ? ORDER BY id", Integer.class, provider);
+        jdbc.update("UPDATE log_entry SET model_id = ?, request_id = 'gw-example-' || id WHERE provider_id = ?", model, provider);
+        jdbc.update("""
+            INSERT INTO token_types(name, description) VALUES ('prompt_tokens', 'Prompt tokens') ON CONFLICT(name) DO NOTHING
+            """);
+        assertThat(jdbc.update("""
+            INSERT INTO usage_tokens(log_entry_id, type_id, token_count)
+            SELECT le.id, tt.id, 1000 FROM log_entry le CROSS JOIN token_types tt
+            WHERE le.provider_id = ? AND tt.name = 'prompt_tokens'
+            """, provider)).isEqualTo(2);
+        insert(1, "2001-02-01 12:00Z", "other-incident", provider, "unknown_price", null);
+        notices.publishPending();
+        long noticeId = jdbc.queryForObject("SELECT billing_notice_id FROM log_entry WHERE id = ?", Long.class, ids.getFirst());
+        var page = PageRequest.of(0, 10);
+        assertThat(inbox.markRead(reader, "logos_admin", List.of(), noticeId)).isTrue();
+        assertThat(inbox.unreadCount(reader, "logos_admin", List.of())).isOne();
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
+
+        // A newly available historic tariff is not a correction of a finalized charge.
+        jdbc.update("""
+            INSERT INTO token_prices(model_id, provider_id, type_id, price_per_k_unit, valid_from)
+            SELECT ?, ?, id, 100, '2000-01-01' FROM token_types WHERE name = 'billed_input_uncached'
+            """, model, provider);
+        notices.publishPending();
+        assertThat(jdbc.queryForObject("SELECT settled_cost_micro_cents FROM log_entry WHERE id = ?", Long.class, ids.getFirst()))
+            .isEqualTo(1_000_000L);
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
+
+        jdbc.update("UPDATE log_entry SET cost_finalized = FALSE WHERE id = ?", ids.getFirst());
+        assertThat(gateway.finalizeUnsettled()).isOne();
+        notices.publishPending();
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
+        // An intermediate snapshot with a missing marker must not close the still-unpriced request.
+        jdbc.update("UPDATE log_entry SET cost_finalized = FALSE, settled_cost_micro_cents = NULL, billing_issue = NULL WHERE id = ?",
+            ids.getLast());
+        notices.publishPending();
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
+        assertThat(gateway.finalizeUnsettled()).isOne();
+        notices.publishPending();
+        notices.publishPending();
+        assertThat(jdbc.queryForList("SELECT settled_cost_micro_cents FROM log_entry WHERE model_id = ?", Long.class, model))
+            .containsExactly(100L, 100L);
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isOne();
+        assertThat(inbox.listMine(999, "logos_admin", List.of(), true, page).getTotalElements()).isOne();
+        assertThat(inbox.listMine(999, "logos_admin", List.of(), false, page).getContent())
+            .filteredOn(n -> n.id() == noticeId).singleElement().matches(n -> n.read());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_reads WHERE notification_id = ?", Integer.class, noticeId))
+            .isOne();
+
+        // A late settlement in the original hour starts a new unread incident, also for the original reader.
+        insert(1, "2001-02-01 10:20Z", "example-priced", provider, "fallback_missing_price", 1_000_000L);
+        notices.publishPending();
+        assertThat(inbox.unreadCount(reader, "logos_admin", List.of())).isEqualTo(2);
+        assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
+        assertThat(inbox.listMine(reader, "logos_admin", List.of(), false, page).getTotalElements()).isEqualTo(3);
+    }
+
+    @Test
+    void changedSettlementReasonClosesOnlyTheOldIncidentAndStartsANewDelivery() {
+        int provider = resource("Example corrected");
+        insert(1, "2001-02-01 10:05Z", "example-retired", provider, "unknown_price", null);
+        notices.publishPending();
+        long first = jdbc.queryForObject("SELECT billing_notice_id FROM log_entry WHERE provider_id = ?", Long.class, provider);
+        jdbc.update("""
+            UPDATE log_entry SET settled_cost_micro_cents = 1000000, billing_issue = 'fallback_missing_usage' WHERE provider_id = ?
+            """, provider);
+        notices.publishPending();
+        var page = inbox.listMine(505, "logos_admin", List.of(), false, PageRequest.of(0, 10));
+        assertThat(page.getContent()).filteredOn(n -> n.id() == first).singleElement().matches(n -> n.read());
+        assertThat(page.getContent()).filteredOn(n -> !n.read()).singleElement()
+            .matches(n -> n.type().equals("cloud_billing_fallback") && n.id() != first);
     }
 
     private int resource(String name) {

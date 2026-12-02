@@ -188,4 +188,43 @@
             DROP FUNCTION logos_price_recorded_usage(integer,integer,integer,timestamptz,text,text);
         ]]></sql></rollback>
     </changeSet>
+    <changeSet id="125-billing-notice-resolution" author="logos">
+        <addColumn tableName="notifications"><column name="resolved_at" type="timestamptz"/></addColumn>
+        <sql splitStatements="false"><![CDATA[
+            -- A corrected row keeps its link for incident history. A newly raised issue must get a fresh delivery.
+            CREATE FUNCTION logos_reassign_billing_notice() RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN
+                NEW.billing_notice_id := NULL;
+                RETURN NEW;
+            END;
+            $fn$;
+            CREATE TRIGGER reassign_billing_notice BEFORE UPDATE OF billing_issue ON log_entry
+                FOR EACH ROW WHEN (NEW.billing_issue IS NOT NULL AND OLD.billing_issue IS DISTINCT FROM NEW.billing_issue)
+                EXECUTE FUNCTION logos_reassign_billing_notice();
+        ]]></sql>
+        <rollback><sql>DROP TRIGGER reassign_billing_notice ON log_entry;
+            DROP FUNCTION logos_reassign_billing_notice(); ALTER TABLE notifications DROP COLUMN resolved_at;</sql></rollback>
+    </changeSet>
+    <changeSet id="125-billing-notice-open-entries" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_open_notice
+            ON log_entry(billing_notice_id) WHERE billing_notice_id IS NOT NULL;</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_open_notice;</sql></rollback>
+    </changeSet>
+    <changeSet id="125-billing-open-notices" author="logos">
+        <sql>CREATE INDEX idx_notifications_open_billing ON notifications(id)
+            WHERE resolved_at IS NULL AND type IN ('cloud_billing_fallback', 'cloud_billing_unknown');</sql>
+        <rollback><sql>DROP INDEX idx_notifications_open_billing;</sql></rollback>
+    </changeSet>
+    <changeSet id="125-shorten-stored-billing-notices" author="logos">
+        <sql><![CDATA[
+            UPDATE notifications n SET
+                title = CASE n.type WHEN 'cloud_billing_unknown' THEN 'No charge could be calculated' ELSE 'Estimated charge booked' END,
+                body = format('%s for %s %s.', CASE n.type WHEN 'cloud_billing_unknown' THEN 'Cost unavailable'
+                         ELSE '$' || trim_scale((n.payload->>'fallback_micro_cents')::numeric / 100000000)::text || ' estimated' END,
+                    n.payload->>'request_count', CASE n.payload->>'request_count' WHEN '1' THEN 'request' ELSE 'requests' END)
+            WHERE n.event_key LIKE 'webservice:billing:%'
+              AND n.type IN ('cloud_billing_unknown','cloud_billing_fallback') AND jsonb_exists(n.payload, 'request_count');
+        ]]></sql>
+        <rollback/>
+    </changeSet>
 </databaseChangeLog>

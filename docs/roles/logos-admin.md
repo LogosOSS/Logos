@@ -863,11 +863,11 @@ the costs from the usage logs and from the configured catalogue prices.
 ### Cloud billing notifications
 
 Open **Notifications** in the top bar to see successful cloud requests that need a billing check.
-An **Estimated cloud charge** shows the amount Logos booked using the fallback and explains why it did so.
-An **Unknown cloud charge** means Logos could not determine the full amount. Check the reported usage and configured tariffs
-for the model and provider named in the notice. Each notice gives the number of affected requests and their UTC time window.
+**Estimated charge booked** shows the amount Logos recorded using a fallback because usage or pricing was incomplete. **No charge could be calculated** means the request has no known total. Open either card to see the affected model, provider, reason and UTC time window. Use **View prices** to inspect the model’s tariffs, or **View billing** when the model is unavailable.
 
-![Notifications showing a fallback estimate and an unknown charge for example cloud requests](/img/roles/logos-admin-cloud-billing-notifications.png)
+Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+
+![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 
 ## Users
 
