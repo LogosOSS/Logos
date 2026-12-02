@@ -49,7 +49,6 @@ const NIGHTLY_OUTCOMES: Record<string, readonly [string, string]> = {
   interrupted_recovery: ['Nightly interrupted', 'Worker recovery in progress'],
   recovery_required: ['Nightly interrupted', 'Worker recovery needs attention'],
   capacity_deferred: ['Nightly deferred', 'Waiting for GPU capacity'],
-  window_closed_below_half: ['Nightly stopped', 'Maintenance window ended'],
   calibration_pending: ['Nightly deferred', 'Waiting for calibration'],
   disabled: ['Nightly stopped', 'Rotation was disabled'],
   cancelled: ['Nightly cancelled', 'Benchmark did not finish'],
@@ -58,32 +57,45 @@ const NIGHTLY_OUTCOMES: Record<string, readonly [string, string]> = {
   stalled: ['Nightly stopped', 'No progress for five minutes'],
 };
 
-/** A two-line inbox preview, including for previously stored nightly reports. */
+/** Older nightly records put the configuration count in the first report line. */
+function successfulConfigurations(payload: Record<string, unknown>, body: string | null): string | null {
+  const saved = body?.split('\n', 1)[0].match(/(?:^| · |: )(\d+) successful configurations?\b/i);
+  const count = payload['successful_configurations'] ?? (saved ? Number(saved[1]) : null);
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
+  return `${count} successful configuration${count === 1 ? '' : 's'}`;
+}
+
+/** A compact inbox preview. The full report remains available in the notification details. */
 export function notificationPreview(item: AppNotification) {
-  const fallback = { title: item.title, summary: notificationBody(item) };
-  if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return fallback;
-  const payload = item.payload as Record<string, unknown>;
-  const status = payload['status'];
+  if (item.type !== 'benchmark_result_ready') return { title: item.title, summary: item.body };
+  const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
+  const count = successfulConfigurations(payload, item.body);
+  const reportLine = notificationBody(item)?.split('\n').map(line => line.trim())
+    .find(line => line && line !== item.title && line !== 'Production settings restored.');
+  const fallback = { title: item.title, summary: count ?? reportLine ?? null };
+  // Earlier producers recorded either a status code or its label in the saved report.
+  const savedStatus = item.body?.match(/\bStatus: ([a-z_]+)\./)?.[1];
+  const status = payload['status'] ?? savedStatus
+    ?? (/(?:^|\n)Window closed below half\.(?:\s|$)/i.test(item.body ?? '') ? 'window_closed_below_half' : null);
   if (typeof status !== 'string') return fallback;
 
   const worker = typeof payload['provider_name'] === 'string' ? payload['provider_name'].trim() : '';
   const preview = (title: string, summary: string | null) => ({ title: worker ? `${title} · ${worker}` : title, summary });
+  if (status === 'window_closed_below_half') return preview('Nightly window ended', count ?? 'Last run stopped early');
   if (status === 'completed' || status === 'window_closed') {
+    const title = status === 'window_closed' ? 'Nightly window ended' : 'Nightly finished';
     const adoption = payload['production_adoption'];
     const adoptedId = adoption && typeof adoption === 'object' && 'benchmark_id' in adoption
       ? identifier(adoption.benchmark_id) : null;
-    if (adoptedId) return preview('Nightly finished', `Adopted settings from #${adoptedId}`);
-    if (adoption === null) return preview('Nightly finished', 'No settings adopted');
-    const count = payload['successful_configurations'];
-    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
-      return preview('Nightly finished', `${count} successful configuration${count === 1 ? '' : 's'}`);
-    }
-    return preview('Nightly finished', fallback.summary);
+    if (adoptedId) return preview(title, `Adopted settings from #${adoptedId}`);
+    if (adoption === null) return preview(title, 'No settings adopted');
+    return preview(title, fallback.summary);
   }
   if (status === 'adoption_failed' || status === 'failed') {
-    const reason = payload['reason'] ?? payload['interruption_reason'];
+    const reason = [payload['reason'], payload['interruption_reason']]
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
     const title = status === 'adoption_failed' ? 'Nightly adoption failed' : 'Nightly benchmark failed';
-    return preview(title, typeof reason === 'string' ? reason : fallback.summary);
+    return preview(title, reason?.trim().split('\n', 1)[0].trim() ?? fallback.summary);
   }
   return Object.hasOwn(NIGHTLY_OUTCOMES, status) ? preview(...NIGHTLY_OUTCOMES[status]) : fallback;
 }

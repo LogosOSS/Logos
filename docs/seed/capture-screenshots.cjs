@@ -302,6 +302,14 @@ async function resultsView(page, ids, sections = [], query = "") {
   }
 }
 
+async function openBenchmarkInbox(page, ids) {
+  await resultsView(page, ids);
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const inbox = page.getByRole("dialog", { name: "Notifications", exact: true });
+  await inbox.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
+  return inbox;
+}
+
 async function analysisView(page, ids, section) {
   await performance(page, ids, "Analysis");
   await details(page, section);
@@ -449,13 +457,19 @@ const SHOTS = [
     file: "roles/logos-admin-benchmark-notification.png",
     user: ADMIN,
     full: true,
-    go: async (p, ids) => {
-      await resultsView(p, ids);
-      await p.locator('button[aria-label*="otification"]').first().click();
-      await p.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
-    },
+    go: openBenchmarkInbox,
     // Later shots should not show the unread badge.
     after: (p) => p.getByText("Mark all as read").first().evaluate((b) => b.click()),
+  },
+  {
+    file: "roles/logos-admin-benchmark-notification-details.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      const inbox = await openBenchmarkInbox(p, ids);
+      await inbox.getByRole("button", { name: /Nightly interrupted/ }).first().click();
+      await p.getByRole("button", { name: "Close notification", exact: true }).waitFor();
+    },
   },
 
   {

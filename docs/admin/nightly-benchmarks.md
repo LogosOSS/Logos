@@ -330,7 +330,7 @@ Logos retries failed notification delivery, including outside the maintenance wi
 A stable event key prevents duplicate notifications after a retry or application restart.
 When a changed window runs again on the same day, that run has its own completion notification and round counts.
 Logos Admins receive a notification with the nightly outcome.
-The notification summarizes the outcome. Select it to mark it as read.
+The inbox summarizes the outcome in up to three lines. Select the notification to open the full report and mark it as read.
 Select **View benchmark** with its number to open the measurement in **Model Details → Performance**.
 The page selects its dataset and shows the result, baseline, percentage change and changed parameters.
 This link remains available after the notification is read.

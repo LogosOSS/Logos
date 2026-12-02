@@ -58,9 +58,44 @@ describe('Nightly notification previews', () => {
   });
 
   it('uses the recorded outcome for interruptions and historical records with no adoption field', () => {
-    expect(notificationPreview(item({ status: 'window_closed_below_half' })).summary).toBe('Maintenance window ended');
     expect(notificationPreview(item({ status: 'interrupted_recovered' })).summary).toBe('Worker recovered');
     expect(notificationPreview(item({ status: 'completed', successful_configurations: 4 })).summary).toBe('4 successful configurations');
-    expect(notificationPreview(item(null)).summary).toBe(fullReport);
+    expect(notificationPreview(item(null)).summary).toBe('3 successful configurations');
+  });
+
+  it.each([[0, '0 successful configurations'], [1, '1 successful configuration'], [12, '12 successful configurations']])(
+    'shows the window end and the captured count (%s), keeping the link to the measured run', (count, summary) => {
+      const record = item({ status: 'window_closed_below_half', successful_configurations: count,
+        provider_name: 'Example Worker', model_id: 1, benchmark_id: 17, production_adoption: null });
+      expect(notificationPreview(record)).toEqual({ title: 'Nightly window ended · Example Worker', summary });
+      expect(notificationTarget(record)?.queryParams.benchmark).toBe(17);
+    },
+  );
+
+  it.each(['Worker: 5 successful configurations. Status: window_closed_below_half.',
+    'Worker · 5 successful configurations\nWindow closed below half.\nProduction settings restored.'])(
+    'summarizes historical window stops without asserting a recovery', body => {
+      expect(notificationPreview({ ...item(null), body })).toEqual({
+        title: 'Nightly window ended', summary: '5 successful configurations',
+      });
+    },
+  );
+
+  it.each([undefined, null, -1, 0.5, '8'])('does not invent a successful count for %s', count => {
+    const record = { ...item({ status: 'window_closed_below_half', successful_configurations: count }), body: 'Production settings restored.' };
+    expect(notificationPreview(record)).toEqual({ title: 'Nightly window ended', summary: 'Last run stopped early' });
+    expect(notificationPreview({ ...record, payload: null }).summary).toBeNull();
+  });
+
+  it.each([null, { status: 'new_status' }])('keeps the first useful body line when the status is missing or unknown', payload => {
+    const record = { ...item(payload), body: 'Nightly benchmark finished\r\n\r\nThe worker returned a partial report.\nAdditional measurements follow.' };
+    expect(notificationPreview(record)).toEqual({ title: record.title, summary: 'The worker returned a partial report.' });
+  });
+
+  it('keeps a long recorded failure reason in the preview ahead of the configuration count', () => {
+    const reason = 'The worker could not reload the model because its available GPU memory changed during the benchmark.';
+    const record = item({ status: 'adoption_failed', reason: `  ${reason}\nMore details`, successful_configurations: 2 });
+    expect(notificationPreview(record).summary).toBe(reason);
+    expect(notificationPreview(item({ status: 'failed', reason: ' ', interruption_reason: 'Connection lost' })).summary).toBe('Connection lost');
   });
 });

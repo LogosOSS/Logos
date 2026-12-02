@@ -87,21 +87,20 @@ describe('NotificationBell', () => {
     expect(bell.items()[0].read).toBe(true);
   });
 
-  it('marks a notification read when clicking its body, timestamp or icon', async () => {
-    const selectors = ['.item__body', '.item__meta', '.item__icon'];
-    service.unreadCount.set(selectors.length);
-    service.list.mockResolvedValue({ content: selectors.map((_, i) => ({ ...item(i + 1), body: 'Job completed' })), last: true });
-    await bell.toggle();
-    fixture.detectChanges();
-    const rows: NodeListOf<HTMLElement> = fixture.nativeElement.querySelectorAll('.item');
-    selectors.forEach((selector, i) => {
-      expect(rows[i].querySelector('button')!.contains(rows[i].querySelector(selector))).toBe(true);
-      rows[i].querySelector<HTMLElement>(selector)!.click();
+  for (const selector of ['.item__body', '.item__meta', '.item__icon', '.item__chevron']) {
+    it(`opens the detail and marks the card read from ${selector}`, async () => {
+      service.list.mockResolvedValue({ content: [{ ...item(1), body: 'Job completed' }], last: true });
+      await bell.toggle();
+      fixture.detectChanges();
+      const card: HTMLButtonElement = fixture.nativeElement.querySelector('.item__read');
+      expect(card.getAttribute('aria-haspopup')).toBe('dialog');
+      card.querySelector<HTMLElement>(selector)!.click();
+      await fixture.whenStable();
+      expect(service.markRead).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[aria-modal=true] .detail__body')?.textContent).toBe('Job completed');
+      expect(bell.open()).toBe(true);
     });
-    expect(service.markRead).toHaveBeenCalledTimes(3);
-    expect(bell.items().every((n) => n.read)).toBe(true);
-    expect(bell.open()).toBe(true);
-  });
+  }
 
   const gated = (payload: unknown): AppNotification => ({
     ...item(7),
@@ -149,17 +148,86 @@ describe('NotificationBell', () => {
       service.list.mockResolvedValue({ content: [notification], last: true });
       await bell.toggle();
       fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('.item__body').textContent).toBe(notification.body);
-      fixture.nativeElement.querySelector('.item__title').click();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(bell.open()).toBe(true);
       const link: HTMLAnchorElement = fixture.nativeElement.querySelector('.item__link');
       expect(link.getAttribute('href')).toBe('/models/1/details?tab=performance&benchmark=115');
       link.click();
       expect(navigate.mock.calls[0][0].toString()).toBe('/models/1/details?tab=performance&benchmark=115');
       expect(bell.open()).toBe(false);
+      expect(bell.detail()).toBeNull();
+      expect(service.markRead).toHaveBeenCalledTimes(read ? 0 : 1);
     });
   }
+
+  it('opens the original long title and complete historical message, then returns focus to the card on Escape', async () => {
+    const originalTitle = 'Results of the automatic performance benchmark for a long model and worker name';
+    const reason = 'A request was still running when the maintenance window ended.';
+    service.list.mockResolvedValue({ content: [{
+      ...item(9, true), type: 'benchmark_result_ready', title: originalTitle,
+      body: 'Status: interrupted_recovered.\n' + reason,
+      payload: { status: 'interrupted_recovered', provider_name: 'Worker A', model_id: 1, benchmark_id: 115 },
+    }], last: true });
+    await bell.toggle();
+    fixture.detectChanges();
+    const card: HTMLButtonElement = fixture.nativeElement.querySelector('.item__read');
+    expect(card.querySelector('.item__title')?.textContent).not.toBe(originalTitle);
+    expect(card.querySelector('.item__body')?.textContent).not.toContain(reason);
+    card.focus();
+    card.click();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role=dialog][aria-modal=true]')!;
+    const heading = dialog.querySelector('h2')!;
+    expect(heading.textContent).toBe(originalTitle);
+    expect(dialog.getAttribute('aria-label')).toBe(originalTitle);
+    expect(dialog.querySelector('.detail__body')?.textContent).toBe('Benchmark interrupted; worker configuration recovered.\n' + reason);
+    expect(dialog.querySelector('a')?.getAttribute('href')).toBe('/models/1/details?tab=performance&benchmark=115');
+    // The overlay lives outside the bell. Reading its body must leave the inbox open.
+    heading.click();
+    expect(bell.open()).toBe(true);
+    heading.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    expect(document.querySelector('[aria-modal=true]')).toBeNull();
+    expect(bell.open()).toBe(true);
+    expect(document.activeElement).toBe(card);
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await fixture.whenStable();
+    expect(bell.open()).toBe(false);
+    expect(document.activeElement).toBe(fixture.nativeElement.querySelector('.bell'));
+  });
+
+  it('keeps the complete message after the card leaves Unread and restores focus to that filter', async () => {
+    const note = { ...item(1), body: 'First line\nSecond line\nThird line\nLast line' };
+    const page = { content: [note], last: true };
+    service.list.mockResolvedValueOnce(page).mockResolvedValueOnce(page)
+      .mockResolvedValueOnce({ content: [], last: true });
+    await bell.toggle();
+    await bell.setFilter(true);
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('.item__read').click();
+    await fixture.whenStable();
+    expect(bell.items()).toEqual([]);
+    const dialog = document.querySelector<HTMLElement>('[aria-modal=true]')!;
+    expect(dialog.querySelector('.detail__body')?.textContent).toBe(note.body);
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close notification"]')!.click();
+    await fixture.whenStable();
+    expect(bell.open()).toBe(true);
+    expect(document.activeElement).toBe(fixture.nativeElement.querySelector('.tab--active'));
+  });
+
+  it('can follow the benchmark from the open full message', async () => {
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    service.list.mockResolvedValue({ content: [{ ...item(9), type: 'benchmark_result_ready',
+      payload: { model_id: 1, benchmark_id: 115 } }], last: true });
+    await bell.toggle();
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('.item__read').click();
+    await fixture.whenStable();
+    document.querySelector<HTMLAnchorElement>('[aria-modal=true] a')!.click();
+    await fixture.whenStable();
+    expect(navigate.mock.calls[0][0].toString()).toBe('/models/1/details?tab=performance&benchmark=115');
+    expect(service.markRead).toHaveBeenCalledTimes(1);
+    expect(bell.open()).toBe(false);
+    expect(document.querySelector('[aria-modal=true]')).toBeNull();
+  });
 
   it('keeps benchmark navigation available when marking it read fails', async () => {
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);

@@ -398,14 +398,18 @@ Eligible improvements over the current baseline apply automatically after the wo
 Otherwise, production settings return after each round. The pairs take turns until the window ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The notification summarizes the result. Select anywhere on the notification to mark it as read.
+The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
 Select **View benchmark** with its number to open the benchmark dialog.
 The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
 
-A direct link opens the same dialog. It shows the selected benchmark when new results arrive.
+Open the notification to see the recorded measurements and any recovery details.
+
+![Full text of a nightly benchmark notification](../static/img/roles/logos-admin-benchmark-notification-details.png)
+
+A direct benchmark link opens the measurement dialog. It shows the selected benchmark when new results arrive.
 If the measurement is deleted, then the dialog shows that the benchmark is unavailable.
 Close the dialog to return to the same worker and timeline position.
 
