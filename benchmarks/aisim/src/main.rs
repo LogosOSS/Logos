@@ -5,9 +5,9 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use aisim_core::engine::generalized::{EngineIdentity, SchedulerCommand};
+use aisim_core::engine::generalized::{EngineIdentity, PassId, SchedulerCommand};
 use aisim_core::engine::{
-    Command, Engine, EngineConfig, EngineFactory, Output, Request, TimingModel,
+    Command, Engine, EngineConfig, EngineFactory, Metrics, Output, Request, TimingModel,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,7 @@ struct Stream {
 struct Lane {
     engine: Engine,
     streams: HashMap<u32, Stream>,
+    published_occupancy: (u64, u64, f64),
     max_model_len: usize,
 }
 
@@ -149,11 +150,12 @@ impl Lane {
         Ok(Self {
             engine,
             streams: HashMap::new(),
+            published_occupancy: (0, 0, 0.0),
             max_model_len: cfg.max_model_len,
         })
     }
 
-    fn accept(&mut self, input: Input, now_ms: f64) -> Result<()> {
+    fn accept(&mut self, input: Input, now_ms: f64, writer: &mut impl Write) -> Result<()> {
         let command = match input {
             Input::Submit {
                 id,
@@ -187,8 +189,58 @@ impl Lane {
                 }
             }
         };
-        self.engine
+        let effects = self
+            .engine
             .apply_command_effects(SchedulerCommand::new(0, command), now_ms)?;
+        // Cancelling the final request may leave no forward pass to announce that the lane drained.
+        for rank in effects.by_rank {
+            self.publish(writer, &rank.effects.metrics, &[])?;
+        }
+        Ok(())
+    }
+
+    fn complete_pass(
+        &mut self,
+        pass_id: PassId,
+        now_ms: f64,
+        writer: &mut impl Write,
+    ) -> Result<()> {
+        let effects = self.engine.complete_pass(pass_id, now_ms)?.effects;
+        for rank in effects.by_rank {
+            let tokens: Vec<Tokens> = rank
+                .effects
+                .outputs
+                .into_iter()
+                .filter_map(|out| self.deliver(out))
+                .collect();
+            self.publish(writer, &rank.effects.metrics, &tokens)?;
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &mut self,
+        writer: &mut impl Write,
+        stats: &Metrics,
+        tokens: &[Tokens],
+    ) -> Result<()> {
+        let occupancy = (
+            stats.running_requests,
+            stats.waiting_requests,
+            stats.cache_usage,
+        );
+        if occupancy != self.published_occupancy || !tokens.is_empty() {
+            write_line(
+                writer,
+                &serde_json::json!({
+                    "running": stats.running_requests,
+                    "waiting": stats.waiting_requests,
+                    "gpu_cache_usage_perc": stats.cache_usage,
+                    "outputs": tokens,
+                }),
+            )?;
+            self.published_occupancy = occupancy;
+        }
         Ok(())
     }
 
@@ -251,15 +303,14 @@ fn main() -> Result<()> {
     let origin = Instant::now();
     let elapsed_ms = || origin.elapsed().as_secs_f64() * 1000.0 * speed;
     let mut now_ms = elapsed_ms();
-    let mut metrics = (0, 0, 0.0);
     loop {
         while let Ok(input) = rx.try_recv() {
-            lane.accept(input?, now_ms)?;
+            lane.accept(input?, now_ms, &mut writer)?;
         }
         let Some(pass) = lane.engine.execute_pass(now_ms)? else {
             let Ok(input) = rx.recv() else { return Ok(()) };
             now_ms = now_ms.max(elapsed_ms());
-            lane.accept(input?, now_ms)?;
+            lane.accept(input?, now_ms, &mut writer)?;
             continue;
         };
         // Accept arrivals/cancellations while a forward pass is in flight. Its selected batch completes once.
@@ -269,34 +320,15 @@ fn main() -> Result<()> {
                 break;
             }
             match rx.recv_timeout(Duration::from_secs_f64(remaining)) {
-                Ok(input) => lane.accept(input?, elapsed_ms().clamp(now_ms, pass.end_ms))?,
+                Ok(input) => {
+                    lane.accept(input?, elapsed_ms().clamp(now_ms, pass.end_ms), &mut writer)?
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
         }
         now_ms = pass.end_ms;
-        let effects = lane.engine.complete_pass(pass.pass_id, now_ms)?.effects;
-        for rank in effects.by_rank {
-            let stats = &rank.effects.metrics;
-            let current = (
-                stats.running_requests,
-                stats.waiting_requests,
-                stats.cache_usage,
-            );
-            let tokens: Vec<Tokens> = rank
-                .effects
-                .outputs
-                .into_iter()
-                .filter_map(|out| lane.deliver(out))
-                .collect();
-            if current != metrics || !tokens.is_empty() {
-                write_line(
-                    &mut writer,
-                    &serde_json::json!({"running":current.0,"waiting":current.1,"gpu_cache_usage_perc":current.2,"outputs":tokens}),
-                )?;
-                metrics = current;
-            }
-        }
+        lane.complete_pass(pass.pass_id, now_ms, &mut writer)?;
     }
 }
 
@@ -329,6 +361,7 @@ mod tests {
                     output_tokens: 33,
                 },
                 0.0,
+                &mut io::sink(),
             )
             .unwrap();
         }
@@ -341,7 +374,8 @@ mod tests {
                 break;
             };
             if iteration == 1 {
-                lane.accept(Input::Cancel { cancel: 1 }, now_ms).unwrap();
+                lane.accept(Input::Cancel { cancel: 1 }, now_ms, &mut io::sink())
+                    .unwrap();
             }
             now_ms = pass.end_ms;
             let completion = lane.engine.complete_pass(pass.pass_id, now_ms).unwrap();
@@ -362,6 +396,39 @@ mod tests {
         assert!(peak_waiting > 0);
         assert_eq!(delivered[&2], [1, 16, 16]);
         assert_eq!(delivered[&3], [1, 16, 16]);
+    }
+
+    #[test]
+    fn cancelling_between_passes_publishes_idle_without_another_request() {
+        let mut lane = test_lane();
+        let mut frames = Vec::new();
+        lane.accept(
+            Input::Submit {
+                id: 1,
+                prompt_tokens: 8,
+                output_tokens: 33,
+            },
+            0.0,
+            &mut frames,
+        )
+        .unwrap();
+        let pass = lane.engine.execute_pass(0.0).unwrap().unwrap();
+        frames.clear();
+        lane.complete_pass(pass.pass_id, pass.end_ms, &mut frames)
+            .unwrap();
+        let active: serde_json::Value = serde_json::from_slice(&frames).unwrap();
+        assert_eq!(active["running"], 1);
+        assert!(active["gpu_cache_usage_perc"].as_f64().unwrap() > 0.0);
+        assert_eq!(active["outputs"][0]["finished"], false);
+
+        frames.clear();
+        lane.accept(Input::Cancel { cancel: 1 }, pass.end_ms, &mut frames)
+            .unwrap();
+        assert!(lane.engine.execute_pass(pass.end_ms).unwrap().is_none());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&frames).unwrap(),
+            serde_json::json!({"running": 0, "waiting": 0, "gpu_cache_usage_perc": 0.0, "outputs": []})
+        );
     }
 
     #[test]
