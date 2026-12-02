@@ -60,7 +60,8 @@ docker compose --env-file .env up -d
 ```
 
 The `latest` tag follows `main`. Releases use version tags, and pull requests
-use `pr-<number>`. Set `IMAGE_TAG` in `.env` to select a published tag.
+use `pr-<number>`. Each build of `main` and of a pull request also has a tag with
+its commit hash. Set `IMAGE_TAG` in `.env` to select a published tag.
 PR images can be removed when the PR closes.
 To use your own registry, set both variables in `.env`.
 Log in if that registry requires credentials:

@@ -4533,11 +4533,11 @@ class CapacityPlanner:
             else:
                 needed_mb = 0.0
         else:
-            # Never-calibrated on a non-Metal provider can't actually load
-            # here (see _load_requires_calibration) — mark infeasible before
+            # A model never calibrated here can't actually load
+            # (see _load_requires_calibration) — mark infeasible before
             # it wins the ranking on a falsely cheap 4096 MB guess, leaving
             # every provider that could serve it deferring to a dead end.
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 return None
             target_cost = self.TARGET_ACTION_COST_S["load"]
             # Cold-load VRAM need = full base_residency (with KV+TP if profile knows).
@@ -4561,10 +4561,8 @@ class CapacityPlanner:
                 for lane in lanes
                 if lane.model_name != model_name and not self.is_lane_locked(provider_id, lane.lane_id)
             ]
-            if len(victims) < sum(1 for lane in lanes if lane.model_name != model_name):
-                freeable_mb = sum(float(lane.effective_vram_mb or 0.0) for lane in victims)
-                if free_vram + freeable_mb < needed_mb:
-                    return None
+            if self._locked_lanes_hold_needed_room(provider_id, model_name, lanes, needed_mb, free_vram):
+                return None
             other_can_sleep = any(
                 lane.runtime_state in ("loaded", "running") and lane.sleep_state == "awake" for lane in victims
             )
@@ -4579,6 +4577,111 @@ class CapacityPlanner:
                 return None
 
         return (target_cost + victim_cost, free_vram)
+
+    def _locked_lanes_hold_needed_room(
+        self,
+        provider_id: int,
+        model_name: str,
+        lanes: List[LaneSchedulerSignals],
+        needed_mb: float,
+        free_vram: float,
+        wake_target_lane_id: Optional[str] = None,
+    ) -> bool:
+        """Whether ``needed_mb`` stays out of reach because locked lanes keep the VRAM.
+
+        True only when a locked lane is in the way: free VRAM plus everything
+        the unlocked lanes could give back is still short. Lanes of other
+        models can always give room; with ``wake_target_lane_id`` set, so can
+        the model's own sleeping replicas other than the one being woken,
+        since a wake may stop a sleeping sibling.
+        """
+        others = [
+            lane
+            for lane in lanes
+            if lane.model_name != model_name
+            or (
+                wake_target_lane_id is not None
+                and lane.lane_id != wake_target_lane_id
+                and lane.sleep_state == "sleeping"
+            )
+        ]
+        victims = [lane for lane in others if not self.is_lane_locked(provider_id, lane.lane_id)]
+        if len(victims) == len(others):
+            return False
+        freeable_mb = sum(float(lane.effective_vram_mb or 0.0) for lane in victims)
+        return free_vram + freeable_mb < needed_mb
+
+    def locked_lanes_block_model(self, provider_id: int, model_name: str) -> bool:
+        """Whether locked lanes leave no room to load or wake ``model_name`` on this worker.
+
+        A locked lane is never slept or stopped to make room, so a request
+        queued for such a worker would wait for a lane that cannot appear. The
+        scheduler asks this before it ranks a worker that has no awake lane of
+        the model. Answers False whenever the worker's state or the model's
+        footprint is unknown: only a known shortfall rules a worker out.
+
+        Args:
+            provider_id: The worker to check.
+            model_name: The model a request wants served there.
+
+        Returns:
+            True when the model's VRAM need exceeds what the worker has free
+            plus what its unlocked lanes could release.
+        """
+        try:
+            lanes = self._facade.get_all_provider_lane_signals(provider_id)
+            profile = self._facade.get_model_profiles(provider_id).get(model_name)
+            capacity = self._facade.get_capacity_info(provider_id)
+        except Exception:
+            return False
+        if profile is None or capacity is None:
+            return False
+
+        model_lanes = [lane for lane in lanes if lane.model_name == model_name]
+        # A lane that serves, or one whose start or wake is already under way,
+        # needs no further room: its VRAM is taken out of the free figure
+        # already.
+        if any(
+            lane.runtime_state == "starting"
+            or (lane.runtime_state in ("loaded", "running") and lane.sleep_state != "sleeping")
+            for lane in model_lanes
+        ):
+            return False
+        if self._model_wake_in_progress(provider_id, model_name):
+            return False
+
+        needed_mb = self._estimate_model_loaded_vram(profile)
+        wake_target = next((lane for lane in model_lanes if lane.sleep_state == "sleeping"), None)
+        if wake_target is not None:
+            # A wake only re-allocates what the sleeping lane gave up.
+            needed_mb = max(needed_mb - float(profile.sleeping_residual_mb or 0.0), 0.0)
+        free_vram = float(getattr(capacity, "available_vram_mb", 0) or 0)
+        return self._locked_lanes_hold_needed_room(
+            provider_id,
+            model_name,
+            lanes,
+            needed_mb,
+            free_vram,
+            wake_target_lane_id=wake_target.lane_id if wake_target is not None else None,
+        )
+
+    def _model_wake_in_progress(self, provider_id: int, model_name: str) -> bool:
+        """Whether the worker reports a lane of ``model_name`` in the middle of waking.
+
+        A waking lane keeps reporting itself as sleeping until the wake has
+        finished, while the VRAM it allocates is already missing from the
+        worker's free figure.
+        """
+        if self._registry is None:
+            return False
+        snap = self._registry.peek_runtime_snapshot(provider_id)
+        lanes = ((snap or {}).get("runtime") or {}).get("lanes") or []
+        if not isinstance(lanes, list):
+            return False
+        return any(
+            isinstance(lane, dict) and lane.get("model") == model_name and lane.get("transition") == "waking"
+            for lane in lanes
+        )
 
     def _rank_providers_for_demanded_models(
         self,
@@ -5564,9 +5667,9 @@ class CapacityPlanner:
             # The contention branch below skips _passes_minimum_load_
             # feasibility entirely (see its own comment), so gate
             # calibration here instead, before the if/else split.
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 logger.info(
-                    "Skipping load of %s on worker=%s: never calibrated here " "and not a Metal/MLX provider",
+                    "Skipping load of %s on worker=%s: never calibrated here",
                     model_name,
                     self._facade.get_provider_name(provider_id) or provider_id,
                 )
@@ -6358,9 +6461,9 @@ class CapacityPlanner:
             if capacity is None:
                 return False
 
-        if self._load_requires_calibration(profile, provider_id):
+        if self._load_requires_calibration(profile):
             logger.info(
-                "ensure_capacity worker=%s model=%s: refusing — never calibrated " "on this (non-Metal) provider",
+                "ensure_capacity worker=%s model=%s: refusing — never calibrated here",
                 self._facade.get_provider_name(provider_id) or provider_id,
                 target.model_name,
             )
@@ -7550,21 +7653,10 @@ class CapacityPlanner:
         devices = runtime.get("devices") if isinstance(runtime, dict) else None
         return isinstance(devices, dict) and devices.get("mode") == "metal"
 
-    def _load_requires_calibration(
-        self,
-        profile: Optional[ModelProfile],
-        provider_id: Optional[int],
-    ) -> bool:
-        """True when this profile must not be used to load a lane.
-
-        No profile at all always fails, even on Metal — only an override
-        profile is exempt there, not having nothing (see load_lane_manually).
-        """
-        if profile is None:
-            return True
-        if profile.residency_source == "calibrated":
-            return False
-        return not (profile.residency_source == "override" and self._provider_is_metal(provider_id))
+    @staticmethod
+    def _load_requires_calibration(profile: Optional[ModelProfile]) -> bool:
+        """True unless the profile is a calibration."""
+        return profile is None or profile.residency_source != "calibrated"
 
     def _passes_minimum_load_feasibility(
         self,
@@ -7577,8 +7669,7 @@ class CapacityPlanner:
         """Quick gate before emitting a planner-initiated load action.
 
         Refuses outright when the model has never been calibrated on this
-        node and the provider is not Metal/MLX, and refuses a missing
-        profile outright too, even on Metal — see
+        node, and a missing profile too — see
         _load_requires_calibration. Past that gate, base_residency comes
         from the profile itself, never guessed at from the model's name.
 
@@ -7597,10 +7688,9 @@ class CapacityPlanner:
         if available_mb <= 0:
             return False
 
-        if self._load_requires_calibration(profile, provider_id):
+        if self._load_requires_calibration(profile):
             logger.info(
-                "Feasibility FAILED for %s: never calibrated on worker=%s and "
-                "not a Metal/MLX provider — calibrate it before loading",
+                "Feasibility FAILED for %s: never calibrated on worker=%s — calibrate it before loading",
                 model_name,
                 provider_id,
             )
@@ -8222,7 +8312,7 @@ class CapacityPlanner:
             return "No capacity information for this provider yet; its free VRAM is unknown."
         if model_name is not None:
             profile = self._safe_get_profiles(provider_id).get(model_name)
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 return (
                     f"Model {model_name!r} has never been calibrated on this " "provider; calibrate it before loading."
                 )

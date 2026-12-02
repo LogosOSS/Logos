@@ -26,7 +26,7 @@ The webservice refreshes `model_capabilities` from the registry once a day. The 
 
 The webservice (Spring) gets the first three values on `GET /internal/model_context_windows` as `stats` (`current_min`, `current_max`, `overall`). The original flat `windows` map (model to smallest window) is also in the response. It is older than `stats`. The UI gets the values as `context_window_current_min`, `context_window_current_max` and `context_window_overall` on `GET /me/keys/{id}/models`.
 
-Source: `_served_context_window_stats()` in `logos/main.py`.
+The `served_context_window_stats` function in `logos/context_windows.py` combines these sources.
 
 ## 2. Minimum Context Window for Lane Placement
 
@@ -61,11 +61,11 @@ Feasibility FAILED for <model>: no calibrated KV point serves the required minim
 
 The first line is temporary. It goes away when VRAM becomes free. The second line does not go away. No calibrated point on that node reaches the floor at any KV size. Do one of these actions: decrease `min_context_fraction` for that model, or re-calibrate the model.
 
-The floor never blocks a model with an unknown context length. The floor stops the planner from *choosing* a narrow window. It is not a gate on calibration. A separate gate does that: `_passes_minimum_load_feasibility` refuses to load a model that was never calibrated on that node. The exception is a Metal/MLX provider. A Metal/MLX provider uses override profiles from the operator, because calibration is not possible there by design.
+The floor never blocks a model with an unknown context length. The floor stops the planner from *choosing* a narrow window. It is not a gate on calibration. A separate gate does that: `_passes_minimum_load_feasibility` refuses to load a model that was never calibrated on that node.
 
 ## 3. Context-Aware Routing
 
-`_prefer_deployments_with_context_room` (`logos/main.py`) estimates what a request needs. It removes the deployments that cannot serve the request.
+The `prefer_deployments_with_context_room` function in `logos/context_windows.py` estimates what a request needs. It removes the deployments that cannot serve the request.
 
 ```text
 needed = prompt tokens + the output the request reserved + 3000 tokens of margin

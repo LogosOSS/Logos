@@ -528,7 +528,7 @@ describe('NodeModel', () => {
       expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
     });
 
-    it('says how much faster the benchmark was than the run it was compared with, and links to all benchmarks', async () => {
+    it('shows the baseline and recorded selection metric, and links to all benchmarks', async () => {
       const best = {
         benchmark_id: 7,
         throughput: 52.3,
@@ -547,8 +547,18 @@ describe('NodeModel', () => {
       const root = await create();
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('Recommendation not in use');
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('8 % faster than the current configuration (52.3 vs 48.4 tok/s).');
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('48.4 → 52.3 tok/s, benchmark #7.');
       expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance');
+    });
+
+    it('shows response-time recommendations when throughput is unavailable', async () => {
+      const best = { benchmark_id: 8, throughput: null, baseline_median_latency_ms: 900, median_latency_ms: 800,
+        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null };
+      service['getNodeInsights'].mockResolvedValue(insights([insight({
+        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
+      })]));
+      const root = await create();
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('0.9 → 0.8 s median, benchmark #8');
     });
 
     it('names the throughput when no run was compared, and leaves out the link for a model outside the catalog', async () => {

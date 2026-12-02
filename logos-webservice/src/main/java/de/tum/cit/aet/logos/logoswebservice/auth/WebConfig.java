@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.auth;
 
+import de.tum.cit.aet.logos.logoswebservice.gateway.NightlyProposalController;
+
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -40,7 +42,7 @@ public class WebConfig implements WebMvcConfigurer {
             .excludePathPatterns(
                 "/error", "/info", "/public/stats", "/ws/**",
                 "/logosdb/get_model_health", "/internal/models_discovered",
-                "/internal/notifications", "/internal/provider-spend/status",
+                "/internal/notifications", "/internal/provider-spend/status", NightlyProposalController.PATH,
                 "/internal/gateway_relay_stats", "/internal/gateway_relay_stats/**",
                 // The deployers of the hosts authenticate with their own key in the controller.
                 "/deployments/deployer/**",

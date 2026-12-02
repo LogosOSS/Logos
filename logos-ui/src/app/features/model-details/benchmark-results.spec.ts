@@ -66,6 +66,7 @@ describe('Benchmark result baseline', () => {
   it('shows the linked run in a dialog without expanding history or adding a table row', async () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const baseline = run(1, 40, 1), selected = run(2, 50, 1);
+    Object.assign(selected.configuration['nightly'] as object, { selection_source: 'agent' });
     fixture.componentRef.setInput('runs', [baseline, selected, ...Array.from({ length: 8 }, (_, i) => run(i + 3, 20))]);
     fixture.componentRef.setInput('selectedRunId', 2);
     fixture.detectChanges();
@@ -73,9 +74,51 @@ describe('Benchmark result baseline', () => {
     const result = document.querySelector('[role="dialog"]');
     expect(result?.textContent).toContain('Benchmark #2');
     expect(result?.textContent).toContain('Sequences: 4 → 8');
+    expect(result?.textContent).toContain('Suggested by the Agent model');
     expect(result?.textContent).toContain('+25.0%');
     expect(fixture.nativeElement.querySelector('.run-history').open).toBe(false);
     expect(fixture.nativeElement.querySelectorAll('tbody tr:not(.dataset-heading)')).toHaveLength(5);
+  });
+
+  it('shows paired response times, recorded selection and length warnings independently of throughput', async () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const baseline = run(1, 50, 1), trial = run(2, 40, 1);
+    baseline.metrics.request_latency = { successful: { percentiles: { p50: 1.2, p95: 2, p99: 3 } } };
+    trial.metrics.request_latency_ms = { successful: { percentiles: { p50: 960, p95: 2000, p99: 3000 } } };
+    Object.assign(trial.configuration['nightly'] as object, {
+      selection_policy: 'end_to_end_latency_v1', length_mismatches: 1, eligible_for_selection: true,
+    });
+    fixture.componentRef.setInput('runs', [baseline, trial]);
+    fixture.componentRef.setInput('selectedRunId', 2);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const metrics = Array.from(dialog.querySelectorAll('tbody tr'), row =>
+      Array.from(row.querySelectorAll('th,td'), cell => cell.textContent.trim()));
+    expect(metrics).toEqual([
+      ['Median response time (s)', '1.2', '0.96', '-20.0%'],
+      ['p95 response time (s)', '2.0', '2.0', '0.0%'],
+      ['Output throughput (tok/s)', '50.0', '40.0', '-20.0%'],
+    ]);
+    expect(dialog.textContent).toContain('Passed the recorded adoption checks');
+    expect(dialog.textContent).toContain('1 of 50 responses differed in length by more than 20%');
+  });
+
+  it('keeps a historical exclusion and shows missing response times as unavailable', async () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const baseline = run(1, 40, 1), trial = run(2, 50, 1);
+    Object.assign(trial.configuration['nightly'] as object, {
+      eligible_for_selection: false, selection_issues: ['1 answer length differs by more than 20% from baseline'],
+    });
+    fixture.componentRef.setInput('runs', [baseline, trial]);
+    fixture.componentRef.setInput('selectedRunId', 2);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Historical result');
+    expect(dialog.textContent).toContain('Not eligible for automatic adoption: 1 answer length differs');
+    expect(dialog.textContent).not.toContain('Answer length warning');
+    expect(Array.from(dialog.querySelector('tbody tr')!.querySelectorAll('td'), cell => cell.textContent)).toEqual(['—', '—', '—']);
   });
 
   it('keeps a dialog open with an explanation if the selected benchmark disappears', async () => {
@@ -386,9 +429,10 @@ describe('Nightly progress', () => {
     expect(checks.open).toBe(false);
     expect(checks.querySelector('summary')?.textContent).toBe('What does Logos check?');
     expect([...checks.querySelectorAll('.timeline-policy__checks strong')].map(label => label.textContent))
-      .toEqual(['Matched baseline', 'Complete responses', 'Higher throughput']);
-    expect(checks.querySelector('.timeline-policy__examples')?.textContent).toContain('Pass 2.1 s (+5%)');
-    expect(checks.querySelector('.timeline-policy__examples')?.textContent).toContain('Fail 2.3 s (+15%)');
+      .toEqual(['Matched baseline', 'Complete responses', 'Faster responses']);
+    expect(checks.textContent).toContain('over 20% triggers a warning');
+    expect(checks.textContent).toContain('Answer correctness is not assessed');
+    expect(checks.textContent).toContain('p95) must stay at or below baseline');
   });
 
   it('keeps the deployed benchmark visible and locatable among 50 runs', () => {
@@ -403,8 +447,8 @@ describe('Nightly progress', () => {
     const jump = timeline.querySelector<HTMLButtonElement>('.timeline-deployment')!;
     expect(timeline.querySelectorAll('.timeline-run')).toHaveLength(6);
     expect(marked()?.textContent).toContain('#8');
-    expect(marked()?.getAttribute('aria-label')).toContain('Currently deployed');
-    expect(jump.textContent).toContain('Deployed · #8');
+    expect(marked()?.getAttribute('aria-label')).toContain('Matches active settings');
+    expect(jump.textContent).toContain('Matches active settings · #8');
 
     timeline.querySelector<HTMLButtonElement>('.timeline-toggle')?.click();
     fixture.detectChanges();
@@ -439,7 +483,7 @@ describe('Nightly progress', () => {
 
     const content = fixture.nativeElement as HTMLElement;
     const picker = content.querySelector<HTMLSelectElement>('.timeline-dataset')!;
-    expect(picker.selectedOptions[0].textContent).toContain('Deployed ·');
+    expect(picker.selectedOptions[0].textContent).toContain('Matches active settings ·');
     expect(content.querySelector('.timeline-run--deployed')?.textContent).toContain('#2');
 
     picker.value = picker.options[0].value;

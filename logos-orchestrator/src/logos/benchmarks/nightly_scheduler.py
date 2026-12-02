@@ -4,7 +4,6 @@ import asyncio
 import copy
 import json
 import logging
-from contextvars import copy_context
 from time import monotonic
 
 from starlette.requests import Request
@@ -23,14 +22,12 @@ from logos.benchmarks.nightly import (
     NIGHTLY_BASELINE_CONFIG,
     NIGHTLY_CONTEXT,
     NIGHTLY_GPU_BUDGET_REASON,
-    NIGHTLY_WINDOW,
     NightlyCapacityDeferred,
     NightlyStopped,
     baseline_settings,
     can_start,
     configured_lane_id,
     local_now,
-    schedule_window,
     window_changed_since_last_run,
 )
 from logos.benchmarks.reservations import benchmark_reservations
@@ -49,6 +46,16 @@ logger = logging.getLogger(__name__)
 # After add/reconfigure succeeds, wait for fresh worker status confirming the expected lane config is ready.
 LANE_READY_STATUS_TIMEOUT_SECONDS = 15 * 60
 TRIALS_PER_ROUND = 4
+
+
+def _baseline_issues(run, *, frozen_workload):
+    if run is None:
+        return ["No baseline measurement was recorded"]
+    if frozen_workload:
+        return optimization.eligibility_issues(run, run)
+    if not optimization.complete(run):
+        return ["A complete successful request measurement is missing"]
+    return optimization.latency_issues(run, run)
 
 
 class NightlyScheduler:
@@ -111,7 +118,8 @@ class NightlyScheduler:
     async def _tick(self):
         schedules = store.rows()
         now = local_now()
-        if not any(row["recovery"] or (row["enabled"] and schedule_window(row).contains(now)) for row in schedules):
+        window = MaintenanceWindow.current()
+        if not any(row["recovery"] or (row["enabled"] and window.contains(now)) for row in schedules):
             return
         with store.cluster_lock() as connection:
             if connection is None:
@@ -145,7 +153,6 @@ class NightlyScheduler:
                         break
                     if not row["enabled"]:
                         continue
-                    window = schedule_window(row)
                     if not window.contains(now):
                         continue
                     claimed_today = row["last_run_date"] == day
@@ -179,17 +186,13 @@ class NightlyScheduler:
                     if not store.lock_held(connection):
                         return
                     if store.claim(pair_id, day, window=window):
-                        selected.append((pair_id, window))
+                        selected.append(pair_id)
                         providers.add(provider_id)
                 if not selected:
                     return
                 # TaskGroup cancels and awaits every sibling's restoration on failure or shutdown.
                 async with asyncio.TaskGroup() as group:
-                    tasks = []
-                    for pair, window in selected:
-                        context = copy_context()
-                        context.run(NIGHTLY_WINDOW.set, window)
-                        tasks.append(group.create_task(self.run_schedule(pair, connection), context=context))
+                    tasks = [group.create_task(self.run_schedule(pair, connection)) for pair in selected]
                 if not all(task.result() for task in tasks):
                     return
                 remaining = deferred
@@ -449,7 +452,9 @@ class NightlyScheduler:
         adoption = recovery.get("adoption")
         if adoption:
             report[:] = [item for item in report if item.get("status") != "adopted"]
-        if adoption and not store.status(pair_id)["enabled"]:
+        if adoption and (
+            adoption.get("selection_policy") != optimization.SELECTION_POLICY or not store.status(pair_id)["enabled"]
+        ):
             recovery.pop("adoption")
             store.save(pair_id, "running", report, recovery)
             adoption = None
@@ -649,11 +654,16 @@ class NightlyScheduler:
                     pair_id,
                     "interrupted_recovered",
                     row["report"],
-                    recovery.get("search"),
+                    (
+                        recovery.get("search")
+                        if (recovery.get("search") or {}).get("state", {}).get("selection_policy")
+                        == optimization.SELECTION_POLICY
+                        else None
+                    ),
                     resume_after_recovery=(
                         row.get("last_run_date") == now.date()
                         and not window_changed_since_last_run(row)
-                        and schedule_window(row).contains(now)
+                        and can_start(now)
                     ),
                 )
                 benchmark_reservations.release(-pair_id)
@@ -731,7 +741,7 @@ class NightlyScheduler:
     @staticmethod
     def _remaining_seconds():
         now = local_now()
-        _, end = (NIGHTLY_WINDOW.get() or MaintenanceWindow.from_env()).bounds(now)
+        _, end = MaintenanceWindow.current().bounds(now)
         return end.timestamp() - now.timestamp()
 
     async def _run_schedule(self, pair_id, connection):
@@ -932,6 +942,10 @@ class NightlyScheduler:
                             "status": "success" if result else "failed",
                             **details,
                         }
+                        if index == 0:
+                            baseline = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
+                            if issues := _baseline_issues(baseline, frozen_workload=bool(search)):
+                                outcome.update(status="failed", reason=". ".join(issues))
                         report.append(outcome)
                         if confirming and result:
                             adoption = store.adoption_candidate(pair_id, search, report)
@@ -964,13 +978,13 @@ class NightlyScheduler:
                     break
                 outcome = report[-1]
                 result = outcome.get("benchmark_id")
-                run = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
-                if index == 0:
-                    if run is None or optimization.rate(run) is None:
-                        if state == "completed":
-                            state = "failed"
-                        break
-                    baseline = run
+                if index == 0 and outcome["status"] != "success":
+                    if state == "completed":
+                        state = "failed"
+                    break
+                run = baseline
+                if index:
+                    run = next(iter(store.round_measurements(pair_id, [result])), None) if result else None
                 measurement_seconds = max(measurement_seconds, monotonic() - started)
                 rate = optimization.rate(run) if run else None
                 eligible = bool(
@@ -981,15 +995,12 @@ class NightlyScheduler:
                     "status": outcome["status"],
                     "throughput": rate,
                     "baseline": index == 0,
+                    "median_latency_ms": optimization.median_latency(run) if run else None,
                     "p95_latency_ms": optimization.p95_latency(run) if run else None,
                     "eligible": eligible if index else True,
                 }
                 observations.append(observation)
-                if (
-                    eligible
-                    and rate > optimization.rate(baseline)
-                    and (leading is None or rate > leading["throughput"])
-                ):
+                if eligible and (leading is None or observation["median_latency_ms"] < leading["median_latency_ms"]):
                     leading = {**observation, "benchmark_id": result}
         except NightlyCapacityDeferred as exc:
             state = CAPACITY_WAITING

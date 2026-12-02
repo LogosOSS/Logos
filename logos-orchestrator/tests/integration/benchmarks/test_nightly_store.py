@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from logos.benchmarks import nightly_store as store
 from logos.benchmarks.configuration import NGRAM_CONFIG
-from logos.benchmarks.nightly import CAPACITY_WAITING, NIGHTLY_WINDOW
+from logos.benchmarks.nightly import CAPACITY_WAITING
+from logos.benchmarks.optimization import SELECTION_POLICY
 from logos.maintenance_window import MaintenanceWindow
 
 pytestmark = pytest.mark.integration
@@ -83,7 +84,11 @@ def database(monkeypatch):
             "{*}changeSet/{*}sql"
         ):
             connection.execute(text(sql.text))
-        for name in ("100_nightly_rotation_window.xml", "101_nightly_window_revision.xml"):
+        for name in (
+            "100_nightly_rotation_window.xml",
+            "101_nightly_window_revision.xml",
+            "123_global_maintenance_window.xml",
+        ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
 
@@ -92,6 +97,9 @@ def database(monkeypatch):
             self.session = Session(engine)
             return self
 
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("logos.maintenance_window"), "DBManager", Database)
     monkeypatch.setattr(store, "DBManager", Database)
     monkeypatch.setattr(store, "_init_engine", lambda: engine)
     from logos.benchmarks import recent_requests
@@ -104,20 +112,44 @@ def database(monkeypatch):
     admin.dispose()
 
 
-def test_rotation_window_is_saved_per_pair_and_rejects_a_stale_editor(database):
+def test_global_window_applies_to_existing_and_new_pairs_and_rejects_a_stale_editor(database):
     default = MaintenanceWindow.from_env()
     custom = MaintenanceWindow(time(11, 15), time(13), default.timezone)
     stale = MaintenanceWindow(time(12), time(14), default.timezone)
     store.set_enabled(31, enabled=True, expected=False)
 
-    assert store.set_window(31, custom, default)
-    assert not store.set_window(31, stale, default)
+    assert store.set_window(custom, default)
+    assert not store.set_window(stale, default)
     row = store.status(31)
     assert row["enabled"]
-    assert (row["window_start"], row["window_end"]) == (custom.start, custom.end)
-    assert store.status(32).get("window_start") is None
+    assert MaintenanceWindow.current() == custom
+    store.set_enabled(32, enabled=True, expected=False)
+    assert not store.claim(32, date(2026, 11, 25), window=default)
+    assert store.claim(32, date(2026, 11, 25), window=custom)
     assert not store.claim(31, date(2026, 11, 25), window=default)
     assert store.claim(31, date(2026, 11, 25), window=custom)
+
+
+def test_calibration_reads_window_edits_without_restarting(database, monkeypatch):
+    from importlib import import_module
+
+    calibration = import_module("logos.capacity.calibration_orchestrator")
+    now = datetime.fromisoformat("2026-11-25T13:15:00+01:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(calibration, "datetime", Clock)
+    service = calibration.CalibrationOrchestrator(registry=None, facade=None)
+    default = MaintenanceWindow.from_env()
+    afternoon = MaintenanceWindow(time(13), time(14), default.timezone)
+    assert not service._is_in_window()
+    assert store.set_window(afternoon, default)
+    assert service._is_in_window()
+    assert store.set_window(default, afternoon)
+    assert not service._is_in_window()
 
 
 def test_active_nightly_trial_is_scoped_to_its_live_job_and_preserves_the_round_baseline(database):
@@ -183,14 +215,14 @@ def test_moving_the_window_can_run_the_same_pair_again_without_spending_another_
     assert store.claim(31, day, window=default)
     store.finish(31, "failed", [], None)
     assert not store.claim(31, day, window=default)
-    assert store.set_window(31, default, default)
+    assert store.set_window(default, default)
     assert not store.claim(31, day, window=default)
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     assert store.claim(31, day, window=afternoon)
     store.finish(31, "completed", [], None)
     assert not store.claim(31, day, window=afternoon)
-    assert store.set_window(31, default, afternoon)
+    assert store.set_window(default, afternoon)
     assert store.claim(31, day, window=default)
     assert store.claimed_today(day) == 1
 
@@ -352,7 +384,7 @@ def test_moving_a_window_keeps_one_completion_per_claimed_revision(database):
     assert store.claim(31, day, window=default)
     store.finish(31, "continuing", [{"configuration": 1, "status": "success"}])
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     store.finalize_continuations(datetime.fromisoformat("2026-11-25T07:00:00+01:00"))
     assert store.claim(31, day, window=afternoon)
     report = [{"configuration": 1, "status": "failed", "reason": "The afternoon baseline failed"}]
@@ -380,7 +412,7 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
     cutoff = early.bounds(now)[0]
     assert recent_requests.freeze(default.bounds(now)[0]) is None
     store.set_enabled(31, True, False)
-    assert store.set_window(31, early, default)
+    assert store.set_window(early, default)
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO users(id, username) VALUES (1, 'source-user')"))
         connection.execute(
@@ -394,15 +426,11 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
             {"cutoff": cutoff},
         )
     assert recent_requests.policy(now)["cutoff"] == cutoff
-    assert recent_requests.freeze(now) is None
-    token = NIGHTLY_WINDOW.set(early)
-    try:
-        workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
-    finally:
-        NIGHTLY_WINDOW.reset(token)
+    assert recent_requests.freeze(now)["cutoff"] == cutoff
+    workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
     assert workload["request_count"] == 50
     assert recent_requests.policy(now)["ready"] is True
-    assert recent_requests.freeze(default.bounds(now)[0])["cutoff"] == cutoff
+    assert recent_requests.freeze(default.bounds(now)[0]) is None
 
 
 @pytest.mark.parametrize("adopt", [False, True])
@@ -413,16 +441,17 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
     store.set_enabled(31, True, False)
     store.claim(31, date(2026, 10, 28))
     search = {
-        "state": {"series_key": "series", "workload_id": "a" * 64},
+        "state": {"series_key": "series", "workload_id": "a" * 64, "selection_policy": SELECTION_POLICY},
         "reference_id": 1,
         "series_key": "series",
         "workload_id": "a" * 64,
     }
     with engine.begin() as connection:
-        for identifier, throughput in [(1, 40), (2, 50), (3, 49)]:
+        for identifier, median, throughput in [(1, 500, 55), (2, 400, 45), (3, 450, 40)]:
             configuration = {
                 "workload": {"id": "a" * 64},
                 "nightly": {
+                    "selection_policy": SELECTION_POLICY,
                     "baseline_id": 1,
                     "reference_id": 1,
                     "series_key": "series",
@@ -432,8 +461,10 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
             metrics = {
                 "aggregate_output_tokens_per_second": throughput,
                 "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
-                "replay_samples": [{"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100}],
-                "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+                "replay_samples": [
+                    {"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100 if identifier == 1 else 72}
+                ],
+                "request_latency_ms": {"successful": {"percentiles": {"p50": median, "p95": 1000}}},
             }
             connection.execute(
                 text(
@@ -467,21 +498,54 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
         payload = connection.execute(text("SELECT payload FROM benchmark_completion_events")).scalar_one()
         assert payload["benchmark_id"] == (3 if adopt else 2)
         assert payload["changes"] == [{"parameter": "max_num_seqs", "before": None, "after": 32}]
-        assert (
-            connection.execute(
-                text(
-                    "SELECT configuration->'nightly'->>'eligible_for_selection' "
-                    "FROM model_provider_benchmarks WHERE id=2"
-                )
-            ).scalar_one()
-            == "true"
-        )
+        comparison = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=2")
+        ).scalar_one()
+        assert comparison["selection_policy"] == SELECTION_POLICY
+        assert comparison["eligible_for_selection"] and comparison["selection_issues"] == []
+        assert comparison["length_mismatches"] == 1
         assert (
             connection.execute(
                 text("SELECT payload->>'best_benchmark_id' FROM benchmark_completion_events")
             ).scalar_one()
             == "2"
         )
+
+
+def test_rejected_baseline_retains_its_underlying_measurement_issue(database):
+    import json
+
+    engine, _ = database
+    store.set_enabled(31, True, False)
+    store.claim(31, date(2026, 10, 28))
+    search = {
+        "state": {"selection_policy": SELECTION_POLICY},
+        "reference_id": None,
+        "series_key": "worker",
+        "workload_id": "w",
+    }
+    metrics = {
+        "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+        "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+        "replay_samples": [{"source_log_id": 8, "finish_reason": "stop", "output_tokens": 100}],
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO model_provider_benchmarks (id, configuration, metrics, sample_size) "
+                "VALUES (9, CAST(:configuration AS jsonb), CAST(:metrics AS jsonb), 1)"
+            ),
+            {"configuration": json.dumps({"workload": {"id": "w"}}), "metrics": json.dumps(metrics)},
+        )
+    store.record_comparison(9, 9, {}, {}, search)
+    reason = "Comparable median request latency is missing"
+    store.finish(31, "failed", [{"configuration": 1, "benchmark_id": 9, "status": "failed", "reason": reason}], search)
+    with engine.connect() as connection:
+        nightly = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=9")
+        ).scalar_one()
+    assert nightly["eligible_for_selection"] is False
+    assert nightly["selection_issues"] == [reason]
 
 
 def test_opt_in_compare_and_set_and_persistent_daily_claim(database):
@@ -745,6 +809,7 @@ def test_comparison_metadata_survives_database_session_close(database):
             text("SELECT configuration FROM model_provider_benchmarks WHERE id = 1")
         ).scalar_one()
         assert config["nightly"]["baseline_id"] == 1
+        assert config["nightly"]["selection_policy"] == SELECTION_POLICY
         assert config["tool"] == "guidellm"
 
 
@@ -895,11 +960,9 @@ def test_recovery_resumes_the_same_claim_and_records_one_final_event(database):
     assert payload["rounds"] == 3
 
 
-def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_faster_runs(database):
+def test_legacy_selection_diagnostics_keep_workloads_separate_and_explain_original_rejection(database):
     from sqlalchemy import text
     from sqlalchemy.types import JSON
-
-    from logos.benchmarks.optimization import eligible
 
     engine, _ = database
     baseline = {
@@ -931,7 +994,6 @@ def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_fast
         )
         connection.execute(statement, [baseline, faster, other])
     summary = store.selection_summary(31, "a")
-    assert eligible(baseline, baseline)
     assert summary["best_observed"]["benchmark_id"] == 2
     assert summary["best_eligible"]["benchmark_id"] == 1
     assert summary["best_observed"]["issues"] == ["1 answer lengths differ by more than 20% from baseline"]

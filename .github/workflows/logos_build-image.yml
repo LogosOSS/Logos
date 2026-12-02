@@ -57,9 +57,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/logososs/${{ inputs.image }}
+          # Main builds and pull request builds also get a tag that names their commit. The page Deployments lists
+          # these tags, so a deployment can name the exact commit that runs.
           tags: |
             type=ref,event=pr
+            type=raw,value=pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }},enable=${{ github.event_name == 'pull_request' }}
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+            type=raw,value=${{ github.sha }},enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
           flavor: latest=false
 

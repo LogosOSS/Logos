@@ -67,6 +67,7 @@ import type {
 import { ChartPanel } from './components/chart-panel/chart-panel';
 import { EmptyState } from './components/empty-state/empty-state';
 import { LaneHealthPanel } from './components/lane-health-panel/lane-health-panel';
+import { MaintenanceSchedule } from './components/maintenance-schedule/maintenance-schedule';
 import { MaintenancePanel } from './components/maintenance-panel/maintenance-panel';
 import { LaneMemoryPieComponent } from './components/lane-memory-pie/lane-memory-pie';
 import { SelectComponent, AppSelectOption } from '../../shared/components/select/select';
@@ -83,7 +84,8 @@ import { VersionHint } from './components/version-hint/version-hint';
 import { VramDonutComponent } from './components/vram-donut/vram-donut';
 import { WorkerGpuPanel } from './components/worker-gpu-panel/worker-gpu-panel';
 
-// ── Raw VRAM cap ──────────────────────────────────────────────────────────────
+type StatisticsSection = StatsTab | 'maintenance';
+
 const RAW_VRAM_SAMPLE_CAP = 720;
 /** Value prefixes of the requester picker, which offers users and application keys. */
 const REQUESTER_USER = 'u:';
@@ -131,6 +133,7 @@ type ProviderGlassRow = {
     EmptyState,
     LaneHealthPanel,
     LaneMemoryPieComponent,
+    MaintenanceSchedule,
     MaintenancePanel,
     SelectComponent,
     MultiSelectComponent,
@@ -158,30 +161,16 @@ export class Statistics implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
 
   // ── Tabs ──────────────────────────────────────────────────────────────────
-  /**
-   * The page carries two sections that share a websocket but nothing else: the
-   * state of the local providers right now, and request traffic over a chosen
-   * period. They are split because reading them together invites the wrong
-   * conclusion — the time range in the header narrows the request panels and
-   * has no bearing at all on the VRAM, RAM, lane and GPU panels, which always
-   * show the latest sample.
-   *
-   * Only one tab is visible at a time, so the socket declares an interest and
-   * the server pushes just that channel — VRAM while Local Providers is open,
-   * aggregates and the feed while Requests is. Switching tabs re-inits the
-   * newly enabled channel so the panel is not stale.
-   *
-   * The active tab is mirrored into ?tab= so a link points at the section it was
-   * copied from, and each switch is a history entry so Back returns to the tab
-   * it came from.
-   */
-  readonly TABS: ReadonlyArray<{ id: StatsTab; label: string }> = [
+  readonly TABS: ReadonlyArray<{ id: StatisticsSection; label: string }> = [
     { id: 'local-providers', label: 'Local Providers' },
     { id: 'requests', label: 'Requests' },
+    { id: 'maintenance', label: 'Maintenance' },
   ];
-  readonly activeTab = signal<StatsTab>('local-providers');
+  readonly activeTab = signal<StatisticsSection>('local-providers');
+  // Maintenance shows fleet alerts and reads its schedule and hourly load over HTTP.
+  readonly socketInterest = computed<StatsTab>(() => this.activeTab() === 'requests' ? 'requests' : 'local-providers');
 
-  setActiveTab(tab: StatsTab): void {
+  setActiveTab(tab: StatisticsSection): void {
     if (this.activeTab() === tab) return;
     // The signal is not set here: the query-parameter subscription below owns
     // it, so a tab reached by Back, by a pasted link or by this click all take
@@ -196,8 +185,8 @@ export class Statistics implements OnInit, OnDestroy {
   }
 
   /** Resolves a ?tab= value, falling back to the default for anything unknown. */
-  private tabFromParam(raw: string | null): StatsTab {
-    return this.TABS.some((t) => t.id === raw) ? (raw as StatsTab) : 'local-providers';
+  private tabFromParam(raw: string | null): StatisticsSection {
+    return this.TABS.some((t) => t.id === raw) ? (raw as StatisticsSection) : 'local-providers';
   }
 
   /**
@@ -205,16 +194,16 @@ export class Statistics implements OnInit, OnDestroy {
    * Loading flags go up for the newly enabled panels so they do not keep
    * showing numbers from a previous visit while the re-init is in flight.
    */
-  private applyTab(tab: StatsTab): void {
-    const previous = this.activeTab();
+  private applyTab(tab: StatisticsSection): void {
+    const previousInterest = this.socketInterest();
     this.activeTab.set(tab);
-    if (previous === tab) return;
+    if (previousInterest === this.socketInterest()) return;
     if (tab === 'requests') {
       this.markRangeChanged();
     } else {
       this.isVramLoading.set(true);
     }
-    this.statsWs.setInterest(tab);
+    this.statsWs.setInterest(this.socketInterest());
   }
 
   /** Filter options, loaded once on init. */
@@ -1024,7 +1013,7 @@ export class Statistics implements OnInit, OnDestroy {
       scope: this.currentScope(),
       feedStatus: this.feedStatus(),
       feedModelIds: this.feedModelIds().map(Number),
-      interest: this.activeTab(),
+      interest: this.socketInterest(),
       handlers: {
         onVramInit: (p) => this.handleVramWsInitV2(p),
         onVramDelta: (p) => this.handleVramWsDeltaV2(p),

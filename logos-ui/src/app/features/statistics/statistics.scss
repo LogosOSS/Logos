@@ -772,3 +772,9 @@
     }
   }
 }
+
+@media (max-width: 360px) {
+  .stats-tabs__tab {
+    padding-inline: 4px;
+  }
+}

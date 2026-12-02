@@ -248,18 +248,31 @@ async function setNightly(page, enabled) {
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
-    await openNightlyDisable(page);
+    await button(worker, "Disable nightly runs").click();
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
-    await button(dialog, "Disable automatic benchmarks").evaluate(b => b.click());
+    await button(dialog, "Disable").evaluate(b => b.click());
   }
   await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
   await page.waitForTimeout(600);
 }
 
-async function openNightlyDisable(page) {
-  await button(page, "Edit schedule").click();
-  const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
-  await button(editor, "Disable automatic benchmarks").click();
+async function maintenanceView(page, withNodeLease = false) {
+  if (withNodeLease) {
+    // Illustrate the lease controls without cordoning the documentation worker.
+    await page.route("**/logosdb/maintenance", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: {
+        ...await response.json(),
+        node_maintenance: [{ provider_id: 1, provider_name: "Docs Local Worker",
+          deployment_id: "docs-worker-update", age_s: 120, remaining_s: 1800 }],
+      } });
+    });
+  }
+  await page.goto(BASE + "/statistics?tab=maintenance");
+  await page.getByLabel("Start time", { exact: true }).waitFor();
+  await page.getByRole("group", { name: "Average local arrivals by hour of day, Europe/Berlin" }).waitFor();
+  if (withNodeLease) await button(page, "Release node lease").waitFor();
 }
 
 async function performance(page, ids, view, query = "") {
@@ -347,8 +360,43 @@ function prepareDeployments() {
   sql("UPDATE deployers SET last_seen_at = now() WHERE name IN ('Docs core host', 'Docs Local Worker')");
 }
 
-async function deploymentsPage(page) {
+// The list of builds comes from GitHub and the container registry, and so does the check of a tag. The documentation
+// stack asks neither: the browser answers both requests with these examples.
+const hoursAgo = (hours) => new Date(Date.now() - hours * 3600 * 1000).toISOString();
+const exampleBuild = (sha, title, hours) => ({ tag: sha, sha, title, committed_at: hoursAgo(hours), pull_request: null });
+const EXAMPLE_BUILDS = [
+  exampleBuild("9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e", "Show queue times for each provider", 1),
+  exampleBuild("4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c", "Add a filter to the permission audit log", 6),
+  exampleBuild("c1d8e5f2a9b6c3d0e7f4a1b8c5d2e9f6a3b0c7d4", "Speed up the statistics page", 28),
+  exampleBuild("27a9c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8", "Let an app admin rename a team", 76),
+];
+const REFUSAL =
+  "This Logos refuses the build, because it lacks database changes of the version that runs now " +
+  "(110_provider_monthly_spend_cap.xml). To undo a release, revert its code, keep its database change, " +
+  "and deploy the new build.";
+
+async function mockBuilds(page, refusal = null) {
+  await page.unroute("**/api/deployments/builds**");
+  await page.unroute("**/api/deployments/check**");
+  await page.route("**/api/deployments/builds**", (route) =>
+    route.fulfill({ json: { builds: EXAMPLE_BUILDS, error: null } }),
+  );
+  await page.route("**/api/deployments/check**", (route) => {
+    const tag = new URL(route.request().url()).searchParams.get("tag");
+    return route.fulfill({ json: { tag, refusal, warnings: [] } });
+  });
+}
+
+// Puts the part "New deployment" at the top of the viewport.
+async function showNewDeployment(page) {
+  await page
+    .locator('section[aria-label="New deployment"]')
+    .evaluate((section) => section.scrollIntoView({ block: "start" }));
+}
+
+async function deploymentsPage(page, refusal = null) {
   prepareDeployments();
+  await mockBuilds(page, refusal);
   await page.goto(BASE + "/deployments");
   await page.locator("table.deployers").waitFor();
   await page.locator("table.deployers .lg-dot--succeeded").nth(1).waitFor();
@@ -421,6 +469,30 @@ const SHOTS = [
     },
   },
 
+  {
+    file: "roles/logos-admin-maintenance-window.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p, true),
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance-release.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await maintenanceView(p, true);
+      await button(p, "Release node lease").click();
+      await p.getByRole("dialog", { name: "Release the node lease?" }).waitFor();
+    },
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
   {
     file: "roles/logos-admin-statistics.png",
     user: ADMIN,
@@ -631,7 +703,8 @@ const SHOTS = [
     full: true,
     go: async (p) => {
       await deploymentsPage(p);
-      await p.fill("#deploy-tag", "1.0.3");
+      // The field fills with the newest build of main.
+      await p.waitForFunction(() => document.querySelector("#deploy-tag")?.value.length === 40);
     },
   },
   {
@@ -640,22 +713,45 @@ const SHOTS = [
     go: async (p) => {
       prepareDeployments();
       psql(RUNNING_DEPLOYMENT);
+      await mockBuilds(p);
       await p.goto(BASE + "/deployments");
       await p.locator(".node").nth(1).waitFor();
     },
     after: () => sql("DELETE FROM deployment_plans WHERE number = 143"),
   },
   {
+    file: "roles/logos-admin-deployments-picker.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await showNewDeployment(p);
+      await p.locator("#deploy-tag").click();
+      await p.getByRole("option").nth(3).waitFor();
+    },
+    after: (p) => p.keyboard.press("Escape"),
+  },
+  {
     file: "roles/logos-admin-deployments-confirm.png",
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);
-      await p.fill("#deploy-tag", "1.0.3");
       await button(p, "Deploy").click();
-      await p.getByText("Deploy 1.0.3?").waitFor();
+      await p.getByText("Deploy 9f2c4e1?").waitFor();
     },
     // Never confirm: the dialog would start a deployment.
     after: (p) => button(p, "Cancel").evaluate((b) => b.click()),
+  },
+  {
+    file: "roles/logos-admin-deployments-refused.png",
+    user: ADMIN,
+    go: async (p) => {
+      await deploymentsPage(p, REFUSAL);
+      await showNewDeployment(p);
+      await p.locator("#deploy-tag").click();
+      await p.getByRole("option", { name: /Speed up the statistics page/ }).click();
+      await button(p, "Deploy").click();
+      await p.getByText("This Logos refuses the build").waitFor();
+    },
   },
   { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
   { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
@@ -780,7 +876,7 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids),
+    go: (p, ids) => resultsView(p, ids, ["What does Logos check?"]),
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",
@@ -830,7 +926,8 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, false);
-      await p.getByRole("combobox", { name: "Request workload", exact: true }).first().selectOption("recent");
+      await p.getByText("Change dataset", { exact: true }).click();
+      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("recent");
     },
   },
   {
@@ -840,30 +937,16 @@ const SHOTS = [
     go: (p, ids) => nightlyView(p, ids, false),
   },
   {
-    file: "roles/logos-admin-nightly-edit.png",
-    user: ADMIN,
-    full: true,
-    go: async (p, ids) => {
-      await nightlyView(p, ids, true);
-      await button(p, "Edit schedule").click();
-      await p.getByRole("dialog", { name: "Edit schedule", exact: true }).waitFor();
-    },
-    after: async (p) => {
-      await button(p, "Cancel").click();
-      await setNightly(p, false);
-    },
-  },
-  {
     file: "roles/logos-admin-nightly-disable.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, true);
-      await openNightlyDisable(p);
+      await button(p, "Disable nightly runs").click();
       await p.waitForTimeout(800);
     },
     after: async (p) => {
-      await button(p, "Cancel").evaluate(b => b.click());
+      await button(p.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true }), "Cancel").click();
       await setNightly(p, false);
     },
   },
@@ -924,7 +1007,18 @@ const SHOTS = [
     file: "roles/logos-admin-deployed-configuration.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["Configuration & selection details"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids, ["Benchmark history"]);
+      const notes = p.locator(".excluded-runs > summary");
+      if (await notes.isVisible()) {
+        await notes.click();
+        const lengths = p.locator(".answer-length-details > summary").first();
+        if (await lengths.isVisible()) {
+          await lengths.click();
+          await p.getByRole("table", { name: "Output tokens by position in the saved workload" }).waitFor();
+        }
+      }
+    },
   },
   {
     file: "roles/logos-admin-model-request-measurements.png",

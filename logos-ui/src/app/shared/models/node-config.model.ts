@@ -47,16 +47,36 @@ export interface CalibrationInsight {
   results: CalibrationResult[];
 }
 
-export interface BenchmarkResult {
+export const RESPONSE_TIME_POLICY = 'end_to_end_latency_v1';
+
+export interface BenchmarkSelectionMetrics {
+  selection_policy?: string | null;
+  median_latency_ms?: number | null;
+  baseline_median_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
+  baseline_p95_latency_ms?: number | null;
+  throughput: number | null;
+  baseline_throughput?: number | null;
+}
+
+/** Present the recorded selection metric for this policy, including earlier throughput-based runs. */
+export function selectionMetric(result: BenchmarkSelectionMetrics, compare = false): string {
+  const latency = result.selection_policy === RESPONSE_TIME_POLICY;
+  const measured = latency ? result.median_latency_ms : result.throughput;
+  const baseline = latency ? result.baseline_median_latency_ms : result.baseline_throughput;
+  if (measured == null) return 'Measurement unavailable';
+  const format = (value: number) => latency ? (value / 1000).toLocaleString('en', { maximumFractionDigits: 3 }) : value.toFixed(1);
+  const from = compare && baseline != null ? format(baseline) + ' → ' : '';
+  return from + format(measured) + (latency ? ' s median' : ' tok/s');
+}
+
+export interface BenchmarkResult extends BenchmarkSelectionMetrics {
   benchmark_id: number;
-  throughput: number;
   settings: Record<string, unknown>;
   recorded_at: string | null;
   /** Mean time to first token and mean response time, in seconds, when the run measured them. */
   ttft_s?: number | null;
   latency_s?: number | null;
-  /** Throughput of the run this one was compared with: what the model ran with before. */
-  baseline_throughput?: number | null;
 }
 
 export interface BenchmarkInsight {

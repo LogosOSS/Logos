@@ -266,7 +266,8 @@ def _make_pipeline(
 
 
 @pytest.mark.asyncio
-async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypatch):
+@pytest.mark.parametrize("provider_type", ["logosnode", "cloud"])
+async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypatch, provider_type):
     dummy_db = _make_dummy_db()
     monkeypatch.setattr(main, "DBManager", dummy_db)
     monkeypatch.setattr(
@@ -276,14 +277,15 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
         raising=False,
     )
 
+    chunks = [
+        b'data: {"id":"chunk-1","choices":[{"delta":{"content":"hel',
+        b'lo"}}]}\n\n',
+        b'data: {"id":"chunk-1","choices":[],"usage":{"prompt_tokens":3',
+        b',"completion_tokens":5,"total_tokens":8}}\n\n',
+        b"data: [DONE]\n\n",
+    ]
+
     async def fake_send_stream_command(**kwargs):  # noqa: ARG001
-        chunks = [
-            b'data: {"id":"chunk-1","choices":[{"delta":{"content":"hel',
-            b'lo"}}]}\n\n',
-            b'data: {"id":"chunk-1","choices":[],"usage":{"prompt_tokens":3',
-            b',"completion_tokens":5,"total_tokens":8}}\n\n',
-            b"data: [DONE]\n\n",
-        ]
         for chunk in chunks:
             yield chunk
 
@@ -294,11 +296,17 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
         raising=False,
     )
 
-    pipeline, completion_calls, release_calls = _make_pipeline()
+    pipeline, completion_calls, release_calls = _make_pipeline(stream_chunks=chunks)
     monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
 
     response = await main._streaming_response(
-        SimpleNamespace(provider_type="logosnode", lane_id="lane-1", anthropic_dialect=None, messages_upstream=False),
+        SimpleNamespace(
+            provider_type=provider_type,
+            forward_url="https://provider.test/v1/chat/completions",
+            lane_id="lane-1",
+            anthropic_dialect=None,
+            messages_upstream=False,
+        ),
         {"messages": [{"role": "user", "content": "hi"}]},
         42,
         12,
@@ -307,7 +315,7 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
         {"policy": "ok"},
         {
             "request_id": "req-stream",
-            "provider_type": "logosnode",
+            "provider_type": provider_type,
             "queue_depth_at_arrival": 0,
             "utilization_at_arrival": 1,
             "is_cold_start": False,
@@ -343,7 +351,7 @@ async def test_streaming_response_logs_usage_when_sse_events_are_split(monkeypat
             },
         }
     ]
-    assert release_calls == [(27, 12, "logosnode", "req-stream")]
+    assert release_calls == [(27, 12, provider_type, "req-stream")]
 
 
 @pytest.mark.asyncio
@@ -1365,56 +1373,6 @@ async def test_pre_stream_error_records_failure_and_releases_scheduler(
 
 
 @pytest.mark.asyncio
-async def test_proxy_streaming_response_logs_usage_and_status(monkeypatch):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        stream_chunks=[
-            b'data: {"id":"proxy-1","choices":[{"delta":{"content":"pro',
-            b'xy"}}]}\n\n',
-            b'data: {"id":"proxy-1","choices":[],"usage":{"prompt_tokens":2',
-            b',"completion_tokens":4,"total_tokens":6}}\n\n',
-            b"data: [DONE]\n\n",
-        ]
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = main._proxy_streaming_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"stream": True},
-        43,
-        7,
-        9,
-        -1,
-        {"classified": True},
-        request_id="req-proxy-stream",
-    )
-    body = await _read_stream_response(response)
-
-    assert "data: [DONE]" in body
-    assert response.headers["x-request-id"] == "req-proxy-stream"
-    assert dummy_db.ttft_calls == [43]
-    assert dummy_db.payload_calls[0]["usage"] == {
-        "prompt_tokens": 2,
-        "completion_tokens": 4,
-        "total_tokens": 6,
-        "billed_requests": 1,
-        "billed_output_characters": 5,
-    }
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 43,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "success",
-            "error_message": None,
-        }
-    ]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("terminal_error", ["connection reset", ""], ids=["message", "empty-message"])
 async def test_http_streaming_terminal_error_is_recorded(monkeypatch, terminal_error):
     dummy_db = _make_dummy_db()
@@ -1597,41 +1555,6 @@ async def test_http_sse_response_delimits_recovery_after_partial_first_chunk(mon
             "provider_id": 12,
             "result_status": "error",
             "error_message": "failed to record first token",
-        }
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("terminal_error", ["connection reset", ""], ids=["message", "empty-message"])
-async def test_proxy_streaming_terminal_error_is_recorded(monkeypatch, terminal_error):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        stream_chunks=[b'{"message":{"content":"partial"}}\n'],
-        terminal_status_error=terminal_error,
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = main._proxy_streaming_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"stream": True},
-        44,
-        7,
-        9,
-        -1,
-        {"classified": True},
-    )
-    await _read_stream_response(response)
-
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 44,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "error",
-            "error_message": terminal_error,
         }
     ]
 
@@ -2183,50 +2106,6 @@ async def test_sync_whisper_rejects_unmetered_raw_upstream_response(monkeypatch)
 
     assert response.status_code == 502
     assert "Expected a verbose JSON transcription response" in json.loads(response.body)["error"]["message"]
-
-
-@pytest.mark.asyncio
-async def test_proxy_sync_response_logs_status_and_skips_ttft_on_error(monkeypatch):
-    dummy_db = _make_dummy_db()
-    monkeypatch.setattr(main, "DBManager", dummy_db)
-
-    pipeline, _, _ = _make_pipeline(
-        sync_result=ExecutionResult(
-            success=False,
-            response={"error": "proxy failed"},
-            error="proxy failed",
-            usage={},
-            is_streaming=False,
-            headers=None,
-        )
-    )
-    monkeypatch.setattr(main, "_pipeline", pipeline, raising=False)
-
-    response = await main._proxy_sync_response(
-        "http://proxy",
-        {"Authorization": "Bearer x"},
-        {"messages": [{"role": "user", "content": "x"}]},
-        57,
-        7,
-        9,
-        -1,
-        {"classified": True},
-        is_async_job=False,
-        request_id="req-proxy-sync",
-    )
-
-    assert response.status_code == 500
-    assert response.headers["x-request-id"] == "req-proxy-sync"
-    assert dummy_db.ttft_calls == []
-    assert dummy_db.metric_calls == [
-        {
-            "log_id": 57,
-            "provider_id": 7,
-            "model_id": 9,
-            "result_status": "error",
-            "error_message": "proxy failed",
-        }
-    ]
 
 
 # ---------------------------------------------------------------------------
