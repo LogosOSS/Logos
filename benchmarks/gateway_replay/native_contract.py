@@ -12,6 +12,24 @@ NATIVE_MODEL = "contract-native-messages"
 OPENAI_MODEL = "bench-cloud-model"
 CHAT_USAGE = {"prompt_tokens": 100, "completion_tokens": 12, "total_tokens": 112}
 ANTHROPIC_USAGE = {"input_tokens": 100, "output_tokens": 12, "cache_read_input_tokens": 30}
+CACHE_SPLIT = {
+    "cache_creation_input_tokens": 150,
+    "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 50},
+}
+MODALITY_USAGE = {
+    "promptTokenCount": 100,
+    "cachedContentTokenCount": 10,
+    "candidatesTokenCount": 12,
+    "thoughtsTokenCount": 4,
+    "totalTokenCount": 116,
+    "promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 8}, {"modality": "IMAGE", "tokenCount": 5}],
+    "cacheTokensDetails": [{"modality": "AUDIO", "tokenCount": 2}],
+    "candidatesTokensDetails": [
+        {"modality": "AUDIO", "tokenCount": 2},
+        {"modality": "IMAGE", "tokenCount": 1},
+        {"modality": "VIDEO", "tokenCount": 3},
+    ],
+}
 AUDIO = b"\x00\x00SYNTHETIC\xff\x01"
 QUESTION = "dialect contract"
 OFFLINE_PORT = 29997
@@ -67,6 +85,19 @@ def provider(handler, body, payload):
             if values.get("response_format") == b"verbose_json":
                 metadata = {"duration": "3.3596875", "segments": [{"start": 0.125, "end": 3.36, "text": "transcribed"}]}
             reply = encoded({"text": "transcribed", "checksum": hashlib.sha256(values["file"]).hexdigest(), **metadata})
+    elif payload.get("model") == "contract-native-modalities":
+        complete = {"candidates": [{"finishReason": "STOP"}], "usageMetadata": MODALITY_USAGE}
+        if payload.get("stream"):
+            kind = "text/event-stream"
+            reply = sse(
+                [
+                    (None, {"candidates": [{}], "usageMetadata": {"promptTokenCount": 100}}),
+                    (None, {"type": "response.completed", "response": complete}),
+                    (None, None),
+                ]
+            )
+        else:
+            reply = encoded(complete)
     elif native:
         assert path == "/v1/messages" and handler.headers.get("anthropic-version")
         assert payload["model"] == NATIVE_MODEL and "stream_options" not in payload and payload["max_tokens"] > 0
@@ -80,12 +111,14 @@ def provider(handler, body, payload):
             "stop_sequence": None,
             "usage": ANTHROPIC_USAGE,
         }
+        if "split-cache" in str(payload):
+            msg["usage"] = {**ANTHROPIC_USAGE, **CACHE_SPLIT}
         if payload.get("stream"):
             kind = "text/event-stream"
             frames = [
                 (
                     "message_start",
-                    {"message": {**msg, "content": [], "usage": {**ANTHROPIC_USAGE, "output_tokens": 1}}},
+                    {"message": {**msg, "content": [], "usage": {**msg["usage"], "output_tokens": 1}}},
                 ),
                 ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
                 ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": "provider answer"}}),
@@ -232,14 +265,56 @@ def probe():
     )
     assert reply["choices"][0]["message"]["content"] == "provider answer"
     results["context-miss"] = reply
+    for stream in (False, True):
+        body = {
+            "model": NATIVE_MODEL,
+            "messages": [{"role": "user", "content": "split-cache"}],
+            "max_tokens": 25,
+            "stream": stream,
+        }
+        reply = call("/v1/messages", body)
+        reported = reply[-2]["usage"] if stream else reply["usage"]
+        assert round(reported["cost"] * 1e8) == 4540
+        results[f"split-cache-{stream}"] = reply
+    for stream in (False, True):
+        reply = call(
+            "/v1/responses",
+            {"model": "contract-native-modalities", "input": QUESTION, "stream": stream},
+            {"Policy": "664"},
+        )
+        if stream:
+            assert "usage" not in reply[0]
+            reply = reply[1]["response"]
+        assert reply["usageMetadata"] == MODALITY_USAGE and round(reply["usage"]["cost"] * 1e8) == 265, reply
+        results[f"modality-{stream}"] = reply
     return results
 
 
 def ledger(rows):
-    assert len(rows) == 19, rows
+    assert len(rows) == 23, rows
     for idx, row in enumerate(rows):
         assert row["status"] == "success" and row["finalized"] and row["ordered"] and row["key"] == 501, row
-        if idx == 18:
+        if idx >= 21:
+            expected = {
+                "prompt_tokens": 100,
+                "prompt_cached_tokens": 10,
+                "completion_tokens": 16,
+                "completion_reasoning_tokens": 4,
+                "prompt_audio_tokens": 8,
+                "prompt_image_tokens": 5,
+                "completion_audio_tokens": 2,
+                "completion_image_tokens": 1,
+                "completion_video_tokens": 3,
+                "prompt_cache_read_audio_tokens": 2,
+                "billed_requests": 1,
+            }
+            assert all(row["usage"].get(k) == v for k, v in expected.items()) and row["cost"] == 265, row
+        elif idx >= 19:
+            assert (
+                row["usage"]["prompt_cache_write_tokens"] == 100 and row["usage"]["prompt_cache_write_1h_tokens"] == 50
+            ), row
+            assert row["usage"]["usage_shape_disjoint"] == 1 and row["cost"] == 4540, row
+        elif idx == 18:
             assert row["usage"]["billed_requests"] == 1 and row["cost"] == 3440, row
             assert row["usage"]["billed_input_characters"] == len(QUESTION), row
             assert row["usage"]["billed_output_characters"] == len("provider answer"), row

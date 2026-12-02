@@ -84,4 +84,19 @@ INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,663);
 INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
 SELECT id,663,501,'request',0,'default','2020-01-01T00:00:00Z',731000
 FROM token_types WHERE name='billed_requests';
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT id,658,658,'token',0,'default','2020-01-01T00:00:00Z',price
+FROM (VALUES ('billed_input_cache_write',3000),('billed_input_cache_write_1h',13000)) AS p(name,price)
+JOIN token_types USING(name);
+INSERT INTO models(id,name) VALUES(664,'contract-native-modalities');
+INSERT INTO policies(id,name,api_key_id,threshold_privacy,threshold_cost)
+VALUES (664,'contract-native-policy',501,'CLOUD_NOT_IN_EU_BY_US_PROVIDER',-1024);
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(664,664,501);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,664);
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT id,664,501,'token',0,'default','2020-01-01T00:00:00Z',price
+FROM (VALUES ('billed_input_uncached',1000),('billed_input_cache_read',2000),('billed_input_audio',3000),
+             ('billed_input_audio_cache_read',4000),('billed_input_image_tokens',5000),('billed_output_text',6000),
+             ('billed_output_reasoning',7000),('billed_output_audio',8000),('billed_output_image_tokens',9000),
+             ('billed_output_video_tokens',10000)) AS p(name,price) JOIN token_types USING(name);
 COMMIT;

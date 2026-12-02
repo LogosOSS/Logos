@@ -34,6 +34,7 @@ var aliases = map[string]string{
 	"cache_read_input_tokens": "prompt_cached_tokens", "cacheReadInputTokens": "prompt_cached_tokens",
 	"cache_creation_input_tokens": "prompt_cache_write_tokens", "cacheCreationInputTokens": "prompt_cache_write_tokens", "cacheWriteInputTokens": "prompt_cache_write_tokens",
 	"cachedContentTokenCount": "prompt_cached_tokens", "thoughtsTokenCount": "completion_reasoning_tokens",
+	"cache_read_input_audio_tokens": "prompt_cache_read_audio_tokens", "cache_creation_input_audio_tokens": "prompt_cache_write_audio_tokens",
 }
 
 var detailPrefixes = map[string]string{
@@ -98,12 +99,75 @@ func normalize(raw map[string]json.RawMessage) usage {
 		}
 		putCount(out, name, value)
 	}
-	var visible, reasoning int64
-	if json.Unmarshal(raw["candidatesTokenCount"], &visible) == nil && json.Unmarshal(raw["thoughtsTokenCount"], &reasoning) == nil &&
-		visible > 0 && reasoning > 0 && visible <= math.MaxInt64-reasoning {
+	normalizeCacheWrites(raw, out)
+	for _, field := range []struct {
+		key                 string
+		audio, image, video string
+	}{
+		{"promptTokensDetails", "prompt_audio_tokens", "prompt_image_tokens", ""},
+		{"candidatesTokensDetails", "completion_audio_tokens", "completion_image_tokens", "completion_video_tokens"},
+		{"cacheTokensDetails", "prompt_cache_read_audio_tokens", "", ""},
+	} {
+		for _, rawDetail := range arrayOf(raw[field.key]) {
+			detail := objectOf(rawDetail)
+			var name string
+			switch strings.ToUpper(textOf(detail["modality"])) {
+			case "AUDIO":
+				name = field.audio
+			case "IMAGE":
+				name = field.image
+			case "VIDEO":
+				name = field.video
+			}
+			if name != "" {
+				putCount(out, name, detail["tokenCount"])
+			}
+		}
+	}
+	visible, hasVisible := tokenCount(raw["candidatesTokenCount"])
+	reasoning, hasReasoning := tokenCount(raw["thoughtsTokenCount"])
+	if hasVisible && hasReasoning && visible <= math.MaxInt64-reasoning {
 		out["completion_tokens"] = visible + reasoning
 	}
 	return out
+}
+
+func tokenCount(raw json.RawMessage) (int64, bool) {
+	var n int64
+	valid := len(raw) > 0 && raw[0] != 'n' && json.Unmarshal(raw, &n) == nil && n >= 0
+	return n, valid
+}
+
+func normalizeCacheWrites(raw jsonObject, out usage) {
+	if split := objectOf(raw["cache_creation"]); split != nil {
+		out["usage_shape_disjoint"] = 1
+		if n, ok := tokenCount(split["ephemeral_5m_input_tokens"]); ok {
+			out["prompt_cache_write_tokens"] = n
+		}
+		if n, ok := tokenCount(split["ephemeral_1h_input_tokens"]); ok {
+			out["prompt_cache_write_1h_tokens"] = n
+		}
+	}
+	var ordinary, hourly int64
+	haveDetails := false
+	for _, part := range arrayOf(raw["cacheDetails"]) {
+		detail := objectOf(part)
+		n, ok := tokenCount(detail["inputTokens"])
+		if !ok || n > math.MaxInt32 {
+			continue
+		}
+		switch strings.ToUpper(firstText(jsonText(detail["cacheTtl"]), jsonText(detail["ttl"]))) {
+		case "PT1H", "1H", "3600", "3600S":
+			hourly += n
+		default:
+			ordinary += n
+		}
+		haveDetails = true
+	}
+	if haveDetails {
+		out["prompt_cache_write_tokens"] = max(ordinary, out["prompt_cache_write_tokens"]-hourly)
+		out["prompt_cache_write_1h_tokens"] = hourly
+	}
 }
 
 // Disconnect estimates use UTF-16 code units for the request and Unicode
@@ -270,6 +334,15 @@ func settled(raw jsonObject) bool {
 	return false
 }
 
+func geminiFinished(target jsonObject) bool {
+	for _, part := range arrayOf(target["candidates"]) {
+		if value := objectOf(part)["finishReason"]; len(value) != 0 && !bytes.Equal(value, []byte("null")) {
+			return true
+		}
+	}
+	return false
+}
+
 // The response keeps the provider's usage vocabulary. Only the price lookup
 // and accounting receive canonical names. Unknown payload fields stay opaque,
 // including the floats in a potentially large embedding vector.
@@ -305,18 +378,23 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	if tier != "" {
 		c.tier = strings.ToLower(tier)
 	}
-	directUsage, nestedUsage := objectOf(root["usage"]), objectOf(nested["usage"])
-	latest := nestedUsage
-	if latest == nil {
-		latest = directUsage
+	target := root
+	nestedTarget := nested["usage"] != nil || nested["usageMetadata"] != nil
+	if nestedTarget {
+		target = nested
 	}
-	if len(latest) > 0 && textOf(root["type"]) != "message_start" {
+	reported := objectOf(target["usage"])
+	latest := reported
+	gemini := false
+	if len(latest) == 0 {
+		latest = objectOf(target["usageMetadata"])
+		gemini = len(latest) > 0
+	}
+	settledMetadata := gemini && (!c.eventStream || geminiFinished(target))
+	if len(latest) > 0 && typ != "message_start" && (!gemini || settledMetadata) {
 		c.final = true
 	}
-	counts := normalize(directUsage)
-	if len(counts) == 0 {
-		counts = normalize(nestedUsage)
-	}
+	counts := normalize(latest)
 	if d.images != nil && !c.eventStream && root["error"] == nil {
 		counts = d.images.quantities(counts, imageCount(root["data"]))
 	}
@@ -341,12 +419,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		return raw
 	}
 	c.counts = counts
-	target, reported := root, directUsage
-	nestedTarget := nested != nil && (c.eventStream || nested["usage"] != nil)
-	if nestedTarget {
-		target, reported = nested, nestedUsage
-	}
-	if (!settled(reported) && !(nativeStream && typ == "message_delta" && len(reported) > 0)) || g.db == nil {
+	if (!settled(reported) && !settledMetadata && !(nativeStream && typ == "message_delta" && len(reported) > 0)) || g.db == nil {
 		return raw
 	}
 
@@ -365,6 +438,9 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	err := g.db.QueryRowContext(ctx, `SELECT logos_price_usage($1,$2,$3,nullif($4,''),$5::jsonb)`, d.model, d.provider, optionalTime(time.Now()), c.tier, string(canonical)).Scan(&cost)
 	if err != nil || !cost.Valid {
 		return raw
+	}
+	if reported == nil {
+		reported = jsonObject{}
 	}
 	reported["cost"], _ = json.Marshal(float64(cost.Int64) / 1e8)
 	reported["cost_currency"] = json.RawMessage(`"USD"`)
