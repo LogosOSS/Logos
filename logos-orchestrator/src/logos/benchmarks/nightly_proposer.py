@@ -18,6 +18,7 @@ from logos.benchmarks.reservations import benchmark_reservations
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import LoggingLevel
 from logos.dbutils.types import Deployment
+from logos.stream_drain import discard_response
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +268,7 @@ async def propose(
                     required_provider_id=provider_id,
                 )
                 if not isinstance(response, JSONResponse):
-                    await gateway._discard_response(response)
+                    await discard_response(response)
                     return None
                 if response.status_code != 200:
                     return None
