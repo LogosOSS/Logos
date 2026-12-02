@@ -1,0 +1,30 @@
+{
+  "volume": {
+    "name": "shm",
+    "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}
+  },
+  "mount": {
+    "name": "shm",
+    "mountPath": "/dev/shm",
+    "subPath": "engine"
+  },
+  "initializer": {
+    "name": "prepare-engine-ipc",
+    "command": [
+      "python3",
+      "-c",
+      "import os\np=os.environ['ENGINE_IPC_DIRECTORY']\nos.makedirs(p, mode=0o700, exist_ok=True)\nfd=os.open(p, os.O_DIRECTORY | os.O_NOFOLLOW)\nif os.fstat(fd).st_uid != os.geteuid(): raise PermissionError('IPC directory owner differs from engine user')\nos.fchmod(fd, 0o700)\nos.close(fd)"
+    ],
+    "env": [
+      {"name": "NVIDIA_VISIBLE_DEVICES", "value": "void"},
+      {"name": "ENGINE_IPC_DIRECTORY", "value": "/run/logos-ipc/engine"}
+    ],
+    "securityContext": {
+      "allowPrivilegeEscalation": false,
+      "readOnlyRootFilesystem": true,
+      "capabilities": {"drop": ["ALL"]},
+      "seccompProfile": {"type": "RuntimeDefault"}
+    },
+    "volumeMounts": [{"name": "shm", "mountPath": "/run/logos-ipc"}]
+  }
+}

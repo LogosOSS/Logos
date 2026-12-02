@@ -1,7 +1,9 @@
 """Namespaced single-GPU engine resources for Snapshot v0.3.0 and vLLM 0.34."""
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 SOURCE_POD = "source"
 RESTORE_POD = "restored"
@@ -10,7 +12,7 @@ ENGINE_PORT = 8000
 ENGINE_CONTAINER = "engine"
 
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
-_VERSION_TAG = re.compile(r"(?:v?\d+\.\d+\.\d+[A-Za-z0-9._-]*|(?:sha-)?[0-9a-f]{7,64})")
+_VERSION_TAG = re.compile(r"(?:v?[0-9]+\.[0-9]+\.[0-9][A-Za-z0-9._-]*|(?:sha-)?[0-9a-f]{7,64})")
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ def _pod(config: EngineConfig, *, restored: bool) -> dict:
         "namespace": config.namespace,
         "labels": {"app.kubernetes.io/name": "logos-nvidia-startup"},
     }
+    # Kubernetes mounts an engine-owned 0700 tmpfs subdirectory at Linux's POSIX shared-memory location.
+    ipc = json.loads(Path(__file__).with_name("engine-ipc.json").read_text(encoding="utf-8"))
     container = {
         "name": ENGINE_CONTAINER,
         "image": config.image,
@@ -95,7 +99,7 @@ def _pod(config: EngineConfig, *, restored: bool) -> dict:
         "volumeMounts": [
             {"name": "model-cache", "mountPath": "/cache"},
             {"name": "snapshot-control", "mountPath": "/snapshot-control", "subPath": ENGINE_CONTAINER},
-            {"name": "shm", "mountPath": "/dev/shm"},
+            ipc["mount"],
         ],
         "readinessProbe": {"httpGet": {"path": "/v1/models", "port": "api"}, "periodSeconds": 1},
     }
@@ -114,11 +118,12 @@ def _pod(config: EngineConfig, *, restored: bool) -> dict:
             }
         },
         "tolerations": [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}],
+        "initContainers": [{**ipc["initializer"], "image": config.image}],
         "containers": [container],
         "volumes": [
             {"name": "model-cache", "persistentVolumeClaim": {"claimName": config.cache_claim}},
             {"name": "snapshot-control", "emptyDir": {}},
-            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}},
+            ipc["volume"],
         ],
     }
     if restored:

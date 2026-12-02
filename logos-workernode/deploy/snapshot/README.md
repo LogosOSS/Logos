@@ -48,6 +48,8 @@ The supported profile uses models' built-in generation settings and has automati
 
 ## Capture once, then serve
 
+The operations user owns the local receipt and journal directory. The default is `~/.local/state/logos-snapshot`. Set `LOGOS_SNAPSHOT_STATE_DIR` to an absolute path to use a different directory and keep it private to the service account (mode `0700`). Set `CAPTURE_RECEIPT` and `SERVING_STATE` to distinct JSON filenames inside that directory, for example `capture.json` and `lane.json`. The timer must use the same directory as the capture command. To retain an existing pair of records, point the environment variable at their private directory or move them there before starting reconciliation.
+
 ```bash
 python3 "$operator" capture "${engine[@]}" --receipt "$CAPTURE_RECEIPT"
 

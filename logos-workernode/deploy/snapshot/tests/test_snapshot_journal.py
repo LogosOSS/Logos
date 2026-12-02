@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +16,7 @@ class JournalTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.enterContext(patch.dict(os.environ, {"LOGOS_SNAPSHOT_STATE_DIR": folder.name}))
         self.state = Path(folder.name) / "lane.json"
         cfg = EngineConfig("snapshot-test", "gpu", "test/engine@sha256:" + "1" * 64, "test/model", "a" * 40, "cache")
         self.cluster = Mock(spec=serve.ServingCluster)

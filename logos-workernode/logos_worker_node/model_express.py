@@ -52,7 +52,9 @@ def _check_runtime(python: str, sleep_enabled: bool, cuda_visible_devices: str |
     """Check current GPU registration and native transport diagnostics before every peer attempt."""
     env = {**os.environ, **fabric}
     env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
-    if cuda_visible_devices is not None:
+    if cuda_visible_devices is None:
+        env.pop("CUDA_VISIBLE_DEVICES", None)
+    else:
         env["CUDA_VISIBLE_DEVICES"] = cuda_visible_devices
     argv = [python, str(Path(__file__).with_name("_model_express_probe.py"))]
     if sleep_enabled:

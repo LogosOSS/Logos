@@ -41,7 +41,10 @@ class ServingTests(unittest.TestCase):
         self.cluster.get.side_effect = lambda kind, _: self.snapshot if kind == SNAPSHOTS else {}
 
     def test_interrupted_capture_can_retry_without_overwriting_a_receipt(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"LOGOS_SNAPSHOT_STATE_DIR": directory}),
+        ):
             path = Path(directory) / "receipt.json"
             with self.assertRaises(SnapshotError), serve.new_receipt(path) as output:
                 output.write("{")
@@ -117,7 +120,7 @@ class ServingTests(unittest.TestCase):
         self.assertFalse(pod["spec"]["automountServiceAccountToken"])
         self.assertTrue(worker["securityContext"]["runAsNonRoot"])
         self.assertTrue(worker["securityContext"]["readOnlyRootFilesystem"])
-        self.assertIn({"name": "worker-tmp", "mountPath": "/tmp"}, worker["volumeMounts"])
+        self.assertIn({"name": "worker-tmp", "mountPath": serve.WORKER_RUNTIME}, worker["volumeMounts"])
 
     def test_stale_uid_changed_args_or_invalid_artifact_go_directly_to_normal_start(self):
         for key in ("uid", "source_uid", "content"):
@@ -272,6 +275,7 @@ class ServingTests(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as folder,
+            patch.dict(os.environ, {"LOGOS_SNAPSHOT_STATE_DIR": folder}),
             patch.object(serve, "engine_identity", return_value=self.fingerprint),
         ):
             state = Path(folder) / "lane.json"

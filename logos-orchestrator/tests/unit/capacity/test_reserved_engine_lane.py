@@ -44,7 +44,17 @@ async def test_request_can_wake_only_its_reserved_lane(reserved_lane):
     assert await allowed(lane, profile)
     assert not await allowed(replace(lane, lane_id="other"), profile)
     assert not await allowed(replace(lane, runtime_state="cold"), profile)
-    assert not await allowed(lane, replace(profile, calibration_stale=True))
+    for invalid in (
+        replace(profile, calibration_stale=True),
+        replace(profile, base_residency_mb=0),
+        replace(profile, model_name="example/different"),
+        replace(profile, calibration_unsupported=True),
+    ):
+        assert not await allowed(lane, invalid)
+        assert (
+            planner._estimate_demand_action_cost(4, lane.model_name, [lane], {lane.model_name: invalid}, capacity)
+            is None
+        )
     assert planner._estimate_demand_action_cost(4, lane.model_name, [lane], {lane.model_name: profile}, capacity) == (
         planner.TARGET_ACTION_COST_S["wake"],
         0,

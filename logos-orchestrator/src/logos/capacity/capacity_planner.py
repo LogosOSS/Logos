@@ -4498,7 +4498,7 @@ class CapacityPlanner:
             return (0.0, free_vram)
         if reserved := self._reserved_engine_lane(capacity):
             if any(lane.lane_id == reserved for lane in sleeping_lanes) and self._can_wake_reserved_engine(
-                profiles.get(model_name)
+                profiles.get(model_name), model_name
             ):
                 return (self.TARGET_ACTION_COST_S["wake"], 0.0)
             return None
@@ -5239,7 +5239,7 @@ class CapacityPlanner:
 
                 per_gpu_deficit: dict[int, float] = {}
                 if self._reserved_engine_lane(capacity) == target.lane_id:
-                    if not self._can_wake_reserved_engine(profile):
+                    if not self._can_wake_reserved_engine(profile, model_name):
                         continue
                 elif effective_target_gpus and per_gpu_free:
                     for g in effective_target_gpus:
@@ -6482,7 +6482,7 @@ class CapacityPlanner:
             return (
                 reserved == target.lane_id
                 and target.runtime_state == "sleeping"
-                and self._can_wake_reserved_engine(profile)
+                and self._can_wake_reserved_engine(profile, target.model_name)
             )
 
         target_action = CapacityPlanAction(
@@ -7889,9 +7889,11 @@ class CapacityPlanner:
         return lane_id if isinstance(lane_id, str) and lane_id else None
 
     @staticmethod
-    def _can_wake_reserved_engine(profile: Optional[ModelProfile]) -> bool:
+    def _can_wake_reserved_engine(profile: Optional[ModelProfile], model_name: str) -> bool:
         return bool(
             profile is not None
+            and profile.model_name == model_name
+            and (profile.base_residency_mb or 0) > 0
             and profile.residency_source == "calibrated"
             and not profile.calibration_stale
             and not profile.calibration_unsupported
@@ -8035,7 +8037,7 @@ class CapacityPlanner:
                 if (
                     action.action == "wake"
                     and action.lane_id == reserved
-                    and self._can_wake_reserved_engine(profile)
+                    and self._can_wake_reserved_engine(profile, action.model_name)
                     and any(
                         lane.lane_id == reserved
                         and lane.model_name == action.model_name

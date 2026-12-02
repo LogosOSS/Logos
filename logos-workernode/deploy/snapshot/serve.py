@@ -6,16 +6,17 @@ import json
 import re
 import sys
 import time
-from pathlib import Path
 
 from logos_snapshot_cluster import RUN_LABEL, SNAPSHOTS, Cluster, SnapshotError
 from logos_snapshot_resources import ENGINE_PORT, EngineConfig, pod_snapshot, restore_pod, source_pod
 from serving_profile import calibration_config, engine_arguments
-from snapshot_journal import SCOPE_ANNOTATION, DeploymentJournal, new_receipt
+from snapshot_journal import SCOPE_ANNOTATION, DeploymentJournal, new_receipt, read_receipt, state_name
 
 POD = "logos-snapshot-lane"
 FINGERPRINT = "logos.ai/engine-sha256"
-ACTIVATE = "/tmp/logos-activate-worker"
+WORKER_RUNTIME = "/run/logos-worker"
+WORKER_PRIVATE = WORKER_RUNTIME + "/private"
+ACTIVATE = WORKER_PRIVATE + "/activate"
 POD_UID_ENV = {"name": "LOGOS_SNAPSHOT_POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}}
 DIGEST_IMAGE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
 SNAPSHOT_NAME = re.compile(r"logos-snapshot-[0-9a-f]{32}")
@@ -23,7 +24,15 @@ SNAPSHOT_NAME = re.compile(r"logos-snapshot-[0-9a-f]{32}")
 # The worker image's normal entry point runs only after the client has verified this
 # particular restore. A failed operation can never register an unverified snapshot.
 START_WORKER = """import os, pathlib, sys, time
-pathlib.Path(os.environ["LOGOS_WORKER_NODE_CONFIG"]).write_text(sys.argv[1])
+directory = pathlib.Path(os.environ["TMPDIR"])
+directory.mkdir(mode=0o700, exist_ok=True)
+fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+if os.fstat(fd).st_uid != os.geteuid(): sys.exit("runtime directory owner differs from worker")
+os.fchmod(fd, 0o700)
+os.close(fd)
+os.umask(0o077)
+with open(os.environ["LOGOS_WORKER_NODE_CONFIG"], "x") as config:
+    config.write(sys.argv[1])
 while not pathlib.Path(sys.argv[2]).is_file():
     time.sleep(0.25)
 os.execv(sys.executable, [sys.executable, "-m", "logos_worker_node.main"])
@@ -221,7 +230,7 @@ def engine_pod(cfg, fingerprint, snapshot=None):
 
 def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, calibration_id, *, snapshot=None):
     pod = engine_pod(cfg, fingerprint, snapshot)
-    config_path = "/tmp/logos-worker-config.yml"
+    config_path = WORKER_PRIVATE + "/config.yml"
     worker_config = calibration_config(cfg)
     settings = worker_config["engines"]["vllm"]["model_overrides"][cfg.model]
     capability = worker_config["logos"]["capabilities_models"][0]
@@ -258,6 +267,7 @@ def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, cali
             "env": [
                 POD_UID_ENV,
                 {"name": "LOGOS_WORKER_NODE_CONFIG", "value": config_path},
+                {"name": "TMPDIR", "value": WORKER_PRIVATE},
                 {"name": "LOGOS_STATE_DIR", "value": "/app/data"},
                 {"name": "HF_HOME", "value": "/cache/huggingface"},
                 {"name": "HF_HUB_OFFLINE", "value": "1"},
@@ -269,7 +279,7 @@ def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, cali
             ],
             "volumeMounts": [
                 {"name": "worker-state", "mountPath": "/app/data"},
-                {"name": "worker-tmp", "mountPath": "/tmp"},
+                {"name": "worker-tmp", "mountPath": WORKER_RUNTIME},
                 {"name": "model-cache", "mountPath": "/cache", "readOnly": True},
             ],
             "readinessProbe": {"httpGet": {"path": "/health/attached", "port": 8080}, "periodSeconds": 2},
@@ -469,10 +479,10 @@ def arguments(argv=None):
     parser.add_argument(
         "--engine-arg", action="append", default=[], help="Additional vLLM argument, one token per flag"
     )
-    parser.add_argument("--receipt", type=Path, help="Local capture receipt, created exclusively on capture")
+    parser.add_argument("--receipt", type=state_name, help="Local capture receipt, created exclusively on capture")
     parser.add_argument("--worker-image")
     parser.add_argument("--worker-secret")
-    parser.add_argument("--state-file", type=Path, help="Local persistent pod ownership record for reconcile")
+    parser.add_argument("--state-file", type=state_name, help="Local persistent pod ownership record for reconcile")
     parser.add_argument("--state-claim")
     parser.add_argument("--calibration-id", type=int, help="Pre-measured Logos calibration ID for this exact lane")
     parser.add_argument("--timeout", type=int, default=900, help="Deadline per cluster operation in seconds")
@@ -510,7 +520,7 @@ def main(argv=None):
                 json.dump(result, output, indent=2)
                 output.write("\n")
         else:
-            receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+            receipt = read_receipt(args.receipt)
             if not isinstance(receipt, dict):
                 raise ValueError("the local receipt must contain a JSON object")
             operation = reconcile if args.operation == "reconcile" else serve

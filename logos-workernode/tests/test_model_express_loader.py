@@ -126,7 +126,8 @@ def test_rejects_unusable_advertised_host(host):
     assert not mx._peer_host(host)
 
 
-def test_capability_probe_checks_native_hook_and_ucx_vram(monkeypatch, capsys):
+@pytest.fixture
+def native_runtime(monkeypatch):
     class Base:
         def on_sleep(self):
             pass
@@ -158,10 +159,17 @@ def test_capability_probe_checks_native_hook_and_ucx_vram(monkeypatch, capsys):
         monkeypatch.setitem(sys.modules, name, module)
     versions = {"nixl-cu13": "1.5.2", "modelexpress": "0.8.0", "vllm": "0.34.0"}
     monkeypatch.setattr(probe, "version", versions.__getitem__)
+    monkeypatch.setattr(sys, "argv", ["probe"])
+    return SimpleNamespace(modules=modules, agent=agent, torch=torch, versions=versions, native=Native)
+
+
+def test_capability_probe_checks_native_hook_and_ucx_vram(native_runtime, monkeypatch, capsys):
+    agent = native_runtime.agent
+    torch = native_runtime.torch
     monkeypatch.setattr(sys, "argv", ["probe", "--sleep"])
     assert probe.main() == 1
     for hook in ("on_sleep", "on_wake_up", "reload_model"):
-        setattr(Native, hook, lambda self: None)
+        setattr(native_runtime.native, hook, lambda self: None)
     assert probe.main() == 0
     assert "LOGOS_MODELEXPRESS_DOMAIN=" in capsys.readouterr().out
     agent.get_backend_mem_types.assert_called_once_with("UCX")
@@ -177,7 +185,7 @@ def test_capability_probe_checks_native_hook_and_ucx_vram(monkeypatch, capsys):
     agent.register_memory.side_effect = None
     agent.get_backend_mem_types.return_value = ["DRAM_SEG"]
     assert probe.main() == 1
-    versions["modelexpress"] = "0.7.0"
+    native_runtime.versions["modelexpress"] = "0.7.0"
     assert probe.main() == 1
 
 
@@ -231,3 +239,54 @@ def test_probe_uses_lane_cuda_order_and_rechecks_transport_diagnostics(monkeypat
     process.return_value = SimpleNamespace(stdout="probe failed", stderr="")
     with pytest.raises(ValueError, match="fingerprint"):
         mx._check_runtime("/engine/python", True, "2", fabric)
+
+
+@pytest.mark.parametrize("missing", ["cuda", "adapter", "registry", "nixl", "registration"])
+def test_probe_refuses_runtime_without_native_gpu_loading(native_runtime, monkeypatch, missing):
+    runtime = native_runtime
+    if missing == "cuda":
+        monkeypatch.setattr(runtime.torch.cuda, "is_available", lambda: False)
+    elif missing == "adapter":
+        adapter = runtime.modules["modelexpress.engines.vllm.loader"]
+        monkeypatch.delattr(adapter.MxModelLoader, "load_model")
+    elif missing == "registry":
+        registry = runtime.modules["vllm.model_executor.model_loader"]._LOAD_FORMAT_TO_MODEL_LOADER
+        monkeypatch.setitem(registry, "modelexpress", object())
+    elif missing == "nixl":
+        monkeypatch.setattr(runtime.modules["modelexpress._nixl"], "load_nixl_api", lambda: None)
+    else:
+        runtime.agent.register_memory.return_value = None
+    assert probe.main() == 1
+    runtime.agent.get_agent_metadata.assert_not_called()
+    runtime.agent.deregister_memory.assert_not_called()
+
+
+def test_unrestricted_gpu_probe_clears_an_inherited_cuda_mask(monkeypatch):
+    process = Mock(return_value=SimpleNamespace(stdout="LOGOS_MODELEXPRESS_DOMAIN=" + "a" * 64, stderr=""))
+    monkeypatch.setattr(subprocess, "run", process)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    mx._check_runtime("/engine/python", False, None, {})
+    assert "CUDA_VISIBLE_DEVICES" not in process.call_args.kwargs["env"]
+    assert "--sleep" not in process.call_args.args[0]
+
+
+@pytest.mark.parametrize(("server", "revision"), [("", REV), ("metadata.test:8001", "main")])
+def test_unconfigured_or_mutable_model_never_probes_optional_loader(monkeypatch, server, revision):
+    check = Mock()
+    monkeypatch.setattr(mx, "_check_runtime", check)
+    if revision != REV:
+        assert not mx.matches_pinned_revision(["--revision", revision], revision)
+    assert (
+        mx.eligible_environment(
+            "vllm",
+            server,
+            sleep_enabled=False,
+            revision=revision,
+            lane_port=11436,
+            lane_port_start=11436,
+            lane_port_end=11499,
+            peer_port_start=22000,
+        )
+        is None
+    )
+    check.assert_not_called()

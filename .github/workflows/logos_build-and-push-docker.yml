@@ -397,6 +397,10 @@ jobs:
       context: ./logos-workernode
       file: ./logos-workernode/Dockerfile
       target: worker-modelexpress
+      # Reuse the ordinary worker's CUDA and vLLM layers. The default worker owns this cache.
+      cache: true
+      cache-scope: logos-workernode-vllm
+      cache-export: false
       build-args: |
         GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}
       image: logos-workernode-modelexpress

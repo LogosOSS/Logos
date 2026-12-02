@@ -24,6 +24,9 @@ on:
       cache:
         type: boolean
         default: false
+      cache-export:
+        type: boolean
+        default: true
       cache-scope:
         type: string
         default: buildkit
@@ -89,4 +92,4 @@ jobs:
           build-args: ${{ inputs.build-args }}
           provenance: mode=max
           cache-from: ${{ inputs.cache && format('type=gha,scope={0}', inputs.cache-scope) || '' }}
-          cache-to: ${{ inputs.cache && format('type=gha,scope={0},mode={1}', inputs.cache-scope, inputs.cache-mode) || '' }}
+          cache-to: ${{ inputs.cache && inputs.cache-export && format('type=gha,scope={0},mode={1}', inputs.cache-scope, inputs.cache-mode) || '' }}

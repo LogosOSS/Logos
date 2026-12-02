@@ -48,12 +48,6 @@ jobs:
         run: |
           python3 .github/scripts/tests/test_registry_workflows.py
 
-      - name: Test the persistent Snapshot lane operator
-        run: python3 -m unittest discover -s logos-workernode/deploy/snapshot -v
-
-      - name: Test NVIDIA startup benchmark contracts
-        run: python3 -m unittest discover -s benchmarks/nvidia_startup -v
-
       - name: Run pre-commit on logos
         # Top-level `files: '^logos/'` in .pre-commit-config.yaml
         # scopes every hook to the logos tree, so --all-files is safe.

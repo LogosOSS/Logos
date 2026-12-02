@@ -234,3 +234,49 @@ async def test_central_drift_revokes_inference_until_a_new_matching_revision(eng
         await manager.decrement_active_requests("engine")
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_wake_decode_keeps_an_attached_lane_out_of_routing(engine_api):
+    manager = lane_manager()
+    try:
+        await manager.attach()
+        await manager.sleep_lane("engine")
+        engine_api.tokens = 0
+        with pytest.raises(ValueError, match="one-token"):
+            await manager.wake_lane("engine")
+        assert not manager.engine.available
+        assert (await manager.get_lane_status("engine")).runtime_state == "error"
+        with pytest.raises(LaneNotServingError):
+            await manager.acquire_lane_for_infer("engine")
+        engine_api.tokens = 1
+        assert (await manager.get_lane_status("engine")).runtime_state == "loaded"
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_static_engine_controls_preserve_the_kubernetes_process(engine_api):
+    manager = lane_manager()
+    try:
+        await manager.attach()
+        lane = manager.engine.lane_config
+        with pytest.raises(ValueError):
+            await manager.engine.spawn(lane)
+        with pytest.raises(ValueError):
+            await manager.engine.stop()
+        with pytest.raises(ValueError):
+            await manager.destroy_all()
+        with pytest.raises(ValueError):
+            await manager.destroy_lanes_on_gpus({0})
+        with pytest.raises(ValueError):
+            await manager.apply_lanes([lane.model_copy(update={"model": "example/other-model"})])
+        assert (await manager.reconfigure_lane("engine", {})).runtime_state == "loaded"
+        await manager.acquire_lane_for_infer("engine")
+        try:
+            assert (await manager.get_lane_status("engine")).runtime_state == "running"
+        finally:
+            await manager.decrement_active_requests("engine")
+        assert "/sleep" not in engine_api.paths
+    finally:
+        await manager.close()
