@@ -57,13 +57,13 @@ public class BillingIssueNotices {
             GROUP BY 1, 2, 3, 4, 5, 6
             """, (rs, row) -> new Group(rs.getString("billing_issue"), rs.getString("model_name"),
                 rs.getString("image_model"), rs.getObject("provider_id", Integer.class), rs.getString("provider_name"),
-                rs.getTimestamp("window_start").toInstant(), (Integer[]) rs.getArray("ids").getArray(),
+                rs.getTimestamp("window_start").toInstant(), List.of((Integer[]) rs.getArray("ids").getArray()),
                 rs.getBigDecimal("amount")));
         for (Group group : groups) publish(group);
     }
 
     private record Group(String reason, String model, String imageModel, Integer providerId, String provider, Instant window,
-                         Integer[] ids, BigDecimal amount) {
+                         List<Integer> ids, BigDecimal amount) {
         String eventKey() {
             // Keep the key bounded for arbitrary model names. The log retains the name after model deletion.
             String models = model + "\0" + (imageModel == null ? "" : imageModel);
@@ -82,7 +82,7 @@ public class BillingIssueNotices {
             FROM notifications WHERE event_key = ?
             """, (rs, row) -> new Previous(rs.getLong("id"), rs.getLong("n"), rs.getBigDecimal("amount")),
             "webservice:" + eventKey).stream().findFirst();
-        long count = group.ids().length + previous.map(Previous::count).orElse(0L);
+        long count = group.ids().size() + previous.map(Previous::count).orElse(0L);
         BigDecimal amount = group.amount().add(previous.map(Previous::amount).orElse(BigDecimal.ZERO));
         Instant end = group.window().plus(1, ChronoUnit.HOURS);
         boolean unknown = "unknown_price".equals(group.reason());
@@ -122,7 +122,7 @@ public class BillingIssueNotices {
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("UPDATE log_entry SET billing_notice_id = ? WHERE id = ANY (?)");
             statement.setLong(1, noticeId);
-            statement.setArray(2, connection.createArrayOf("integer", group.ids()));
+            statement.setArray(2, connection.createArrayOf("integer", group.ids().toArray()));
             return statement;
         });
     }
