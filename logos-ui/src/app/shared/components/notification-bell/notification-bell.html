@@ -54,7 +54,7 @@
         <ul class="panel__list">
           @for (item of items(); track item.id) {
             @let preview = previewFor(item);
-            <li class="item" [class.item--unread]="!item.read">
+            <li class="item" [class.item--unread]="!item.read" [class.item--billing]="isCloudBillingNotice(item.type)">
               <button #card type="button" class="item__read" (click)="showDetails(item, card)"
                 aria-haspopup="dialog"
                 [attr.aria-label]="'Open notification: ' + preview.title + (item.read ? '' : ' (unread)')"
@@ -107,7 +107,7 @@
   <ng-template #destinationLink let-item>
     @if (target(item); as destination) {
       <a class="item__link" [routerLink]="destination.commands" [queryParams]="destination.queryParams"
-        (click)="followBenchmark(item)">View benchmark #{{ destination.queryParams.benchmark }}</a>
+        (click)="followLink(item)">{{ destination.label }}</a>
     } @else if (externalUrl(item); as url) {
       <a class="item__link" [href]="url" target="_blank" rel="noopener noreferrer" (click)="markRead(item)"
         aria-label="View model on Hugging Face (opens in a new tab)">View model ↗</a>

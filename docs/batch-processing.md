@@ -245,9 +245,15 @@ same budget, statistics and export surfaces as all other spend.
 
 These rows have `service_tier = 'batch'`. This makes the price lookup use the
 batch rate of the provider. Logos imports this rate from the `*_batches` prices
-of the model catalogue. If a model has no published batch rate, then Logos uses
-its standard rate. An unpriced batch is therefore over-charged and not
-under-charged.
+of the model catalogue. If a model has no published batch rate, Logos uses
+its standard rate when available.
+
+For a Responses line that generates an image, Logos records the chat tokens from
+`usage` and the image model tokens from `tool_usage.image_gen`. It applies the
+catalog price of each model on the serving provider, then adds the two amounts.
+If Logos cannot calculate the charge for a successful cloud batch line, it keeps
+the reported usage and leaves the cost empty. A Logos Admin receives a
+**No charge could be calculated** notification. A measured cost of zero stays zero.
 
 Logos latches the settlement in the database. A batch is metered exactly once,
 also when the poll of the client and the reconciler reach it at the same time.

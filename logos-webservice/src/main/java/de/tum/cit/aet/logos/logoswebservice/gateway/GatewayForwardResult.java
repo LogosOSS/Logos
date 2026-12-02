@@ -16,7 +16,12 @@ import java.util.Objects;
  * @param timings      when the upstream was called, answered first and finished
  */
 public record GatewayForwardResult(Map<String, Long> usage, byte[] responseBody, String serviceTier,
-                                   GatewayForwardTimings timings) {
+                                   GatewayForwardTimings timings, GatewayImageUsage imageUsage) {
+
+    public GatewayForwardResult(Map<String, Long> usage, byte[] responseBody, String serviceTier,
+                                GatewayForwardTimings timings) {
+        this(usage, responseBody, serviceTier, timings, null);
+    }
 
     public GatewayForwardResult(Map<String, Long> usage, byte[] responseBody, String serviceTier) {
         this(usage, responseBody, serviceTier, GatewayForwardTimings.NONE);
@@ -36,12 +41,12 @@ public record GatewayForwardResult(Map<String, Long> usage, byte[] responseBody,
     public boolean equals(Object other) {
         return other instanceof GatewayForwardResult result && Objects.equals(usage, result.usage)
             && Arrays.equals(responseBody, result.responseBody) && Objects.equals(serviceTier, result.serviceTier)
-            && Objects.equals(timings, result.timings);
+            && Objects.equals(timings, result.timings) && Objects.equals(imageUsage, result.imageUsage);
     }
 
     @Override
     public int hashCode() {
-        return 31 * Objects.hash(usage, serviceTier, timings) + Arrays.hashCode(responseBody);
+        return 31 * Objects.hash(usage, serviceTier, timings, imageUsage) + Arrays.hashCode(responseBody);
     }
 
     @Override

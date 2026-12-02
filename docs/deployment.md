@@ -1002,9 +1002,12 @@ Optional `.env` options:
   background reloads fail), the request waits for a reload.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS` (default `1000000`) — the flat
   cost that the gateway reserves in `log_entry` before each direct-cloud
-  forward. Concurrent admissions then see the spend. When the stream completes,
-  the priced token usage replaces the reserve (or the reserve becomes zero after a
-  failure). Admission takes no lock. It does no work that grows with the size of
+  forward. Concurrent admissions then see the spend. When Logos can price the
+  reported usage, it records that amount, including zero. If a successful cloud
+  request outside a batch has no calculable charge, Logos records the positive
+  configured amount as an estimate. With reservations disabled, the estimate is
+  0.01 USD per request. See [batch billing](batch-processing.md#billing) for batch lines.
+  Admission takes no lock. It does no work that grows with the size of
   the log. Requests on one key run in parallel on every replica. The budget is
   approximate within the cache TTL.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES` (default `30`) — if a

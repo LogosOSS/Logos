@@ -41,4 +41,12 @@ public class SchedulingConfig {
         scheduler.setThreadNamePrefix("agent-inference-relay-");
         return scheduler;
     }
+
+    /** Amortize billing notices outside the inference path and its accounting sweeps. */
+    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
+    public ThreadPoolTaskScheduler billingNoticeScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("billing-notices-");
+        return scheduler;
+    }
 }

@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -20,6 +21,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Model;
@@ -37,7 +39,8 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.repository.TokenTypeRe
 public class PriceUpdaterService {
 
     private static final Logger log = LoggerFactory.getLogger(PriceUpdaterService.class);
-    private static final String LITELLM_BASE = "https://api.litellm.ai/model_catalog";
+    private static final URI PRICE_CATALOG = URI.create(
+        "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json");
 
     /** A litellm per-unit price maps to one billable-quantity type and its unit. */
     private record TypeUnit(String quantity, String unit) {}
@@ -66,6 +69,7 @@ public class PriceUpdaterService {
         Map.entry("input_cost_per_image",                      new TypeUnit("billed_input_images",         "image")),
         Map.entry("output_cost_per_image",                     new TypeUnit("billed_output_images",        "image")),
         Map.entry("input_cost_per_image_token",                new TypeUnit("billed_input_image_tokens",   "token")),
+        Map.entry("cache_read_input_image_token_cost",         new TypeUnit("billed_input_image_cache_read", "token")),
         Map.entry("output_cost_per_image_token",               new TypeUnit("billed_output_image_tokens",  "token")),
         Map.entry("input_cost_per_pixel",                      new TypeUnit("billed_input_pixels",         "pixel")),
         Map.entry("output_cost_per_pixel",                     new TypeUnit("billed_output_pixels",        "pixel")),
@@ -139,6 +143,8 @@ public class PriceUpdaterService {
     private final ProviderRepository providerRepository;
     private final TokenTypeRepository tokenTypeRepository;
     private final TokenPriceRepository tokenPriceRepository;
+    private Map<String, Map<String, Object>> catalog = Map.of();
+    private Instant nextCatalogFetch = Instant.MIN;
 
     public PriceUpdaterService(ObjectMapper objectMapper,
                                ModelRepository modelRepository,
@@ -238,7 +244,7 @@ public class PriceUpdaterService {
             data = fetchModelData(client, modelName);
         }
         if (data == null) {
-            log.info("price_updater: '{}' (provider_id={}) not found in litellm catalog, will be free",
+            log.info("price_updater: no catalog entry for '{}' (provider_id={}), keeping existing price history",
                 modelName, providerId);
             return;
         }
@@ -412,29 +418,33 @@ public class PriceUpdaterService {
         log.info("price_updater: prices updated for '{}' (id={}, provider_id={})", modelName, modelId, providerId);
     }
 
-    @SuppressWarnings("unchecked")
-    Map<String, Object> fetchModelData(HttpClient client, String modelName) {
-        for (String candidate : List.of(modelName, modelName.toLowerCase())) {
+    synchronized Map<String, Object> fetchModelData(HttpClient client, String modelName) {
+        Instant now = Instant.now();
+        if (!now.isBefore(nextCatalogFetch)) {
+            // A refresh may visit hundreds of deployments. Share the snapshot across
+            // lookups, including misses, and keep the last good data across an outage.
+            nextCatalogFetch = now.plus(Duration.ofMinutes(5));
+            HttpRequest req = HttpRequest.newBuilder(PRICE_CATALOG).timeout(Duration.ofSeconds(30)).GET().build();
             try {
-                HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(LITELLM_BASE + "/" + candidate))
-                    .timeout(Duration.ofSeconds(30))
-                    .GET()
-                    .build();
-                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    return objectMapper.readValue(resp.body(), Map.class);
+                HttpResponse<String> response = client.send(req, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 200) {
+                    Map<String, Map<String, Object>> updated = objectMapper.readValue(response.body(), new TypeReference<>() {});
+                    if (updated != null && !updated.isEmpty()) {
+                        catalog = updated;
+                        nextCatalogFetch = now.plus(Duration.ofHours(12));
+                    }
+                } else {
+                    log.warn("price_updater: catalog returned HTTP {}", response.statusCode());
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                log.warn("price_updater: interrupted while fetching '{}'", candidate);
                 return null;
-            } catch (Exception e) {
-                log.warn("price_updater: HTTP error for '{}': {}", candidate, e.getMessage());
-                return null;
+            } catch (java.io.IOException e) {
+                log.warn("price_updater: cannot refresh catalog: {}", e.getMessage());
             }
         }
-        return null;
+        Map<String, Object> exact = catalog.get(modelName);
+        return exact != null ? exact : catalog.get(modelName.toLowerCase(Locale.ROOT));
     }
 
     @Transactional

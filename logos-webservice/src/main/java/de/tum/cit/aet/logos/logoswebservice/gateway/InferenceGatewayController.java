@@ -155,10 +155,10 @@ public class InferenceGatewayController {
                 // recorded, whatever the reason — a request that fails must
                 // never be missing from the request log.
                 final Integer logId;
-                final Map<String, String> upstreamHeaders;
+                final GatewayImagePlan image;
                 String inferencePath = GatewayRouteResolver.normalizeInferencePath(path);
                 try {
-                    upstreamHeaders = imageToolHeaders(ctx.key(), decision.deployment(), root);
+                    image = imagePlan(ctx.key(), decision.deployment(), root, inferencePath);
                     cloudRateLimiter.enforce(ctx.key(), body);
                     providerSpend.check(decision.deployment().providerId());
                     logId = cloudAccounting.admitAndReserve(
@@ -176,17 +176,23 @@ public class InferenceGatewayController {
                 }
                 log.debug("Cloud forward {} {} model={} reason={}",
                     request.getMethod(), path, modelName, decision.reason());
-                return cloudForwarder.forward(
-                    decision.deployment(),
-                    inferencePath,
-                    request.getQueryString(),
-                    request.getMethod(),
-                    body,
-                    copyHeaders(request),
-                    upstreamHeaders,
-                    GatewayLoggingLevel.storesPayloads(logLevel),
-                    result -> cloudAccounting.settleSuccess(
-                        logId, result.usage(), result.responseBody(), result.serviceTier(), result.timings()),
+                java.util.function.Consumer<GatewayForwardResult> success = result -> {
+                    if (result.imageUsage() == null) {
+                        cloudAccounting.settleSuccess(logId, result.usage(), result.responseBody(),
+                            result.serviceTier(), result.timings());
+                    } else {
+                        cloudAccounting.settleImage(logId, result, null);
+                    }
+                };
+                if (image.request() != null) {
+                    return cloudForwarder.forwardImage(decision.deployment(), inferencePath, request.getQueryString(),
+                        request.getMethod(), body, copyHeaders(request), image.headers(), image.request(),
+                        GatewayLoggingLevel.storesPayloads(logLevel), success,
+                        (err, result) -> cloudAccounting.settleFailure(logId, err, result));
+                }
+                return cloudForwarder.forward(decision.deployment(), inferencePath, request.getQueryString(),
+                    request.getMethod(), body, copyHeaders(request), image.headers(),
+                    GatewayLoggingLevel.storesPayloads(logLevel), success,
                     (err, result) -> cloudAccounting.settleFailure(logId, err, result));
             }
             log.debug("Orchestrator proxy {} {} reason={}",
@@ -208,10 +214,15 @@ public class InferenceGatewayController {
      * header is only added for an Azure deployment that has the image model on
      * the same resource ({@link GatewayImageGenerationTool#azureHeaders}).
      */
-    private Map<String, String> imageToolHeaders(GatewayKey key, GatewayDeployment chat, JsonNode root) {
+    private record GatewayImagePlan(Map<String, String> headers, GatewayImageUsage.Request request) {}
+
+    private GatewayImagePlan imagePlan(GatewayKey key, GatewayDeployment chat, JsonNode root, String path) {
+        if (path.startsWith("/v1/images/")) {
+            return new GatewayImagePlan(Map.of(), new GatewayImageUsage.Request(true, null, chat.modelName(), root.path("size").asText("")));
+        }
         List<String> imageModels = GatewayImageGenerationTool.requestedImageModels(root);
         if (imageModels.isEmpty()) {
-            return Map.of();
+            return new GatewayImagePlan(Map.of(), null);
         }
         if (imageModels.size() > 1) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -223,7 +234,17 @@ public class InferenceGatewayController {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
                 "The image_generation tool uses '" + imageModels.get(0) + "', which this key may not use.");
         }
-        return GatewayImageGenerationTool.azureHeaders(chat, imageDeployments);
+        Map<String, String> headers = GatewayImageGenerationTool.azureHeaders(chat, imageDeployments);
+        Integer toolModel = imageDeployments.stream().filter(d -> chat.providerId().equals(d.providerId()))
+            .map(GatewayDeployment::modelId).findFirst().orElse(null);
+        String size = "";
+        for (JsonNode t : root.path("tools")) {
+            if (GatewayImageGenerationTool.TOOL_TYPE.equals(t.path("type").asText())) {
+                size = t.path("size").asText("");
+                break;
+            }
+        }
+        return new GatewayImagePlan(headers, new GatewayImageUsage.Request(false, toolModel, imageModels.getFirst(), size));
     }
 
     /**

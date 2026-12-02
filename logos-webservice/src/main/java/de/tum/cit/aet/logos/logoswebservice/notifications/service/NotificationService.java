@@ -87,7 +87,7 @@ public class NotificationService {
         if (eventKey == null || eventKey.isBlank() || eventKey.length() > 180) {
             throw new IllegalArgumentException("Invalid notification event key");
         }
-        String scopedKey = "orchestrator:" + eventKey;
+        String scopedKey = resolveSource(req.source()) + ":" + eventKey;
         notifications.lockEventKey(scopedKey);
         return notifications.findByEventKey(scopedKey).map(Notification::getId)
             .orElseGet(() -> publishEvent(req, scopedKey));
