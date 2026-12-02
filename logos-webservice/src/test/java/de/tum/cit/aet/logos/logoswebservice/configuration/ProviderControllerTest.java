@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -8,6 +10,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
+
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,7 +31,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.client.HttpClientErrorException;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -109,6 +115,83 @@ class ProviderControllerTest {
            .andExpect(jsonPath("$[0].authentication_configured").doesNotExist())
            .andExpect(jsonPath("$[0].api_key").doesNotExist())
            .andExpect(jsonPath("$[0].api_key_hint").value("••••ret"));
+    }
+
+    @Test
+    void configuredCloudOrderSelectsTheNextRequestsResourceWithinTheKeysGrants() throws Exception {
+        HttpServer first = cloudResource("resource-one");
+        HttpServer second = cloudResource("resource-two");
+        try {
+            String firstUrl = "http://127.0.0.1:" + first.getAddress().getPort();
+            String secondUrl = "http://127.0.0.1:" + second.getAddress().getPort();
+            jdbc.update("UPDATE providers SET base_url = ?, cloud_provider_type = 'azure' WHERE id = 6001", firstUrl);
+            jdbc.update("""
+                INSERT INTO providers (id, name, base_url, provider_type, cloud_provider_type, auth_name, auth_format)
+                VALUES (6002, 'Example second resource', ?, 'cloud', 'azure', '', '')
+                """, secondUrl);
+            jdbc.update("UPDATE model_provider SET endpoint = ? WHERE provider_id = 6001",
+                firstUrl + "/openai/deployments/example-chat-one/responses");
+            jdbc.update("INSERT INTO model_provider (provider_id, model_id, endpoint) VALUES (6002, 5001, ?), (6002, 5002, ?)",
+                secondUrl + "/openai/deployments/example-chat-two/responses",
+                secondUrl + "/openai/deployments/example-image/images/generations");
+            jdbc.update("UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = 2001");
+            jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001), (2001, 6002)");
+            jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (2001, 5001), (2001, 5002)");
+            jdbc.update("UPDATE models SET name = 'example-image' WHERE id = 5002");
+            String endpoint = "/logosdb/providers/cloud-order";
+            String swap = "{\"expected_provider_ids\":[6001,6002],\"provider_ids\":[6002,6001]}";
+            var changeOrder = put(endpoint).contentType("application/json").content(swap);
+
+            assertEquals("resource-one:", imageToolReply());
+            mvc.perform(changeOrder.with(TestJwt.adminUser())).andExpect(status().isForbidden());
+            mvc.perform(changeOrder.with(TestJwt.logosAdmin())).andExpect(status().isNoContent());
+            assertEquals("resource-two:example-image", imageToolReply());
+            mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+                .andExpect(jsonPath("$[0].id").value(6002)).andExpect(jsonPath("$[1].id").value(6001));
+            mvc.perform(changeOrder.with(TestJwt.logosAdmin())).andExpect(status().isConflict());
+            mvc.perform(put(endpoint).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"expected_provider_ids\":[6002,6001],\"provider_ids\":[6001,6001]}"))
+                .andExpect(status().isBadRequest());
+
+            jdbc.update("DELETE FROM team_provider_permissions WHERE team_id = 2001 AND provider_id = 6001");
+            mvc.perform(put(endpoint).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"expected_provider_ids\":[6002,6001],\"provider_ids\":[6001,6002]}"))
+                .andExpect(status().isNoContent());
+            assertEquals("resource-two:example-image", imageToolReply());
+
+            jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001)");
+            jdbc.update("UPDATE providers SET privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER', eu_processing_verified = (id = 6002)");
+            jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
+            assertEquals("resource-two:example-image", imageToolReply());
+        } finally {
+            first.stop(0);
+            second.stop(0);
+        }
+    }
+
+    private static HttpServer cloudResource(String name) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openai/responses", exchange -> {
+            String image = exchange.getRequestHeaders().getFirst("x-ms-oai-image-generation-deployment");
+            byte[] body = ("{\"marker\":\"" + name + ":" + (image == null ? "" : image) + "\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private String imageToolReply() throws Exception {
+        var request = mvc.perform(post("/v1/responses").header("Authorization", "Bearer dev-key-1")
+            .contentType("application/json").content("""
+                {"model":"gpt-4","input":"Draw a circle","tools":[{"type":"image_generation","model":"example-image"}],
+                 "tool_choice":{"type":"image_generation"}}
+                """)).andReturn();
+        String body = mvc.perform(asyncDispatch(request)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("marker").asText();
     }
 
     @ParameterizedTest

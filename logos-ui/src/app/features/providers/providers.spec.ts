@@ -52,6 +52,7 @@ describe('Providers', () => {
   let fixture: ComponentFixture<Providers>;
   let component: Providers;
   let addProvider: ReturnType<typeof vi.fn>;
+  let setCloudProviderOrder: ReturnType<typeof vi.fn>;
   let updateProvider: ReturnType<typeof vi.fn>;
   let replaceCloudKey: ReturnType<typeof vi.fn>;
   let refreshModels: ReturnType<typeof vi.fn>;
@@ -62,6 +63,7 @@ describe('Providers', () => {
   const optionValues = (options: { value: string }[]): string[] => options.map((o) => o.value);
 
   beforeEach(async () => {
+    setCloudProviderOrder = vi.fn().mockResolvedValue(undefined);
     addProvider = vi.fn().mockResolvedValue({});
     updateProvider = vi.fn().mockResolvedValue({});
     refreshModels = vi.fn().mockResolvedValue({ result: 'Model refresh triggered.' });
@@ -73,6 +75,7 @@ describe('Providers', () => {
       replaceCloudKey,
       getProviders: vi.fn().mockResolvedValue([makeProvider()]),
       rotateWorkerKey: vi.fn().mockResolvedValue({ api_key: 'synthetic-worker-replacement' }),
+      setCloudProviderOrder,
       addProvider,
       updateProvider,
       refreshModels,
@@ -305,6 +308,22 @@ describe('Providers', () => {
 
       expect(component.cloudProviders().map((p) => p.name)).toEqual(['Anthropic', 'Hetzner']);
       expect(component.localProviders().map((p) => p.name)).toEqual(['GPU box']);
+    });
+
+    it('moves a cloud provider with the full order and keeps filtered results read-only', async () => {
+      component.providers.set([
+        makeProvider({ id: 8, name: 'First' }),
+        makeProvider({ id: 10, name: 'Local', provider_type: 'logosnode' }),
+        makeProvider({ id: 5, name: 'Second' }),
+      ]);
+      component.search.set('Second');
+      await component.moveCloudProvider(5, -1);
+      expect(setCloudProviderOrder).not.toHaveBeenCalled();
+      component.search.set('');
+      await component.moveCloudProvider(5, -1);
+      expect(setCloudProviderOrder).toHaveBeenCalledWith([8, 5], [5, 8]);
+      expect(component.cloudOrder()).toEqual([5, 8]);
+      expect(component.localProviders().map((p) => p.id)).toEqual([10]);
     });
 
     it('keeps the search across both lists', () => {

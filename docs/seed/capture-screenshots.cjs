@@ -151,6 +151,14 @@ async function details(page, text, open = true) {
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+async function providerKeyDialog(page, provider, action) {
+  await page.goto(BASE + "/providers");
+  await settle(page);
+  await page.getByRole("button", { name: "Edit provider " + provider, exact: true }).filter({ visible: true }).click();
+  await button(page, action).click();
+  await page.getByText(action + " API key for " + provider + "?", { exact: true }).waitFor();
+}
+
 // The Providers page with the documentation worker expanded to its node models.
 async function expandWorker(page) {
   await page.goto(BASE + "/providers");
@@ -586,6 +594,29 @@ const SHOTS = [
       await p.getByText(/I verified EU processing/).waitFor();
     },
     after: (p) => p.keyboard.press("Escape"),
+  },
+  {
+    file: "roles/logos-admin-rotate-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-remove-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Remove"),
+  },
+  {
+    file: "roles/logos-admin-rotate-worker-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Local Worker", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-worker-key-created.png", user: ADMIN, full: true,
+    go: async (p) => {
+      await providerKeyDialog(p, "Docs Local Worker", "Rotate");
+      // The documentation dialog displays a disposable example and keeps the seeded worker online.
+      await p.route("**/logosdb/providers/*/rotate_worker_key", (route) =>
+        route.fulfill({ json: { api_key: "docs-example-worker-key" } }), { times: 1 });
+      await button(p, "Rotate").click();
+      await p.getByText("Worker key rotated", { exact: true }).waitFor();
+    },
   },
   {
     file: "roles/logos-admin-add-provider.png",

@@ -7,6 +7,7 @@ import {
   OnDestroy,
   ChangeDetectionStrategy,
 } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { NgTemplateOutlet } from '@angular/common';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../shared/components/modal/modal-confirm/modal-confirm';
@@ -369,6 +370,43 @@ export class Providers implements OnInit, OnDestroy {
   // local one is a worker node with its own models and GPU settings.
   cloudProviders = computed(() => this.filteredProviders().filter((p) => p.provider_type === 'cloud'));
   localProviders = computed(() => this.filteredProviders().filter((p) => p.provider_type !== 'cloud'));
+
+  cloudOrder = computed(() => this.providers().filter((p) => p.provider_type === 'cloud').map((p) => p.id));
+  cloudPositions = computed(() => new Map(this.cloudOrder().map((id, i) => [id, i + 1])));
+  savingOrder = signal(false);
+  orderMessage = signal('');
+  orderError = signal('');
+
+  async moveCloudProvider(id: number, direction: -1 | 1): Promise<void> {
+    if (this.savingOrder() || this.search().trim()) return;
+    const previous = this.cloudOrder();
+    const from = previous.indexOf(id);
+    const to = from + direction;
+    if (from < 0 || to < 0 || to >= previous.length) return;
+    const next = [...previous];
+    [next[from], next[to]] = [next[to], next[from]];
+    this.savingOrder.set(true);
+    this.orderError.set('');
+    this.orderMessage.set('');
+    try {
+      await this.providerService.setCloudProviderOrder(previous, next);
+      const positions = new Map(next.map((providerId, i) => [providerId, i]));
+      this.providers.update((providers) => [
+        ...providers.filter((p) => positions.has(p.id)).sort((a, b) => positions.get(a.id)! - positions.get(b.id)!),
+        ...providers.filter((p) => !positions.has(p.id)),
+      ]);
+      this.orderMessage.set('Routing order saved.');
+    } catch (error) {
+      if (error instanceof HttpErrorResponse && error.status === 409) {
+        this.orderError.set('The list changed. Check the current order and try again.');
+        await this.fetchProviders();
+      } else {
+        this.orderError.set('Could not save the routing order. Please try again.');
+      }
+    } finally {
+      this.savingOrder.set(false);
+    }
+  }
 
   addValid = computed(() => this.addName().trim().length > 0);
   editValid = computed(() => this.editName().trim().length > 0);
