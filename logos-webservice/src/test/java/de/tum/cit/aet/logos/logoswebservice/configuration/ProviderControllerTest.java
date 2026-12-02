@@ -118,6 +118,18 @@ class ProviderControllerTest {
     }
 
     @Test
+    void newlyRegisteredCloudProviderIsLastEvenWhenItsIdIsLower() throws Exception {
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, cloud_provider_type, auth_name, auth_format)
+            VALUES (5900, 'Example new provider', 'https://example.invalid', 'cloud', 'azure', '', '')
+            """);
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(6001))
+            .andExpect(jsonPath("$[1].id").value(5900));
+    }
+
+    @Test
     void configuredCloudOrderSelectsTheNextRequestsResourceWithinTheKeysGrants() throws Exception {
         HttpServer first = cloudResource("resource-one");
         HttpServer second = cloudResource("resource-two");
