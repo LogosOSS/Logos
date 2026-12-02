@@ -225,14 +225,25 @@ def probe():
     reply = call("/v1/rerank", {"model": "contract-rerank", "query": QUESTION, "documents": ["example"]})
     assert reply == {"results": [{"index": 0, "relevance_score": 0.9}]}
     results["rerank"] = reply
+    reply = call(
+        "/v1/chat/completions",
+        {"model": OPENAI_MODEL, "messages": [{"role": "user", "content": QUESTION}]},
+        {"logos-context": "contract-no-answer"},
+    )
+    assert reply["choices"][0]["message"]["content"] == "provider answer"
+    results["context-miss"] = reply
     return results
 
 
 def ledger(rows):
-    assert len(rows) == 18, rows
+    assert len(rows) == 19, rows
     for idx, row in enumerate(rows):
         assert row["status"] == "success" and row["finalized"] and row["ordered"] and row["key"] == 501, row
-        if idx == 17:
+        if idx == 18:
+            assert row["usage"]["billed_requests"] == 1 and row["cost"] == 3440, row
+            assert row["usage"]["billed_input_characters"] == len(QUESTION), row
+            assert row["usage"]["billed_output_characters"] == len("provider answer"), row
+        elif idx == 17:
             assert row["usage"] == {"billed_requests": 1} and row["cost"] == 731, row
         elif idx in (15, 16):
             expected = {"billed_requests": 1, "billed_output_images": 2}

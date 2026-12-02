@@ -63,4 +63,13 @@ func TestQueuedAndMixedCloudDeploymentsKeepSchedulerTariffs(t *testing.T) {
 	if meteredOperation("completions", r, cloud) {
 		t.Error("changed direct JSON tariff")
 	}
+	for _, header := range []string{"policy", "logos-context", "logos_context"} {
+		for _, value := range []string{"", "contract"} {
+			r.Header.Set(header, value)
+			if !meteredOperation("completions", r, cloud) {
+				t.Errorf("missing scheduler tariff for %s=%q", header, value)
+			}
+			r.Header.Del(header)
+		}
+	}
 }
