@@ -41,7 +41,10 @@ def provider(handler, body, payload):
         return False
     path = handler.path.partition("?")[0]
     kind = "application/json"
-    if path.endswith("count_tokens"):
+    if path == "/v1/rerank":
+        assert cloud and payload["model"] == "contract-rerank"
+        reply = encoded({"results": [{"index": 0, "relevance_score": 0.9}]})
+    elif path.endswith("count_tokens"):
         assert native and handler.headers.get("anthropic-version") and "messages" in payload
         reply = encoded({"input_tokens": 19})
     elif path.endswith("input_tokens"):
@@ -219,20 +222,25 @@ def probe():
         if size:
             assert reply["data"][0]["b64_json"] == "A" * (1024 * 1024 + 128)
         results[f"image-{op}"] = len(reply["data"])
+    reply = call("/v1/rerank", {"model": "contract-rerank", "query": QUESTION, "documents": ["example"]})
+    assert reply == {"results": [{"index": 0, "relevance_score": 0.9}]}
+    results["rerank"] = reply
     return results
 
 
 def ledger(rows):
-    assert len(rows) == 17, rows
+    assert len(rows) == 18, rows
     for idx, row in enumerate(rows):
         assert row["status"] == "success" and row["finalized"] and row["ordered"] and row["key"] == 501, row
-        if idx in (15, 16):
+        if idx == 17:
+            assert row["usage"] == {"billed_requests": 1} and row["cost"] == 731, row
+        elif idx in (15, 16):
             expected = {"billed_requests": 1, "billed_output_images": 2}
             if idx == 15:
                 expected["billed_output_pixels"] = 4096
             assert row["usage"] == expected and row["cost"] == (4096 if idx == 15 else 1000), row
         elif 9 <= idx <= 14:
-            assert row["usage"] == {"audio_milliseconds": 3360} and row["cost"] == 6720, row
+            assert row["usage"] == {"audio_milliseconds": 3360, "billed_requests": 1} and row["cost"] == 6720, row
         elif idx in (6, 7):
             assert row["cost"] == 0 and not row["usage"], row
         else:

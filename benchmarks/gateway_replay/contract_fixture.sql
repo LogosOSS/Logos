@@ -78,4 +78,10 @@ INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,se
 SELECT id,662,501,CASE name WHEN 'billed_output_pixels' THEN 'pixel' ELSE 'image' END,
        0,'default','2020-01-01T00:00:00Z',CASE name WHEN 'billed_output_pixels' THEN 1000 ELSE 500000 END
 FROM token_types WHERE name IN ('billed_output_images','billed_output_pixels');
+INSERT INTO models(id,name) VALUES(663,'contract-rerank');
+INSERT INTO model_provider(id,model_id,provider_id) VALUES(663,663,501);
+INSERT INTO team_model_permissions(team_id,model_id) VALUES(501,663);
+INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+SELECT id,663,501,'request',0,'default','2020-01-01T00:00:00Z',731000
+FROM token_types WHERE name='billed_requests';
 COMMIT;

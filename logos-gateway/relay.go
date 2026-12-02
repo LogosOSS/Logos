@@ -356,6 +356,9 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	finishRelay = sync.OnceFunc(g.relayFinished)
 	stopOccupancy := context.AfterFunc(client, finishRelay)
 	defer stopOccupancy()
+	if ok {
+		c.meter = d.meter
+	}
 	if ok && !isSSE && d.transcriptFormat != "" {
 		raw, readErr := io.ReadAll(io.LimitReader(rd, limit+1))
 		t.first, t.end = rd.first, rd.last

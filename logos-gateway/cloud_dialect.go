@@ -41,7 +41,7 @@ func inferenceFields(op, ct string, body []byte) (object, error) {
 			return nil, errors.New("Expected a single multipart text field: " + name)
 		}
 		maxField := int64(8192)
-		if name == "prompt" {
+		if name == "prompt" || name == "input" {
 			maxField = int64(len(body))
 		}
 		value, err := io.ReadAll(io.LimitReader(part, maxField+1))
@@ -58,8 +58,14 @@ func formInferenceField(op, name string) bool {
 		return true
 	case "response_format":
 		return op == "audio/transcriptions" || op == "audio/translations"
-	case "size", "n", "prompt":
+	case "prompt", "input":
+		return true
+	case "size":
+		return isImageOperation(op) || op == "audio/speech"
+	case "n":
 		return isImageOperation(op)
+	case "seconds", "duration", "resolution":
+		return op == "audio/speech"
 	default:
 		return false
 	}
@@ -181,6 +187,9 @@ func cloudRequest(r *http.Request, op string, fields object, body []byte, d *dep
 	endpoint, _ := url.Parse(d.endpoint)
 	pinned := strings.TrimRight(endpointPath(endpoint), "/")
 	claudeEndpoint := strings.HasSuffix(pinned, "/messages")
+	if meteredOperation(op, r, *d) {
+		d.meter = newOperationMeter(op, fields)
+	}
 	if !messages && !(op == "chat/completions" && (native || claudeEndpoint)) {
 		d.transcriptFormat = whisperFormat(op, fields, d.name)
 		d.images = imageRequestBilling(op, fields)

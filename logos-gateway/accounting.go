@@ -114,6 +114,9 @@ func (g *Gateway) settle(id int, t timing, c capture, failure string) error {
 		floor = 0
 	}
 	billable := ledgerCounts(c)
+	if failure == "" && !c.nothing {
+		c.meter.addTo(billable)
+	}
 	if failure != "" {
 		// Failed transfers retain provider-reported usage only.
 		delete(billable, "billed_requests")

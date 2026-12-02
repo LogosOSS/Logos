@@ -63,8 +63,13 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 	var chosen deployment
 	matched := hint == ""
 	pinnedProvider := 0
+	var schedulerPricing bool
 	_, numericHint := strconv.ParseUint(hint, 10, 64)
 	for _, d := range ds {
+		// Local candidates and native Messages deployments use the scheduler's non-token tariffs.
+		endpoint, _, _ := strings.Cut(d.endpoint, "?")
+		schedulerPricing = schedulerPricing || !d.direct() || strings.EqualFold(d.cloudKind, "anthropic") ||
+			strings.HasSuffix(strings.TrimRight(endpoint, "/"), "/anthropic/v1/messages")
 		if hint != "" && hint != strconv.Itoa(d.provider) && (numericHint == nil || !strings.EqualFold(hint, d.providerName)) {
 			continue
 		}
@@ -95,6 +100,7 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 			}
 		}
 	}
+	chosen.schedulerPricing = schedulerPricing
 	return chosen, nil
 }
 

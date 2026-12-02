@@ -17,6 +17,7 @@ import (
 type usage map[string]int64
 
 type capture struct {
+	meter                                 *operationMeter
 	counts                                usage
 	tier, providerError, eventType        string
 	eventStream, final, terminal, nothing bool
@@ -287,6 +288,13 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		typ = c.eventType
 	}
 	c.event(root, nested, typ)
+	if c.meter != nil && c.providerError == "" {
+		target := root
+		if nested != nil {
+			target = nested
+		}
+		c.meter.observe(target, c.eventStream, typ)
+	}
 	if content := c.output(root, typ); content && t.first.IsZero() {
 		t.first = arrived
 	}
@@ -348,6 +356,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 			billable[name] = n
 		}
 	}
+	c.meter.addTo(billable)
 	if len(billable) == 0 {
 		return raw
 	}

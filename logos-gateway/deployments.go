@@ -21,6 +21,8 @@ type deployment struct {
 	extraHeaders                                  http.Header
 	transcriptFormat                              string
 	images                                        *imageBilling
+	meter                                         *operationMeter
+	schedulerPricing                              bool
 	localCandidates                               []int
 }
 
