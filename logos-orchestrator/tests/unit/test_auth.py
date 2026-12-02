@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
-from logos import auth
+from logos import auth, refcache, role_auth
 from logos.dbutils.dbmodules import LoggingLevel
 
 
@@ -35,7 +35,7 @@ class _FakeDBManager:
 
     def get_api_key_by_value(self, key_value: str):
         self.seen_key = key_value
-        return self.row
+        return self.row if self.row and self.row["key_value"] == key_value else None
 
 
 def _patch_db(monkeypatch, row):
@@ -70,6 +70,50 @@ def test_authenticate_api_key_invalid_key_raises_401(monkeypatch):
 
     assert fake_db.seen_key == "bad-key"
     assert exc.value.status_code == 401
+
+
+@pytest.mark.parametrize("authenticate", [auth.authenticate_api_key, auth.authenticate_batch_api_key])
+def test_warm_instances_observe_key_rotation_and_deactivation(monkeypatch, authenticate):
+    fake_db = _patch_db(monkeypatch, _api_key_row("old-key"))
+    instances = [refcache.RefCache(ttl_s=3600), refcache.RefCache(ttl_s=3600)]
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        assert authenticate({"logos-key": "old-key"}).api_key_id == 5
+
+    fake_db.row = _api_key_row("new-key")
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        with pytest.raises(HTTPException) as exc:
+            authenticate({"logos-key": "old-key"})
+        assert exc.value.status_code == 401
+        assert authenticate({"logos-key": "new-key"}).api_key_id == 5
+
+    fake_db.row = None
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        with pytest.raises(HTTPException) as exc:
+            authenticate({"logos-key": "new-key"})
+        assert exc.value.status_code == 401
+
+
+def test_admin_check_observes_committed_role_demotion(monkeypatch):
+    fake_db = _patch_db(monkeypatch, {**_api_key_row(), "role": "logos_admin"})
+    monkeypatch.setattr(role_auth, "authenticate_api_key", auth.authenticate_api_key)
+    request = Request({"type": "http", "headers": [(b"logos-key", b"lg-test-abc")]})
+    assert role_auth.require_logos_admin(request) == "lg-test-abc"
+
+    fake_db.row = {**fake_db.row, "role": "app_developer"}
+    with pytest.raises(HTTPException) as exc:
+        role_auth.require_logos_admin(request)
+    assert exc.value.status_code == 403
+
+
+def test_auth_context_is_independent_for_each_request(monkeypatch):
+    _patch_db(monkeypatch, _api_key_row())
+    first = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
+    second = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
+    first.cloud_rl = {"rpm": 1, "tpm": 2}
+    assert second.cloud_rl is None
 
 
 def test_authenticate_api_key_missing_key_raises_401(monkeypatch):

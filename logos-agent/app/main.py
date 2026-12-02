@@ -24,6 +24,7 @@ from . import (
     conventions,
     db,
     docker_engine,
+    egress_grants,
     github,
     inference_settings,
     memory_budget,
@@ -107,25 +108,26 @@ async def lifespan(_app: FastAPI):
             "keep that out of the agent's reach."
         )
     await memory_budget.establish()
-    await manager.start()
-    triggers.poller.on_queued = manager.scheduler_pass
-    await triggers.poller.start()
-    analysis_triggers.poller.on_queued = manager.scheduler_pass
-    await analysis_triggers.poller.start()
-    await security_incidents.poller.start()
-    logger.info(
-        "agent runner ready: max %s parallel sessions, start below %.0f%% load, " "pause above %.0f%%",
-        settings.max_parallel_sessions,
-        settings.start_below_load * 100,
-        settings.pause_above_load * 100,
-    )
-    try:
-        yield
-    finally:
-        await security_incidents.poller.stop()
-        await analysis_triggers.poller.stop()
-        await triggers.poller.stop()
-        await manager.stop()
+    async with egress_grants.listen():
+        await manager.start()
+        triggers.poller.on_queued = manager.scheduler_pass
+        await triggers.poller.start()
+        analysis_triggers.poller.on_queued = manager.scheduler_pass
+        await analysis_triggers.poller.start()
+        await security_incidents.poller.start()
+        logger.info(
+            "agent runner ready: max %s parallel sessions, start below %.0f%% load, " "pause above %.0f%%",
+            settings.max_parallel_sessions,
+            settings.start_below_load * 100,
+            settings.pause_above_load * 100,
+        )
+        try:
+            yield
+        finally:
+            await security_incidents.poller.stop()
+            await analysis_triggers.poller.stop()
+            await triggers.poller.stop()
+            await manager.stop()
 
 
 app = FastAPI(

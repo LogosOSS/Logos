@@ -199,18 +199,27 @@ services:
   #   python -m harness.stack.compose up --ui
   # ---------------------------------------------------------------------------
 
+  traefik-discovery:
+    profiles: [ui]
+    extends:
+      file: ../../../docker-compose.dev.yaml
+      service: traefik-discovery
+
   traefik:
     profiles: [ui]
     image: traefik:v3.8.0
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web8080.address=:8080"
       - "--api.dashboard=false"
     ports:
       - "${E2E_UI_PORT:-18091}:8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
     labels:
       - "traefik.enable=true"
       - "traefik.http.middlewares.strip-api.stripprefix.prefixes=/api"
@@ -338,6 +347,9 @@ services:
       - "traefik.http.routers.e2e-ui.priority=0"
       - "traefik.http.services.e2e-ui-svc.loadbalancer.server.port=80"
     networks: [e2e]
+
+volumes:
+  traefik-discovery:
 
 networks:
   e2e:

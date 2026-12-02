@@ -124,9 +124,12 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik and the agent runner still mount the host's Docker socket.
-These restrictions do not limit Docker API access through that socket.
-A socket proxy needs a separate design and deployment change.
+Traefik reads Docker metadata through the `traefik-discovery` proxy.
+The proxy mounts the host Docker socket and has no network interface except loopback.
+It listens on a private Unix socket that only Traefik mounts.
+Its policy selects containers in the same Compose project with the label `traefik.enable=true`.
+It hides environment variables and denies container commands, file access, and Docker API writes.
+The agent runner mounts the host Docker socket to manage session containers.
 PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry

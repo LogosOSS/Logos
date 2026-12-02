@@ -4179,7 +4179,7 @@ class DBManager:
         return dict(row) if row else None
 
     def can_create_batch(self, api_key_id: int) -> bool:
-        """Check the active key owner's current role, without the API key cache."""
+        """Check whether the active key and its owner are eligible to create a batch."""
         return bool(
             self.session.execute(
                 text("""

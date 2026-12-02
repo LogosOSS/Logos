@@ -1,10 +1,9 @@
-import hashlib
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
-from logos import agent_credential, batch_credential, refcache
+from logos import agent_credential, batch_credential
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import LoggingLevel
 
@@ -229,14 +228,10 @@ def _auth_context_from_key_row(row: Dict[str, Any]) -> AuthContext:
 
 
 def _lookup_api_key_row(logos_key: str) -> Optional[Dict[str, Any]]:
-    # The digest keeps the bearer value out of cache keys and diagnostics.
-    cache_key = hashlib.sha256(logos_key.encode("utf-8")).hexdigest()
-
-    def _load() -> Optional[Dict[str, Any]]:
-        with DBManager() as db:
-            return db.get_api_key_by_value(logos_key)
-
-    return refcache.get_ref_cache().load(("api_key", cache_key), _load)
+    # All instances must see committed changes to the key and its owner's role
+    # on the next authentication, including changes made by other services.
+    with DBManager() as db:
+        return db.get_api_key_by_value(logos_key)
 
 
 def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[str] = None) -> AuthContext:
@@ -259,8 +254,7 @@ def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[
     try:
         logos_key = _resolve_logos_key(headers)
         if logos_key.startswith(agent_credential.AGENT_CREDENTIAL_PREFIX):
-            # Validate expiry on every request, never via the key cache. A
-            # revoked identity stops accepting even previously issued tokens.
+            # Validate expiry and check the backing identity on every request.
             key_id = agent_credential.resolve_agent_credential(logos_key)
             row = None
             if key_id is not None:

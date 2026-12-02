@@ -19,12 +19,33 @@
 #              with   LOGOS_ALLOW_INSECURE_HTTP=true
 
 services:
+  traefik-discovery:
+    image: ghcr.io/codeswhat/sockguard:3.0.0@sha256:5c30287664fe38b127bf244bee21fe86dc70d8f4beb7c21690627daef3b5ed7a
+    command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
+    # The daemon socket belongs to root on the deployment hosts. The consumer
+    # socket also belongs to root, so Traefik needs no extra capabilities.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    restart: unless-stopped
+    environment:
+      SOCKGUARD_LISTEN_SOCKET: /run/logos-discovery/docker.sock
+      SOCKGUARD_RESPONSE_VISIBLE_RESOURCE_LABELS: "com.docker.compose.project=${COMPOSE_PROJECT_NAME},traefik.enable=true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery
+
   traefik:
     image: traefik:v3.8.0
     container_name: traefik
     restart: unless-stopped
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       # HTTP-only entrypoints (no TLS)
       - "--entrypoints.web.address=:80"
@@ -52,7 +73,7 @@ services:
       - "127.0.0.1:${LOGOS_TRAEFIK_LANDING_PORT:-18443}:80" # landing page
       - "127.0.0.1:${LOGOS_TRAEFIK_UI_PORT:-18081}:8080" # UI + API
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
     labels:
       # strip-api is referenced by routers on multiple app containers (the
       # orchestrator AND the webservice). Define it here on Traefik itself so it
@@ -490,6 +511,7 @@ services:
       - internal
 
 volumes:
+  traefik-discovery:
   data_volume:
   postgres_data:
 
