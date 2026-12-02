@@ -345,6 +345,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.issueBatchCredential(w, r)
 		return
 	}
+	if path == "/internal/nightly-proposal" {
+		g.nightlyProposal(w, r)
+		return
+	}
 	if path == "/internal/provider-spend/status" {
 		g.providerSpendStatus(w, r)
 		return

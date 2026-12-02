@@ -109,16 +109,20 @@ func (a *admission) refreshProviderCaps(ctx context.Context) error {
 	return nil
 }
 
+func internalBearer(r *http.Request) bool {
+	secret := os.Getenv("LOGOS_INTERNAL_SECRET")
+	expected := sha256.Sum256([]byte("Bearer " + secret))
+	actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+	return len(r.Header.Values("Authorization")) == 1 && strings.TrimSpace(secret) != "" && subtle.ConstantTimeCompare(expected[:], actual[:]) == 1
+}
+
 func (g *Gateway) providerSpendStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		reject(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	secret := os.Getenv("LOGOS_INTERNAL_SECRET")
-	expected := sha256.Sum256([]byte("Bearer " + secret))
-	actual := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-	if strings.TrimSpace(secret) == "" || subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
+	if !internalBearer(r) {
 		reject(w, "Invalid internal authorization", http.StatusUnauthorized)
 		return
 	}

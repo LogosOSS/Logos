@@ -34,6 +34,10 @@ var agentOperatingKey = regexp.MustCompile("^[A-Za-z0-9._~+/=-]{1,512}$")
 var agentBeta = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_,. -]*$")
 var agentRetryAfter = regexp.MustCompile("^[0-9]{1,5}$")
 
+const agentLogosProvider = `p.provider_type='cloud' AND p.cloud_provider_type='logos'
+	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
+	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))`
+
 type agentIdentity struct {
 	session           int64
 	provider, modelID int
@@ -58,9 +62,7 @@ func (g *Gateway) lookupAgentGrant(ctx context.Context, hash, tag string, withCr
 	JOIN providers p ON p.id=s.inference_provider_id
 	JOIN model_provider mp ON mp.model_id=m.id AND mp.provider_id=p.id
 	WHERE s.inference_grant_hash=$1 AND s.inference_client_tag=$2
-	AND p.provider_type='cloud' AND p.cloud_provider_type='logos' AND p.base_url=s.inference_base_url
-	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
-	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))
+	AND p.base_url=s.inference_base_url AND `+agentLogosProvider+`
 	AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'`, hash, tag, withCredential).Scan(
 		&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &credential, &permitted)
 	if err == nil {
@@ -170,6 +172,24 @@ func (g *Gateway) serveAgent(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func (g *Gateway) acquireAgentRelay(w http.ResponseWriter) bool {
+	if !g.acquire() {
+		reject(w, "Gateway capacity exhausted", 503)
+		return false
+	}
+	if g.activeRemote.Add(1) > 8 {
+		g.releaseAgentRelay()
+		reject(w, "Agent relay is unavailable", 503)
+		return false
+	}
+	return true
+}
+
+func (g *Gateway) releaseAgentRelay() {
+	g.activeRemote.Add(-1)
+	g.release()
+}
+
 func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, tag, beta string) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -197,17 +217,10 @@ func (g *Gateway) agentMessages(w http.ResponseWriter, r *http.Request, hash, ta
 		reject(w, "Agent relay is unavailable", 503)
 		return
 	}
-	if !g.acquire() {
-		reject(w, "Gateway capacity exhausted", 503)
+	if !g.acquireAgentRelay(w) {
 		return
 	}
-	defer g.release()
-	if g.activeRemote.Add(1) > 8 {
-		g.activeRemote.Add(-1)
-		reject(w, "Agent relay is unavailable", 503)
-		return
-	}
-	defer g.activeRemote.Add(-1)
+	defer g.releaseAgentRelay()
 
 	activity := atomic.Int64{}
 	start := time.Now()

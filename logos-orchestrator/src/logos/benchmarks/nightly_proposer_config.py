@@ -28,8 +28,8 @@ def selection() -> ProposerModel:
 
 
 async def cloud_proposal(body: dict, *, timeout: float) -> str | None:
-    """Let the webservice verify the live Agent pin and call its Logos provider."""
-    base = os.getenv("LOGOS_WEBSERVICE_URL", "").rstrip("/")
+    """Let the gateway verify the live Agent pin and call its Logos provider."""
+    base = os.getenv("LOGOS_INFERENCE_GATEWAY_URL", "").rstrip("/")
     secret = os.getenv("LOGOS_INTERNAL_SECRET", "")
     if not base or not secret:
         return None
