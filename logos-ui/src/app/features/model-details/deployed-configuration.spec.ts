@@ -107,6 +107,43 @@ describe('Deployment status on Overview', () => {
     http.verify();
   });
 
+  it('prefers a complete historical match and only names partial runs with corroborating settings', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    const partial = (id: number, serving: Record<string, unknown>) => {
+      const row = run(id);
+      row.configuration['serving'] = serving;
+      return row;
+    };
+    const legacy = [partial(4, {}), partial(5, { command: 'vllm serve' }), partial(6, { unknown: true })];
+    fixture.componentRef.setInput('runs', legacy);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ deployment });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const caption = () => fixture.nativeElement.querySelector('.deployment-match')?.textContent;
+    expect(caption()).toContain('No verified benchmark');
+
+    const candidates = [...legacy, partial(7, { max_num_seqs: 4 }),
+      partial(8, { max_num_seqs: 4, max_num_batched_tokens: 2048 }),
+      partial(9, { max_num_seqs: 4, max_num_batched_tokens: 2048, kv_cache_dtype: 'fp8' })];
+    fixture.componentRef.setInput('runs', candidates);
+    fixture.detectChanges();
+    expect(caption()).toContain('Benchmark #8 has incomplete settings');
+
+    const historical = run(1);
+    historical.configuration['nightly'] = { baseline_id: 1, series_key: 'previous-release' };
+    fixture.componentRef.setInput('runs', [...candidates, historical]);
+    fixture.detectChanges();
+    expect(caption()).toContain('Historical settings match · benchmark #1');
+    expect(fixture.componentInstance.incompleteRun()).toBeNull();
+    fixture.destroy();
+    http.verify();
+  });
+
   it('only probes stale telemetry while the overview and document are visible', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
     const fixture = TestBed.createComponent(DeployedConfiguration);

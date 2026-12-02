@@ -59,12 +59,12 @@
           <details class="deployment-match"><summary>Benchmark match unverified</summary>
             <p>Worker report missing or inconclusive: {{ missingSettings().join(', ') }}.</p>
           </details>
+        } @else if (historicalMeasurement(); as historical) {
+          <p class="deployment-match">Historical settings match · benchmark #{{ historical.id }}. The measurement environment is unverified.</p>
         } @else if (incompleteRun(); as partial) {
           <details class="deployment-match"><summary>Benchmark match unverified</summary>
             <p>Benchmark #{{ partial.id }} has incomplete settings: {{ partial.fields.join(', ') }}.</p>
           </details>
-        } @else if (historicalMeasurement(); as historical) {
-          <p class="deployment-match">Historical settings match · benchmark #{{ historical.id }}. The measurement environment is unverified.</p>
         } @else {
           <p class="deployment-match">No verified benchmark for these settings.</p>
         }

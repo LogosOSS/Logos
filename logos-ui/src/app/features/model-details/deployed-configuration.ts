@@ -175,18 +175,24 @@ export class DeployedConfiguration implements OnDestroy {
     group.primary.filter(item => !item.captured || item.value === 'Custom').map(item => item.label)));
   readonly incompleteRun = computed(() => {
     const current = this.deployment();
-    if (!current?.available || current.maintenance || current.mixed_configuration || this.deployedRun()) return null;
+    if (!current?.available || current.maintenance || current.mixed_configuration || this.historicalMeasurement()) return null;
+    let best: { id: number; fields: string[]; matches: number } | null = null;
     for (const run of this.runs()) {
       if (run.model_provider_id !== this.pairId()) continue;
       const serving = run.configuration['serving'] as Record<string, unknown> | undefined;
       if (!serving) continue;
-      const missing = reportedSettings(serving).primary.filter(item => !item.captured || item.value === 'Custom');
-      if (missing.length && Object.entries(serving).every(([key, value]) => key === 'command'
-        || missing.some(item => item.key === key) || canonical(current.configuration[key]) === canonical(value))) {
-        return { id: run.id, fields: missing.map(item => item.label) };
+      const parameters = servingConfigurationItems(run);
+      const missing = parameters.filter(item => NIGHTLY_SETTINGS.includes(item.key) && (!item.captured || item.value === 'Custom'));
+      if (!missing.length) continue;
+      const known = parameters.filter(item => item.captured && item.value !== 'Custom');
+      if (!known.length) continue;
+      const conflicts = Object.entries(serving).some(([key, value]) => key !== 'command' && value != null
+        && !missing.some(item => item.key === key) && canonical(current.configuration[key]) !== canonical(value));
+      if (!conflicts && (!best || known.length > best.matches || (known.length === best.matches && run.id > best.id))) {
+        best = { id: run.id, fields: missing.map(item => item.label), matches: known.length };
       }
     }
-    return null;
+    return best;
   });
   readonly settingsHeading = computed(() => {
     const current = this.deployment();
