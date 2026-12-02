@@ -81,7 +81,7 @@ func chooseNamed(ds []deployment, policy namedPolicy, hint, op string) (deployme
 		if !eligibleNamed(d, policy, op) {
 			continue
 		}
-		if chosen.provider == 0 || (d.direct() && !chosen.direct()) || (chosen.direct() == d.direct() && d.provider < chosen.provider) {
+		if chosen.provider == 0 || (d.direct() && !chosen.direct()) || (!d.direct() && !chosen.direct() && d.provider < chosen.provider) {
 			chosen = d
 		}
 	}

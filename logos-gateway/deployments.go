@@ -37,8 +37,9 @@ const deploymentProjection = `SELECT m.id,m.name,p.id,p.provider_type,p.cloud_pr
  WHERE ed.api_key_id=$1`
 
 const (
-	exactDeploymentQuery = deploymentProjection + " AND lower(m.name)=lower($2) ORDER BY p.id"
-	allDeploymentsQuery  = deploymentProjection + " ORDER BY p.id"
+	deploymentOrder      = " ORDER BY p.cloud_routing_position NULLS LAST, p.name"
+	exactDeploymentQuery = deploymentProjection + " AND lower(m.name)=lower($2)" + deploymentOrder
+	allDeploymentsQuery  = deploymentProjection + deploymentOrder
 )
 
 func scanDeployments(ctx context.Context, stmt *sql.Stmt, args ...any) ([]deployment, error) {

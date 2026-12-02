@@ -256,3 +256,66 @@ func TestNamedCloudInferenceWithoutOrchestrator(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedModelAndAliasUseLiveCloudRoutingOrder(t *testing.T) {
+	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable gateway database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int
+	if err = tx.QueryRow(`INSERT INTO providers(name, provider_type, cloud_provider_type, base_url, privacy_level,
+	    auth_name, auth_format,api_key) VALUES('routing-test-cloud','cloud','openai','https://synthetic.example',
+	    'CLOUD_IN_EU_BY_US_PROVIDER','Authorization','Bearer {}','') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO model_provider(provider_id,model_id) VALUES($1,501)",
+		"INSERT INTO team_provider_permissions(provider_id,team_id) VALUES($1,501)",
+	} {
+		if _, err = tx.Exec(stmt, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = tx.Exec("INSERT INTO model_aliases(model_id,alias) VALUES(501,'routing-test-alias')"); err != nil {
+		t.Fatal(err)
+	}
+	exact, err := tx.Prepare(exactDeploymentQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exact.Close()
+	all, err := tx.Prepare(allDeploymentsQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer all.Close()
+	g := Gateway{exactDeployments: exact, allDeployments: all}
+	verify := func(want int) {
+		t.Helper()
+		for _, name := range []string{"bench-cloud-model", "routing-test-alias"} {
+			ds, err := g.deployments(t.Context(), 501, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, denied := chooseNamed(ds, namedPolicy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}, "", "chat/completions")
+			if denied != nil || got.provider != want {
+				t.Fatalf("%s chose %d, want %d: %v", name, got.provider, want, denied)
+			}
+		}
+	}
+	verify(501)
+	if _, err = tx.Exec("UPDATE providers SET cloud_routing_position=(SELECT min(cloud_routing_position)-1 FROM providers) WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	verify(id)
+}
