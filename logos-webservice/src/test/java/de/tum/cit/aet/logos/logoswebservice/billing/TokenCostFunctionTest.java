@@ -641,6 +641,25 @@ class TokenCostFunctionTest {
     }
 
     @Test
+    void logEntryCost_unfinalizedImageRequestRequiresEveryMeasuredTariff() {
+        int image = seedModel();
+        int provider = seedCloudProvider("azure");
+        int entry = seedLogEntry(seedApiKey(seedTeam()), image, provider, "2026-05-10T12:00:00Z");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        seedUsageToken(entry, "image_generation_request", 1);
+        seedUsageToken(entry, "prompt_tokens", 10);
+        seedUsageToken(entry, "completion_tokens", 20);
+        seedUsageToken(entry, "completion_image_tokens", 20);
+
+        String query = "SELECT cost_micro_cents FROM log_entry_cost WHERE log_entry_id = ?";
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isNull();
+        seedPrice(image, provider, "billed_input_uncached", "token", 0, "default", 200000, "2025-01-01");
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isEqualTo(66000L);
+        jdbc.update("UPDATE log_entry SET result_status = 'timeout' WHERE id = ?", entry);
+        assertThat(jdbc.queryForObject(query, Long.class, entry)).isEqualTo(66000L);
+    }
+
+    @Test
     void logEntryCost_failedRequest_billsDeliveredOutputButNotTheRequestFee() {
         int model = seedModel();
         int provider = seedCloudProvider("openai");

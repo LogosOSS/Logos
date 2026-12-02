@@ -130,4 +130,62 @@
              ON log_entry (timestamp_response, id) WHERE billing_issue IS NOT NULL AND billing_notice_id IS NULL;</sql>
         <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_billing_issue_time</sql></rollback>
     </changeSet>
+    <changeSet id="125-image-aware-log-entry-cost" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            CREATE FUNCTION logos_price_recorded_usage(
+                entry_id integer, main_model integer, provider integer, at_time timestamptz, tier text, status text
+            ) RETURNS bigint LANGUAGE sql STABLE SET search_path = public, pg_catalog AS $fn$
+                WITH quantities AS (
+                    SELECT jsonb_object_agg(tt.name, ut.token_count) AS tokens
+                    FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
+                    WHERE ut.log_entry_id = entry_id
+                ), billable AS (
+                    SELECT CASE WHEN status IN ('error', 'timeout') THEN tokens - ARRAY[
+                               'billed_requests', 'billed_input_characters', 'billed_input_pixels', 'billed_input_images',
+                               'billed_input_video_milliseconds', 'billed_input_video_milliseconds_above_8s',
+                               'billed_input_video_milliseconds_above_15s', 'billed_output_images', 'billed_output_pixels',
+                               'billed_output_milliseconds', 'billed_output_milliseconds_1080p', 'billed_output_milliseconds_4k'
+                           ] ELSE tokens END AS usage
+                    FROM quantities
+                )
+                SELECT CASE WHEN iu.log_entry_id IS NOT NULL OR b.usage ? 'image_generation_request'
+                            THEN logos_price_image_request(main_model, provider, at_time, tier, b.usage,
+                                                           iu.model_id, iu.quantities)
+                            ELSE logos_price_usage(main_model, provider, at_time, tier, b.usage)
+                       END
+                FROM billable b LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = entry_id;
+            $fn$;
+
+            CREATE OR REPLACE VIEW log_entry_cost AS
+            SELECT le.id AS log_entry_id, le.api_key_id, le.timestamp_request,
+                   CASE WHEN le.result_status IN ('success', 'error', 'timeout') THEN
+                       CASE WHEN le.cost_finalized THEN le.settled_cost_micro_cents
+                            ELSE logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
+                                     COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, le.result_status::text)
+                       END
+                   END AS cost_micro_cents
+            FROM log_entry le;
+        ]]></sql>
+        <rollback><sql splitStatements="false"><![CDATA[
+            CREATE OR REPLACE VIEW log_entry_cost AS
+            SELECT le.id AS log_entry_id, le.api_key_id, le.timestamp_request,
+                   CASE WHEN le.result_status IN ('success', 'error', 'timeout') THEN
+                       CASE WHEN le.cost_finalized THEN le.settled_cost_micro_cents
+                            ELSE (SELECT logos_price_usage(le.model_id, le.provider_id,
+                                    COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier,
+                                    CASE WHEN le.result_status = 'success' THEN jsonb_object_agg(tt.name, ut.token_count)
+                                         ELSE jsonb_object_agg(tt.name, ut.token_count) - ARRAY[
+                                            'billed_requests', 'billed_input_characters', 'billed_input_pixels',
+                                            'billed_input_images', 'billed_input_video_milliseconds',
+                                            'billed_input_video_milliseconds_above_8s', 'billed_input_video_milliseconds_above_15s',
+                                            'billed_output_images', 'billed_output_pixels', 'billed_output_milliseconds',
+                                            'billed_output_milliseconds_1080p', 'billed_output_milliseconds_4k'] END)
+                                  FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
+                                  WHERE ut.log_entry_id = le.id)
+                       END
+                   END AS cost_micro_cents
+            FROM log_entry le;
+            DROP FUNCTION logos_price_recorded_usage(integer,integer,integer,timestamptz,text,text);
+        ]]></sql></rollback>
+    </changeSet>
 </databaseChangeLog>

@@ -435,37 +435,8 @@ _SETTLED_COST_SNAPSHOT_SQL = """
     UPDATE log_entry le
     SET (settled_cost_micro_cents, billing_issue) = (
         WITH priced AS MATERIALIZED (
-        SELECT CASE WHEN iu.log_entry_id IS NOT NULL OR q.billable ? 'image_generation_request'
-            THEN logos_price_image_request(le.model_id, le.provider_id,
-                COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier,
-                q.billable, iu.model_id, iu.quantities)
-            ELSE logos_price_usage(le.model_id, le.provider_id,
-                COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, q.billable)
-        END AS amount
-        FROM (
-            SELECT jsonb_object_agg(tt.name, ut.token_count) AS tokens
-            FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
-            WHERE ut.log_entry_id = le.id
-        ) amounts
-        CROSS JOIN LATERAL (SELECT CASE WHEN le.result_status IN ('error', 'timeout') THEN
-            amounts.tokens - ARRAY[
-                'billed_requests',
-                'billed_input_characters',
-                'billed_input_pixels',
-                'billed_input_images',
-                'billed_input_video_milliseconds',
-                'billed_input_video_milliseconds_above_8s',
-                'billed_input_video_milliseconds_above_15s',
-                'billed_output_images',
-                'billed_output_pixels',
-                'billed_output_milliseconds',
-                'billed_output_milliseconds_1080p',
-                'billed_output_milliseconds_4k'
-            ]
-        ELSE
-            amounts.tokens
-        END AS billable) q
-        LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = le.id
+            SELECT logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
+                       COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, CAST(le.result_status AS text)) AS amount
         )
         SELECT amount, CASE WHEN amount IS NULL AND le.result_status = 'success'
                             AND EXISTS (SELECT 1 FROM providers p

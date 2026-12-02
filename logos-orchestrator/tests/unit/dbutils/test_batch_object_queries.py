@@ -221,7 +221,7 @@ def test_capability_is_cached_per_provider_with_a_timestamp():
 def test_the_snapshot_statement_the_batch_path_reuses_is_the_shared_one():
     # Guards against the pricing being inlined a second time: both paths format
     # the same statement.
-    assert "logos_price_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
+    assert "logos_price_recorded_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
     assert "{where_clause}" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
 
 

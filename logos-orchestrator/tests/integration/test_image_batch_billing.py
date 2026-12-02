@@ -96,10 +96,11 @@ def image_models(database):
     return provider, chat, image, request, response
 
 
-def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(database, image_models):
+def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(database, image_models, monkeypatch):
     from sqlalchemy import text
 
     from logos.batch_api import _input_model_map, _usage_rows_from_output
+    from logos.dbutils import dbmanager
 
     db = database
     provider, chat, image, request, response = image_models
@@ -128,6 +129,11 @@ def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(
     assert settle("priced") == 1
     assert settle("priced") == 0
     assert tuple(entry("priced")) == (chat, image, 272, 1264700, True, None, 1264700)
+    with monkeypatch.context() as patch:
+        patch.setattr(dbmanager, "_SETTLED_COST_SNAPSHOT_SQL", "SELECT 1 / 0 FROM log_entry le WHERE {where_clause}")
+        assert settle("interrupted") == 1
+    assert settle("interrupted") == 0
+    assert tuple(entry("interrupted")) == (chat, image, 272, None, False, None, 1264700)
     db.session.execute(
         text("""
             DELETE FROM token_prices WHERE model_id=:model AND provider_id=:provider
@@ -135,6 +141,8 @@ def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(
         """),
         {"model": image, "provider": provider},
     )
+    assert tuple(entry("interrupted")) == (chat, image, 272, None, False, None, None)
+    assert entry("priced").cost_micro_cents == 1264700
     assert settle("incomplete-tariff") == 1
     assert tuple(entry("incomplete-tariff")) == (chat, image, 272, None, True, "unknown_price", None)
 
