@@ -262,7 +262,7 @@ Select **Stop benchmark** to cancel the active batch.
 ![Running benchmark status and progress](../static/img/roles/logos-admin-benchmark-status.png)
 
 **Stopped · benchmark window ended** means fewer than half of the test's requests completed successfully before the scheduled end.
-The status card shows how many requests completed when that count is available.
+In **Overview**, expand the last attempt to see its completed request count. The nightly summary shows the result across rounds.
 The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
 Expand **View stop details & configuration** to read the technical reason.
 This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
@@ -271,7 +271,7 @@ This stop alone does not confirm that the worker is ready. Actual worker errors 
 
 The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirmation dialog, single-run charts, batches and failed-model retries.
 
-The **Performance → Overview** section shows **Automatic benchmarks**, **Currently deployed** and **Timeline**.
+The **Performance → Overview** section shows **Workers**, **Currently deployed** and **Timeline**.
 Select **Benchmarks** for manual runs, **Request measurements** for request times, or **Analysis** for comparisons.
 Expand **Benchmark runs** to read saved runs grouped by dataset.
 Without a nightly series, expand **Benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
@@ -296,11 +296,10 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-If the model has more than one worker, then use **Worker** above **Currently deployed** to select one.
+Under **Workers**, select the worker for this model. Each option shows the connection and nightly rotation status.
 This selection changes **Currently deployed** and **Timeline** together.
 Logos gives priority to an online worker with saved measurements.
-The **Timeline** shows up to 6 complete runs for the selected worker and workload.
-It includes the current deployment when a matching measurement is available.
+The **Timeline** initially shows the six most recent completed runs for the selected worker and workload.
 Read the runs from left to right in completion order.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
 A blue ring marks a benchmark with the same settings as the active worker.
@@ -308,7 +307,7 @@ Select **Matches active settings** to find it in a long timeline.
 Select **Last adoption** when available to find the last confirmed adoption if the live settings cannot be matched.
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
-Select **Show all** to see older runs.
+Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
 Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the same-round baseline.
@@ -318,16 +317,16 @@ A baseline shows its own throughput and 0% change. Missing comparisons show why 
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
 
-![Performance overview with nightly rotation tiles, a worker selection, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+![Worker selection, nightly rotation status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
 
-Read **Currently deployed** below **Automatic benchmarks** in **Performance → Overview**.
+Read **Currently deployed** below **Workers** in **Performance → Overview**.
 Check which worker reported the state and when it sent its runtime report.
-Select **Refresh** to request the current state from this worker.
+The open overview updates the report automatically.
 For an active replica, check the following settings.
 
 - The maximum number of sequences.
 - The maximum number of tokens per batch.
-- The data type for the KV cache.
+- The KV cache data type. **Auto** means vLLM selects the type. The card includes the resolved precision when available.
 - The prefix caching setting.
 - The speculative decoding configuration.
 
@@ -374,13 +373,13 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 
 1. Open a model from **Models**.
 2. Select **Performance**.
-3. Under **Automatic benchmarks**, select the tile for the worker.
+3. Under **Workers**, select the worker and open **Edit schedule**.
 4. Check the time window and **Request workload**. Apply any dataset change.
 5. Select **Enable automatic benchmarks**. If the button is unavailable, then read the message.
 
 ![Nightly schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
 
-The worker tile then shows **Enabled** with a green dot.
+The worker then shows **Nightly enabled**.
 The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
 Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
@@ -399,7 +398,7 @@ Eligible improvements over the current baseline apply automatically after the wo
 Otherwise, production settings return after each round. The pairs take turns until the window ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The notification shows the result and the last interruption reason, if available.
+The notification summarizes the result. Select anywhere on the notification to mark it as read.
 Select **View benchmark** with its number to open the benchmark dialog.
 The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
@@ -415,7 +414,7 @@ Close the dialog to return to the same worker and timeline position.
 
 ![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
-Select the worker tile to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
+Open **Edit schedule** for the selected worker to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
 Logos checks GPU memory for the benchmark lane and its warm-up before the round.
 If the worker needs more GPU memory, then the schedule shows **Waiting for GPU capacity**.
@@ -432,10 +431,10 @@ See [deployment-specific request sources](../admin/nightly-benchmarks.md#deploym
 
 To remove the pair from the nightly rotation:
 
-1. Under **Automatic benchmarks**, select the tile for the worker.
+1. Under **Workers**, select a worker and open **Edit schedule**.
 2. Select **Disable nightly runs**.
 3. Read the dialog and select **Disable**.
-4. Check for **Disabled** and a gray dot on the worker tile.
+4. Check that the selected worker shows **Nightly disabled**.
 
 Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.

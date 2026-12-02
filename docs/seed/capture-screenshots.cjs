@@ -239,12 +239,14 @@ async function setNightly(page, enabled) {
     await customization.waitFor({ state: "hidden" });
   }
   await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: "Overview", exact: true }).click();
-  const rotation = page.getByRole("region", { name: "Automatic benchmarks", exact: true });
-  const tile = rotation.getByRole("button", { name: /^Docs Local Worker (Enabled|Disabled)\b/ });
+  const rotation = page.getByRole("region", { name: "Workers", exact: true });
+  const tile = rotation.getByRole("button", { name: /^Docs Local Worker .*Nightly (enabled|disabled)\b/i });
   await tile.waitFor();
-  if (await tile.getAttribute("aria-expanded") === "false") await tile.click();
+  if (await tile.getAttribute("aria-pressed") !== "true") await tile.click();
+  const schedule = rotation.locator("details").filter({ has: page.getByText("Edit schedule", { exact: true }) });
+  if ((await schedule.getAttribute("open")) === null) await schedule.locator("summary").first().click();
   const worker = rotation.getByRole("region", { name: "Docs Local Worker", exact: true });
-  if ((await tile.textContent()).includes("Enabled") === enabled) return;
+  if (/Nightly\s+enabled/i.test(await tile.textContent()) === enabled) return;
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
@@ -252,7 +254,7 @@ async function setNightly(page, enabled) {
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
     await button(dialog, "Disable").evaluate(b => b.click());
   }
-  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
+  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker .*Nightly enabled\b/i : /^Docs Local Worker .*Nightly disabled\b/i }).waitFor();
   await page.waitForTimeout(600);
 }
 
@@ -868,6 +870,7 @@ const SHOTS = [
     needs: "LOGOS_DOCS_WINDOW_ENDED=true request-workload-example.py seed",
     go: async (p, ids) => {
       await resultsView(p, ids);
+      await p.getByText("Last attempt stopped at the end of the maintenance window", { exact: true }).click();
       await p.getByRole("status", { name: "Benchmark stopped" }).waitFor();
     },
   },
@@ -876,7 +879,10 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["What does Logos check?"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids);
+      await p.getByRole("region", { name: "Performance timeline" }).getByText("What does Logos check?", { exact: true }).click();
+    },
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",

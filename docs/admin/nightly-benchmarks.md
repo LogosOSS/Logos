@@ -4,8 +4,8 @@ title: Nightly Benchmarks
 
 # Nightly Benchmarks
 
-Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Automatic benchmarks**.
-Each worker tile shows its rotation status. Select a tile to see its request workload and the shared maintenance window.
+Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Workers**.
+Each worker shows its connection and nightly rotation status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
 The scheduler measures the worker's current settings first and uses each result to select a trial.
 
 Schedules are off by default and persist in PostgreSQL. The nightly plan is independent
@@ -21,7 +21,7 @@ for screenshots of the schedule controls.
 
 1. Sign in as a Logos Admin and open **Models**.
 2. Open the model's **Model Details → Performance** tab.
-3. In **Overview**, select the worker tile under **Automatic benchmarks**.
+3. In **Overview**, select the worker under **Workers** and open **Edit schedule**.
 4. Review the time window and **Request workload**. Apply any dataset change before enabling the schedule.
 5. Select **Enable automatic benchmarks**. The worker shows any missing prerequisite beside the controls.
 6. Check for **Enabled** and a green dot beside the worker.
@@ -31,7 +31,7 @@ Open **Statistics → Maintenance** to change the daily window for all automatic
 Use **Typical hourly request load** to choose a time of low demand. Select the start and end in the displayed time zone, then **Save window**.
 The end must be on the same day and more than 10 minutes after the start.
 The new times apply at the next scheduler check, including the end-of-window rule for an active benchmark. Changing the window can admit a previously tested pair again that day within its existing daily quota slot.
-To remove one pair from rotation, select **Disable nightly runs** on its worker tile, then confirm **Disable**.
+To remove one pair from rotation, select **Disable nightly runs** under **Edit schedule**, then confirm **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.
@@ -159,7 +159,7 @@ Hugging Face runs retain the original production settings.
 
 ## Fixed Request Workloads
 
-Select the worker tile under **Automatic benchmarks**. **Request workload** shows the dataset in use for this worker.
+Select the worker and open **Edit schedule**. **Request workload** shows the dataset in use for this worker.
 Select **Change dataset** to see the available choices. Logos groups saved snapshots by source and the shared part of their name.
 If an entry has several snapshots, select a specific snapshot before you apply the change.
 
@@ -277,23 +277,24 @@ After an application restart, recovery completes the recorded adoption or restor
 A disabled schedule cancels pending adoption.
 The round report identifies an adopted benchmark or an adoption failure.
 
-If the model has more than one worker, then use **Worker** in **Performance → Overview**.
+If the model has more than one worker, then select a worker under **Workers** in **Performance → Overview**.
 The selection changes **Currently deployed** and **Timeline**.
 Each completed run has one dot. Runs appear from left to right in completion order.
 The vertical axis shows output tokens per second (tok/s). Each stem starts at zero. An open circle marks a baseline.
 Trials show their change from the baseline of the same round, if available.
 Slower runs and excluded trials remain visible. Select a run to open its configuration and result in a dialog.
-The collapsed timeline shows up to six runs, including the current deployment when measured.
+The collapsed timeline shows the six most recent runs when available.
 A blue ring marks a benchmark with the same settings as the active worker.
-Select **Matches active settings** to find it or **Show all** to see the full timeline.
+Select **Show all** to open the full timeline at the newest run. Scroll left to see earlier runs.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
 The timeline separates workloads and test settings. Measurements can span worker releases.
 Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
 **Currently deployed** shows the worker's latest runtime report for the selected model.
 Check the worker state and the time of its report.
-Select **Refresh** to request the current state from the worker.
+The open overview updates the worker report automatically. A stale report triggers a new request to the worker.
 
-For an active replica, the card shows the reported serving settings.
+For an active replica, the card shows the reported serving settings. **Auto** means vLLM selects the KV cache data type.
+The card can also show the resolved data type when the engine reports it. For N-gram decoding, it shows the number of draft tokens.
 A sleeping or stopped lane can still report its configuration.
 If the model has no active lane, then the card shows any explicit settings the worker reports for it.
 During a benchmark or recovery, the card identifies temporary settings.
@@ -329,7 +330,7 @@ Logos retries failed notification delivery, including outside the maintenance wi
 A stable event key prevents duplicate notifications after a retry or application restart.
 When a changed window runs again on the same day, that run has its own completion notification and round counts.
 Logos Admins receive a notification with the nightly outcome.
-The notification shows the last interruption reason and the number of retry rounds.
+The notification summarizes the outcome. Select it to mark it as read.
 Select **View benchmark** with its number to open the measurement in **Model Details → Performance**.
 The page selects its dataset and shows the result, baseline, percentage change and changed parameters.
 This link remains available after the notification is read.

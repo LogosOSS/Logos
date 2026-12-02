@@ -57,18 +57,17 @@ Each run preserves the source prompts, inference controls and output limits.
 The Hugging Face dataset, prompt column, seed and output-limit controls do not apply to these runs.
 Select **Concurrent** and set **Concurrent requests** to use the same load for each configuration.
 Batch configurations keep the selected saved dataset. They cannot vary its request count, seed or output limits.
-Under **Performance → Overview → Automatic benchmarks**, select the worker tile.
+Under **Performance → Overview → Workers**, select a worker and open **Edit schedule**.
 Create a saved dataset under **Request workload** before selecting it here.
 
 ![Manual benchmark with a saved request dataset](/img/roles/logos-admin-benchmark-saved-requests.png)
 
 ### Desktop Example
 
-**Performance → Overview** shows **Automatic benchmarks**, **Currently deployed** and **Timeline**.
-If the model has more than one worker, then use **Worker** to change **Currently deployed** and **Timeline**.
+In **Performance → Overview**, select a worker under **Workers** to change **Currently deployed** and **Timeline** together.
 Read **Currently deployed** for the selected worker's reported state and settings.
-Select **Refresh** to request a new report from the worker.
-To compare a trial with its baseline, select the trial in **Timeline**.
+The open overview updates the worker report automatically.
+The chart shows the dataset, requests per run and concurrency. Select a trial to compare it with its baseline.
 Select **Benchmarks** to configure a manual run.
 Select **Request measurements** for production request times, or **Analysis** for comparisons and saved configurations.
 Expand **Overview → Benchmark runs** for the history. Active jobs remain visible in every section.
