@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import binascii
 import datetime
 import hmac
 import json
@@ -39,12 +37,11 @@ from logos.anthropic_compat import (
     MessagesStreamTranslator,
     UpstreamDialect,
     from_message,
-    is_messages_path,
     stream_translator,
     translate_error,
     translate_response,
 )
-from logos.anthropic_compat.common import sse
+from logos.asyncio_tasks import cancel_and_collect
 from logos.auth import AuthContext, authenticate_api_key, initialize_rate_limits, resolve_log_level
 from logos.batch_api import batch_reconciler_loop, handle_batch_api_request
 from logos.batch_local import local_batch_runner_loop
@@ -67,7 +64,8 @@ from logos.capacity.demand_tracker import DemandTracker
 from logos.classification.classification_balancer import Balancer
 from logos.classification.classification_manager import ClassificationManager
 from logos.client_tags import ClientTagCancellationMiddleware
-from logos.context_budget import estimate_prompt_tokens, required_context_tokens
+from logos.context_budget import estimate_prompt_tokens
+from logos.context_windows import prefer_deployments_with_context_room, served_context_window_stats
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import JobStatus
 from logos.dbutils.dbrequest import *  # noqa: F401,F403 - compatibility exports for callers
@@ -84,8 +82,6 @@ from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
 from logos.logosnode_snapshot import (
-    _lane_served_context_window,
-    _profile_native_context_length,
     resolve_proxy_model_from_deployments,
 )
 from logos.middleware import APIPrefixStripperMiddleware
@@ -100,6 +96,7 @@ from logos.pipeline.effort_normalization import (
     parse_effort_rejection,
 )
 from logos.pipeline.executor import ExecutionResult, Executor, StreamingExecutionStatus
+from logos.pipeline.inference_response import decode_worker_response, job_response_data
 from logos.pipeline.latency_store import LatencyStore
 from logos.pipeline.pipeline import PipelineRequest, RequestPipeline, queue_role_rank
 from logos.queue.priority_queue import PriorityQueueManager
@@ -125,7 +122,21 @@ from logos.sdi.azure_facade import AzureSchedulingDataFacade
 from logos.sdi.cloud_model_sync import CloudModelSyncService
 from logos.sdi.logosnode_facade import LogosNodeSchedulingDataFacade
 from logos.sdi.providers.azure_provider import extract_azure_deployment_name
-from logos.stream_drain import UsageDrainIterator, UsageDrainResponse
+from logos.stream_drain import (
+    STREAM_FAILURE_AT,
+    UnconsumedStreamCleanup,
+    UsageDrainIterator,
+    UsageDrainResponse,
+    chunks_with_arrival,
+    discard_response,
+)
+from logos.stream_keepalive import (
+    KEEPALIVE,
+    instream_error_frames,
+    instream_sync_frames,
+    keepalive_body,
+    supports_keepalive,
+)
 from logos.terminal_logging import (
     GREEN,
     RED,
@@ -268,46 +279,32 @@ def _record_azure_rate_limits(
         return
 
     headers_lower = {k.lower(): v for k, v in headers.items()}
-    remaining_requests = headers_lower.get("x-ratelimit-remaining-requests")
-    remaining_tokens = headers_lower.get("x-ratelimit-remaining-tokens")
-
     provider_metrics = {}
-    if remaining_requests is not None:
-        try:
-            provider_metrics["azure_rate_remaining_requests"] = int(remaining_requests)
-        except (TypeError, ValueError):
-            pass
-    if remaining_tokens is not None:
-        try:
-            provider_metrics["azure_rate_remaining_tokens"] = int(remaining_tokens)
-        except (TypeError, ValueError):
-            pass
+    for unit in ("requests", "tokens"):
+        value = headers_lower.get(f"x-ratelimit-remaining-{unit}")
+        if value is not None:
+            with suppress(TypeError, ValueError):
+                provider_metrics[f"azure_rate_remaining_{unit}"] = int(value)
 
     if provider_metrics:
         _pipeline.record_provider_metrics(request_id, provider_metrics)
 
 
-def _discard_in_flight(request_id: Optional[str], result_status: str) -> None:
-    """Stop counting a request that ended without reaching ``record_complete``.
-
-    Metrics only — the caller persists the log row itself. Safe to call for a
-    request that was already settled, or one that never got as far as being
-    enqueued.
-    """
-    if not request_id:
-        return
-    # `_pipeline` is bound by start_pipeline(), not at module scope, so before
-    # startup the *name* does not exist — a bare reference raises NameError
-    # rather than yielding None. This runs on the failure path, which is
-    # reachable before the pipeline is up: a request arriving during the
-    # startup grace period is rejected without one.
+def _settle_in_flight(request_id: Optional[str], result_status: str) -> dict:
+    """Collect lifecycle metrics before discarding the in-flight request that holds them."""
     pipeline = globals().get("_pipeline")
-    if pipeline is None:
-        return
+    if not request_id or pipeline is None:
+        return {}
+    metrics = {}
+    try:
+        metrics = pipeline.take_monitoring_buffer(request_id)
+    except Exception:
+        logger.debug("Failed to drain monitoring buffer for %s", request_id, exc_info=True)
     try:
         pipeline.discard_request(request_id, result_status)
-    except Exception:  # noqa: BLE001 — monitoring must never break a request
+    except Exception:
         logger.debug("Failed to discard in-flight state for %s", request_id, exc_info=True)
+    return metrics
 
 
 def _record_rate_limit_admission(request_id: Optional[str], admitted: bool) -> None:
@@ -365,27 +362,7 @@ def _record_log_failure(
     classification_stats: Optional[Dict[str, Any]] = None,
     scheduling_stats: Optional[Dict[str, Any]] = None,
 ) -> None:
-    # Drain the recorder's buffered lifecycle fields before the in-flight
-    # settlement below pops the request state: this write is the request's
-    # terminal one, and it must carry the same metric fields the recorder's
-    # sequential writes used to produce .
-    buffered_metrics: Dict[str, Any] = {}
-    if request_id:
-        pipeline = globals().get("_pipeline")
-        if pipeline is not None:
-            try:
-                buffered_metrics = pipeline.take_monitoring_buffer(request_id)
-            except Exception:  # noqa: BLE001 — monitoring must never break a request
-                logger.debug("Failed to drain monitoring buffer for %s", request_id, exc_info=True)
-
-    # Close out the in-flight accounting first, and unconditionally: this is
-    # the common funnel for terminal failures that write the log row
-    # themselves (client disconnect, rate-limit and budget rejects), and
-    # none of them used to tell the recorder the request had ended. It also
-    # has to happen for requests without a log row — the `not log_id` return
-    # below is about persistence, not about whether the request finished.
-    _discard_in_flight(request_id, result_status)
-
+    buffered_metrics = _settle_in_flight(request_id, result_status)
     if not log_id:
         return
 
@@ -481,16 +458,6 @@ async def _route_with_settlement(settlement: _RoutingSettlement, **kwargs):
         _routing_settlement.reset(token)
 
 
-def _discard_interrupted_monitoring(request_id: Optional[str]) -> None:
-    pipeline = globals().get("_pipeline")
-    if request_id and pipeline is not None:
-        try:
-            pipeline.take_monitoring_buffer(request_id)
-        except Exception:  # noqa: BLE001 — monitoring must never break a request
-            logger.debug("Failed to drain monitoring buffer for %s", request_id, exc_info=True)
-    _discard_in_flight(request_id, "error")
-
-
 def _close_interrupted_request(
     log_ref, request_id: Optional[str], settlement: Optional[_RoutingSettlement] = None
 ) -> None:
@@ -498,7 +465,7 @@ def _close_interrupted_request(
     if settlement is not None and settlement.execution_owns_request:
         return
     if not log_ref:
-        _discard_interrupted_monitoring(request_id)
+        _settle_in_flight(request_id, "error")
         return
     try:
         with DBManager() as db:
@@ -507,7 +474,7 @@ def _close_interrupted_request(
                 log_id, "Request interrupted before it was forwarded."
             )
         if closed:
-            _discard_interrupted_monitoring(request_id)
+            _settle_in_flight(request_id, "error")
     except Exception:
         logger.exception("Failed to close interrupted request %s", request_id)
 
@@ -1111,7 +1078,7 @@ async def _filter_logosnode_deployments(
     DB deployment assignment AND node capabilities.
 
     When ``payload`` is given, also prefers the workers whose served context
-    window fits the request; see :func:`_prefer_deployments_with_context_room`.
+    window fits the request; see :func:`prefer_deployments_with_context_room`.
     """
     if not deployments:
         return []
@@ -1158,152 +1125,9 @@ async def _filter_logosnode_deployments(
     # transcription hint of a few words and says nothing about how much context
     # the request needs. Leave their routing alone.
     if payload is not None and not is_multipart_payload(payload):
-        filtered = _prefer_deployments_with_context_room(filtered, payload, _local_name_lookup)
+        filtered = prefer_deployments_with_context_room(filtered, payload, _local_name_lookup, _logosnode_registry)
 
     return filtered
-
-
-def _provider_served_context_windows() -> dict[tuple[int, str], int]:
-    """(provider_id, model name) -> smallest window that worker serves for it.
-
-    Per worker rather than per model, which is what routing needs: the
-    model-level minimum in :func:`_served_context_window_stats` is the floor
-    across the whole cluster and says nothing about which node is the roomy
-    one. A worker running several lanes for the same model is reduced to its
-    narrowest, since any of them may take the request.
-
-    A worker that has no lane of a model yet counts with the widest window its
-    profile allows there. A lane loaded for the request cannot be wider than
-    that, so the ceiling is enough to tell that such a worker offers no more
-    room than the ones already serving the model.
-    """
-    windows: dict[tuple[int, str], int] = {}
-    try:
-        provider_ids = _logosnode_registry.active_provider_ids()
-    except Exception:
-        return windows
-    for provider_id in provider_ids:
-        snap = _logosnode_registry.peek_runtime_snapshot(provider_id)
-        runtime = (snap or {}).get("runtime")
-        if not isinstance(runtime, dict):
-            continue
-        lanes = runtime.get("lanes")
-        if not isinstance(lanes, list):
-            continue
-        model_profiles = runtime.get("model_profiles")
-        if not isinstance(model_profiles, dict):
-            model_profiles = {}
-        models_with_lane: set[str] = set()
-        for lane in lanes:
-            if not isinstance(lane, dict):
-                continue
-            if lane.get("model"):
-                models_with_lane.add(lane["model"])
-            window = _lane_served_context_window(lane, model_profiles)
-            if window <= 0:
-                continue
-            key = (int(provider_id), lane["model"])
-            windows[key] = min(windows[key], window) if key in windows else window
-        for model_name, profile in model_profiles.items():
-            # A lane whose window the worker did not report stays unknown.
-            if model_name in models_with_lane or not isinstance(profile, dict):
-                continue
-            ceiling = _profile_native_context_length(profile)
-            if ceiling > 0:
-                windows[(int(provider_id), model_name)] = ceiling
-    return windows
-
-
-def _prefer_deployments_with_context_room(
-    deployments: list[Deployment],
-    payload: dict,
-    model_names: dict[int, str],
-) -> list[Deployment]:
-    """Drop workers whose context window is too narrow for this request.
-
-    A model can be placed with very different windows on different nodes: the
-    planner gives a lane as much context as the node's free KV cache allows,
-    so the same model may serve 262144 tokens on one worker and a fraction of
-    that on another. Routing a long conversation to the narrow one earns a 400
-    from vLLM even though a worker that could have answered was idle next to
-    it.
-
-    So: estimate what the request needs (prompt + its own output reservation +
-    the same 3000-token margin Claude Code keeps) and keep only the workers
-    that offer it.
-
-    Deliberate escape hatches, because this filter runs on an estimate:
-
-    * A worker whose window is unknown is always kept. ``max_model_len`` is
-      absent for cloud providers and for a vLLM lane the worker has not
-      reported a window for — neither is evidence of a *narrow* window. A
-      worker without a lane of the model is not unknown: it is judged by the
-      widest window its profile allows, so it cannot outlast peers that
-      already serve the model at that same width.
-    * A model is never filtered out entirely. If every lane of a model has a
-      known window that is too narrow, the widest of them is kept anyway.
-      Downstream, proxy mode narrows this list to the requested model and
-      turns an emptied model into a 404 "no deployment found" that hides the
-      real state; the engine, by contrast, either serves the request or
-      answers its own honest 400 — which is what the client should see.
-    * When no worker is left, the widest ones are returned instead of nothing,
-      so the request fails upstream exactly as it did before this filter
-      existed.
-    """
-    required = required_context_tokens(payload)
-    if required is None:
-        return deployments
-
-    windows = _provider_served_context_windows()
-    if not windows:
-        return deployments
-
-    def _window_of(deployment: Deployment) -> Optional[int]:
-        if _normalize_provider_type(deployment.get("type")) != "logosnode":
-            return None
-        model_name = model_names.get(int(deployment["model_id"]))
-        if not model_name:
-            return None
-        return windows.get((int(deployment["provider_id"]), model_name))
-
-    # Models whose known windows are all too narrow. Keep their widest lane
-    # anyway: proxy mode narrows the result to the requested model, so an
-    # emptied model would 404 "no deployment found" here, while the engine
-    # would either serve the request or answer its own honest 400.
-    rescued_widest: dict[int, int] = {}
-    by_model: dict[int, list[Deployment]] = {}
-    for deployment in deployments:
-        by_model.setdefault(int(deployment["model_id"]), []).append(deployment)
-    for model_id, model_deployment in by_model.items():
-        if any((_window_of(d) or required) >= required for d in model_deployment):
-            continue
-        widest = max((_window_of(d) for d in model_deployment), default=0)
-        if widest > 0:
-            rescued_widest[model_id] = widest
-            logger.warning(
-                "Context routing: request needs ~%d tokens but the widest served window for "
-                "model %s is %d — keeping the widest lane so the engine can answer",
-                required,
-                model_names.get(model_id, str(model_id)),
-                widest,
-            )
-
-    def _keep(deployment: Deployment) -> bool:
-        if (_window_of(deployment) or required) >= required:
-            return True
-        widest = rescued_widest.get(int(deployment["model_id"]))
-        return widest is not None and (_window_of(deployment) or 0) >= widest
-
-    fitting = [d for d in deployments if _keep(d)]
-    if len(fitting) != len(deployments):
-        logger.info(
-            "Context routing: request needs ~%d tokens; %d of %d deployment(s) serve a wide " "enough window%s",
-            required,
-            len(fitting),
-            len(deployments),
-            f" (+{len(rescued_widest)} widest lane(s) of fully-filtered model(s) kept)" if rescued_widest else "",
-        )
-    return fitting or deployments
 
 
 def _read_lane_locks() -> Optional[list[tuple]]:
@@ -1783,85 +1607,6 @@ def _decision_response_headers(request_id, scheduling_stats) -> Optional[dict]:
     return headers or None
 
 
-_STREAM_END = object()
-
-# Upper bound on pulled-but-undelivered chunks buffered for a slow client. The
-# pump decouples arrival capture from client delivery, but an unbounded buffer
-# would let a pathologically slow client accumulate the whole provider response
-# in memory. Once the buffer is full the pump waits (backpressure) instead of
-# growing without limit; normal clients never fill it, so their arrivals stay
-# captured off the client's pace.
-_STREAM_BUFFER_MAX_CHUNKS = 512
-
-# Attribute the arrival pump attaches to a source exception with the instant
-# the failure was observed upstream, so a response stamp can use it without
-# waiting for a slow client to drain buffered chunks.
-_STREAM_FAILURE_AT = "logos_stream_failure_at"
-
-
-async def _chunks_with_arrival(source):
-    """Yield ``(chunk, arrival)`` pairs with arrival decoupled from delivery.
-
-    A background task pulls from ``source`` as fast as data arrives and records
-    each chunk's arrival instant, buffering it for the consumer, which yields at
-    the client's own pace. The recorded arrival therefore reflects when the
-    provider sent the byte, not when the client was ready to take it — what the
-    statistics page's exec figure needs: the provider's own time, without logos'
-    client-delivery wait.
-
-    The buffer is bounded (``_STREAM_BUFFER_MAX_CHUNKS``): a slow client cannot
-    accumulate unbounded provider output. When it fills, the pump waits for
-    room (backpressure) rather than growing memory.
-
-    The source is closed and the pump cancelled when this generator ends,
-    including on a client disconnect (GeneratorExit at the ``yield``). A source
-    exception is re-raised to the consumer (annotated with the upstream failure
-    instant) once the in-flight chunks are drained. The caller must close this
-    generator (e.g. via ``aclosing``) so the cleanup in the finally runs.
-    """
-    queue: asyncio.Queue = asyncio.Queue(maxsize=_STREAM_BUFFER_MAX_CHUNKS)
-
-    async def _pump() -> None:
-        try:
-            # The pump pulls as fast as data arrives. The put is bounded, so a
-            # slow client applies backpressure (the put blocks) once the buffer
-            # is full instead of accumulating the response without limit.
-            async for chunk in source:
-                await queue.put((chunk, datetime.datetime.now(datetime.timezone.utc)))
-        except asyncio.CancelledError:
-            # Client disconnect. The source may be closing already (cancelled
-            # __anext__) or still open (the pump was waiting for buffer room),
-            # so close it unless a concurrent close is in flight.
-            with suppress(RuntimeError):
-                await source.aclose()
-            raise
-        except BaseException as exc:  # noqa: BLE001 - re-raised by the consumer
-            # Stamp the failure where it is observed, upstream, not when the
-            # (possibly slow) client finishes draining buffered chunks.
-            try:
-                setattr(exc, _STREAM_FAILURE_AT, datetime.datetime.now(datetime.timezone.utc))
-            except AttributeError:
-                pass  # exception type does not accept attributes
-            with suppress(RuntimeError):
-                await source.aclose()
-            await queue.put(exc)
-        await queue.put(_STREAM_END)
-
-    pump = asyncio.get_running_loop().create_task(_pump())
-    try:
-        while True:
-            item = await queue.get()
-            if item is _STREAM_END:
-                break
-            if isinstance(item, BaseException):
-                raise item
-            yield item
-    finally:
-        pump.cancel()
-        with suppress(asyncio.CancelledError):
-            await pump
-
-
 def _int_or(value: Any, default: int) -> int:
     try:
         return int(value)
@@ -1895,6 +1640,40 @@ def _is_effort_rejection_body(chunk: Any) -> bool:
     return text.lstrip().startswith("{") and parse_effort_rejection(text) is not None
 
 
+def _record_provider_headers(model_id, provider_id, scheduling_stats, headers):
+    with suppress(Exception):
+        _pipeline.update_provider_stats(model_id, provider_id, headers)
+    with suppress(Exception):
+        _record_azure_rate_limits(scheduling_stats, headers)
+
+
+def _release_scheduler_slot(model_id, provider_id, scheduling_stats):
+    if scheduling_stats and (request_id := scheduling_stats.get("request_id")):
+        try:
+            _pipeline.scheduler.release(model_id, provider_id, scheduling_stats.get("provider_type"), request_id)
+        except Exception as exc:
+            logger.error("Failed to release scheduler resources: %s", exc)
+
+
+def _record_rate_limit_tokens(rl_key, usage_tokens):
+    if rl_key:
+        from logos.rate_limiter import get_rate_limiter
+
+        total = usage_tokens.get("total_tokens") or (
+            usage_tokens.get("prompt_tokens", 0) + usage_tokens.get("completion_tokens", 0)
+        )
+        get_rate_limiter().record_tokens(rl_key, total)
+
+
+def _adapt_rejected_effort(request_id, context, payload, rejection):
+    model_name = getattr(context, "model_name", None)
+    adapted = adapt_payload_after_effort_rejection(payload, model_name, rejection)
+    if adapted is not None:
+        logger.warning("Upstream rejected the reasoning effort for %s; resending once with it adapted", model_name)
+        _record_sent_effort(request_id, adapted)
+    return adapted
+
+
 async def _check_cloud_spend(context, provider_id: int) -> None:
     if context.provider_type == "cloud":
         await provider_spend.check(provider_id)
@@ -1921,9 +1700,9 @@ async def _streaming_response(
     preserving the upstream content type. Mid-stream errors append an
     OpenAI-spec error frame only for SSE responses.
     """
-    from fastapi.responses import JSONResponse, StreamingResponse
-
-    request_id = scheduling_stats.get("request_id") if scheduling_stats else None
+    if scheduling_stats is None:
+        scheduling_stats = {}
+    request_id = scheduling_stats.get("request_id")
     _req_start = time.perf_counter()
 
     # Prepare headers and payload using context resolver
@@ -1934,27 +1713,61 @@ async def _streaming_response(
 
     def process_headers(hdrs: dict):
         upstream_stream_headers.update({str(key).lower(): str(value) for key, value in hdrs.items()})
-        try:
-            _pipeline.update_provider_stats(model_id, provider_id, hdrs)
-        except Exception:
-            pass
-        try:
-            _record_azure_rate_limits(scheduling_stats, hdrs)
-        except Exception:
-            pass
+        _record_provider_headers(model_id, provider_id, scheduling_stats, hdrs)
 
     def _release():
-        """Release scheduler slot (called on early-return error paths)."""
-        if scheduling_stats and scheduling_stats.get("request_id"):
-            try:
-                _pipeline.scheduler.release(
-                    model_id,
+        _release_scheduler_slot(model_id, provider_id, scheduling_stats)
+
+    def finish_stream(stream_log, error_message, *, billable, status, write_error_metrics=False):
+        response_payload = stream_log.response_payload()
+        usage_tokens = _usage_tokens_from_payload(
+            response_payload,
+            prepared_payload,
+            request_path or "",
+            billable_request=billable,
+        )
+        if log_id:
+            with DBManager() as db:
+                db.set_response_payload(
+                    log_id,
+                    response_payload,
                     provider_id,
-                    scheduling_stats.get("provider_type"),
-                    scheduling_stats.get("request_id"),
+                    model_id,
+                    usage_tokens,
+                    policy_id,
+                    classification_stats,
+                    service_tier=extract_service_tier(response_payload),
+                    request_id=scheduling_stats.get("request_id"),
+                    queue_depth_at_arrival=scheduling_stats.get("queue_depth_at_arrival"),
+                    utilization_at_arrival=scheduling_stats.get("utilization_at_arrival"),
                 )
-            except Exception as _e:
-                logger.error(f"Failed to release scheduler resources: {_e}")
+                if write_error_metrics:
+                    db.update_log_entry_metrics(
+                        log_id=log_id,
+                        request_id=request_id,
+                        model_id=model_id,
+                        provider_id=provider_id,
+                        result_status="error",
+                        error_message=error_message,
+                    )
+        _record_rate_limit_tokens(rl_key, usage_tokens)
+        if scheduling_stats:
+            _pipeline.record_completion(
+                request_id=scheduling_stats.get("request_id"),
+                result_status=status,
+                error_message=error_message,
+                cold_start=scheduling_stats.get("is_cold_start"),
+                usage_tokens=usage_tokens,
+            )
+        _log_request_completion(
+            model_id=model_id,
+            request_id=request_id,
+            start_time=_req_start,
+            usage=stream_log.usage(),
+            status=status,
+            is_streaming=True,
+        )
+        _release()
 
     def _pre_stream_error_response(status_code: int, body: Any, error_message: str):
         """Record an error that occurred before a streaming response was committed."""
@@ -1977,13 +1790,9 @@ async def _streaming_response(
                         {},
                         policy_id,
                         classification_stats,
-                        request_id=(scheduling_stats.get("request_id") if scheduling_stats else None),
-                        queue_depth_at_arrival=(
-                            scheduling_stats.get("queue_depth_at_arrival") if scheduling_stats else None
-                        ),
-                        utilization_at_arrival=(
-                            scheduling_stats.get("utilization_at_arrival") if scheduling_stats else None
-                        ),
+                        request_id=scheduling_stats.get("request_id"),
+                        queue_depth_at_arrival=scheduling_stats.get("queue_depth_at_arrival"),
+                        utilization_at_arrival=scheduling_stats.get("utilization_at_arrival"),
                     )
                     db.update_log_entry_metrics(
                         log_id=log_id,
@@ -1992,7 +1801,7 @@ async def _streaming_response(
                         provider_id=provider_id,
                         result_status="error",
                         error_message=error_message,
-                        cold_start=(scheduling_stats.get("is_cold_start") if scheduling_stats else None),
+                        cold_start=scheduling_stats.get("is_cold_start"),
                     )
             except Exception:
                 logger.exception(
@@ -2056,7 +1865,7 @@ async def _streaming_response(
                 on_sent=(lambda: _pipeline.record_provider_call(request_id)) if request_id else None,
             )
 
-        unconsumed_cleanup = _UnconsumedStreamCleanup(None, _release)
+        unconsumed_cleanup = UnconsumedStreamCleanup(None, _release)
 
         async def logosnode_streamer():
             # Discard of a never-started body cannot run this generator's finally;
@@ -2075,7 +1884,7 @@ async def _streaming_response(
             # is recorded as a disconnect even when its partial usage is billed.
             stream_completed = False
             # The provider's last byte is the last chunk off the worker stream.
-            # _chunks_with_arrival captures each chunk's arrival on a
+            # chunks_with_arrival captures each chunk's arrival on a
             # background pump (independent of the client's pace), so this holds
             # the last chunk's arrival — not the moment the loop ends, which
             # under backpressure would be after the client already took it.
@@ -2113,7 +1922,7 @@ async def _streaming_response(
                             if not lane or not lane.get("lane_id"):
                                 raise LogosNodeCommandError("No routable lane available for stream retry")
                             lane_id = str(lane["lane_id"])
-                        async with aclosing(_chunks_with_arrival(_new_logosnode_chunk_iter(lane_id))) as wrapped:
+                        async with aclosing(chunks_with_arrival(_new_logosnode_chunk_iter(lane_id))) as wrapped:
                             async for chunk, arrival in wrapped:
                                 if not produced and not effort_retried and _is_effort_rejection_body(chunk):
                                     held_rejection = chunk
@@ -2137,16 +1946,9 @@ async def _streaming_response(
                                 yield chunk
                     except Exception as e:
                         if held_rejection is not None and not produced:
-                            adapted = adapt_payload_after_effort_rejection(
-                                stream_payload, getattr(context, "model_name", None), held_rejection
-                            )
+                            adapted = _adapt_rejected_effort(request_id, context, stream_payload, held_rejection)
                             if adapted is not None:
-                                logger.warning(
-                                    "Upstream rejected the reasoning effort for %s; resending once with it adapted",
-                                    getattr(context, "model_name", None),
-                                )
                                 stream_payload = adapted
-                                _record_sent_effort(request_id, stream_payload)
                                 effort_retried = True
                                 continue
                             # Nothing to adapt: the client gets the upstream's
@@ -2179,7 +1981,7 @@ async def _streaming_response(
                         # should count that wait as provider run time, which
                         # last_chunk_at would omit.
                         if request_id:
-                            _pipeline.record_provider_response(request_id, at=getattr(e, _STREAM_FAILURE_AT, None))
+                            _pipeline.record_provider_response(request_id, at=getattr(e, STREAM_FAILURE_AT, None))
                             provider_response_stamped = True
                         raise e
                     if held_rejection is not None:
@@ -2226,56 +2028,9 @@ async def _streaming_response(
                 ) and stream_log.upstream_error is None
                 if billable:
                     stream_log.estimate_disconnected_usage(prepared_payload, estimate_unseen_prompt=True)
-                response_payload = stream_log.response_payload()
-                usage_tokens = _usage_tokens_from_payload(
-                    response_payload,
-                    prepared_payload,
-                    request_path or "",
-                    billable_request=billable,
+                finish_stream(
+                    stream_log, error_message, billable=billable, status="error" if error_message else "success"
                 )
-                if log_id:
-                    with DBManager() as db:
-                        db.set_response_payload(
-                            log_id,
-                            response_payload,
-                            provider_id,
-                            model_id,
-                            usage_tokens,
-                            policy_id,
-                            classification_stats,
-                            service_tier=extract_service_tier(response_payload),
-                            request_id=(scheduling_stats.get("request_id") if scheduling_stats else None),
-                            queue_depth_at_arrival=(
-                                scheduling_stats.get("queue_depth_at_arrival") if scheduling_stats else None
-                            ),
-                            utilization_at_arrival=(
-                                scheduling_stats.get("utilization_at_arrival") if scheduling_stats else None
-                            ),
-                        )
-                if rl_key:
-                    from logos.rate_limiter import get_rate_limiter
-
-                    total = usage_tokens.get("total_tokens") or (
-                        usage_tokens.get("prompt_tokens", 0) + usage_tokens.get("completion_tokens", 0)
-                    )
-                    get_rate_limiter().record_tokens(rl_key, total)
-                if scheduling_stats:
-                    _pipeline.record_completion(
-                        request_id=scheduling_stats.get("request_id"),
-                        result_status="error" if error_message else "success",
-                        error_message=error_message,
-                        cold_start=scheduling_stats.get("is_cold_start"),
-                        usage_tokens=usage_tokens,
-                    )
-                _log_request_completion(
-                    model_id=model_id,
-                    request_id=request_id,
-                    start_time=_req_start,
-                    usage=stream_log.usage(),
-                    status="error" if error_message else "success",
-                    is_streaming=True,
-                )
-                _release()
 
         response = StreamingResponse(
             logosnode_streamer(),
@@ -2323,17 +2078,10 @@ async def _streaming_response(
             # supports; resend once with the effort rewritten onto them. Nothing
             # has reached the client yet, and the retry's dispatch replaces this
             # one's in the stats.
-            adapted = adapt_payload_after_effort_rejection(
-                prepared_payload, getattr(context, "model_name", None), _upstream_error_text(exc.body)
-            )
+            adapted = _adapt_rejected_effort(request_id, context, prepared_payload, _upstream_error_text(exc.body))
             if adapted is None:
                 raise
-            logger.warning(
-                "Upstream rejected the reasoning effort for %s; resending once with it adapted",
-                getattr(context, "model_name", None),
-            )
             prepared_payload = adapted
-            _record_sent_effort(request_id, prepared_payload)
             stream_status = StreamingExecutionStatus()
             try:
                 await _check_cloud_spend(context, provider_id)
@@ -2420,7 +2168,7 @@ async def _streaming_response(
         error_message = None
         ttft_recorded = False
         # The provider's last byte is the last chunk off the upstream (or the
-        # empty-stream observation, for a body-less stream). _chunks_with_arrival
+        # empty-stream observation, for a body-less stream). chunks_with_arrival
         # captures each chunk's arrival on a background pump — independent of the
         # client's pace and of the loop's end — so this holds the last chunk's
         # arrival, ahead of the cloud-SSE pricing lookup and terminal-frame
@@ -2475,7 +2223,7 @@ async def _streaming_response(
             unconsumed_cleanup.claim_for_streamer()
 
         try:
-            async with aclosing(_chunks_with_arrival(_source())) as wrapped:
+            async with aclosing(chunks_with_arrival(_source())) as wrapped:
                 async for chunk, arrival in wrapped:
                     # The re-injected first chunk keeps its peek instant; later
                     # chunks use the pump's recorded arrival.
@@ -2548,7 +2296,7 @@ async def _streaming_response(
             # and the observed failure is provider time, and last_chunk_at would
             # omit it.
             if request_id:
-                _pipeline.record_provider_response(request_id, at=getattr(exc, _STREAM_FAILURE_AT, None))
+                _pipeline.record_provider_response(request_id, at=getattr(exc, STREAM_FAILURE_AT, None))
                 provider_response_stamped = True
             if cost_enricher:
                 for outgoing_chunk in cost_enricher.finish():
@@ -2586,67 +2334,15 @@ async def _streaming_response(
                 _pipeline.record_provider_response(request_id, at=last_chunk_at)
             if not failed:
                 stream_log.estimate_disconnected_usage(prepared_payload)
-            response_payload = stream_log.response_payload()
-            usage_tokens = _usage_tokens_from_payload(
-                response_payload,
-                prepared_payload,
-                request_path or "",
-                billable_request=not failed,
-            )
-            if log_id:
-                with DBManager() as db:
-                    db.set_response_payload(
-                        log_id,
-                        response_payload,
-                        provider_id,
-                        model_id,
-                        usage_tokens,
-                        policy_id,
-                        classification_stats,
-                        service_tier=extract_service_tier(response_payload),
-                        request_id=(scheduling_stats.get("request_id") if scheduling_stats else None),
-                        queue_depth_at_arrival=(
-                            scheduling_stats.get("queue_depth_at_arrival") if scheduling_stats else None
-                        ),
-                        utilization_at_arrival=(
-                            scheduling_stats.get("utilization_at_arrival") if scheduling_stats else None
-                        ),
-                    )
-                    if failed:
-                        db.update_log_entry_metrics(
-                            log_id=log_id,
-                            request_id=request_id,
-                            model_id=model_id,
-                            provider_id=provider_id,
-                            result_status="error",
-                            error_message=error_message,
-                        )
-            if rl_key:
-                from logos.rate_limiter import get_rate_limiter
-
-                total = usage_tokens.get("total_tokens") or (
-                    usage_tokens.get("prompt_tokens", 0) + usage_tokens.get("completion_tokens", 0)
-                )
-                get_rate_limiter().record_tokens(rl_key, total)
-            if scheduling_stats:
-                _pipeline.record_completion(
-                    request_id=scheduling_stats.get("request_id"),
-                    result_status="error" if failed else "success",
-                    error_message=error_message,
-                    cold_start=scheduling_stats.get("is_cold_start"),
-                    usage_tokens=usage_tokens,
-                )
-            _log_request_completion(
-                model_id=model_id,
-                request_id=request_id,
-                start_time=_req_start,
-                usage=stream_log.usage(),
+            finish_stream(
+                stream_log,
+                error_message,
+                billable=not failed,
                 status="error" if failed else "success",
-                is_streaming=True,
+                write_error_metrics=failed,
             )
-            _release()
 
-    unconsumed_cleanup = _UnconsumedStreamCleanup(chunk_iter, _release)
+    unconsumed_cleanup = UnconsumedStreamCleanup(chunk_iter, _release)
     response = UsageDrainResponse(
         UsageDrainIterator(http_streamer(), stream_log, claim_prefetched=unconsumed_cleanup.claim_for_streamer),
         headers=response_headers,
@@ -2728,8 +2424,6 @@ async def _sync_response(
     api_key_id: Optional[int] = None,
 ):
     """Execute sync request and return response."""
-    from fastapi.responses import JSONResponse
-
     request_id = scheduling_stats.get("request_id") if scheduling_stats else None
     _req_start = time.perf_counter()
 
@@ -2766,54 +2460,39 @@ async def _sync_response(
 
         if context.provider_type == "logosnode" and context.lane_id:
             sync_payload = force_non_streaming_payload(prepared_payload)
+
+            async def send_inference(payload):
+                return await _logosnode_registry.send_command(
+                    provider_id=provider_id,
+                    action="infer",
+                    request_id=request_id,
+                    params={"lane_id": context.lane_id, "payload": payload, "request_path": request_path},
+                    timeout_seconds=_LOGOSNODE_INFER_TIMEOUT_SECONDS,
+                    on_sent=(lambda: _pipeline.record_provider_call(request_id)) if request_id else None,
+                )
+
             try:
                 with perf_trace.phase(request_id, "rpc.send_command"):
                     # Stamp on the actual WebSocket send, after session
                     # acquisition and the send lock (see send_command).
-                    rpc_result = await _logosnode_registry.send_command(
-                        provider_id=provider_id,
-                        action="infer",
-                        request_id=request_id,
-                        params={
-                            "lane_id": context.lane_id,
-                            "payload": sync_payload,
-                            "request_path": request_path,
-                        },
-                        timeout_seconds=_LOGOSNODE_INFER_TIMEOUT_SECONDS,
-                        on_sent=(lambda: _pipeline.record_provider_call(request_id)) if request_id else None,
-                    )
+                    rpc_result = await send_inference(sync_payload)
                     # An upstream that rejects the reasoning effort names the
                     # levels it supports; resend once with the effort rewritten
                     # onto them. The resend re-stamps the provider call.
                     adapted = (
-                        adapt_payload_after_effort_rejection(
+                        _adapt_rejected_effort(
+                            request_id,
+                            context,
                             prepared_payload,
-                            getattr(context, "model_name", None),
                             _upstream_error_text(rpc_result.get("body")),
                         )
                         if isinstance(rpc_result, dict) and _int_or(rpc_result.get("status_code"), 200) >= 400
                         else None
                     )
                     if adapted is not None:
-                        logger.warning(
-                            "Upstream rejected the reasoning effort for %s; resending once with it adapted",
-                            getattr(context, "model_name", None),
-                        )
                         prepared_payload = adapted
-                        _record_sent_effort(request_id, prepared_payload)
                         sync_payload = force_non_streaming_payload(prepared_payload)
-                        rpc_result = await _logosnode_registry.send_command(
-                            provider_id=provider_id,
-                            action="infer",
-                            request_id=request_id,
-                            params={
-                                "lane_id": context.lane_id,
-                                "payload": sync_payload,
-                                "request_path": request_path,
-                            },
-                            timeout_seconds=_LOGOSNODE_INFER_TIMEOUT_SECONDS,
-                            on_sent=(lambda: _pipeline.record_provider_call(request_id)) if request_id else None,
-                        )
+                        rpc_result = await send_inference(sync_payload)
                 # The full response is in hand the moment send_command returns;
                 # capture it before the perf merge and body decoding below,
                 # which are logos work that must stay out of the provider's
@@ -2823,72 +2502,11 @@ async def _sync_response(
                 # phase breakdown inside the command result; merge it under
                 # rpc.worker.* so the transport cost is the difference.
                 perf_trace.merge_worker(request_id, rpc_result.get("perf"))
-                status_override = int(rpc_result.get("status_code", 200))
-                response_payload = rpc_result.get("body")
-                rpc_headers = rpc_result.get("headers") if isinstance(rpc_result.get("headers"), dict) else {}
-                rpc_content_type = rpc_headers.get("content-type")
-                has_binary_marker = "body_encoding" in rpc_result or "body_base64" in rpc_result
-                encoded_rpc_body = rpc_result.get("body_base64")
-                if has_binary_marker and (
-                    rpc_result.get("body_encoding") != "base64" or not isinstance(encoded_rpc_body, str)
-                ):
-                    raise LogosNodeCommandError("logosnode infer returned invalid binary response metadata")
-                binary_rpc_response = status_override < 400 and has_binary_marker
-                raw_audio_response = False
-                if binary_rpc_response:
-                    try:
-                        rpc_raw_body = base64.b64decode(encoded_rpc_body, validate=True)
-                    except (ValueError, binascii.Error) as exc:
-                        raise LogosNodeCommandError("logosnode infer returned invalid base64 response data") from exc
-                    response_payload = {
-                        "binary_response": True,
-                        "content_type": rpc_content_type or "application/octet-stream",
-                        "size": len(rpc_raw_body),
-                    }
-                else:
-                    if response_payload is None:
-                        response_payload = {}
-                    raw_audio_response = (
-                        status_override < 400
-                        and isinstance(response_payload, str)
-                        and is_multipart_payload(sync_payload)
-                    )
-                    rpc_raw_body = response_payload.encode("utf-8") if raw_audio_response else None
-                rpc_error = str(rpc_result.get("error") or "").strip() or None
-                if status_override >= 400 and rpc_error is None:
-                    rpc_error = f"logosnode infer returned HTTP {status_override}"
-                    upstream_message = upstream_error_message(response_payload)
-                    if upstream_message:
-                        upstream_error_detail = (rpc_error, f"{rpc_error}: {upstream_message}")
-                if not isinstance(response_payload, dict) and not raw_audio_response:
-                    # A plain-text error body is the error message itself.
-                    wrapper_key = "error" if status_override >= 400 else "response"
-                    response_payload = {wrapper_key: response_payload}
-                exec_result = ExecutionResult(
-                    success=status_override < 400,
-                    response=response_payload,
-                    error=rpc_error,
-                    usage={},
-                    is_streaming=False,
-                    headers=rpc_headers,
-                    raw_body=rpc_raw_body,
-                    content_type=rpc_content_type,
-                )
-            except LogosNodeOfflineError as exc:
+                exec_result, upstream_error_detail = decode_worker_response(rpc_result, sync_payload)
+                status_override = exec_result.status_code
+            except (LogosNodeOfflineError, LogosNodeCommandError) as exc:
                 timed_out = _is_timeout_failure(error=str(exc))
-                status_override = 504 if timed_out else 503
-                _, coerced_body = coerce_upstream_error(status_override, {"error": str(exc)})
-                exec_result = ExecutionResult(
-                    success=False,
-                    response=coerced_body,
-                    error=str(exc),
-                    usage={},
-                    is_streaming=False,
-                    headers=None,
-                )
-            except LogosNodeCommandError as exc:
-                timed_out = _is_timeout_failure(error=str(exc))
-                status_override = 504 if timed_out else 502
+                status_override = 504 if timed_out else (503 if isinstance(exc, LogosNodeOfflineError) else 502)
                 _, coerced_body = coerce_upstream_error(status_override, {"error": str(exc)})
                 exec_result = ExecutionResult(
                     success=False,
@@ -2904,9 +2522,10 @@ async def _sync_response(
             # The effort rejection again (see the logosnode branch above): one
             # resend, whose dispatch and response instants are the ones kept.
             adapted = (
-                adapt_payload_after_effort_rejection(
+                _adapt_rejected_effort(
+                    request_id,
+                    context,
                     prepared_payload,
-                    getattr(context, "model_name", None),
                     (
                         _upstream_error_text(exec_result.response)
                         if exec_result.response is not None
@@ -2917,12 +2536,7 @@ async def _sync_response(
                 else None
             )
             if adapted is not None:
-                logger.warning(
-                    "Upstream rejected the reasoning effort for %s; resending once with it adapted",
-                    getattr(context, "model_name", None),
-                )
                 prepared_payload = adapted
-                _record_sent_effort(request_id, prepared_payload)
                 await _check_cloud_spend(context, provider_id)
                 exec_result = await _pipeline.executor.execute_sync(context.forward_url, headers, prepared_payload)
             # The executor captured both instants where they belong: the
@@ -2934,8 +2548,7 @@ async def _sync_response(
             # scheduling-based cut.
             if request_id and exec_result.dispatch_at is not None:
                 _pipeline.record_provider_call(request_id, at=exec_result.dispatch_at)
-            if response_at is None:
-                response_at = exec_result.response_at
+            response_at = exec_result.response_at
         if response_at is None:
             # No captured instant — a LogosNode dispatch that raised before a
             # response arrived, or a transport failure with no response: the
@@ -2950,14 +2563,7 @@ async def _sync_response(
 
         # Update rate limits from response headers
         if exec_result.headers:
-            try:
-                _pipeline.update_provider_stats(model_id, provider_id, exec_result.headers)
-            except Exception:
-                pass
-            try:
-                _record_azure_rate_limits(scheduling_stats, exec_result.headers)
-            except Exception:
-                pass
+            _record_provider_headers(model_id, provider_id, scheduling_stats, exec_result.headers)
 
         response_payload = exec_result.response
         if exec_result.success and raw_audio_format:
@@ -3015,9 +2621,10 @@ async def _sync_response(
             billable_request=exec_result.success,
         )
 
+        status = "timeout" if timed_out else ("success" if exec_result.success else "error")
+        if not timed_out and not exec_result.success:
+            error_message = exec_result.error
         if log_id:
-            _result_status = "timeout" if timed_out else ("success" if exec_result.success else "error")
-            _error_message = error_message if timed_out else (exec_result.error if not exec_result.success else None)
             write_queue.get_write_queue().enqueue(
                 _persist_terminal_response,
                 log_id,
@@ -3027,8 +2634,8 @@ async def _sync_response(
                 extract_service_tier(response_payload),
                 response_at if exec_result.success else None,
                 scheduling_stats.get("request_id") if scheduling_stats else None,
-                _result_status,
-                _error_message,
+                status,
+                error_message,
                 response_payload,
                 policy_id,
                 classification_stats,
@@ -3037,7 +2644,6 @@ async def _sync_response(
             )
 
         if scheduling_stats:
-            status = "timeout" if timed_out else ("success" if exec_result.success else "error")
             with perf_trace.phase(request_id, "monitoring.record_complete"):
                 # The terminal accounting (settle + buffer pop) mutates the
                 # recorder's shared state, which is owned by this event-loop
@@ -3046,9 +2652,7 @@ async def _sync_response(
                 fields = _pipeline.settle_completion(
                     request_id=scheduling_stats.get("request_id"),
                     result_status=status,
-                    error_message=(
-                        error_message if timed_out else (exec_result.error if not exec_result.success else None)
-                    ),
+                    error_message=error_message,
                     cold_start=scheduling_stats.get("is_cold_start"),
                     usage_tokens=usage_tokens,
                 )
@@ -3056,20 +2660,14 @@ async def _sync_response(
                     _pipeline.write_completion, scheduling_stats.get("request_id"), fields
                 )
 
-        if rl_key:
-            from logos.rate_limiter import get_rate_limiter
-
-            total = usage_tokens.get("total_tokens") or (
-                usage_tokens.get("prompt_tokens", 0) + usage_tokens.get("completion_tokens", 0)
-            )
-            get_rate_limiter().record_tokens(rl_key, total)
+        _record_rate_limit_tokens(rl_key, usage_tokens)
 
         _log_request_completion(
             model_id=model_id,
             request_id=request_id,
             start_time=_req_start,
             usage=usage_tokens,
-            status=("timeout" if timed_out else ("success" if exec_result.success else "error")),
+            status=status,
             is_streaming=False,
         )
 
@@ -3111,248 +2709,20 @@ async def _sync_response(
         ):
             response_payload = from_message(response_payload, model_name=context.model_name)
 
-        # Return dict for async jobs, JSONResponse for sync endpoints
         if is_async_job:
+            return {
+                "status_code": status_code,
+                "data": job_response_data(exec_result, response_payload, raw_audio_format),
+            }
+        with perf_trace.phase(request_id, "http.response_build"):
+            response_headers = _decision_response_headers(request_id, scheduling_stats) or {}
             if exec_result.raw_body is not None and exec_result.success:
-                media_type = (exec_result.content_type or "").partition(";")[0].strip().lower()
-                is_text_body = (
-                    bool(raw_audio_format)
-                    or media_type.startswith("text/")
-                    or media_type
-                    in {
-                        "application/json",
-                        "application/x-subrip",
-                    }
-                )
-                if not is_text_body:
-                    job_data = {
-                        "content_base64": base64.b64encode(exec_result.raw_body).decode("ascii"),
-                        "content_type": exec_result.content_type or "application/octet-stream",
-                        "encoding": "base64",
-                    }
-                else:
-                    try:
-                        decoded_body = exec_result.raw_body.decode("utf-8")
-                    except UnicodeDecodeError:
-                        job_data = {
-                            "content_base64": base64.b64encode(exec_result.raw_body).decode("ascii"),
-                            "content_type": exec_result.content_type or "application/octet-stream",
-                            "encoding": "base64",
-                        }
-                    else:
-                        job_data = json.loads(decoded_body) if raw_audio_format == "json" else decoded_body
-            else:
-                job_data = response_payload
-            return {"status_code": status_code, "data": job_data}
-        else:
-            with perf_trace.phase(request_id, "http.response_build"):
-                response_headers = _decision_response_headers(request_id, scheduling_stats) or {}
-                if exec_result.raw_body is not None and exec_result.success:
-                    if exec_result.content_type:
-                        response_headers["content-type"] = exec_result.content_type
-                    return Response(
-                        content=exec_result.raw_body,
-                        status_code=status_code,
-                        headers=response_headers,
-                    )
-                return JSONResponse(content=response_payload, status_code=status_code, headers=response_headers)
-
+                if exec_result.content_type:
+                    response_headers["content-type"] = exec_result.content_type
+                return Response(content=exec_result.raw_body, status_code=status_code, headers=response_headers)
+            return JSONResponse(content=response_payload, status_code=status_code, headers=response_headers)
     finally:
-        if scheduling_stats and scheduling_stats.get("request_id"):
-            try:
-                _pipeline.scheduler.release(
-                    model_id,
-                    provider_id,
-                    scheduling_stats.get("provider_type"),
-                    scheduling_stats.get("request_id"),
-                )
-            except Exception as e:
-                logger.error(f"Failed to release scheduler resources: {e}")
-
-
-def _proxy_streaming_response(
-    forward_url: str,
-    proxy_headers: dict,
-    payload: dict,
-    log_id: Optional[int],
-    provider_id: int,
-    model_id: Optional[int],
-    policy_id: int,
-    classified: dict,
-    request_id: Optional[str] = None,
-):
-    """
-    Build streaming response for PROXY MODE using executor.
-    """
-    import datetime
-
-    from fastapi.responses import StreamingResponse
-
-    _proxy_path = forward_url.rsplit("/v1/", 1)[-1] if "/v1/" in forward_url else forward_url
-
-    async def streamer():
-        stream_log = _StreamingLogAccumulator()
-        cost_enricher = _StreamingCostEnricher(provider_id, model_id, request_payload=payload, path=_proxy_path)
-        stream_status = StreamingExecutionStatus()
-        ttft = None
-        error_message = None
-
-        try:
-            async for chunk in _pipeline.executor.execute_streaming(
-                forward_url,
-                proxy_headers,
-                payload,
-                status=stream_status,
-            ):
-                # Track time to first token
-                if ttft is None:
-                    ttft = datetime.datetime.now(datetime.timezone.utc)
-                    if log_id:
-                        with DBManager() as db:
-                            db.set_time_at_first_token(log_id)
-
-                for outgoing_chunk in cost_enricher.feed(chunk):
-                    yield outgoing_chunk
-                    stream_log.feed(outgoing_chunk)
-            for outgoing_chunk in cost_enricher.finish():
-                yield outgoing_chunk
-                stream_log.feed(outgoing_chunk)
-        except Exception as exc:  # noqa: BLE001
-            error_message = str(exc)
-            for outgoing_chunk in cost_enricher.finish():
-                yield outgoing_chunk
-                stream_log.feed(outgoing_chunk)
-            raise
-        finally:
-            if error_message is None:
-                error_message = stream_status.error
-            if error_message is None and stream_log.upstream_error:
-                error_message = str(stream_log.upstream_error.get("message") or stream_log.upstream_error)
-            failed = error_message is not None
-            # Log completion
-            if log_id:
-                stream_log.finish()
-                response_payload = stream_log.response_payload()
-                usage_tokens = _usage_tokens_from_payload(
-                    response_payload,
-                    payload,
-                    _proxy_path,
-                    billable_request=not failed,
-                )
-
-                with DBManager() as db:
-                    if ttft is None and stream_log.first_chunk is not None and not error_message:
-                        db.set_time_at_first_token(log_id)
-                    db.set_response_payload(
-                        log_id,
-                        response_payload,
-                        provider_id,
-                        model_id,
-                        usage_tokens,
-                        policy_id,
-                        classified,
-                        service_tier=extract_service_tier(response_payload),
-                    )
-                    db.update_log_entry_metrics(
-                        log_id=log_id,
-                        provider_id=provider_id,
-                        model_id=model_id,
-                        result_status="error" if failed else "success",
-                        error_message=error_message,
-                    )
-
-    response_headers = {"X-Request-ID": request_id} if request_id else None
-    return StreamingResponse(streamer(), media_type="text/event-stream", headers=response_headers)
-
-
-async def _proxy_sync_response(
-    forward_url: str,
-    proxy_headers: dict,
-    payload: dict,
-    log_id: Optional[int],
-    provider_id: int,
-    model_id: Optional[int],
-    policy_id: int,
-    classified: dict,
-    is_async_job=False,
-    request_id: Optional[str] = None,
-):
-    """
-    Build synchronous response for PROXY MODE using executor.
-    """
-    from fastapi.responses import JSONResponse
-
-    exec_result = await _pipeline.executor.execute_sync(forward_url, proxy_headers, payload)
-    response_at = datetime.datetime.now(datetime.timezone.utc)
-
-    response_payload = exec_result.response
-    if not exec_result.success and not response_payload and exec_result.error:
-        response_payload = {"error": exec_result.error}
-    _proxy_path = forward_url.rsplit("/v1/", 1)[-1] if "/v1/" in forward_url else forward_url
-    if exec_result.success:
-        response_payload, _ = _response_with_cost(
-            response_payload,
-            provider_id,
-            model_id,
-            response_at,
-            request_payload=payload,
-            path=_proxy_path,
-            allow_derived_only=True,
-        )
-
-    if log_id:
-        usage_tokens = _usage_tokens_from_payload(
-            response_payload,
-            payload,
-            _proxy_path,
-            billable_request=exec_result.success,
-        )
-
-        with DBManager() as db:
-            db.set_response_payload(
-                log_id,
-                response_payload,
-                provider_id,
-                model_id,
-                usage_tokens,
-                policy_id,
-                classified,
-                service_tier=extract_service_tier(response_payload),
-                set_first_token=exec_result.success,
-            )
-            db.update_log_entry_metrics(
-                log_id=log_id,
-                provider_id=provider_id,
-                model_id=model_id,
-                result_status=(
-                    "timeout"
-                    if _is_timeout_failure(error=exec_result.error, status_code=exec_result.status_code)
-                    else ("success" if exec_result.success else "error")
-                ),
-                error_message=None if exec_result.success else exec_result.error,
-            )
-
-    # Use upstream HTTP status code; fall back to 200/500 if unavailable
-    status_code = (
-        exec_result.status_code if exec_result.status_code is not None else (200 if exec_result.success else 500)
-    )
-
-    # Normalise error bodies to OpenAI shape
-    if not exec_result.success:
-        status_code, response_payload = coerce_upstream_error(
-            status_code, response_payload or {"error": exec_result.error}
-        )
-
-    # Return dict for async jobs, JSONResponse for sync endpoints
-    if is_async_job:
-        return {"status_code": status_code, "data": response_payload}
-    else:
-        resp_headers = {"X-Request-ID": request_id} if request_id else None
-        return JSONResponse(
-            content=response_payload,
-            status_code=status_code,
-            headers=resp_headers,
-        )
+        _release_scheduler_slot(model_id, provider_id, scheduling_stats)
 
 
 async def _execute_proxy_mode(
@@ -3777,15 +3147,7 @@ def _persist_cache_hit(
     never reached the scheduler: drain the buffered lifecycle fields, end
     the in-flight accounting, then write the row.
     """
-    buffered_metrics: Dict[str, Any] = {}
-    if request_id:
-        pipeline = globals().get("_pipeline")
-        if pipeline is not None:
-            try:
-                buffered_metrics = pipeline.take_monitoring_buffer(request_id)
-            except Exception:  # noqa: BLE001 — monitoring must never break a request
-                logger.debug("Failed to drain monitoring buffer for %s", request_id, exc_info=True)
-    _discard_in_flight(request_id, "success")
+    buffered_metrics = _settle_in_flight(request_id, "success")
 
     try:
         with DBManager() as db:
@@ -4054,95 +3416,20 @@ async def _wait_for_client_disconnect(request: Request) -> None:
         await asyncio.sleep(_CLIENT_DISCONNECT_POLL_SECONDS)
 
 
-async def _settle(task: asyncio.Task) -> Any:
-    """Cancel ``task`` and wait for its cleanup to finish.
-
-    The pipeline releases the scheduler slot in a ``finally`` block, so the
-    caller must not unwind before that has run — otherwise the lane stays
-    booked for a request that is already gone.
-    """
-    task.cancel()
-    with suppress(asyncio.CancelledError, Exception):
-        return await task
-    return None
-
-
-class _UnconsumedStreamCleanup:
-    """Close a prefetched upstream iterator and free its scheduler slot.
-
-    ``_streaming_response`` peeks the first chunk before building the
-    ``StreamingResponse``, so the upstream connection and the booked lane
-    already exist. Closing the never-started ``http_streamer`` body does
-    not run its ``finally``, so discard must tear those down explicitly.
-    Once the streamer starts it claims this object and owns cleanup itself.
-    """
-
-    __slots__ = ("_chunk_iter", "_release", "_claimed")
-
-    def __init__(self, chunk_iter, release) -> None:
-        self._chunk_iter = chunk_iter
-        self._release = release
-        self._claimed = False
-
-    def claim_for_streamer(self) -> None:
-        """The body generator is consuming the upstream; skip discard cleanup."""
-        self._claimed = True
-        self._chunk_iter = None
-        self._release = None
-
-    async def close(self) -> None:
-        if self._claimed:
-            return
-        self._claimed = True
-        chunk_iter = self._chunk_iter
-        release = self._release
-        self._chunk_iter = None
-        self._release = None
-        if chunk_iter is not None:
-            with suppress(Exception):
-                await chunk_iter.aclose()
-        if release is not None:
-            with suppress(Exception):
-                release()
-
-
-async def _discard_response(response: Any) -> None:
-    """Close a response nobody is left to read.
-
-    ``_streaming_response`` pulls the first chunk before handing the response
-    over, so its usage-aware iterator claims the prefetched provider stream
-    for background billing before cleanup runs. An unstarted worker iterator
-    has no provider work to drain; its attached cleanup releases the slot.
-    """
-    if response is None:
-        return
-    iterator = getattr(response, "body_iterator", None)
-    if iterator is not None:
-        with suppress(Exception):
-            await iterator.aclose()
-    cleanup = getattr(response, "_logos_unconsumed_cleanup", None)
-    if cleanup is not None:
-        with suppress(Exception):
-            await cleanup.close()
-        with suppress(Exception):
-            response._logos_unconsumed_cleanup = None
+def _record_client_disconnect(log_id, request_id: Optional[str]) -> None:
+    logger.info("Cancelled request %s: client disconnected before the response was ready", request_id)
+    _record_log_failure(
+        log_id,
+        request_id,
+        "Client disconnected before the response was ready; upstream request cancelled.",
+    )
 
 
 async def _execute_cancelling_on_disconnect(request: Request, **kwargs):
-    """Run ``route_and_execute``, dropping the work if the client leaves.
+    """Run the pipeline until it produces a response or its client disconnects.
 
-    Uvicorn does not tear the handler down when a client vanishes mid-request,
-    so the call kept a worker generating a response nobody would read — a ghost
-    request holding a GPU lane for as long as the generation took. Cancelling
-    the task unwinds the executor's ``httpx.AsyncClient`` context, which closes
-    the upstream connection so vLLM aborts the sequence.
-
-    Whether the response ends up streaming is decided deep inside the pipeline:
-    resource mode can resolve to Whisper and answer synchronously even for
-    ``stream: true``. So this reacts to what came back rather than predicting
-    it. Once a streaming response is handed on, Starlette's own watcher takes
-    over — it listens for the disconnect while the body is consumed and cancels
-    the generator, which unwinds the same stream context.
+    A completed stream hands disconnect handling to Starlette. Cancelling during
+    scheduling or execution first releases any upstream connection and reservation.
     """
     settlement = _RoutingSettlement()
     work = asyncio.create_task(_route_with_settlement(settlement, **kwargs))
@@ -4152,8 +3439,8 @@ async def _execute_cancelling_on_disconnect(request: Request, **kwargs):
     except asyncio.CancelledError:
         completed = None
         try:
-            completed = await _settle(work)
-            await _discard_response(completed)
+            completed = await cancel_and_collect(work)
+            await discard_response(completed)
         finally:
             if completed is None:
                 _close_interrupted_request(kwargs.get("log_id"), kwargs.get("request_id"), settlement)
@@ -4168,15 +3455,10 @@ async def _execute_cancelling_on_disconnect(request: Request, **kwargs):
     if work in done and watcher not in done:
         return work.result()
 
-    await _discard_response(await _settle(work))
+    await discard_response(await cancel_and_collect(work))
 
     request_id = kwargs.get("request_id")
-    logger.info("Cancelled request %s: client disconnected before the response was ready", request_id)
-    _record_log_failure(
-        kwargs.get("log_id"),
-        request_id,
-        "Client disconnected before the response was ready; upstream request cancelled.",
-    )
+    _record_client_disconnect(kwargs.get("log_id"), request_id)
     # 499, as nginx uses it: the client closed the request. Nobody is left to
     # read this, but the status keeps the access log honest.
     return JSONResponse(status_code=499, content={"detail": "Client closed request"})
@@ -4362,210 +3644,11 @@ async def _wait_for_worker_connect(
     return deployments
 
 
-# ── Keepalives while a streaming request is still being processed ──────────
-#
-# A streaming client sees no bytes until the first token: the scheduling wait,
-# the context resolution, and the upstream's pre-token silence all happen
-# before a single byte is on the wire. A reverse proxy in front of Logos (the
-# deployment's Traefik defaults to a 180 s respond timeout) gives up with a 504
-# long before a queued or cold-loading request produces its first token, and the
-# client reports a network failure. Committing the response early and dribbling
-# keepalive bytes keeps the connection alive through the whole wait.
-
-# How often a keepalive goes out when nothing else is. Well under the 180 s the
-# proxy allows, so a single dropped keepalive cannot open the 504 window.
 _KEEPALIVE_INTERVAL_S = float(os.getenv("LOGOS_STREAM_KEEPALIVE_S", "15"))
-# An SSE comment: a valid, ignorable line in every SSE stream (Anthropic and
-# OpenAI alike), and safe to send before the upstream dialect is even known.
-_KEEPALIVE_BYTES = b": keepalive\n\n"
-# Marks the end of the content stream in the keepalive queue.
-_KEEPALIVE_DONE = object()
-# Local HTTP providers may stream NDJSON (or other non-SSE byte protocols).
-# Committing ``text/event-stream`` early and injecting SSE comments would
-# corrupt those responses, so they keep the late-commit path.
-_KEEPALIVE_NON_SSE_PROVIDER_TYPES = frozenset({"local"})
-
-
-def _deployments_guarantee_sse(deployments) -> bool:
-    """Whether every candidate deployment streams SSE to the client.
-
-    The keepalive wrapper commits ``text/event-stream`` before the upstream
-    content type is known. That is correct for logosnode and cloud OpenAI-
-    compatible providers; a ``local`` deployment may return NDJSON and must
-    not take this path.
-    """
-    for deployment in deployments or ():
-        if str(deployment.get("type") or "").lower() in _KEEPALIVE_NON_SSE_PROVIDER_TYPES:
-            return False
-    return True
-
-
-def _deployments_for_keepalive_gate(body: dict, auth: "AuthContext", deployments) -> list:
-    """Narrow deployments to the requested model before the SSE keepalive gate.
-
-    A key may reach both a logosnode chat model and an unrelated ``local``
-    deployment. Keepalive eligibility must follow the model that will actually
-    run, not every deployment the key can see.
-    """
-    requested = str(body.get("model") or "").strip()
-    if not requested or not deployments:
-        return list(deployments or ())
-    model_id = None
-    resolved = getattr(auth, "resolved_proxy_model", None)
-    if isinstance(resolved, (tuple, list)) and resolved:
-        model_id = resolved[0]
-    if model_id is not None:
-        narrowed = [d for d in deployments if d.get("model_id") == model_id]
-        if narrowed:
-            return narrowed
-    narrowed = [d for d in deployments if str(d.get("model_name") or "") == requested]
-    return narrowed or list(deployments)
-
-
-def _sse_event_end(buf: bytearray) -> int:
-    """Exclusive end index of the first complete SSE event in ``buf``, or -1.
-
-    SSE events end at a blank line. Upstream may use LF (``\\n\\n``) or CRLF
-    (``\\r\\n\\r\\n``); both are recognized, and the returned slice preserves
-    whichever delimiter the upstream sent.
-    """
-    lf = buf.find(b"\n\n")
-    crlf = buf.find(b"\r\n\r\n")
-    if lf < 0 and crlf < 0:
-        return -1
-    if lf < 0:
-        return crlf + 4
-    if crlf < 0:
-        return lf + 2
-    # Whichever blank line appears first delimits the event.
-    if crlf < lf:
-        return crlf + 4
-    return lf + 2
-
-
-def _error_frames(path: str, status: int, body: Any) -> list:
-    """A failure as SSE frames in the dialect the client speaks.
-
-    Once the keepalive response has committed (200, text/event-stream), a
-    failure can no longer ride a proper HTTP status — it has to travel in the
-    stream, the way a mid-stream failure already does. The frame shape follows
-    the inbound path: a Messages client gets an ``error`` event, a chat
-    client an OpenAI ``data:`` error frame plus ``[DONE]``.
-    """
-    _, openai_body = coerce_upstream_error(status, body)
-    if is_messages_path(path):
-        return [sse("error", translate_error(openai_body))]
-    return [b"\n\n", f"data: {json.dumps(openai_body)}\n\n".encode(), b"data: [DONE]\n\n"]
-
-
-def _instream_error_frames(path: str, exc: Exception) -> list:
-    """An exception from the execution path as in-stream error frames."""
-    if isinstance(exc, UpstreamStreamError):
-        return _error_frames(path, exc.status_code, exc.body)
-    if isinstance(exc, HTTPException):
-        return _error_frames(path, exc.status_code, {"error": str(exc.detail)})
-    return _error_frames(path, 500, {"error": str(exc)})
-
-
-def _instream_sync_frames(response: Response, path: str) -> list:
-    """A synchronous response that the keepalive response has to carry.
-
-    ``route_and_execute`` can answer a ``stream: true`` request without a
-    stream — a pre-stream error, or a request the pipeline resolved to a
-    non-streaming answer (Whisper ignores ``stream``). The keepalive response
-    is already committed, so the answer rides in the stream: an error becomes
-    an error frame, and a 200 body is handed over as-is.
-    """
-    status = getattr(response, "status_code", 200)
-    raw = getattr(response, "body", b"")
-    if status != 200:
-        try:
-            body = json.loads(raw) if raw else {"error": "request failed"}
-        except (ValueError, TypeError):
-            body = {"error": raw.decode(errors="replace") if raw else "request failed"}
-        return _error_frames(path, status, body)
-    return [raw] if raw else []
-
-
-def _resolves_to_whisper(body: dict, path: str, auth: "AuthContext") -> bool:
-    """Whether a request will be answered synchronously by a Whisper model.
-
-    Whisper ignores ``stream`` and keeps its upstream content type, so such a
-    request must not commit an SSE keepalive response — it would hand the
-    transcription back as a raw JSON body under ``text/event-stream``. The
-    check covers the requested name, the audio upload path, and the resolved
-    model, because a logical alias (e.g. ``transcription-production``) can
-    point at ``whisper-1`` even though the requested text does not say so.
-    """
-    if is_whisper_payload(body) or is_audio_upload_path(path):
-        return True
-    resolved = getattr(auth, "resolved_proxy_model", None)
-    model_name = resolved[1] if isinstance(resolved, (tuple, list)) else resolved
-    return "whisper" in str(model_name or "").lower()
-
-
-def _scheduling_comment(headers) -> Optional[bytes]:
-    """The scheduling decision as an SSE comment, or None if it carried none.
-
-    The ETTFT estimate and warmth state are only known once the pipeline has
-    run — after the keepalive response is committed, so they cannot ride the
-    response headers. The benchmark client correlates the scheduler's view with
-    the observed TTFT, so the values travel in the stream as a comment (ignored
-    by every other client) under the same names the headers used.
-    """
-    names = ("x-logos-ettft-ms", "x-logos-ettft-tier", "x-logos-warmth-state")
-    parts = [f"{name}={headers[name]}" for name in names if headers.get(name) is not None]
-    if not parts:
-        return None
-    return (": " + " ".join(["logos-schedule"] + parts) + "\n\n").encode()
-
-
-async def _keepalive_producer(inner_iterator, queue: "asyncio.Queue") -> None:
-    """Feed the content streamer's chunks into ``queue``.
-
-    A producer task (rather than awaiting the streamer inline) keeps the drain
-    robust under cancellation: when the client walks away, cancelling this task
-    unwinds the ``aclosing`` context. Cloud streams transfer to a bounded
-    background usage drain. Worker streams close immediately, sending worker
-    cancellation and releasing the scheduler slot without waiting for final
-    usage or the async-generator GC hook.
-    """
-    try:
-        async with aclosing(inner_iterator):
-            async for chunk in inner_iterator:
-                await queue.put(chunk)
-        await queue.put(_KEEPALIVE_DONE)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        with suppress(asyncio.CancelledError):
-            await queue.put(exc)
 
 
 async def _keepalive_streaming_response(request: Request, **execute_kwargs):
-    """Answer a streaming request with a response that stays alive while it works.
-
-    Returns a ``StreamingResponse`` immediately, so the headers — and thus the
-    first bytes — reach the client (and any proxy) within milliseconds, well
-    inside the proxy's respond timeout. The generator then runs the usual
-    execution path and dribbles a keepalive byte whenever the gap since the
-    last real byte exceeds ``_KEEPALIVE_INTERVAL_S``.
-
-    Two phases, because both can sit behind a long silence:
-
-    * **Pipeline** — ``route_and_execute`` schedules, resolves the context and
-      (on the HTTP path) peeks the upstream's first chunk. All of it runs
-      before any token exists, and it is what can take minutes.
-    * **Content** — the resolved stream's body, drained through a queue so the
-      keepalives keep flowing across the upstream's own pre-token silence.
-
-    A keepalive is yielded by this wrapper, not by the streamer, so it never
-    reaches the logging, billing or translation that the streamer performs on
-    real content. Failures that used to be an HTTP status (a scheduling
-    timeout, a context error, a pre-stream non-2xx) become in-stream error
-    events once the response has committed; the no-deployment 404 is raised
-    before this point and keeps its status.
-    """
+    """Keep the SSE connection alive during scheduling and upstream execution."""
     request_id = execute_kwargs.get("request_id")
     log_id = execute_kwargs.get("log_id")
     path = execute_kwargs.get("path")
@@ -4587,8 +3670,6 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
         nonlocal pipeline_finished
         work = asyncio.create_task(_route_with_settlement(settlement, **execute_kwargs))
         watcher = asyncio.create_task(_wait_for_client_disconnect(request))
-        producer: Optional[asyncio.Task] = None
-        inner_iterator = None
         response: Optional[Response] = None
         try:
             # Phase 1 — the pipeline, keepaliving across its silence.
@@ -4605,28 +3686,16 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
                     # either way.
                     if watcher in done:
                         pipeline_finished = True
-                        logger.info(
-                            "Cancelled request %s: client disconnected before the response was ready", request_id
-                        )
-                        _record_log_failure(
-                            log_id,
-                            request_id,
-                            "Client disconnected before the response was ready; upstream request cancelled.",
-                        )
-                        # The response may have been produced in this same tick:
-                        # on the HTTP path its first chunk is already peeked, so
-                        # the upstream connection is open. Close it (and let the
-                        # scheduler slot release) instead of leaving it to the
-                        # client that is already gone.
-                        await _discard_response(await _settle(work))
+                        _record_client_disconnect(log_id, request_id)
+                        await discard_response(await cancel_and_collect(work))
                         return
                     if work in done:
                         pipeline_finished = True
                         response = work.result()
                         break
-                    yield _KEEPALIVE_BYTES
+                    yield KEEPALIVE
             except Exception as exc:
-                for frame in _instream_error_frames(path, exc):
+                for frame in instream_error_frames(path, exc):
                     yield frame
                 return
 
@@ -4635,84 +3704,21 @@ async def _keepalive_streaming_response(request: Request, **execute_kwargs):
             watcher.cancel()
 
             if isinstance(response, StreamingResponse):
-                # Own the upstream stream before yielding anything else: if the
-                # client disconnects while the scheduling comment is sent,
-                # ``finally`` must still cancel the producer / close this
-                # iterator so the worker connection and scheduler slot release.
-                inner_iterator = response.body_iterator
-                queue: "asyncio.Queue" = asyncio.Queue(maxsize=1024)
-                producer = asyncio.create_task(_keepalive_producer(inner_iterator, queue))
-                # The scheduling decision (ETTFT estimate, warmth) was only
-                # known once the pipeline ran — too late for the committed
-                # headers — so it rides in the stream as a comment for the
-                # benchmark client that correlates it with the observed TTFT.
-                comment = _scheduling_comment(response.headers)
-                if comment:
-                    yield comment
-                # Phase 2 — the content stream, keepaliving across the
-                # upstream's pre-token silence. Upstream chunks can split an
-                # SSE event across reads; buffer until a blank-line boundary
-                # so a keepalive comment is never injected mid-event.
-                pending = bytearray()
-                while True:
-                    try:
-                        item = await asyncio.wait_for(queue.get(), timeout=_KEEPALIVE_INTERVAL_S)
-                    except asyncio.TimeoutError:
-                        if not pending:
-                            yield _KEEPALIVE_BYTES
-                        continue
-                    if item is _KEEPALIVE_DONE:
-                        break
-                    if isinstance(item, Exception):
-                        for frame in _instream_error_frames(path, item):
-                            yield frame
-                        break
-                    if isinstance(item, (bytes, bytearray, memoryview)):
-                        pending.extend(item)
-                        while True:
-                            end = _sse_event_end(pending)
-                            if end < 0:
-                                break
-                            event = bytes(pending[:end])
-                            del pending[:end]
-                            yield event
-                    else:
-                        # Rare non-bytes chunk from a custom streamer: flush
-                        # any buffered SSE first so order stays intact.
-                        if pending:
-                            yield bytes(pending)
-                            pending.clear()
-                        yield item
-                if pending:
-                    yield bytes(pending)
+                async with aclosing(keepalive_body(response, path, _KEEPALIVE_INTERVAL_S)) as body:
+                    async for chunk in body:
+                        yield chunk
             else:
-                for frame in _instream_sync_frames(response, path):
+                for frame in instream_sync_frames(response, path):
                     yield frame
         finally:
             try:
-                watcher.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await watcher
-                completed = response
-                if not work.done():
-                    work.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    settled = await work
-                    if completed is None:
-                        completed = settled
-                if producer is not None:
-                    if not producer.done():
-                        producer.cancel()
-                    with suppress(asyncio.CancelledError, Exception):
-                        await producer
-                # Discard transfers prefetched provider work to its usage drain.
-                # A worker stream that never started only releases its reservation.
-                if completed is not None:
+                await cancel_and_collect(watcher)
+                settled = await cancel_and_collect(work)
+                if response is None:
+                    response = settled
+                if response is not None:
                     pipeline_finished = True
-                    await _discard_response(completed)
-                elif inner_iterator is not None:
-                    with suppress(Exception):
-                        await inner_iterator.aclose()
+                    await discard_response(response)
             finally:
                 # If ASGI closes the body during a keepalive, the watcher may
                 # never have observed the disconnect. Settle after cancelling
@@ -4807,22 +3813,7 @@ async def handle_sync_request(path: str, request: Request):
             request_id=request_id,
             required_provider_id=required_provider_id,
         )
-        # A streaming request commits its response immediately and stays alive
-        # with keepalives while it is processed: the scheduling wait and the
-        # upstream's pre-token silence otherwise sit behind zero bytes and a
-        # proxy's respond timeout (Traefik's default 180 s) 504s the client
-        # before the first token. A request the pipeline answers synchronously
-        # (Whisper ignores stream) keeps the synchronous path and its upstream
-        # content type. Model-free resource-mode requests also stay sync: the
-        # model is chosen later, and committing SSE here would mis-label a
-        # Whisper answer selected by classification. Local deployments may
-        # stream NDJSON rather than SSE, so they keep the late-commit path too.
-        if (
-            body.get("model")
-            and payload_requests_streaming(body)
-            and not _resolves_to_whisper(body, path, auth)
-            and _deployments_guarantee_sse(_deployments_for_keepalive_gate(body, auth, deployments))
-        ):
+        if supports_keepalive(body, path, auth, deployments):
             response = await _keepalive_streaming_response(request, **execute_kwargs)
             return response
         handed_off = True
@@ -5240,286 +4231,8 @@ def _find_uncalibrated_models_on_provider(provider_id: int) -> list[str]:
     return uncalibrated
 
 
-# ============================================================================
-# OPENAI-COMPATIBLE MODEL LISTING
-# ============================================================================
-
-
-# The high-water mark only changes when a worker snapshot arrives (a few to a
-# dozen seconds per node), and every model endpoint calls into this, so the
-# lookup result is cached for a short TTL instead of opening a fresh
-# DBManager session per call — /v1/models took two connections where it
-# previously took one. A failed lookup is never cached, so a broken database
-# recovers on the very next call. No lock is needed: every caller runs on the
-# asyncio event loop.
-_HISTORIC_MAX_CONTEXT_TTL_SECONDS = 10.0
-_historic_max_context_cache: tuple[float, dict[str, int]] | None = None
-
-# The cloud view is refreshed by the model sync (every 15 minutes by default),
-# so it is cached on the same terms as the historic maxima above.
-_cloud_context_cache: tuple[float, dict[str, dict[str, int]]] | None = None
-
-# The catalog view is refreshed once a day by the webservice, so it changes
-# even less often than the snapshots; the same short TTL keeps every model
-# endpoint off the database between refreshes.
-_catalog_context_cache: tuple[float, dict[str, int]] | None = None
-
-
-def _clear_historic_max_context_cache() -> None:
-    """Drop the cached context lookups (used by the tests; production never needs it)."""
-    global _historic_max_context_cache, _cloud_context_cache, _catalog_context_cache
-    _historic_max_context_cache = None
-    _cloud_context_cache = None
-    _catalog_context_cache = None
-
-
-def _cloud_context_by_model() -> dict[str, dict[str, int]]:
-    """Model name -> the context windows cloud upstreams report for it.
-
-    The cloud counterpart of the logosnode runtime snapshots: a cloud provider
-    has no lane to inspect, so what it publishes on its own ``/v1/models`` is
-    the only measurement there is. ``CloudModelSyncService`` records it per
-    provider; this reduces it across providers. Returns an empty mapping when
-    the database cannot be reached, so a broken lookup reads as "no cloud
-    provider reports a window" for one TTL rather than failing the endpoint.
-    """
-    global _cloud_context_cache
-    now = time.monotonic()
-    cached = _cloud_context_cache
-    if cached is not None and now - cached[0] < _HISTORIC_MAX_CONTEXT_TTL_SECONDS:
-        return cached[1]
-    try:
-        with DBManager() as db:
-            contexts = db.get_cloud_context_by_model()
-    except Exception:
-        logger.warning("Failed to load the cloud context windows by model", exc_info=True)
-        return {}
-    _cloud_context_cache = (now, contexts)
-    return contexts
-
-
-def _historic_max_context_by_model() -> dict[str, int]:
-    """Model name -> widest context ever reported for it, from the database.
-
-    The durable counterpart of the live runtime snapshots: ``persist_central_model_profile``
-    keeps a high-water mark per (provider, model) in ``model_profiles`` on every
-    worker snapshot, so this is still what a model's context is when no
-    workernode is connected to say otherwise. Returns an empty mapping when the
-    database cannot be reached — the live figures then stand on their own, as
-    before. The result is cached for a short TTL (see above) because the value
-    only changes when a worker snapshot arrives.
-    """
-    global _historic_max_context_cache
-    now = time.monotonic()
-    cached = _historic_max_context_cache
-    if cached is not None and now - cached[0] < _HISTORIC_MAX_CONTEXT_TTL_SECONDS:
-        return cached[1]
-    try:
-        with DBManager() as db:
-            historic = db.get_historic_max_context_by_model()
-    except Exception:
-        # Fail open — the live snapshots still stand on their own — but say so:
-        # a persistently broken lookup must not look like "no model has a
-        # historic context".
-        logger.warning("Failed to load the historic max context by model", exc_info=True)
-        return {}
-    _historic_max_context_cache = (now, historic)
-    return historic
-
-
-def _catalog_context_by_model() -> dict[str, int]:
-    """Model name -> the input context window the model catalog publishes for it.
-
-    The last word in the chain of sources: a cloud provider's own
-    ``/v1/models`` (what it publishes) and the workernode snapshots (what is
-    served) both report nothing for a model whose upstream publishes no window
-    at all — the Azure family first among them. For those, the size the
-    webservice refreshes from the upstream registry into
-    ``model_capabilities`` is the best knowledge there is: not a measurement
-    of what Logos serves, but the published limit of the model itself, which
-    a provider serves in full whenever it serves it. Returns an empty mapping
-    when the database cannot be reached, on the same terms as the other
-    lookups: the endpoints answer without the catalog rather than failing.
-    """
-    global _catalog_context_cache
-    now = time.monotonic()
-    cached = _catalog_context_cache
-    if cached is not None and now - cached[0] < _HISTORIC_MAX_CONTEXT_TTL_SECONDS:
-        return cached[1]
-    try:
-        with DBManager() as db:
-            contexts = db.get_catalog_context_by_model()
-    except Exception:
-        # Fail open — every measured source still stands on its own — and the
-        # endpoints keep the model objects they had before the catalog
-        # existed, for one TTL.
-        logger.warning("Failed to load the catalog context windows by model", exc_info=True)
-        return {}
-    _catalog_context_cache = (now, contexts)
-    return contexts
-
-
 def _served_context_window_stats() -> dict[str, dict[str, int]]:
-    """Per-model context windows derived from the logosnode runtime snapshots.
-
-    Three numbers per model, all in tokens and all omitted when unknown:
-
-    ``current_min``  the smallest window being served right now. A request may
-                     be routed to any deployment, so this is the only value
-                     that holds unconditionally.
-    ``current_max``  the largest window being served right now. Reachable only
-                     when the request lands there, which is what the
-                     context-aware routing in ``_filter_logosnode_deployments``
-                     arranges.
-    ``overall``      the widest this model is ever served with — what a lane
-                     runs at once it gets all the KV cache it asks for.
-                     Independent of what is loaded at the moment, so it is
-                     known even for a model with no live lane, and it is the
-                     ceiling ``current_max`` can grow to. The live snapshots
-                     only say this while a workernode is connected, so the
-                     number is topped up from the historic maximum the
-                     database keeps per model: when every workernode
-                     is offline, that — not a client-side guess — is what the
-                     clients size the session from.
-
-    When no source above says anything at all — a cloud model whose upstream
-    publishes no window of its own — the window the model catalog records for
-    it stands in: the published limit of the model, which the provider serves
-    in full whenever it serves it. It fills in a model only when nothing
-    measured is known, never over a figure a source reported.
-    """
-    stats: dict[str, dict[str, int]] = {}
-    try:
-        provider_ids = _logosnode_registry.active_provider_ids()
-    except Exception:
-        provider_ids = []
-
-    def _record(model: str, field: str, value: int, *, keep_smallest: bool = False) -> None:
-        entry = stats.setdefault(model, {})
-        current = entry.get(field)
-        if current is None:
-            entry[field] = value
-        elif keep_smallest:
-            entry[field] = min(current, value)
-        else:
-            entry[field] = max(current, value)
-
-    for provider_id in provider_ids:
-        snap = _logosnode_registry.peek_runtime_snapshot(provider_id)
-        runtime = (snap or {}).get("runtime")
-        if not isinstance(runtime, dict):
-            continue
-        model_profiles = runtime.get("model_profiles")
-        if not isinstance(model_profiles, dict):
-            model_profiles = {}
-        for model, profile in model_profiles.items():
-            native = _profile_native_context_length(profile)
-            if native > 0:
-                _record(model, "overall", native)
-        lanes = runtime.get("lanes")
-        if not isinstance(lanes, list):
-            continue
-        for lane in lanes:
-            if not isinstance(lane, dict):
-                continue
-            window = _lane_served_context_window(lane, model_profiles)
-            if window <= 0:
-                continue
-            model = lane["model"]
-            _record(model, "current_min", window, keep_smallest=True)
-            _record(model, "current_max", window)
-
-    # Cloud upstreams have no lane to read, so their windows come from what
-    # they publish themselves. Folded in on the same terms as a workernode's:
-    # current_min keeps the smallest, because a request may be routed to any
-    # deployment of the model — cloud or local — and only the smallest holds
-    # unconditionally. Without this a model served only through a cloud
-    # provider had no window at all, which is what made a downstream Logos
-    # instance hide the context its upstream had measured.
-    for model, entry in _cloud_context_by_model().items():
-        # One window an upstream serves is its own minimum, maximum and
-        # ceiling alike, so a partially-reported entry widens the same way a
-        # lane's single number does rather than leaving the other two blank.
-        current_min = entry.get("current_min")
-        current_max = entry.get("current_max") or current_min
-        overall = entry.get("overall") or current_max
-        if current_min:
-            _record(model, "current_min", current_min, keep_smallest=True)
-        if current_max:
-            _record(model, "current_max", current_max)
-        if overall:
-            _record(model, "overall", overall)
-
-    # The live snapshots above only exist while workernodes are connected.
-    # Top the "overall" figure up with the historic maximum the database keeps
-    # per model, so it is still known when every node is offline  and so
-    # a wider window reported on another node (or by an earlier calibration)
-    # is not lost while this node runs the model narrower.
-    for model, value in _historic_max_context_by_model().items():
-        entry = stats.setdefault(model, {})
-        if value > entry.get("overall", 0):
-            entry["overall"] = value
-
-    # Nothing measured so far — no live lane, no cloud self-report, no
-    # historic mark — and the model is known to the upstream catalog: publish
-    # the window the catalog records for it. A provider serves a catalog
-    # model at its full published size whenever it serves it at all, so the
-    # single number is the minimum, the maximum and the ceiling alike.
-    # Measured sources are folded in before this, so a model they already
-    # know keeps their narrower figures: the catalog must never widen what
-    # was actually served.
-    for model, value in _catalog_context_by_model().items():
-        if model in stats:
-            continue
-        stats[model] = {"current_min": value, "current_max": value, "overall": value}
-    return stats
-
-
-def _served_context_windows() -> dict[str, int]:
-    """Model name -> smallest currently served context window (tokens).
-
-    The conservative view of :func:`_served_context_window_stats`, kept as its
-    own helper because most callers only ever want the safe number.
-    """
-    return {
-        model: entry["current_min"] for model, entry in _served_context_window_stats().items() if "current_min" in entry
-    }
-
-
-def _model_context_fields(entry: Optional[dict[str, int]]) -> dict[str, int]:
-    """Context-window fields for one model in an OpenAI-style model object.
-
-    Three numbers, named for what they are:
-
-    ``max_model_len_current_min``  the smallest window being served right now.
-                                   The one figure that holds whichever worker
-                                   answers, so a client that never wants a
-                                   rejected request sizes itself from this.
-    ``max_model_len_current_max``  the largest window being served right now.
-                                   Reachable because long requests are routed
-                                   to a deployment that fits them.
-    ``max_model_len_overall``      the widest this model is ever served with,
-                                   independent of what is loaded at the moment.
-                                   The number to write into a config file that
-                                   is only read at startup.
-
-    ``max_model_len`` repeats the first of those under the name vLLM itself
-    uses, so an OpenAI-compatible client that already reads that field keeps
-    working. Every field is omitted when no source knows it, so a model whose
-    window is measured by nothing — and known to no catalog — keeps the object
-    it had before any of this existed.
-    """
-    if not entry:
-        return {}
-    fields: dict[str, int] = {}
-    if entry.get("current_min"):
-        fields["max_model_len"] = entry["current_min"]
-        fields["max_model_len_current_min"] = entry["current_min"]
-    if entry.get("current_max"):
-        fields["max_model_len_current_max"] = entry["current_max"]
-    if entry.get("overall"):
-        fields["max_model_len_overall"] = entry["overall"]
-    return fields
+    return served_context_window_stats(_logosnode_registry, DBManager)
 
 
 # ============================================================================

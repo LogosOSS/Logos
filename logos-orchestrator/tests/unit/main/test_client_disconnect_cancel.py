@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 
 import logos as main
+from logos.stream_drain import discard_response
 
 
 class _Client:
@@ -126,8 +127,8 @@ async def test_a_response_finished_as_the_client_left_is_closed(monkeypatch, rec
 
 @pytest.mark.asyncio
 async def test_discarding_a_plain_response_is_a_no_op():
-    await main._discard_response(MagicMock(spec=[]))
-    await main._discard_response(None)
+    await discard_response(MagicMock(spec=[]))
+    await discard_response(None)
 
 
 @pytest.mark.asyncio
