@@ -248,15 +248,32 @@ class NotificationServiceTest {
     }
 
     @Test
+    void billingNoticesWithNoGroupKeyStayUnreadUntilTheUserReadsThem() {
+        long id = service.publish(new PublishNotificationRequestDTO(
+            "cloud_billing_unknown", "Check batch charge", null, null, "orchestrator", null,
+            List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        billing.publishPending();
+        var unread = service.listMine(1003, "logos_admin", TEAM, true, PageRequest.of(0, 50));
+        assertThat(unread.getContent()).filteredOn(item -> item.id() == id).singleElement()
+            .matches(item -> !item.read());
+        service.markAllRead(1003, "logos_admin");
+        assertThat(service.listMine(1003, "logos_admin", TEAM, true, PageRequest.of(0, 50)).getContent()).isEmpty();
+    }
+
+    @Test
     void resolvedBillingNoticePushesTheSameItemAsReadAfterCommit() throws Exception {
         WebSocketSession admin = openSocket("billing-reader", 1003);
         int rowId = jdbc.queryForObject("""
-            INSERT INTO log_entry(timestamp_request, timestamp_response, result_status, model_name, billing_issue, cost_finalized)
-            VALUES (now(), now(), 'success', 'example-socket', 'unknown_price', true) RETURNING id
+            INSERT INTO log_entry(timestamp_request, timestamp_response, result_status, model_name, classification_statistics, cost_finalized)
+            VALUES (now(), now(), 'success', 'example-socket', '{"billing":{"issue":"unknown_price"}}'::jsonb, true) RETURNING id
             """, Integer.class);
         try {
             billing.publishPending();
-            jdbc.update("UPDATE log_entry SET settled_cost_micro_cents = 0, billing_issue = NULL WHERE id = ?", rowId);
+            jdbc.update("""
+                UPDATE log_entry SET settled_cost_micro_cents = 0, classification_statistics =
+                    logos_merge_billing_metadata(classification_statistics, '{"issue":null}'::jsonb)
+                WHERE id = ?
+                """, rowId);
             billing.publishPending();
             var frames = ArgumentCaptor.forClass(TextMessage.class);
             verify(admin, timeout(2000).times(2)).sendMessage(frames.capture());

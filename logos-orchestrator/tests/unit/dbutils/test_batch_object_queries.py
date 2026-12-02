@@ -285,7 +285,8 @@ def test_only_new_batch_rows_receive_their_own_numeric_image_usage(monkeypatch):
     )
     inserted = db.session.execute.call_args_list[1]
     sql, params = inserted.args
-    assert "log_entry_image_usage" in str(sql)
+    assert "logos_merge_billing_metadata" in str(sql)
+    assert "'image_tool', jsonb_build_object" in str(sql)
     assert params == [
         {"log_id": 12, "provider_id": 7, "image_model": "image-alias", "quantities": '{"completion_image_tokens": 272}'}
     ]

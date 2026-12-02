@@ -1091,14 +1091,55 @@ class GatewayCloudBillingEndToEndTest {
         assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(618 / 100_000_000.0);
         assertThat(cost(log)).isEqualTo(618L);
         assertThat(usageTokens(log)).containsEntry("prompt_tokens", 2).containsEntry("completion_tokens", 3);
-        assertThat(jdbc.queryForObject("SELECT model_id FROM log_entry_image_usage WHERE log_entry_id=?",
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,model_id}' FROM log_entry WHERE id=?",
             Integer.class, log)).isEqualTo(toolId);
-        assertThat(jdbc.queryForObject("SELECT quantities->>'completion_image_tokens' FROM log_entry_image_usage WHERE log_entry_id=?",
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,quantities,completion_image_tokens}' FROM log_entry WHERE id=?",
             String.class, log)).isEqualTo("5");
     }
 
     @Test
-    void imageWithoutRatesFinalizesAsUnknownAndReleasesItsReservation() throws Exception {
+    void unpricedImageToolBooksOneEstimateForTheEntireResponse() throws Exception {
+        Fixture f = seedPricedDeployment();
+        String image = "image-tool-" + f.modelId();
+        int toolId = jdbc.queryForObject("INSERT INTO models(name) VALUES(?) RETURNING id", Integer.class, image);
+        grantModels(f, f.modelId(), toolId);
+        responseBody = """
+            {"output":[{"type":"image_generation_call","result":"test"}],"usage":{"input_tokens":2,"output_tokens":3}}
+            """;
+        String chat = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/responses", """
+            {"model":"%s","input":"circle","tools":[{"type":"image_generation","model":"%s"}]}
+            """.formatted(chat, image));
+        int log = latestLogId(f);
+        assertThat(response.path("usage").has("cost")).isFalse();
+        assertThat(cost(log)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(log)).isEqualTo("fallback_missing_price");
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,quantities,billed_output_images}'"
+            + " FROM log_entry WHERE id=?", String.class, log)).isEqualTo("1");
+    }
+
+    @Test
+    void reportedZeroUsageKeepsZeroClientAndLedgerCostEvenWithoutPrices() throws Exception {
+        Fixture f = seedDeployment("FULL", false);
+        grantModels(f, f.modelId());
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        responseBody = """
+            {"choices":[],"service_tier":"flex","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+            """;
+        JsonNode response = imageCall(f, "/v1/chat/completions", """
+            {"model":"%s","messages":[{"role":"user","content":"hello"}]}
+            """.formatted(model));
+        assertThat(response.path("usage").path("cost").isNumber()).isTrue();
+        assertThat(response.path("usage").path("cost").doubleValue()).isZero();
+        int log = latestLogId(f);
+        assertThat(serviceTier(log)).isEqualTo("flex");
+        assertThat(MAPPER.readTree(responsePayload(log)).path("usage").path("total_tokens").intValue()).isZero();
+        assertThat(cost(log)).isZero();
+        assertThat(billingIssue(log)).isNull();
+    }
+
+    @Test
+    void imageWithoutRatesBooksTheEstimateAndOmitsTheUnmeasuredClientPrice() throws Exception {
         Fixture f = seedUnpricedDeployment();
         grantModels(f, f.modelId());
         responseBody = "{\"data\":[{\"b64_json\":\"test\"}]}";
@@ -1106,9 +1147,9 @@ class GatewayCloudBillingEndToEndTest {
         JsonNode response = imageCall(f, "/v1/images/generations", "{\"model\":\"" + model + "\",\"prompt\":\"circle\"}");
         int log = latestLogId(f);
         assertThat(response.path("usage").has("cost")).isFalse();
-        assertThat(settledCost(log)).isNull();
-        assertThat(cost(log)).isNull();
-        assertThat(billingIssue(log)).isEqualTo("unknown_price");
+        assertThat(settledCost(log)).isEqualTo(RESERVATION);
+        assertThat(cost(log)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(log)).isEqualTo("fallback_missing_price");
         assertThat(jdbc.queryForObject("SELECT cost_finalized FROM log_entry WHERE id=?", Boolean.class, log)).isTrue();
     }
 
@@ -1195,7 +1236,7 @@ class GatewayCloudBillingEndToEndTest {
     }
 
     private String billingIssue(int logEntryId) {
-        return jdbc.queryForObject("SELECT billing_issue FROM log_entry WHERE id=?", String.class, logEntryId);
+        return jdbc.queryForObject("SELECT classification_statistics #>> '{billing,issue}' FROM log_entry WHERE id=?", String.class, logEntryId);
     }
 
     private String status(int logEntryId) {

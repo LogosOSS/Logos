@@ -845,7 +845,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
                tk.completion_tokens AS completionTokens,
                tk.total_tokens AS totalTokens,
                c.cost_micro_cents AS costMicroCents,
-               le.classification_statistics::text AS classificationStatistics,
+               (le.classification_statistics - 'billing')::text AS classificationStatistics,
                le.input_payload::text AS inputPayload,
                le.headers::text AS headers,
                le.response_payload::text AS responsePayload

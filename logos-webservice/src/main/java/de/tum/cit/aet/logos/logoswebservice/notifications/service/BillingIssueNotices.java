@@ -49,21 +49,25 @@ public class BillingIssueNotices {
         closeResolvedNotices();
         var groups = jdbc.query("""
             WITH pending AS MATERIALIZED (
-                SELECT id, billing_issue, model_id, model_name, provider_id, timestamp_response, settled_cost_micro_cents
+                SELECT id, classification_statistics #>> '{billing,issue}' AS billing_issue,
+                       classification_statistics #> '{billing,image_tool}' AS image_tool,
+                       model_id, model_name, provider_id, timestamp_response, settled_cost_micro_cents
                 FROM log_entry
-                WHERE billing_issue IS NOT NULL AND billing_notice_id IS NULL AND result_status = 'success'
+                WHERE classification_statistics #>> '{billing,issue}' IS NOT NULL
+                  AND classification_statistics #>> '{billing,notice_id}' IS NULL AND result_status = 'success'
                   AND timestamp_response IS NOT NULL
                 ORDER BY timestamp_response, id LIMIT 1000 FOR NO KEY UPDATE SKIP LOCKED
             )
             SELECT billing_issue, COALESCE(NULLIF(l.model_name, ''), m.name, 'Unknown model') AS model_name,
-                   CASE WHEN iu.log_entry_id IS NOT NULL THEN COALESCE(im.name, 'Unknown image model') END AS image_model,
+                   CASE WHEN l.image_tool IS NOT NULL THEN COALESCE(im.name, 'Unknown image model') END AS image_model,
                    l.provider_id, COALESCE(p.name, 'Unknown provider') AS provider_name,
                    date_trunc('hour', l.timestamp_response, 'UTC') AS window_start, array_agg(l.id) AS ids,
                    COALESCE(sum(l.settled_cost_micro_cents), 0) AS amount,
                    CASE WHEN count(DISTINCT m.id) = 1 THEN min(m.id) END AS model_id,
                    CASE WHEN count(DISTINCT im.id) = 1 THEN min(im.id) END AS image_model_id
             FROM pending l LEFT JOIN models m ON m.id = l.model_id LEFT JOIN providers p ON p.id = l.provider_id
-            LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = l.id LEFT JOIN models im ON im.id = iu.model_id
+            LEFT JOIN models im ON im.id = CASE WHEN pg_input_is_valid(l.image_tool->>'model_id', 'integer')
+                                               THEN (l.image_tool->>'model_id')::integer END
             GROUP BY 1, 2, 3, 4, 5, 6
             """, (rs, row) -> new Group(rs.getString("billing_issue"), rs.getString("model_name"),
                 rs.getString("image_model"), rs.getObject("provider_id", Integer.class), rs.getString("provider_name"),
@@ -76,9 +80,7 @@ public class BillingIssueNotices {
     private void closeResolvedNotices() {
         var closed = repository.findClosedBillingIncidents();
         for (var notice : closed) {
-            notice.setResolvedAt(Instant.now());
-            // A later exceptional settlement in the same historical hour is a new actionable incident.
-            notice.setEventKey(null);
+            notice.closeBillingIncident();
             events.publishEvent(new NotificationEvent(notice.getId(), mapper.toWire(mapper.toDto(notice, true))));
         }
         if (!closed.isEmpty()) repository.flush();
@@ -138,7 +140,11 @@ public class BillingIssueNotices {
             noticeId = notifications.publishOnce(request, eventKey);
         }
         jdbc.update(connection -> {
-            var statement = connection.prepareStatement("UPDATE log_entry SET billing_notice_id = ? WHERE id = ANY (?)");
+            var statement = connection.prepareStatement("""
+                UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(
+                    classification_statistics, jsonb_build_object('notice_id', ?::bigint))
+                WHERE id = ANY (?)
+                """);
             statement.setLong(1, noticeId);
             statement.setArray(2, connection.createArrayOf("integer", group.ids().toArray()));
             return statement;

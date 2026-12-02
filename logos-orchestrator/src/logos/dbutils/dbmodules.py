@@ -287,8 +287,6 @@ class LogEntry(Base):
     error_message = Column(Text)
     settled_cost_micro_cents = Column(BigInteger)
     cost_finalized = Column(Boolean, nullable=False, default=False)
-    billing_issue = Column(Text)
-    billing_notice_id = Column(BigInteger)
     # Admission-time token estimate for the webservice direct-cloud path
     # (body length / 4). Used to enforce cloud TPM across gateway replicas;
     # NULL on orchestrator-written rows.
@@ -304,14 +302,6 @@ class TokenTypes(Base):
     id = Column(Integer, primary_key=True)
     name = Column(Text, nullable=False)
     description = Column(Text)
-
-
-class LogEntryImageUsage(Base):
-    __tablename__ = "log_entry_image_usage"
-
-    log_entry_id = Column(Integer, ForeignKey("log_entry.id", ondelete="CASCADE"), primary_key=True)
-    model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
-    quantities = Column(JSON, nullable=False)
 
 
 class UsageTokens(Base):

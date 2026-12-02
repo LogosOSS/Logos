@@ -118,9 +118,12 @@ def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(
     def entry(line):
         return db.session.execute(
             text("""
-                SELECT le.model_id, iu.model_id, (iu.quantities->>'completion_image_tokens')::int,
-                       le.settled_cost_micro_cents, le.cost_finalized, le.billing_issue, cost.cost_micro_cents
-                FROM log_entry le JOIN log_entry_image_usage iu ON iu.log_entry_id=le.id
+                SELECT le.model_id, (le.classification_statistics #>> '{billing,image_tool,model_id}')::int,
+                       (le.classification_statistics
+                        #>> '{billing,image_tool,quantities,completion_image_tokens}')::int,
+                       le.settled_cost_micro_cents, le.cost_finalized,
+                       le.classification_statistics #>> '{billing,issue}', cost.cost_micro_cents
+                FROM log_entry le
                 JOIN log_entry_cost cost ON cost.log_entry_id=le.id WHERE le.request_id=:request
             """),
             {"request": f"batch-{tag}-{line}"},
@@ -145,6 +148,52 @@ def test_image_batch_jsonl_settles_both_models_once_and_preserves_unknown_price(
     assert entry("priced").cost_micro_cents == 1264700
     assert settle("incomplete-tariff") == 1
     assert tuple(entry("incomplete-tariff")) == (chat, image, 272, None, True, "unknown_price", None)
+
+
+@pytest.mark.parametrize("privacy", ["BILLING", "FULL"])
+def test_image_billing_survives_classification_and_payload_writes(database, image_models, privacy):
+    from sqlalchemy import text
+
+    db = database
+    provider, chat, *_ = image_models
+    log_id = db.session.execute(
+        text("""
+            INSERT INTO log_entry(timestamp_request, privacy_level, classification_statistics)
+            VALUES (now(), CAST(:privacy AS logging_enum), '{"routing_decision":{"mode":"named"}}') RETURNING id
+        """),
+        {"privacy": privacy},
+    ).scalar_one()
+    quantities = {"completion_image_tokens": 2, "prompt_image_tokens": 0}
+    db.finalize_billing_row(
+        log_id,
+        {"prompt_tokens": 8},
+        image_tool=(None, quantities),
+        model_id=chat,
+        provider_id=provider,
+        result_status="success",
+    )
+    db.store_response_payload(log_id, {}, settle_cost=True)
+    db.session.execute(
+        text("""
+            UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(
+                classification_statistics, jsonb_build_object('notice_id', 17)) WHERE id=:log
+        """),
+        {"log": log_id},
+    )
+    payload = {"output": "test result"}
+    db.set_response_payload(log_id, payload, classified={"billing": {"issue": "forged"}, "first": 1})
+    db.store_response_payload(log_id, payload, classified={"billing": {}, "second": 2}, settle_cost=True)
+    stats, stored_payload = db.session.execute(
+        text("SELECT classification_statistics, response_payload FROM log_entry WHERE id=:log"),
+        {"log": log_id},
+    ).one()
+    assert stats["billing"]["image_tool"].get("model_id") is None
+    assert stats["billing"]["image_tool"]["quantities"] == quantities
+    assert stats["billing"]["issue"] == "unknown_price"
+    assert stats["billing"]["notice_id"] == 17
+    assert stats["routing_decision"] == {"mode": "named"}
+    assert (stats["first"], stats["second"]) == (1, 2)
+    assert stored_payload == (payload if privacy == "FULL" else None)
 
 
 async def test_locally_run_image_batch_returns_and_books_the_same_price(database, image_models, monkeypatch):
@@ -238,8 +287,9 @@ async def test_locally_run_image_batch_returns_and_books_the_same_price(database
     assert row["response"]["body"]["usage"]["cost"] == 0.012647
     record = db.session.execute(
         text("""
-            SELECT le.model_id,iu.model_id,le.settled_cost_micro_cents,c.cost_micro_cents
-            FROM log_entry le JOIN log_entry_image_usage iu ON iu.log_entry_id=le.id
+            SELECT le.model_id, (le.classification_statistics #>> '{billing,image_tool,model_id}')::int,
+                   le.settled_cost_micro_cents,c.cost_micro_cents
+            FROM log_entry le
             JOIN log_entry_cost c ON c.log_entry_id=le.id WHERE le.api_key_id=:key
         """),
         {"key": key},

@@ -24,6 +24,8 @@ import jakarta.persistence.Table;
 @Table(name = "notifications")
 public class Notification {
 
+    private static final String RESOLVED_BILLING_KEY = "webservice:billing-resolved:";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -54,11 +56,15 @@ public class Notification {
     @Column(nullable = false)
     private Instant createdAt;
 
-    /** The underlying incident is closed for every recipient, including future role members. */
-    private Instant resolvedAt;
+    /** Closing an incident frees the group key so a later settlement can start a new delivery. */
+    public void closeBillingIncident() {
+        eventKey = RESOLVED_BILLING_KEY + id;
+    }
 
-    public Instant getResolvedAt() { return resolvedAt; }
-    public void setResolvedAt(Instant resolvedAt) { this.resolvedAt = resolvedAt; }
+    public boolean isResolvedBillingNotice() {
+        return (type == NotificationType.cloud_billing_fallback || type == NotificationType.cloud_billing_unknown)
+            && (RESOLVED_BILLING_KEY + id).equals(eventKey);
+    }
 
     public Long getId() { return id; }
     public NotificationType getType() { return type; }

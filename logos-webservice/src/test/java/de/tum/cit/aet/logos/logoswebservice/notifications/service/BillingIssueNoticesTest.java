@@ -69,7 +69,8 @@ class BillingIssueNoticesTest {
             WHERE type = 'cloud_billing_unknown' AND NOT (payload ? 'fallback_micro_cents')
             """, String.class)).isEqualTo("2");
         assertThat(jdbc.queryForObject("""
-            SELECT count(*) FROM log_entry WHERE billing_issue IS NULL AND billing_notice_id IS NOT NULL
+            SELECT count(*) FROM log_entry WHERE classification_statistics #>> '{billing,issue}' IS NULL
+              AND classification_statistics #>> '{billing,notice_id}' IS NOT NULL
             """, Integer.class)).isZero();
         assertThat(jdbc.queryForObject("""
             SELECT bool_and(NOT (payload ? 'input_payload') AND NOT (payload ? 'headers')) FROM notifications
@@ -84,8 +85,9 @@ class BillingIssueNoticesTest {
         insert(1, "2001-02-01 10:00Z", "example-chat", provider, "unknown_price", null);
         jdbc.update("UPDATE log_entry SET model_id = ? WHERE provider_id = ?", chat, provider);
         jdbc.update("""
-            INSERT INTO log_entry_image_usage(log_entry_id, model_id, quantities)
-            SELECT id, ?, '{}'::jsonb FROM log_entry WHERE provider_id = ?
+            UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                jsonb_build_object('image_tool', jsonb_build_object('model_id', ?::integer, 'quantities', '{}'::jsonb)))
+            WHERE provider_id = ?
             """, image, provider);
         notices.publishPending();
         assertThat(jdbc.queryForObject("SELECT body FROM notifications", String.class))
@@ -99,14 +101,41 @@ class BillingIssueNoticesTest {
     }
 
     @Test
+    void nonnumericNoticeLinksAndOutOfRangeImageModelIdsDoNotBlockDeliveryOrResolution() {
+        int provider = resource("Example region");
+        insert(1, "2001-02-01 10:00Z", "example-chat", provider, "unknown_price", null);
+        jdbc.update("""
+            UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(
+                classification_statistics, '{"image_tool":{"model_id":"999999999999999999999"}}'::jsonb)
+            WHERE provider_id = ?
+            """, provider);
+        notices.publishPending();
+        assertThat(jdbc.queryForObject("SELECT payload->>'image_model' FROM notifications", String.class))
+            .isEqualTo("Unknown image model");
+        jdbc.update("""
+            UPDATE log_entry SET settled_cost_micro_cents = 0, classification_statistics =
+                logos_merge_billing_metadata(classification_statistics, '{"issue":null}'::jsonb)
+            WHERE provider_id = ?
+            """, provider);
+        insert(1, "2001-02-01 11:00Z", "other-request", provider, null, null);
+        jdbc.update("""
+            UPDATE log_entry SET classification_statistics = '{"billing":{"notice_id":"old-label"}}'::jsonb
+            WHERE model_name = 'other-request'
+            """);
+        notices.publishPending();
+        assertThat(inbox.listMine(505, "logos_admin", List.of(), false, PageRequest.of(0, 10)).getContent())
+            .singleElement().matches(item -> item.read());
+    }
+
+    @Test
     void aFullPageDoesNotDuplicateOrLoseTheRestOfAnOlderIncident() {
         int provider = resource("Example overflow");
         insert(1001, "2000-01-01 15:10Z", "retired-model", provider, "unknown_price", null);
         notices.publishPending();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM log_entry WHERE billing_notice_id IS NULL",
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM log_entry WHERE classification_statistics #>> '{billing,notice_id}' IS NULL",
             Integer.class)).isEqualTo(1);
         notices.publishPending();
-        assertThat(jdbc.queryForObject("SELECT count(DISTINCT billing_notice_id) FROM log_entry", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(DISTINCT (classification_statistics #>> '{billing,notice_id}')) FROM log_entry", Integer.class)).isOne();
         assertThat(jdbc.queryForObject("SELECT payload->>'request_count' FROM notifications", String.class)).isEqualTo("1001");
     }
 
@@ -131,7 +160,7 @@ class BillingIssueNoticesTest {
             """, provider)).isEqualTo(2);
         insert(1, "2001-02-01 12:00Z", "other-incident", provider, "unknown_price", null);
         notices.publishPending();
-        long noticeId = jdbc.queryForObject("SELECT billing_notice_id FROM log_entry WHERE id = ?", Long.class, ids.getFirst());
+        long noticeId = jdbc.queryForObject("SELECT (classification_statistics #>> '{billing,notice_id}')::bigint FROM log_entry WHERE id = ?", Long.class, ids.getFirst());
         var page = PageRequest.of(0, 10);
         assertThat(inbox.markRead(reader, "logos_admin", List.of(), noticeId)).isTrue();
         assertThat(inbox.unreadCount(reader, "logos_admin", List.of())).isOne();
@@ -152,7 +181,11 @@ class BillingIssueNoticesTest {
         notices.publishPending();
         assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
         // An intermediate snapshot with a missing marker must not close the still-unpriced request.
-        jdbc.update("UPDATE log_entry SET cost_finalized = FALSE, settled_cost_micro_cents = NULL, billing_issue = NULL WHERE id = ?",
+        jdbc.update("""
+            UPDATE log_entry SET cost_finalized = FALSE, settled_cost_micro_cents = NULL,
+                classification_statistics = logos_merge_billing_metadata(classification_statistics, '{"issue":null}'::jsonb)
+            WHERE id = ?
+            """,
             ids.getLast());
         notices.publishPending();
         assertThat(inbox.unreadCount(999, "logos_admin", List.of())).isEqualTo(2);
@@ -181,9 +214,11 @@ class BillingIssueNoticesTest {
         int provider = resource("Example corrected");
         insert(1, "2001-02-01 10:05Z", "example-retired", provider, "unknown_price", null);
         notices.publishPending();
-        long first = jdbc.queryForObject("SELECT billing_notice_id FROM log_entry WHERE provider_id = ?", Long.class, provider);
+        long first = jdbc.queryForObject("SELECT (classification_statistics #>> '{billing,notice_id}')::bigint FROM log_entry WHERE provider_id = ?", Long.class, provider);
         jdbc.update("""
-            UPDATE log_entry SET settled_cost_micro_cents = 1000000, billing_issue = 'fallback_missing_usage' WHERE provider_id = ?
+            UPDATE log_entry SET settled_cost_micro_cents = 1000000, classification_statistics =
+                logos_merge_billing_metadata(classification_statistics, '{"issue":"fallback_missing_usage"}'::jsonb)
+            WHERE provider_id = ?
             """, provider);
         notices.publishPending();
         var page = inbox.listMine(505, "logos_admin", List.of(), false, PageRequest.of(0, 10));
@@ -202,8 +237,9 @@ class BillingIssueNoticesTest {
     private void insert(int rows, String at, String model, int provider, String issue, Long amount) {
         jdbc.update("""
             INSERT INTO log_entry(timestamp_request, timestamp_response, model_name, provider_id, result_status,
-                                  settled_cost_micro_cents, cost_finalized, billing_issue, input_payload, headers)
-            SELECT ?::timestamptz, ?::timestamptz, ?, ?, 'success', ?, true, ?,
+                                  settled_cost_micro_cents, cost_finalized, classification_statistics, input_payload, headers)
+            SELECT ?::timestamptz, ?::timestamptz, ?, ?, 'success', ?, true,
+                   jsonb_build_object('billing', jsonb_strip_nulls(jsonb_build_object('issue', ?::text))),
                    '{"prompt":"synthetic-sensitive-input"}'::jsonb, '{"example":"synthetic-private-header"}'::jsonb
             FROM generate_series(1, ?)
             """, at, at, model, provider, amount, issue, rows);

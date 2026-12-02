@@ -2,22 +2,34 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-    <changeSet id="125-image-tool-usage" author="logos">
-        <sql><![CDATA[
-            CREATE TABLE log_entry_image_usage (
-                log_entry_id integer PRIMARY KEY REFERENCES log_entry(id) ON DELETE CASCADE,
-                model_id integer REFERENCES models(id) ON DELETE SET NULL,
-                quantities jsonb NOT NULL CHECK (jsonb_typeof(quantities) = 'object'
-                    AND NOT jsonb_path_exists(quantities, '$.* ? (@.type() != "number" || @ < 0)'))
-            );
+    <changeSet id="125-billing-metadata" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            -- Settlement and notification delivery own separate keys on the same request.
+            CREATE FUNCTION logos_merge_billing_metadata(stats jsonb, patch jsonb)
+            RETURNS jsonb LANGUAGE sql IMMUTABLE AS $fn$
+                WITH current_billing AS (
+                    SELECT CASE WHEN jsonb_typeof(stats->'billing') = 'object' THEN stats->'billing' ELSE '{}'::jsonb END AS billing
+                ), merged AS (
+                    SELECT billing, jsonb_strip_nulls(
+                        (CASE WHEN patch->>'issue' IS NOT NULL AND patch->>'issue' IS DISTINCT FROM billing->>'issue'
+                              THEN billing - 'notice_id' ELSE billing END) || patch
+                    ) AS updated
+                    FROM current_billing
+                )
+                SELECT CASE WHEN updated = billing THEN stats
+                            WHEN updated = '{}'::jsonb THEN stats - 'billing'
+                            ELSE jsonb_set(CASE WHEN jsonb_typeof(stats) = 'object' THEN stats ELSE '{}'::jsonb END,
+                                           '{billing}', updated) END
+                FROM merged;
+            $fn$;
         ]]></sql>
-        <rollback><dropTable tableName="log_entry_image_usage"/></rollback>
+        <rollback><sql>DROP FUNCTION logos_merge_billing_metadata(jsonb,jsonb)</sql></rollback>
     </changeSet>
-    <changeSet id="125-price-image-usage" author="logos">
+    <changeSet id="125-compute-image-charge" author="logos">
         <sql splitStatements="false"><![CDATA[
             -- The image model has separate text, image and cached input rates.
             -- Every positive quantity needs a matching tariff for the total to be known.
-            CREATE FUNCTION logos_price_image_request(
+            CREATE OR REPLACE FUNCTION logos_price_image_request(
                 main_model_id integer, serving_provider_id integer, valid_at timestamptz, tier text,
                 main_usage jsonb, image_model_id integer, image_usage jsonb
             ) RETURNS bigint LANGUAGE plpgsql STABLE SET search_path = public, pg_catalog AS $fn$
@@ -60,6 +72,7 @@
                 IF rates IS NULL THEN RETURN NULL; END IF;
 
                 IF rates ? 'billed_output_image_tokens' THEN
+                    IF output_count = 0 AND image_out IS NULL THEN image_out := 0; END IF;
                     IF image_in IS NULL AND (input_count=0 OR NOT rates ? 'billed_input_image_tokens') THEN
                         image_in := 0;
                     END IF;
@@ -91,7 +104,8 @@
                 ELSE
                     RETURN NULL;
                 END IF;
-                SELECT CASE WHEN bool_and(rates ? part.key)
+                SELECT CASE WHEN count(*) = 0 THEN 0
+                            WHEN bool_and(rates ? part.key)
                             THEN sum(part.value::numeric * (rates->>part.key)::numeric / 1000) END
                 INTO image_cost FROM jsonb_each_text(quantities) part WHERE part.value::numeric > 0;
                 IF image_cost IS NULL THEN RETURN NULL; END IF;
@@ -116,23 +130,9 @@
         ]]></sql>
         <rollback><sql>DROP FUNCTION logos_price_image_request(integer,integer,timestamptz,text,jsonb,integer,jsonb)</sql></rollback>
     </changeSet>
-    <changeSet id="125-billing-issue-at-settlement" author="logos">
-        <sql>ALTER TABLE log_entry ADD COLUMN billing_issue text
-             CHECK (billing_issue IN ('fallback_missing_usage','fallback_missing_price','unknown_price')),
-             ADD COLUMN billing_notice_id bigint;</sql>
-        <rollback>
-            <dropColumn tableName="log_entry" columnName="billing_notice_id"/>
-            <dropColumn tableName="log_entry" columnName="billing_issue"/>
-        </rollback>
-    </changeSet>
-    <changeSet id="125-billing-issue-notification-index" author="logos" runInTransaction="false">
-        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_billing_issue_time
-             ON log_entry (timestamp_response, id) WHERE billing_issue IS NOT NULL AND billing_notice_id IS NULL;</sql>
-        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_billing_issue_time</sql></rollback>
-    </changeSet>
-    <changeSet id="125-image-aware-log-entry-cost" author="logos">
+    <changeSet id="125-image-aware-cost-from-metadata" author="logos">
         <sql splitStatements="false"><![CDATA[
-            CREATE FUNCTION logos_price_recorded_usage(
+            CREATE OR REPLACE FUNCTION logos_price_recorded_usage(
                 entry_id integer, main_model integer, provider integer, at_time timestamptz, tier text, status text
             ) RETURNS bigint LANGUAGE sql STABLE SET search_path = public, pg_catalog AS $fn$
                 WITH quantities AS (
@@ -148,12 +148,15 @@
                            ] ELSE tokens END AS usage
                     FROM quantities
                 )
-                SELECT CASE WHEN iu.log_entry_id IS NOT NULL OR b.usage ? 'image_generation_request'
+                SELECT CASE WHEN tool.usage IS NOT NULL OR b.usage ? 'image_generation_request'
                             THEN logos_price_image_request(main_model, provider, at_time, tier, b.usage,
-                                                           iu.model_id, iu.quantities)
+                                                           im.id, tool.usage->'quantities')
                             ELSE logos_price_usage(main_model, provider, at_time, tier, b.usage)
                        END
-                FROM billable b LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = entry_id;
+                FROM billable b JOIN log_entry le ON le.id = entry_id
+                CROSS JOIN LATERAL (SELECT le.classification_statistics #> '{billing,image_tool}' AS usage) tool
+                LEFT JOIN models im ON im.id = CASE WHEN pg_input_is_valid(tool.usage->>'model_id', 'integer')
+                                                    THEN (tool.usage->>'model_id')::integer END;
             $fn$;
 
             CREATE OR REPLACE VIEW log_entry_cost AS
@@ -188,43 +191,46 @@
             DROP FUNCTION logos_price_recorded_usage(integer,integer,integer,timestamptz,text,text);
         ]]></sql></rollback>
     </changeSet>
-    <changeSet id="125-billing-notice-resolution" author="logos">
-        <addColumn tableName="notifications"><column name="resolved_at" type="timestamptz"/></addColumn>
-        <sql splitStatements="false"><![CDATA[
-            -- A corrected row keeps its link for incident history. A newly raised issue must get a fresh delivery.
-            CREATE FUNCTION logos_reassign_billing_notice() RETURNS trigger LANGUAGE plpgsql AS $fn$
-            BEGIN
-                NEW.billing_notice_id := NULL;
-                RETURN NEW;
-            END;
-            $fn$;
-            CREATE TRIGGER reassign_billing_notice BEFORE UPDATE OF billing_issue ON log_entry
-                FOR EACH ROW WHEN (NEW.billing_issue IS NOT NULL AND OLD.billing_issue IS DISTINCT FROM NEW.billing_issue)
-                EXECUTE FUNCTION logos_reassign_billing_notice();
-        ]]></sql>
-        <rollback><sql>DROP TRIGGER reassign_billing_notice ON log_entry;
-            DROP FUNCTION logos_reassign_billing_notice(); ALTER TABLE notifications DROP COLUMN resolved_at;</sql></rollback>
-    </changeSet>
-    <changeSet id="125-billing-notice-open-entries" author="logos" runInTransaction="false">
-        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_open_notice
-            ON log_entry(billing_notice_id) WHERE billing_notice_id IS NOT NULL;</sql>
-        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_open_notice;</sql></rollback>
-    </changeSet>
-    <changeSet id="125-billing-open-notices" author="logos">
-        <sql>CREATE INDEX idx_notifications_open_billing ON notifications(id)
-            WHERE resolved_at IS NULL AND type IN ('cloud_billing_fallback', 'cloud_billing_unknown');</sql>
-        <rollback><sql>DROP INDEX idx_notifications_open_billing;</sql></rollback>
-    </changeSet>
-    <changeSet id="125-shorten-stored-billing-notices" author="logos">
+    <changeSet id="125-preserve-preview-image-usage" author="logos">
+        <preConditions onFail="MARK_RAN"><tableExists tableName="log_entry_image_usage"/></preConditions>
         <sql><![CDATA[
-            UPDATE notifications n SET
-                title = CASE n.type WHEN 'cloud_billing_unknown' THEN 'No charge could be calculated' ELSE 'Estimated charge booked' END,
-                body = format('%s for %s %s.', CASE n.type WHEN 'cloud_billing_unknown' THEN 'Cost unavailable'
-                         ELSE '$' || trim_scale((n.payload->>'fallback_micro_cents')::numeric / 100000000)::text || ' estimated' END,
-                    n.payload->>'request_count', CASE n.payload->>'request_count' WHEN '1' THEN 'request' ELSE 'requests' END)
-            WHERE n.event_key LIKE 'webservice:billing:%'
-              AND n.type IN ('cloud_billing_unknown','cloud_billing_fallback') AND jsonb_exists(n.payload, 'request_count');
+            UPDATE log_entry le SET classification_statistics = logos_merge_billing_metadata(le.classification_statistics,
+                jsonb_build_object('image_tool', jsonb_build_object('model_id', iu.model_id, 'quantities', iu.quantities)))
+            FROM log_entry_image_usage iu WHERE iu.log_entry_id = le.id
         ]]></sql>
         <rollback/>
+    </changeSet>
+    <changeSet id="125-preserve-preview-billing-notices" author="logos">
+        <preConditions onFail="MARK_RAN"><columnExists tableName="log_entry" columnName="billing_notice_id"/></preConditions>
+        <sql><![CDATA[
+            UPDATE log_entry SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                jsonb_build_object('issue', billing_issue, 'notice_id', billing_notice_id))
+            WHERE billing_issue IS NOT NULL OR billing_notice_id IS NOT NULL
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+    <changeSet id="125-preserve-preview-resolved-notices" author="logos">
+        <preConditions onFail="MARK_RAN"><columnExists tableName="notifications" columnName="resolved_at"/></preConditions>
+        <sql>UPDATE notifications SET event_key = 'webservice:billing-resolved:' || id
+             WHERE resolved_at IS NOT NULL AND type IN ('cloud_billing_fallback','cloud_billing_unknown')</sql>
+        <rollback/>
+    </changeSet>
+    <changeSet id="125-pending-billing-metadata" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_pending_billing
+             ON log_entry(timestamp_response, id)
+             WHERE result_status = 'success' AND classification_statistics #>> '{billing,issue}' IS NOT NULL
+               AND classification_statistics #>> '{billing,notice_id}' IS NULL</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_pending_billing</sql></rollback>
+    </changeSet>
+    <changeSet id="125-linked-billing-metadata" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_billing_notice
+             ON log_entry ((classification_statistics #>> '{billing,notice_id}'))
+             WHERE classification_statistics #>> '{billing,notice_id}' IS NOT NULL</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_billing_notice</sql></rollback>
+    </changeSet>
+    <changeSet id="125-active-billing-notices" author="logos">
+        <sql>CREATE INDEX idx_notifications_active_billing ON notifications(id)
+             WHERE event_key LIKE 'webservice:billing:%' AND type IN ('cloud_billing_fallback','cloud_billing_unknown')</sql>
+        <rollback><sql>DROP INDEX idx_notifications_active_billing</sql></rollback>
     </changeSet>
 </databaseChangeLog>

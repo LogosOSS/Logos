@@ -113,7 +113,8 @@ final class GatewayUsageExtractor {
             }
             // ``billed_*`` is Logos's own derived-quantity namespace; a provider
             // emitting into it must not override a locally derived count.
-            if (META_FIELDS.contains(name) || name.contains("/s") || name.startsWith("billed_")) {
+            if (META_FIELDS.contains(name) || name.contains("/s") || name.startsWith("billed_")
+                    || "provider_delivered_nothing".equals(name) || "usage_estimated".equals(name)) {
                 return;
             }
             put(out, KEY_MAP.getOrDefault(name, name), entry.getValue());
@@ -197,6 +198,31 @@ final class GatewayUsageExtractor {
         return root == null ? Map.of() : fromEnvelope(root);
     }
 
+    /** A reported zero total (or zero in both directions) is distinct from an absent usage block. */
+    private static Map<String, Long> measuredUsage(JsonNode usage) {
+        Map<String, Long> counts = normalize(usage);
+        if (!counts.isEmpty() || usage == null || !usage.isObject()) {
+            return counts;
+        }
+        boolean zeroInput = false;
+        boolean zeroOutput = false;
+        boolean zeroTotal = false;
+        var fields = usage.fields();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            JsonNode value = field.getValue();
+            if (!value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() != 0) continue;
+            String name = KEY_MAP.getOrDefault(field.getKey(), field.getKey());
+            switch (name) {
+                case "total_tokens" -> zeroTotal = true;
+                case "prompt_tokens" -> zeroInput = true;
+                case "completion_tokens" -> zeroOutput = true;
+                default -> { }
+            }
+        }
+        return zeroTotal || zeroInput && zeroOutput ? Map.of("provider_delivered_nothing", 1L) : counts;
+    }
+
     /**
      * Pull usage out of one parsed JSON value, whether it is the response
      * itself or a streaming event wrapping one.
@@ -205,13 +231,13 @@ final class GatewayUsageExtractor {
         if (root == null || !root.isObject()) {
             return Map.of();
         }
-        Map<String, Long> direct = normalize(root.get("usage"));
+        Map<String, Long> direct = measuredUsage(root.get("usage"));
         if (!direct.isEmpty()) {
             return direct;
         }
         JsonNode response = root.get("response");
         if (response != null && response.isObject()) {
-            return normalize(response.get("usage"));
+            return measuredUsage(response.get("usage"));
         }
         return Map.of();
     }

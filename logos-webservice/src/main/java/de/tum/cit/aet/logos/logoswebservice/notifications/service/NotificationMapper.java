@@ -40,7 +40,7 @@ public class NotificationMapper {
             n.getSource(),
             n.getActorUserId(),
             n.getCreatedAt(),
-            read || n.getResolvedAt() != null);
+            read || n.isResolvedBillingNotice());
     }
 
     /**

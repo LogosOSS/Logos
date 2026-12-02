@@ -147,6 +147,17 @@ class TokenCostFunctionTest {
     }
 
     @Test
+    void zeroReportedImageTokensHaveAZeroPriceAndMissingCountsHaveNoPrice() {
+        int image = seedModel();
+        int provider = seedCloudProvider("azure");
+        seedPrice(image, provider, "billed_output_image_tokens", "token", 0, "default", 3200000, "2025-01-01");
+        String sql = "SELECT logos_price_image_request(?, ?, '2026-01-01'::timestamptz, NULL, ?::jsonb, NULL, NULL)";
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, "{\"prompt_tokens\":0,\"completion_tokens\":0}"))
+            .isZero();
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, "{}")).isNull();
+    }
+
+    @Test
     void pricesCachedImageInputSeparatelyAndDoesNotGuessItsShareOfAMixedCache() {
         int provider = seedCloudProvider("azure");
         int image = seedModel();

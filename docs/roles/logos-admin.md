@@ -486,8 +486,8 @@ A limit of $0 blocks new billable requests through Logos.
 The section shows the current limit, the next scheduled change, and recorded charges for this month.
 Logos adds positive, finalized costs from the provider's request logs in the current UTC billing month.
 This total includes recorded costs from periods without a cap when you enable or re-enable it.
-Logos does not count unpriced requests or spend outside Logos. For example, provider-native batches or
-benchmarks without a finalized request cost do not add to the total. This total is not the vendor invoice.
+The total includes booked estimates for successful cloud requests. A batch line with an unknown cost adds nothing to the total.
+The provider invoice can also include spend outside Logos.
 
 When recorded charges reach the limit, Logos blocks new requests.
 Admission checks can take up to 5 seconds to pick up a limit change, newly recorded charges, or the UTC month rollover.
@@ -869,7 +869,13 @@ the costs from the usage logs and from the configured catalogue prices.
 ### Cloud billing notifications
 
 Open **Notifications** in the top bar to see successful cloud requests that need a billing check.
-**Estimated charge booked** shows the amount Logos recorded using a fallback because usage or pricing was incomplete. **No charge could be calculated** means the request has no known total. Open either card to see the affected model, provider, reason and UTC time window. Use **View prices** to inspect the model’s tariffs, or **View billing** when the model is unavailable.
+**Estimated charge booked** shows the amount Logos recorded for successful cloud requests outside a batch when usage or prices were incomplete.
+For each request, Logos uses the configured positive reservation amount. If reservations are disabled, Logos uses 0.01 USD per request.
+A measured charge of zero stays zero and does not trigger a notification.
+
+**No charge could be calculated** means the total remains unknown. For example, a successful batch line can lack a price for its image tool.
+Open a card to see the affected model, provider, reason and UTC time window.
+Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
 
 Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
 

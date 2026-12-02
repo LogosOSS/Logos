@@ -33,12 +33,15 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     /** Only notices produced by the grouped billing publisher have a corresponding ledger issue. */
     @Query(value = """
         SELECT n.* FROM notifications n
-        WHERE n.resolved_at IS NULL AND n.event_key LIKE 'webservice:billing:%'
+        WHERE n.event_key LIKE 'webservice:billing:%'
           AND n.type IN ('cloud_billing_fallback', 'cloud_billing_unknown')
           AND NOT EXISTS (
               SELECT 1 FROM log_entry le
-              WHERE le.billing_notice_id = n.id AND (le.result_status IS NULL OR (le.result_status = 'success'
-                  AND (le.billing_issue IS NOT NULL OR NOT le.cost_finalized OR le.settled_cost_micro_cents IS NULL)))
+              WHERE (le.classification_statistics #>> '{billing,notice_id}') = n.id::text
+                AND le.classification_statistics #>> '{billing,notice_id}' IS NOT NULL
+                AND (le.result_status IS NULL OR (le.result_status = 'success' AND (
+                    le.classification_statistics #>> '{billing,issue}' IS NOT NULL
+                    OR NOT le.cost_finalized OR le.settled_cost_micro_cents IS NULL)))
           )
         ORDER BY n.id
         """, nativeQuery = true)
@@ -59,7 +62,8 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     String UNREAD_FILTER = """
         (
             :unreadOnly = false
-            OR (n.resolvedAt IS NULL AND NOT EXISTS (
+            OR ((n.eventKey IS NULL OR n.eventKey <> concat('webservice:billing-resolved:', cast(n.id as string))
+                 OR n.type NOT IN (cloud_billing_fallback, cloud_billing_unknown)) AND NOT EXISTS (
                 SELECT 1 FROM NotificationRead rd
                 WHERE rd.notificationId = n.id AND rd.userId = :userId))
         )

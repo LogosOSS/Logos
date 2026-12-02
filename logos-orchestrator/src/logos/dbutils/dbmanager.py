@@ -433,16 +433,18 @@ _IMAGE_TOOL_MODEL_SQL = """
 # is idempotent for a request whose usage no longer changes.
 _SETTLED_COST_SNAPSHOT_SQL = """
     UPDATE log_entry le
-    SET (settled_cost_micro_cents, billing_issue) = (
+    SET (settled_cost_micro_cents, classification_statistics) = (
         WITH priced AS MATERIALIZED (
             SELECT logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
                        COALESCE(le.timestamp_response, le.timestamp_request),
                        le.service_tier, CAST(le.result_status AS text)) AS amount
         )
-        SELECT amount, CASE WHEN amount IS NULL AND le.result_status = 'success'
-                            AND EXISTS (SELECT 1 FROM providers p
-                                        WHERE p.id = le.provider_id AND p.provider_type = 'cloud')
-                            THEN 'unknown_price' END FROM priced
+        SELECT amount, logos_merge_billing_metadata(le.classification_statistics, jsonb_build_object(
+            'issue', CASE WHEN amount IS NULL AND le.result_status = 'success'
+                          AND EXISTS (SELECT 1 FROM providers p
+                                      WHERE p.id = le.provider_id AND p.provider_type = 'cloud')
+                          THEN 'unknown_price' END))
+        FROM priced
     ), cost_finalized = TRUE
     WHERE {where_clause}
 """
@@ -5195,10 +5197,11 @@ class DBManager:
         if params:
             self.session.execute(
                 text(f"""
-                    INSERT INTO log_entry_image_usage (log_entry_id, model_id, quantities)
-                    VALUES (:log_id, ({_IMAGE_TOOL_MODEL_SQL}), CAST(:quantities AS jsonb))
-                    ON CONFLICT (log_entry_id) DO UPDATE
-                    SET model_id = EXCLUDED.model_id, quantities = EXCLUDED.quantities
+                    UPDATE log_entry
+                    SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                        jsonb_build_object('image_tool', jsonb_build_object(
+                            'model_id', ({_IMAGE_TOOL_MODEL_SQL}), 'quantities', CAST(:quantities AS jsonb))))
+                    WHERE id = :log_id
                 """),
                 params,
             )
@@ -5301,8 +5304,8 @@ class DBManager:
         """
         if not isinstance(log_id, int):
             return
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         result = self.session.execute(
             text("SELECT privacy_level FROM log_entry WHERE id = :log_id"),
             {"log_id": log_id},
@@ -5316,7 +5319,7 @@ class DBManager:
                    SET response_payload          = :payload,
                        policy_id                 = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        queue_depth_at_arrival    = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival    = COALESCE(:utilization, utilization_at_arrival)
                    WHERE id = :log_id
@@ -5350,8 +5353,8 @@ class DBManager:
         **kwargs,
     ):
         # Hole Privacy-Level
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         if usage is None:
             usage = dict()
         if not isinstance(log_id, int):
@@ -5378,7 +5381,7 @@ class DBManager:
                        timestamp_response = :timestamp,
                        policy_id        = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        request_id = COALESCE(:request_id, request_id),
                        queue_depth_at_arrival = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival = COALESCE(:utilization, utilization_at_arrival),
