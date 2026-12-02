@@ -451,7 +451,15 @@ nodes, with **Reserved** marked next to the provider type. For each provider, th
 Expand a provider for its connected models, or for the worker control actions
 (calibrate, sleep, wake, lane management).
 
-![Providers page](/img/roles/logos-admin-providers.png)
+For a named cloud request, Logos reads **Cloud Providers** from top to bottom.
+It selects the first provider that serves the model and meets the key permissions and privacy requirements.
+In **Routing order**, select **Move up** or **Move down** to change the order.
+Each change applies to the next request.
+New cloud providers appear last.
+
+For an Azure image tool request, put a provider with both the chat model and the image model first.
+
+![Providers page with controls to change the cloud routing order](/img/roles/logos-admin-providers.png)
 
 <span id="schedule-a-monthly-cloud-spend-cap" />
 
