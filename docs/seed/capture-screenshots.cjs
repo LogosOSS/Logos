@@ -151,6 +151,14 @@ async function details(page, text, open = true) {
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+async function providerKeyDialog(page, provider, action) {
+  await page.goto(BASE + "/providers");
+  await settle(page);
+  await page.getByRole("button", { name: "Edit provider " + provider, exact: true }).filter({ visible: true }).click();
+  await button(page, action).click();
+  await page.getByText(action + " API key for " + provider + "?", { exact: true }).waitFor();
+}
+
 // The Providers page with the documentation worker expanded to its node models.
 async function expandWorker(page) {
   await page.goto(BASE + "/providers");
@@ -239,12 +247,14 @@ async function setNightly(page, enabled) {
     await customization.waitFor({ state: "hidden" });
   }
   await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: "Overview", exact: true }).click();
-  const rotation = page.getByRole("region", { name: "Automatic benchmarks", exact: true });
-  const tile = rotation.getByRole("button", { name: /^Docs Local Worker (Enabled|Disabled)\b/ });
+  const rotation = page.getByRole("region", { name: "Workers", exact: true });
+  const tile = rotation.getByRole("button", { name: /^Docs Local Worker .*Nightly (enabled|disabled)\b/i });
   await tile.waitFor();
-  if (await tile.getAttribute("aria-expanded") === "false") await tile.click();
+  if (await tile.getAttribute("aria-pressed") !== "true") await tile.click();
+  const schedule = rotation.locator("details").filter({ has: page.getByText("Edit schedule", { exact: true }) });
+  if ((await schedule.getAttribute("open")) === null) await schedule.locator("summary").first().click();
   const worker = rotation.getByRole("region", { name: "Docs Local Worker", exact: true });
-  if ((await tile.textContent()).includes("Enabled") === enabled) return;
+  if (/Nightly\s+enabled/i.test(await tile.textContent()) === enabled) return;
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
@@ -252,7 +262,7 @@ async function setNightly(page, enabled) {
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
     await button(dialog, "Disable").evaluate(b => b.click());
   }
-  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
+  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker .*Nightly enabled\b/i : /^Docs Local Worker .*Nightly disabled\b/i }).waitFor();
   await page.waitForTimeout(600);
 }
 
@@ -298,6 +308,14 @@ async function resultsView(page, ids, sections = [], query = "") {
     if (section === "Request measurements") await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: section, exact: true }).click();
     else await details(page, section);
   }
+}
+
+async function openBenchmarkInbox(page, ids) {
+  await resultsView(page, ids);
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const inbox = page.getByRole("dialog", { name: "Notifications", exact: true });
+  await inbox.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
+  return inbox;
 }
 
 async function analysisView(page, ids, section) {
@@ -447,13 +465,19 @@ const SHOTS = [
     file: "roles/logos-admin-benchmark-notification.png",
     user: ADMIN,
     full: true,
-    go: async (p, ids) => {
-      await resultsView(p, ids);
-      await p.locator('button[aria-label*="otification"]').first().click();
-      await p.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
-    },
+    go: openBenchmarkInbox,
     // Later shots should not show the unread badge.
     after: (p) => p.getByText("Mark all as read").first().evaluate((b) => b.click()),
+  },
+  {
+    file: "roles/logos-admin-benchmark-notification-details.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      const inbox = await openBenchmarkInbox(p, ids);
+      await inbox.getByRole("button", { name: /Nightly interrupted/ }).first().click();
+      await p.getByRole("button", { name: "Close notification", exact: true }).waitFor();
+    },
   },
 
   {
@@ -586,6 +610,29 @@ const SHOTS = [
       await p.getByText(/I verified EU processing/).waitFor();
     },
     after: (p) => p.keyboard.press("Escape"),
+  },
+  {
+    file: "roles/logos-admin-rotate-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-remove-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Remove"),
+  },
+  {
+    file: "roles/logos-admin-rotate-worker-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Local Worker", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-worker-key-created.png", user: ADMIN, full: true,
+    go: async (p) => {
+      await providerKeyDialog(p, "Docs Local Worker", "Rotate");
+      // The documentation dialog displays a disposable example and keeps the seeded worker online.
+      await p.route("**/logosdb/providers/*/rotate_worker_key", (route) =>
+        route.fulfill({ json: { api_key: "docs-example-worker-key" } }), { times: 1 });
+      await button(p, "Rotate").click();
+      await p.getByText("Worker key rotated", { exact: true }).waitFor();
+    },
   },
   {
     file: "roles/logos-admin-add-provider.png",
@@ -879,6 +926,7 @@ const SHOTS = [
     needs: "LOGOS_DOCS_WINDOW_ENDED=true request-workload-example.py seed",
     go: async (p, ids) => {
       await resultsView(p, ids);
+      await p.getByText("Last attempt stopped at the end of the maintenance window", { exact: true }).click();
       await p.getByRole("status", { name: "Benchmark stopped" }).waitFor();
     },
   },
@@ -887,7 +935,10 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["What does Logos check?"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids);
+      await p.getByRole("region", { name: "Performance timeline" }).getByText("What does Logos check?", { exact: true }).click();
+    },
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",

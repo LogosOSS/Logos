@@ -102,3 +102,15 @@ def test_disabled_schedule_keeps_recent_success_without_entering_rotation():
     assert schedule["reason"] == "Nightly runs are disabled"
     assert schedule["recent_success"] is True
     scheduler.target_lane.assert_not_called()
+
+
+def test_started_worker_keeps_its_planned_model_ahead_of_older_new_worker():
+    today = date(2026, 10, 21)
+    scheduler = Mock()
+    scheduler.target_lane.side_effect = lambda pair, **_: ({"provider_id": pair if pair == 1 else 2}, {}, {})
+    session = {"date": str(today), "worker_id": 2, "worker_plan": [3, 2]}
+    completed = {**row(3, last=today), "status": "completed", "optimizer": {"nightly_session": session}}
+
+    result = overview([row(1), row(2), completed], scheduler, datetime.fromisoformat("2026-10-21T05:30:00+02:00"))
+
+    assert [item["state"] for item in result["schedules"]] == ["queued", "next", "waiting"]

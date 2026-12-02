@@ -55,6 +55,7 @@ public class GatewayDeploymentRepository {
                    (SELECT string_agg(a.alias, ',' ORDER BY a.alias)
                       FROM model_aliases a WHERE a.model_id = m.id) AS aliases_csv,
                    p.id AS provider_id,
+                   p.cloud_routing_position,
                    p.name AS provider_name,
                    p.provider_type AS provider_type,
                    p.cloud_provider_type AS cloud_provider_type,
@@ -98,7 +99,7 @@ public class GatewayDeploymentRepository {
                d.provider_api_key
         FROM key_info ki
              LEFT JOIN permitted d ON true
-        ORDER BY d.provider_id NULLS LAST
+        ORDER BY d.cloud_routing_position NULLS LAST, d.provider_name
         """;
 
     private static final String KEY_ONLY_SQL = """
@@ -190,7 +191,7 @@ public class GatewayDeploymentRepository {
                  JOIN providers p ON mp.provider_id = p.id
                  JOIN provider_processing_privacy region ON region.provider_id = p.id
             WHERE ed.api_key_id = :api_key_id
-            ORDER BY p.id
+            ORDER BY p.cloud_routing_position NULLS LAST, p.name
             """, params, (rs, rowNum) -> mapDeployment(
                 rs, rs.getInt("model_id"), rs.getInt("provider_id")));
         return filterByResolvedModel(all, modelName);

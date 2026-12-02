@@ -43,7 +43,7 @@
 
 .performance-detail-section { @include panel.expandable; &[open] { @include panel.expanded; } }
 .performance-workspace { --performance-panel-padding: 24px; display: grid; gap: 24px; }
-.performance-nav, .overview-worker-tabs {
+.performance-nav {
   display: flex; flex-wrap: wrap; gap: 8px;
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 8px 16px;
@@ -60,13 +60,6 @@
     }
   }
 }
-.overview-worker-tabs {
-  align-items: center;
-  min-width: 0;
-
-  > span { margin-right: 4px; font-size: .875rem; font-weight: 600; }
-  button { min-height: 44px; padding: 6px 12px; font-size: .875rem; overflow-wrap: anywhere; }
-}
 .performance-view { display: grid; gap: 20px; min-width: 0; }
 .performance-overview { display: grid; gap: 20px; min-width: 0; }
 .nightly-overview, .deployment-overview { @include panel.surface; }
@@ -77,6 +70,14 @@
   gap: 8px;
   max-width: 37rem;
 }
+.worker-disclosure {
+  margin-top: 8px;
+  > summary {
+    width: fit-content; padding: 10px 0; color: rgb(var(--color-text-accent)); font-size: .875rem; cursor: pointer;
+    &:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  }
+}
+.nightly-outcome { margin: 16px 0 0; font-size: .875rem; }
 .performance-results { display: grid; min-width: 0; gap: 12px; }
 .performance-request-view { @include panel.surface; }
 .performance-advanced__content { display: grid; gap: 12px; }
@@ -111,5 +112,4 @@
 @media (max-width: 600px) {
   .benchmark-recipe { align-items: flex-start; flex-direction: column; }
   .performance-nav button { justify-content: flex-start; }
-  .overview-worker-tabs > span { flex-basis: 100%; }
 }

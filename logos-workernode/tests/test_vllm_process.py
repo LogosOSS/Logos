@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from logos_worker_node.models import LaneConfig, VllmConfig, VllmEngineConfig, WorkerConfig
+from logos_worker_node.serving_settings import launch_settings
 from logos_worker_node.vllm_compat import FALLBACK_GMU
 from logos_worker_node.vllm_process import VllmProcessHandle, effective_gmu
 
@@ -965,6 +966,7 @@ async def test_get_backend_metrics_parses_labeled_prometheus_lines() -> None:
 # HELP ignored ignored
 vllm:num_requests_waiting{model_name=\"Qwen\"} 3
 vllm:num_requests_running{model_name=\"Qwen\"} 5
+vllm:cache_config_info{cache_dtype=\"bfloat16\",other=\"label with spaces\"} 1
 vllm:gpu_cache_usage_perc{model_name=\"Qwen\"} 0.82
 vllm:prefix_cache_hit_rate{model_name=\"Qwen\"} 0.35
 vllm:prompt_tokens_total{model_name=\"Qwen\"} 2048
@@ -984,6 +986,7 @@ vllm:time_to_first_token_seconds_bucket{model_name=\"Qwen\",le=\"+Inf\"} 10
     assert metrics["queue_waiting"] == 3.0
     assert metrics["requests_running"] == 5.0
     assert metrics["gpu_cache_usage_percent"] == 82.0
+    assert metrics["resolved_kv_cache_dtype"] == "bfloat16"
     assert metrics["prefix_cache_hit_rate"] == 0.35
     assert metrics["prompt_tokens_total"] == 2048.0
     assert metrics["generation_tokens_total"] == 4096.0
@@ -1500,8 +1503,12 @@ async def test_spawn_uses_new_process_session(monkeypatch) -> None:
     status = await handle.spawn(lane)
 
     assert status.pid == 4242
+    assert handle.launch_settings == {"kv_cache_dtype": "auto", "speculative_config": ""}
     assert captured["kwargs"]["start_new_session"] is True
     assert handle._process_group_id == 4242
+    assert handle.nightly_engine_fingerprint
+    handle._vllm_engine_config.global_extra_args.append("--enforce-eager")
+    assert handle.nightly_engine_fingerprint is None
 
 
 @pytest.mark.asyncio
@@ -3300,3 +3307,38 @@ def test_extra_args_cannot_override_media_policy(monkeypatch, global_args, args)
     lane = LaneConfig(model="test/model", vllm=True, vllm_config=VllmConfig(extra_args=[] if global_args else args))
     with pytest.raises(ValueError, match="Media access flags are managed"):
         handle._build_cmd(lane)
+
+
+def test_launch_report_uses_final_flags_without_exporting_private_arguments():
+    ngram = '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}'
+    command = [
+        "vllm",
+        "serve",
+        "model",
+        "--kv_cache_dtype",
+        "fp8",
+        "--speculative-config",
+        '{"model":"secret"}',
+        "--kv-cache-dtype=auto",
+        "-sc=" + ngram,
+    ]
+    assert launch_settings(command) == {"kv_cache_dtype": "auto", "speculative_config": ngram}
+    assert launch_settings(command + ["--speculative-config", '{"model":"private"}'])["speculative_config"] == "custom"
+    assert launch_settings(command + ["--speculative_config.method=other"]) == {"kv_cache_dtype": "auto"}
+    assert launch_settings(command + ["--config=private.yaml"]) == {}
+    assert launch_settings(["--kv-cache-dtype", "private"]) == {"speculative_config": ""}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observations", [[], ["auto"], ["auto", "bfloat16"], ["private"]])
+async def test_worker_withholds_unresolved_or_conflicting_cache_precision(observations):
+    handle = VllmProcessHandle("test", 19000, WorkerConfig())
+
+    class Client:
+        async def get(self, *args, **kwargs):
+            from httpx import Response
+
+            return Response(200, text="\n".join(f'vllm:cache_config_info{{cache_dtype="{d}"}} 1' for d in observations))
+
+    handle._http = Client()
+    assert "resolved_kv_cache_dtype" not in await handle.get_backend_metrics()

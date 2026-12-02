@@ -117,11 +117,13 @@ async def test_saved_requests_use_guidellm_and_persist_only_the_safe_summary(mon
         api_key="private-key",
         samples=1,
         max_output_tokens=512,
-        serving_configuration={},
+        serving_configuration={"kv_cache_dtype": "fp8"},
+        serving_configuration_getter=lambda: {"max_num_seqs": 10},
         settings=BenchmarkSettings(workload_id=snapshot["id"], profile="concurrent", concurrency=4),
     )
     assert result == 42
     assert inserted[0]["configuration"]["tool"] == "guidellm"
+    assert inserted[0]["configuration"]["serving"] == {"max_num_seqs": 10}
     assert inserted[0]["configuration"]["workload"]["id"] == snapshot["id"]
     assert inserted[0]["dataset"] == "requests/" + snapshot["id"]
     assert "Private input" not in json.dumps(inserted, default=str)

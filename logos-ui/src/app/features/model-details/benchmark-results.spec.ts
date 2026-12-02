@@ -305,7 +305,7 @@ describe('Benchmark detail navigation', () => {
 
     const view = harness.routeNativeElement!;
     const dialog = () => document.querySelector('[role="dialog"]');
-    const selectedWorker = () => view.querySelector('.overview-worker-tabs [aria-pressed="true"]')?.textContent?.trim();
+    const selectedWorker = () => view.querySelector('.nightly-tile[aria-pressed="true"] .nightly-tile__name')?.textContent?.trim();
     const history = view.querySelector<HTMLDetailsElement>('.run-history')!;
     const timeline = view.querySelector<HTMLElement>('.timeline-scroll')!;
     expect(dialog()?.textContent).toContain('Benchmark #4');
@@ -340,6 +340,39 @@ describe('Benchmark detail navigation', () => {
 });
 
 describe('Nightly progress', () => {
+  it('describes the saved coding workload once and links the recorded replay to its own trial and worker', () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const runs = [measured(1, 25, 1, 21), measured(2, 35, 1, 21), measured(3, 32, 1, 21)];
+    for (const row of runs) {
+      row.configuration['workload'] = { id: 'coding', request_count: 50, name: 'Qwen coding pilot · 50 realistic coding conversations · v3 · frozen 2026-11-12', created_at: '2026-11-12T04:00:00Z' };
+    }
+    const replay = runs[2];
+    replay.configuration['nightly'] = { baseline_id: 1, selection_source: 'confirmation', confirms_benchmark_id: 2 };
+    fixture.componentRef.setInput('runs', runs);
+    fixture.componentRef.setInput('selectedRunId', 2);
+    fixture.componentRef.setInput('lastAdoptionId', 3);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.benchmark-progress .results-note')?.textContent)
+      .toContain('Qwen coding pilot v3 · 50 coding requests per run · 4 concurrent');
+    const series = fixture.componentInstance.activeProgress()!;
+    expect(series.label).toContain('Qwen coding pilot v3 · frozen 2026-11-12 · 50 coding requests per run');
+    const withoutSuffix = { ...runs[0], configuration: { ...runs[0].configuration, workload: {
+      id: 'coding', request_count: 50, name: 'Qwen coding pilot · 50 realistic coding conversations · v3', created_at: '2026-11-12T04:00:00Z',
+    } } };
+    expect(benchmarkProgress([withoutSuffix])[0].context).toBe(series.context);
+    const generic = { ...runs[0], configuration: { ...runs[0].configuration, workload: {
+      id: 'demo', request_count: 50, name: 'Coding pilot', created_at: '2026-11-30T04:00:00Z',
+    } } };
+    expect(benchmarkProgress([generic])[0].context).toBe('Coding pilot · 50 requests per run · 4 concurrent');
+    const dialog = () => document.querySelector('.benchmark-result-dialog')?.textContent;
+    expect(dialog()).toContain('Confirmation run #3.');
+    expect(dialog()).toContain('Automatic adoption confirmed.');
+    fixture.componentRef.setInput('runs', [runs[0], runs[1], { ...replay, model_provider_id: 99 }]);
+    fixture.detectChanges();
+    expect(dialog()).toContain('No confirmation recorded.');
+    expect(dialog()).not.toContain('Automatic adoption confirmed.');
+  });
+
   it('keeps slower runs and compares each measurement with its own round baseline', () => {
     const rows = [measured(3, 42, 3, 22), measured(4, 44, 3, 22), measured(5, 39, 3, 22),
       measured(1, 40, 1, 21), measured(2, 38, 1, 21)];
@@ -435,7 +468,7 @@ describe('Nightly progress', () => {
     expect(checks.textContent).toContain('p95) must stay at or below baseline');
   });
 
-  it('keeps the deployed benchmark visible and locatable among 50 runs', () => {
+  it('opens at the latest run once and can reveal an older deployment among 50 runs', async () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const runs = Array.from({ length: 50 }, (_, index) => measured(index + 1, 50 + index, 1, 21));
     fixture.componentRef.setInput('runs', runs);
@@ -446,12 +479,25 @@ describe('Nightly progress', () => {
     const marked = () => timeline.querySelector<HTMLAnchorElement>('.timeline-run--deployed');
     const jump = timeline.querySelector<HTMLButtonElement>('.timeline-deployment')!;
     expect(timeline.querySelectorAll('.timeline-run')).toHaveLength(6);
-    expect(marked()?.textContent).toContain('#8');
-    expect(marked()?.getAttribute('aria-label')).toContain('Matches active settings');
+    expect(marked()).toBeNull();
     expect(jump.textContent).toContain('Matches active settings · #8');
-
-    timeline.querySelector<HTMLButtonElement>('.timeline-toggle')?.click();
+    const scroll = timeline.querySelector<HTMLElement>('.timeline-scroll')!;
+    Object.defineProperties(scroll, { scrollWidth: { value: 2000 }, clientWidth: { value: 400 } });
+    const toggle = timeline.querySelector<HTMLButtonElement>('.timeline-toggle')!;
+    toggle.click();
     fixture.detectChanges();
+    await fixture.whenStable();
+    expect(scroll.scrollLeft).toBe(1600);
+    scroll.scrollLeft = 350;
+    fixture.componentRef.setInput('runs', [...runs]);
+    fixture.detectChanges();
+    expect(scroll.scrollLeft).toBe(350);
+    toggle.click();
+    fixture.detectChanges();
+    toggle.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(scroll.scrollLeft).toBe(1600);
     expect(timeline.querySelectorAll('.timeline-run')).toHaveLength(50);
     expect(timeline.querySelectorAll('.timeline-run--deployed')).toHaveLength(1);
     jump.click();
@@ -470,6 +516,8 @@ describe('Nightly progress', () => {
     expect(timeline.querySelectorAll('.timeline-run')).toHaveLength(6);
     expect(marked()).toBeNull();
     adoption.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
     expect(document.activeElement?.getAttribute('aria-label')).toContain('Last confirmed adoption');
   });
 
