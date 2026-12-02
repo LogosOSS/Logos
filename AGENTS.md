@@ -75,6 +75,12 @@ This section is a behavioral rule, not a technical control — the repository ca
 - Never disclose real provider or worker names, hostnames, aliases, or deployment IDs in source, comments, tests, documentation, commits, screenshots, or GitHub issue and PR text or discussions. Use synthetic labels and IDs, including in performance examples.
 - Pre-commit hooks (autoflake, isort, black 120 cols, flake8) gate Python code — see `README.md` for setup and manual runs.
 
+### Notifications
+
+- Use a bold title for every notification. Keep the inbox preview under three lines, including its title, and keep destination links visible. Put longer explanations in the details.
+- Clicking anywhere on a notification marks it as read for the current user. This includes the title, icon, body, whitespace and destination link. Preserve keyboard access and normal link navigation.
+- Keep notifications in the inbox history. Do not offer a cancel or dismiss action. When the underlying condition is resolved, automatically mark the obsolete notification as read for every affected recipient, including users who were offline. For role-bound tasks, completion by one person resolves the task for the role. Opening a notification alone only marks it read for that person.
+
 ### Dependencies
 
 - **Do not add dependencies by default.** Before adding one, check that the standard library, the framework already in use, or existing code cannot do the job; keep it only if removing it demonstrably breaks something.

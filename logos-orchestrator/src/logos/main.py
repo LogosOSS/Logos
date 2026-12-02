@@ -57,7 +57,7 @@ from logos.benchmarks.nightly_scheduler import NightlyScheduler
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.billing import provider_spend
 from logos.billing.budget import check_monthly_budget
-from logos.billing.finalize import finalize_billing_inputs
+from logos.billing.finalize import finalize_billing_inputs, image_tool_billing
 from logos.capacity.calibration_orchestrator import CalibrationOrchestrator
 from logos.capacity.capacity_planner import CapacityPlanner
 from logos.capacity.demand_tracker import DemandTracker
@@ -82,9 +82,7 @@ from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
 from logos.local_handoff import constrain_local_deployment
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
-from logos.logosnode_snapshot import (
-    resolve_proxy_model_from_deployments,
-)
+from logos.logosnode_snapshot import resolve_proxy_model_from_deployments
 from logos.middleware import APIPrefixStripperMiddleware
 from logos.model_profile_store import profile_needs_calibration, snapshot_is_metal
 from logos.monitoring import prometheus_metrics as prom
@@ -550,6 +548,7 @@ def _response_with_cost(
                 usage_tokens,
                 response_at,
                 service_tier=service_tier,
+                image_tool=image_tool_billing(request_payload, response_payload),
             )
     except Exception:
         logger.exception(
@@ -1722,6 +1721,7 @@ async def _streaming_response(
                     usage_tokens,
                     policy_id,
                     classification_stats,
+                    image_tool=image_tool_billing(prepared_payload, response_payload),
                     service_tier=extract_service_tier(response_payload),
                     request_id=scheduling_stats.get("request_id"),
                     queue_depth_at_arrival=scheduling_stats.get("queue_depth_at_arrival"),
@@ -2351,6 +2351,7 @@ def _persist_terminal_response(
     policy_id,
     classification_stats,
     *,
+    image_tool=None,
     queue_depth_at_arrival=None,
     utilization_at_arrival=None,
 ) -> None:
@@ -2362,6 +2363,7 @@ def _persist_terminal_response(
         db.finalize_billing_row(
             actual_log_id,
             usage_tokens,
+            image_tool=image_tool,
             model_id=model_id,
             provider_id=provider_id,
             service_tier=service_tier,
@@ -2625,6 +2627,7 @@ async def _sync_response(
                 response_payload,
                 policy_id,
                 classification_stats,
+                image_tool=image_tool_billing(prepared_payload, response_payload),
                 queue_depth_at_arrival=(scheduling_stats.get("queue_depth_at_arrival") if scheduling_stats else None),
                 utilization_at_arrival=(scheduling_stats.get("utilization_at_arrival") if scheduling_stats else None),
             )

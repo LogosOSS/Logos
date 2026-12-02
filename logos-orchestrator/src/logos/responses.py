@@ -366,7 +366,7 @@ def extract_token_usage(usage: dict) -> dict:
         # logos_price_usage as flat quantities. A provider that happens to emit a
         # key in that namespace must not override the locally derived count (a
         # stray ``billed_requests`` would otherwise be billed as N requests).
-        if name.startswith("billed_"):
+        if name.startswith("billed_") or name == "image_generation_request":
             continue
         canonical = _USAGE_KEY_MAP.get(name, name)
         _add(canonical, usage[name])
