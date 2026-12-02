@@ -303,6 +303,14 @@ class TokenTypes(Base):
     description = Column(Text)
 
 
+class LogEntryImageUsage(Base):
+    __tablename__ = "log_entry_image_usage"
+
+    log_entry_id = Column(Integer, ForeignKey("log_entry.id", ondelete="CASCADE"), primary_key=True)
+    model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
+    quantities = Column(JSON, nullable=False)
+
+
 class UsageTokens(Base):
     __tablename__ = "usage_tokens"
 

@@ -272,6 +272,25 @@ def test_a_settlement_retry_skips_rows_the_ledger_already_holds():
     assert _params_of(calls[2]) == {"log_ids": [102]}
 
 
+def test_only_new_batch_rows_receive_their_own_numeric_image_usage(monkeypatch):
+    monkeypatch.setattr(dbmanager, "text", lambda query: query)
+    db = _db()
+    db.session.execute.return_value = MagicMock(fetchall=lambda: [(12, "second")])
+    usage = {"completion_image_tokens": 272}
+    db.record_batch_usage(
+        [
+            {"timestamp": _now(), "request_id": "first", "image_tool": ("other-image", {})},
+            {"timestamp": _now(), "request_id": "second", "provider_id": 7, "image_tool": ("image-alias", usage)},
+        ]
+    )
+    inserted = db.session.execute.call_args_list[1]
+    sql, params = inserted.args
+    assert "log_entry_image_usage" in str(sql)
+    assert params == [
+        {"log_id": 12, "provider_id": 7, "image_model": "image-alias", "quantities": '{"completion_image_tokens": 272}'}
+    ]
+
+
 def test_registering_a_file_keeps_the_models_it_names():
     db = _db()
     db.register_batch_object(

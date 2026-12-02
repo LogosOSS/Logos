@@ -1019,6 +1019,83 @@ class GatewayCloudBillingEndToEndTest {
         assertThat(seenRequestBody.get()).isNull();
     }
 
+    private void grantModels(Fixture f, int... modelIds) {
+        jdbc.update("UPDATE teams SET default_cloud_rpm_limit=0, default_cloud_tpm_limit=0 WHERE id=?", f.key().teamId());
+        jdbc.update("INSERT INTO team_provider_permissions(team_id, provider_id) VALUES (?,?)",
+            f.key().teamId(), f.providerId());
+        for (int id : modelIds) {
+            jdbc.update("INSERT INTO model_provider(model_id,provider_id) VALUES (?,?)", id, f.providerId());
+            jdbc.update("INSERT INTO team_model_permissions(team_id,model_id) VALUES (?,?)", f.key().teamId(), id);
+        }
+    }
+
+    private JsonNode imageCall(Fixture f, String path, String body) throws Exception {
+        String key = jdbc.queryForObject("SELECT key_value FROM api_keys WHERE id=?", String.class, f.key().id());
+        var result = mvc.perform(post(path).header("Authorization", "Bearer " + key)
+            .contentType("application/json").content(body)).andReturn();
+        return MAPPER.readTree(mvc.perform(asyncDispatch(result)).andExpect(MockMvcResultMatchers.status().isOk())
+            .andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void directImageLedgerAndClientPriceIncludeImageOutputTokens() throws Exception {
+        Fixture f = seedPricedDeployment();
+        grantModels(f, f.modelId());
+        seedPrice(f.modelId(), f.providerId(), "billed_output_image_tokens", 300000);
+        responseBody = """
+            {"data":[{"b64_json":"test"}],"usage":{"input_tokens":7,"output_tokens":7,
+            "output_tokens_details":{"image_tokens":5,"text_tokens":2}}}
+            """;
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/images/generations", "{\"model\":\"" + model + "\",\"prompt\":\"circle\"}");
+        int log = latestLogId(f);
+        assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(1880 / 100_000_000.0);
+        assertThat(settledCost(log)).isEqualTo(1880L);
+        assertThat(cost(log)).isEqualTo(1880L);
+        assertThat(usageTokens(log)).containsEntry("completion_image_tokens", 5);
+    }
+
+    @Test
+    void imageToolSharesOneLogWithChatAndUsesItsOwnPrices() throws Exception {
+        Fixture f = seedPricedDeployment();
+        String image = "image-tool-" + f.modelId();
+        int toolId = jdbc.queryForObject("INSERT INTO models(name) VALUES(?) RETURNING id", Integer.class, image);
+        grantModels(f, f.modelId(), toolId);
+        seedPrice(toolId, f.providerId(), "billed_input_uncached", 11000);
+        seedPrice(toolId, f.providerId(), "billed_output_text", 13000);
+        seedPrice(toolId, f.providerId(), "billed_output_image_tokens", 23000);
+        responseBody = """
+            {"output":[{"type":"image_generation_call","result":"test"}],"usage":{"input_tokens":2,"output_tokens":3},
+            "tool_usage":{"image_gen":{"input_tokens":7,"output_tokens":7,"output_tokens_details":{"text_tokens":2,"image_tokens":5}}}}
+            """;
+        String chat = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/responses", """
+            {"model":"%s","input":"circle","tools":[{"type":"image_generation","model":"%s"}]}
+            """.formatted(chat, image));
+        int log = latestLogId(f);
+        assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(618 / 100_000_000.0);
+        assertThat(cost(log)).isEqualTo(618L);
+        assertThat(usageTokens(log)).containsEntry("prompt_tokens", 2).containsEntry("completion_tokens", 3);
+        assertThat(jdbc.queryForObject("SELECT model_id FROM log_entry_image_usage WHERE log_entry_id=?",
+            Integer.class, log)).isEqualTo(toolId);
+        assertThat(jdbc.queryForObject("SELECT quantities->>'completion_image_tokens' FROM log_entry_image_usage WHERE log_entry_id=?",
+            String.class, log)).isEqualTo("5");
+    }
+
+    @Test
+    void imageWithoutRatesFinalizesAsUnknownAndReleasesItsReservation() throws Exception {
+        Fixture f = seedUnpricedDeployment();
+        grantModels(f, f.modelId());
+        responseBody = "{\"data\":[{\"b64_json\":\"test\"}]}";
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/images/generations", "{\"model\":\"" + model + "\",\"prompt\":\"circle\"}");
+        int log = latestLogId(f);
+        assertThat(response.path("usage").has("cost")).isFalse();
+        assertThat(settledCost(log)).isNull();
+        assertThat(cost(log)).isNull();
+        assertThat(jdbc.queryForObject("SELECT cost_finalized FROM log_entry WHERE id=?", Boolean.class, log)).isTrue();
+    }
+
     private Fixture seedPricedDeployment() {
         return seedPricedDeployment("BILLING");
     }

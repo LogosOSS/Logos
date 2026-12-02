@@ -2123,11 +2123,45 @@ def test_a_result_row_without_a_model_falls_back_to_the_input_file():
         {"api_key_id": 11, "team_id": OWN_TEAM, "user_id": 13},
         OPENAI_PROVIDER,
         {"gpt-4.1": 25},
-        {"one": "gpt-4.1"},
+        {"one": {"model": "gpt-4.1"}},
         {"environment": "test", "log_level": "BILLING"},
     )
     assert rows[0]["model_id"] == 25
     assert rows[0]["result_status"] == "error"
+
+
+def test_batch_image_tool_usage_is_matched_to_the_input_line_and_kept_out_of_chat_usage():
+    request = {
+        "model": "chat-model",
+        "tools": [{"type": "image_generation", "model": "image-alias"}],
+        "input": "private text",
+    }
+    input_map = batch_api._input_model_map(
+        json.dumps({"custom_id": "one", "url": "/v1/responses", "body": request}).encode()
+    )
+    assert "private text" not in repr(input_map)
+    body = {
+        "usage": {"input_tokens": 5, "output_tokens": 10},
+        "tool_usage": {
+            "image_gen": {"output_tokens": 15, "output_tokens_details": {"text_tokens": 6, "image_tokens": 9}}
+        },
+        "output": [{"type": "image_generation_call", "result": "private image"}],
+    }
+    rows = batch_api._usage_rows_from_output(
+        json.dumps({"custom_id": "one", "response": {"status_code": 200, "body": body}}).encode(),
+        {"id": 3, "team_id": OWN_TEAM},
+        OPENAI_PROVIDER,
+        {"chat-model": 25},
+        input_map,
+        {"log_level": "BILLING"},
+    )
+    assert rows[0]["usage"]["completion_tokens"] == 10
+    assert rows[0]["model_id"] == 25
+    assert rows[0]["image_tool"] == (
+        "image-alias",
+        {"completion_tokens": 15, "completion_text_tokens": 6, "completion_image_tokens": 9, "billed_output_images": 1},
+    )
+    assert "private image" not in repr(rows[0])
 
 
 def test_the_batch_operation_dataclass_knows_its_shapes():

@@ -116,4 +116,5 @@
     <include file="liquibase/changelog/121_reserved_local_providers.xml"/>
     <include file="liquibase/changelog/122_model_profile_source_cleanup.xml"/>
     <include file="liquibase/changelog/123_global_maintenance_window.xml"/>
+    <include file="liquibase/changelog/125_image_usage_accounting.xml"/>
 </databaseChangeLog>

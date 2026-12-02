@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="125-image-tool-usage" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE log_entry_image_usage (
+                log_entry_id integer PRIMARY KEY REFERENCES log_entry(id) ON DELETE CASCADE,
+                model_id integer REFERENCES models(id) ON DELETE SET NULL,
+                quantities jsonb NOT NULL CHECK (jsonb_typeof(quantities) = 'object'
+                    AND NOT jsonb_path_exists(quantities, '$.* ? (@.type() != "number" || @ < 0)'))
+            );
+        ]]></sql>
+        <rollback><dropTable tableName="log_entry_image_usage"/></rollback>
+    </changeSet>
+    <changeSet id="125-price-image-usage" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            -- The image model has separate text, image and cached input rates.
+            -- Every positive quantity needs a matching tariff for the total to be known.
+            CREATE FUNCTION logos_price_image_request(
+                main_model_id integer, serving_provider_id integer, valid_at timestamptz, tier text,
+                main_usage jsonb, image_model_id integer, image_usage jsonb
+            ) RETURNS bigint LANGUAGE plpgsql STABLE SET search_path = public, pg_catalog AS $fn$
+            DECLARE
+                image_id integer := CASE WHEN image_usage IS NULL THEN main_model_id ELSE image_model_id END;
+                u jsonb := COALESCE(image_usage, main_usage);
+                rates jsonb;
+                input_count bigint := (u->>'prompt_tokens')::bigint;
+                output_count bigint := (u->>'completion_tokens')::bigint;
+                image_in bigint := COALESCE((u->>'prompt_image_tokens')::bigint, 0);
+                image_out bigint := (u->>'completion_image_tokens')::bigint;
+                cached bigint := COALESCE((u->>'prompt_cached_tokens')::bigint, 0);
+                cached_image bigint := (u->>'prompt_cache_read_image_tokens')::bigint;
+                delivered bigint := COALESCE((u->>'billed_output_images')::bigint, 0);
+                quantities jsonb;
+                chat_cost bigint := 0;
+                image_cost numeric;
+            BEGIN
+                IF image_id IS NULL OR u IS NULL OR NOT EXISTS (
+                    SELECT FROM providers WHERE id=serving_provider_id AND provider_type='cloud'
+                ) THEN RETURN NULL; END IF;
+
+                SELECT jsonb_object_agg(name, price_per_k_unit) INTO rates FROM (
+                    SELECT DISTINCT ON (tt.name) tt.name, tp.price_per_k_unit
+                    FROM token_prices tp JOIN token_types tt ON tt.id=tp.type_id
+                    WHERE (tp.provider_id=serving_provider_id OR tp.provider_id IS NULL)
+                      AND (tp.model_id=image_id OR tp.model_id IS NULL)
+                      AND tp.valid_from <= valid_at AND tp.min_context_tokens <= COALESCE(input_count,0)
+                      AND tp.service_tier IN (COALESCE(tier,'default'), 'default')
+                      AND ((tp.unit='token' AND tt.name IN ('billed_input_uncached','billed_input_image_tokens',
+                               'billed_input_cache_read','billed_input_image_cache_read','billed_output_text',
+                               'billed_output_image_tokens')) OR
+                           (tp.unit='image' AND tt.name='billed_output_images') OR
+                           (tp.unit='pixel' AND tt.name='billed_output_pixels'))
+                    ORDER BY tt.name, (tp.model_id=image_id) DESC NULLS LAST,
+                             (tp.provider_id=serving_provider_id) DESC NULLS LAST,
+                             (tp.service_tier=COALESCE(tier,'default')) DESC,
+                             tp.min_context_tokens DESC, tp.valid_from DESC, tp.id DESC
+                ) matches;
+                IF rates IS NULL THEN RETURN NULL; END IF;
+
+                IF rates ? 'billed_output_image_tokens' THEN
+                    IF input_count IS NULL OR output_count IS NULL OR image_out IS NULL
+                       OR output_count < image_out OR input_count < image_in OR input_count < cached
+                       OR (delivered > 0 AND image_out = 0)
+                    THEN RETURN NULL; END IF;
+                    IF cached_image IS NULL THEN
+                        cached_image := CASE
+                            WHEN u ? 'prompt_cache_read_text_tokens' THEN cached - (u->>'prompt_cache_read_text_tokens')::bigint
+                            WHEN image_in=0 OR cached=0 THEN 0
+                            WHEN image_in=input_count THEN cached
+                            ELSE NULL END;
+                    END IF;
+                    IF cached_image IS NULL OR cached_image NOT BETWEEN 0 AND LEAST(cached,image_in)
+                       OR cached-cached_image > input_count-image_in THEN RETURN NULL; END IF;
+                    quantities := jsonb_build_object(
+                        'billed_input_uncached', input_count-image_in-(cached-cached_image),
+                        'billed_input_image_tokens', image_in-cached_image,
+                        'billed_input_cache_read', cached-cached_image,
+                        'billed_input_image_cache_read', cached_image,
+                        'billed_output_text', output_count-image_out,
+                        'billed_output_image_tokens', image_out);
+                ELSIF rates ? 'billed_output_pixels' AND (u->>'billed_output_pixels')::bigint > 0 THEN
+                    quantities := jsonb_build_object('billed_output_pixels', (u->>'billed_output_pixels')::bigint);
+                ELSIF rates ? 'billed_output_images' AND delivered > 0 THEN
+                    quantities := jsonb_build_object('billed_output_images', delivered);
+                ELSE
+                    RETURN NULL;
+                END IF;
+                SELECT CASE WHEN bool_and(rates ? part.key)
+                            THEN sum(part.value::numeric * (rates->>part.key)::numeric / 1000) END
+                INTO image_cost FROM jsonb_each_text(quantities) part WHERE part.value::numeric > 0;
+                IF image_cost IS NULL THEN RETURN NULL; END IF;
+
+                IF image_usage IS NOT NULL THEN
+                    chat_cost := logos_price_usage(main_model_id, serving_provider_id, valid_at, tier, main_usage);
+                    -- The general pricer can return a subtotal if only one direction has a rate.
+                    IF (COALESCE((main_usage->>'prompt_tokens')::bigint,0) > COALESCE((main_usage->>'prompt_cached_tokens')::bigint,0)
+                        AND logos_resolve_unit_price('billed_input_uncached', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                       OR (COALESCE((main_usage->>'completion_tokens')::bigint,0) > 0
+                        AND logos_resolve_unit_price('billed_output_text', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                    THEN RETURN NULL; END IF;
+                END IF;
+                RETURN chat_cost + round(image_cost)::bigint;
+            END;
+            $fn$;
+        ]]></sql>
+        <rollback><sql>DROP FUNCTION logos_price_image_request(integer,integer,timestamptz,text,jsonb,integer,jsonb)</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

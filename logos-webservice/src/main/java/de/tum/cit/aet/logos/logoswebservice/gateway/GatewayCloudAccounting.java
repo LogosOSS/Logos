@@ -206,6 +206,61 @@ public class GatewayCloudAccounting {
         }
     }
 
+    OptionalDouble priceImageUsd(GatewayDeployment deployment, GatewayImageUsage image, String tier) {
+        try {
+            Long microCents = jdbc.queryForObject("""
+                SELECT logos_price_image_request(:model, :provider, now(), :tier, CAST(:main AS jsonb),
+                                                  CAST(:imageModel AS integer), CAST(:tool AS jsonb))
+                """, imageParams(image).addValue("model", deployment.modelId())
+                    .addValue("provider", deployment.providerId()).addValue("tier", tier), Long.class);
+            return microCents == null ? OptionalDouble.empty()
+                : OptionalDouble.of(microCents / (double) MICRO_CENTS_PER_USD);
+        } catch (RuntimeException e) {
+            log.warn("Failed to price image usage (modelId={}, providerId={})",
+                deployment.modelId(), deployment.providerId(), e);
+            return OptionalDouble.empty();
+        }
+    }
+
+    private MapSqlParameterSource imageParams(GatewayImageUsage image) {
+        try {
+            return new MapSqlParameterSource("main", objectMapper.writeValueAsString(image.main()))
+                .addValue("imageModel", image.toolModelId())
+                .addValue("tool", image.tool() == null ? null : objectMapper.writeValueAsString(image.tool()));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Cannot serialize image usage", e);
+        }
+    }
+
+    /** Settle both model components atomically, claiming each in-flight reservation once. */
+    @Transactional
+    public void settleImage(Integer logId, GatewayForwardResult result, String failure) {
+        if (logId == null) return;
+        GatewayImageUsage image = result.imageUsage();
+        var params = imageParams(image).addValues(timingParams(result.timings()).getValues())
+            .addValue("id", logId).addValue("tier", result.serviceTier())
+            .addValue("status", failure == null ? "success" : "error")
+            .addValue("failure", failure == null ? null : failure.substring(0, Math.min(500, failure.length())));
+        int claimed = jdbc.update("""
+            UPDATE log_entry
+               SET timestamp_response = :responded, %s,
+                   result_status = CAST(:status AS result_status_enum), error_message = :failure,
+                   service_tier = :tier, cost_finalized = TRUE,
+                   settled_cost_micro_cents = logos_price_image_request(model_id, provider_id, :responded,
+                       :tier, CAST(:main AS jsonb), CAST(:imageModel AS integer), CAST(:tool AS jsonb))
+             WHERE id = :id AND result_status IS NULL
+            """.formatted(TIMINGS_SET), params);
+        if (claimed == 0) return;
+        upsertUsageTokens(logId, image.main(), true);
+        if (image.tool() != null) {
+            jdbc.update("""
+                INSERT INTO log_entry_image_usage(log_entry_id, model_id, quantities)
+                VALUES (:id, :imageModel, CAST(:tool AS jsonb))
+                """, params);
+        }
+        storeResponsePayload(logId, result.responseBody());
+    }
+
     /** Token counts logos_price_usage can charge; markers and negatives are dropped. */
     static Map<String, Long> billableUsage(Map<String, Long> usage) {
         if (usage == null || usage.isEmpty()) {
@@ -576,11 +631,15 @@ public class GatewayCloudAccounting {
      * duplicates.
      */
     private void upsertUsageTokens(int logEntryId, Map<String, Long> usage) {
+        upsertUsageTokens(logEntryId, usage, false);
+    }
+
+    private void upsertUsageTokens(int logEntryId, Map<String, Long> usage, boolean keepReportedZero) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (Map.Entry<String, Long> e : usage.entrySet()) {
             String name = e.getKey();
             Long value = e.getValue();
-            if (name == null || name.isBlank() || value == null || value <= 0) {
+            if (name == null || name.isBlank() || value == null || value < 0 || (value == 0 && !keepReportedZero)) {
                 continue;
             }
             // token_count is an int column; a count past that range is a
@@ -706,6 +765,10 @@ public class GatewayCloudAccounting {
     /** Bill only provider-reported usage on failure, with no reservation or estimate fallback. */
     @Transactional
     public void settleFailure(Integer logEntryId, String errorMessage, GatewayForwardResult result) {
+        if (result.imageUsage() != null) {
+            settleImage(logEntryId, result, errorMessage == null ? "Provider response interrupted" : errorMessage);
+            return;
+        }
         if (logEntryId == null) {
             return;
         }

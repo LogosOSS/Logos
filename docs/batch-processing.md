@@ -249,6 +249,12 @@ of the model catalogue. If a model has no published batch rate, then Logos uses
 its standard rate. An unpriced batch is therefore over-charged and not
 under-charged.
 
+For a Responses line that generates an image, Logos records the chat tokens from
+`usage` and the image model tokens from `tool_usage.image_gen`. It applies the
+catalog price of each model on the serving provider, then adds the two amounts.
+If the provider omits required usage or the catalog has no applicable rate, the
+request log keeps the measured quantities and leaves the cost empty.
+
 Logos latches the settlement in the database. A batch is metered exactly once,
 also when the poll of the client and the reconciler reach it at the same time.
 If a settlement fails (for example, the output file is unreadable), then Logos
