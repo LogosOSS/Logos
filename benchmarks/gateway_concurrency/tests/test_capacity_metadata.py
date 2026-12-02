@@ -14,7 +14,7 @@ from report import build_markdown  # noqa: E402
 
 class CapacityMetadataTest(unittest.TestCase):
     def test_live_limits_support_replicas_with_different_capacity(self):
-        stats = {"replicas": [{"executor_kind": "virtual-per-task", "limit": n} for n in (264, 128)]}
+        stats = {"replicas": [{"executor_kind": "goroutine", "limit": n} for n in (264, 128)]}
         with patch.object(load_generator.gw, "gateway_relay_stats", return_value=stats):
             ceiling = load_generator._configured_ceiling(2)
         self.assertEqual(ceiling["gateway_max_in_flight_per_replica"], [264, 128])
@@ -22,7 +22,7 @@ class CapacityMetadataTest(unittest.TestCase):
         self.assertEqual(ceiling["source"], "live gateway stats")
         text = self.render(ceiling)
         self.assertIn("392", text)
-        self.assertIn("virtual-per-task", text)
+        self.assertIn("goroutine", text)
         self.assertNotIn("queue-capacity", text)
 
     def test_fallback_is_labeled_and_ignores_background_pool_sizes(self):
@@ -34,7 +34,7 @@ class CapacityMetadataTest(unittest.TestCase):
 
     def test_disabled_and_mixed_live_limits_have_no_aggregate_ceiling(self):
         for limits in ((0, 0), (0, 128)):
-            stats = {"replicas": [{"executor_kind": "virtual-per-task", "limit": n} for n in limits]}
+            stats = {"replicas": [{"executor_kind": "goroutine", "limit": n} for n in limits]}
             with patch.object(load_generator.gw, "gateway_relay_stats", return_value=stats):
                 ceiling = load_generator._configured_ceiling(2)
             self.assertIsNone(ceiling["configured_admission_ceiling"])

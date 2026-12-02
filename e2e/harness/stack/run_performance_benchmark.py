@@ -245,6 +245,7 @@ def configure(*, project: str, speed: float, local_images: bool) -> None:
     for env, service in [
         ("DB", "logos-db"),
         ("MIGRATE", "migrate"),
+        ("GATEWAY", "logos-gateway"),
         ("ORCHESTRATOR", "logos-orchestrator"),
         ("NODE_A", "node-ada-a"),
         ("NODE_B", "node-ada-b"),

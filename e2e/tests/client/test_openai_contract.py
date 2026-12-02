@@ -14,9 +14,14 @@ import pytest
 pytestmark = pytest.mark.stack
 
 
+@pytest.fixture(scope="module")
+def gateway_url(stack):
+    return stack.gateway_url()
+
+
 @pytest.fixture
-def client(orchestrator_url, developer_key) -> openai.OpenAI:
-    return openai.OpenAI(base_url=f"{orchestrator_url}/v1", api_key=developer_key, max_retries=0)
+def client(gateway_url, developer_key) -> openai.OpenAI:
+    return openai.OpenAI(base_url=f"{gateway_url}/v1", api_key=developer_key, max_retries=0)
 
 
 def test_model_listing_is_a_valid_openai_response(client):
@@ -60,8 +65,8 @@ def test_unknown_model_is_a_structured_error_not_a_stack_trace(client):
     assert message, f"error body carries no message a client could surface: {body!r}"
 
 
-def test_missing_credentials_are_rejected(orchestrator_url):
-    anonymous = openai.OpenAI(base_url=f"{orchestrator_url}/v1", api_key="not-a-key", max_retries=0)
+def test_missing_credentials_are_rejected(gateway_url):
+    anonymous = openai.OpenAI(base_url=f"{gateway_url}/v1", api_key="not-a-key", max_retries=0)
 
     with pytest.raises(openai.APIStatusError) as caught:
         anonymous.models.list()

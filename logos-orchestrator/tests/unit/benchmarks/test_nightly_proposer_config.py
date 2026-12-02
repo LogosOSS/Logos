@@ -30,12 +30,12 @@ def test_reads_the_shared_agent_selection(monkeypatch, row, expected):
 
 
 async def test_cloud_proposal_uses_internal_gateway_and_reads_only_text(monkeypatch):
-    monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://webservice:8081/")
+    monkeypatch.setenv("LOGOS_INFERENCE_GATEWAY_URL", "http://gateway:8081/")
     monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "test-secret")
     client = httpx.AsyncClient
 
     def serve(request):
-        assert str(request.url) == "http://webservice:8081/internal/nightly-proposal"
+        assert str(request.url) == "http://gateway:8081/internal/nightly-proposal"
         assert request.headers["authorization"] == "Bearer test-secret"
         assert json.loads(request.read()) == {"model": "m/remote", "instructions": "choose", "context": "metrics"}
         return httpx.Response(

@@ -39,12 +39,19 @@ ENV JAVA_VERSION=jdk-25.0.5.1+2
 # apt installs exact versions from a fixed Ubuntu archive snapshot, so every
 # build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
 # digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting.
+# design, hence the apt setting. These runtime packages are all in main.
 ARG APT_SNAPSHOT=20261117T000000Z
-RUN sed -i -E \
-      "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/ubuntu.sources \
-  && ! grep -q -E '(archive|security)\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources \
+# Only the snapshot serves repository metadata. APT may fetch a missing .deb
+# from the Ubuntu package pool using the SHA-256 from those signed indexes.
+RUN case "$(dpkg --print-architecture)" in \
+      amd64|i386) pool=https://archive.ubuntu.com/ubuntu ;; \
+      *) pool=https://ports.ubuntu.com/ubuntu-ports ;; \
+    esac \
+  && printf 'https://snapshot.ubuntu.com/ubuntu/%s/\tpriority:1\n%s/\tpriority:2 type:deb\n' \
+       "$APT_SNAPSHOT" "$pool" > /etc/apt/ubuntu-snapshot.mirrors \
+  && sed -i -E \
+       -e 's#^URIs: .*#URIs: mirror+file:/etc/apt/ubuntu-snapshot.mirrors#' \
+       -e 's/^Components:.*/Components: main/' /etc/apt/sources.list.d/ubuntu.sources \
   && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
 
 RUN apt-get update -o APT::Update::Error-Mode=any \

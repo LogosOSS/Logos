@@ -74,7 +74,7 @@ INSERT INTO providers (
 )
 VALUES (
     501, 'bench-cloud-upstream', 'http://host.docker.internal:19100', 'cloud', 'openai',
-    'CLOUD_IN_EU_BY_US_PROVIDER', 'Authorization', 'Bearer {api_key}', 'bench-upstream-key'
+    'CLOUD_IN_EU_BY_US_PROVIDER', 'Authorization', 'Bearer {}', ''
 );
 
 INSERT INTO model_provider (id, provider_id, model_id) VALUES (501, 501, 501);
