@@ -706,9 +706,10 @@ A run stops after 5 minutes without output content or a successful request compl
 A stalled configuration gets at most 1 retry before 08:00.
 The existing 2-hour measurement timeout also applies.
 
-The scheduler restores the original lane configuration or removes the temporary lane after each round.
-The admitted pairs rotate through further rounds until 08:00.
-The daily limit counts distinct pairs. It does not limit the number of rounds.
+The scheduler tests the selected models on each worker in sequence, with a trial budget for that worker.
+Each model keeps its lane and GPU reservation across rounds.
+At block end, Logos restores the serving configuration or removes the temporary lane and releases the reservation.
+The daily limit counts distinct pairs.
 Completion is reported only after the final restoration.
 If restoration fails, the worker remains reserved and further plans stop until recovery succeeds.
 The recovery journal stays in PostgreSQL until the original configuration is ready.
