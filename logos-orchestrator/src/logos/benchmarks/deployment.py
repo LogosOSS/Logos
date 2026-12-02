@@ -2,17 +2,18 @@
 
 from datetime import datetime, timedelta, timezone
 
+from logos.benchmarks.configuration import REPORTED_CACHE_DTYPES
 from logos.benchmarks.guidellm_runner import lane_is_serving, lane_serving_configuration
 from logos.logosnode_snapshot import _LOGOSNODE_STATS_STALE_AFTER_SECONDS, _parse_iso_datetime
 
 
-def _reported_lane_settings(lane):
-    settings = lane_serving_configuration(lane)
-    # The worker flags typed values that raw engine arguments can override.
-    # It withholds the raw values, so these controls cannot be confirmed.
-    for field in lane.get("nightly_blocked_vllm_fields") or []:
-        settings.pop(field, None)
-    return settings
+def _replica_report(lane):
+    report = {"lane_id": lane.get("lane_id"), "configuration": lane_serving_configuration(lane)}
+    metrics = lane.get("backend_metrics")
+    dtype = metrics.get("resolved_kv_cache_dtype") if isinstance(metrics, dict) else None
+    if isinstance(dtype, str) and dtype != "auto" and dtype in REPORTED_CACHE_DTYPES:
+        report["resolved_kv_cache_dtype"] = dtype
+    return report
 
 
 def deployment_snapshot(snapshot, model, *, online, series_key=None, maintenance=False, refresh_failed=False):
@@ -39,11 +40,11 @@ def deployment_snapshot(snapshot, model, *, online, series_key=None, maintenance
         [] if status else [lane for lane in runtime["lanes"] if isinstance(lane, dict) and lane.get("model") == model]
     )
     ready = [lane for lane in lanes if lane_is_serving(lane) and not lane.get("transition")]
-    replicas = [
-        {"lane_id": lane.get("lane_id"), "configuration": _reported_lane_settings(lane)} for lane in ready or lanes
-    ]
+    replicas = [_replica_report(lane) for lane in ready or lanes]
+    observed_dtypes = {replica.get("resolved_kv_cache_dtype") for replica in replicas}
+    different_dtypes = len(observed_dtypes - {None}) > 1
     configuration = replicas[0]["configuration"] if replicas else {}
-    mixed = any(replica["configuration"] != configuration for replica in replicas[1:])
+    mixed = different_dtypes or any(replica["configuration"] != configuration for replica in replicas[1:])
     states = {lane.get("runtime_state") for lane in lanes}
     lane_state = next(iter(states)) if len(states) == 1 else None
     if status is None:
@@ -66,6 +67,11 @@ def deployment_snapshot(snapshot, model, *, online, series_key=None, maintenance
         "active_replicas": len(ready),
         "replicas": replicas,
         "mixed_configuration": mixed,
+        **(
+            {"resolved_kv_cache_dtype": next(iter(observed_dtypes))}
+            if ready and not mixed and len(observed_dtypes) == 1 and None not in observed_dtypes
+            else {}
+        ),
         "observed_at": observed.isoformat() if observed and observed.tzinfo else None,
         "lane_state": ready[0].get("runtime_state") if ready else lane_state,
         "maintenance": maintenance,

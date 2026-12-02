@@ -163,6 +163,7 @@ class Model(Base):
 
 class Provider(Base):
     __tablename__ = "providers"
+    cloud_routing_position = Column(BigInteger, nullable=True)
     eu_processing_verified = Column(Boolean, nullable=False, default=False)
     reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)

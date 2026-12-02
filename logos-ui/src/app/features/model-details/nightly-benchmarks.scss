@@ -31,11 +31,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   }
 }
 
-.nightly-tile__icon, .nightly-tile__chevron { color: rgb(var(--color-typography-500)); }
+.nightly-tile__icon, .nightly-tile__check { color: rgb(var(--color-typography-500)); }
 .nightly-tile__icon { margin-top: 3px; }
-.nightly-tile__chevron { margin-top: 5px; font-size: .625rem; }
+.nightly-tile__check { margin-top: 5px; font-size: .625rem; }
 .nightly-tile--selected .nightly-tile__icon { color: rgb(var(--color-text-accent)); }
 .nightly-tile__content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.nightly-tile__connection { color: rgb(var(--color-typography-500)); font-size: .8125rem; }
 .nightly-tile__name { display: block; font-size: .875rem; font-weight: 600; }
 .nightly__status {
   display: flex;

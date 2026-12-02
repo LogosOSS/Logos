@@ -26,6 +26,13 @@ export class ProviderManagementService {
     return firstValueFrom(this.http.post<Provider[]>('/api/logosdb/get_providers', {}));
   }
 
+  setCloudProviderOrder(expectedIds: number[], providerIds: number[]): Promise<void> {
+    return firstValueFrom(this.http.put<void>('/api/logosdb/providers/cloud-order', {
+      expected_provider_ids: expectedIds,
+      provider_ids: providerIds,
+    }));
+  }
+
   getMonthlySpendCap(id: number): Promise<ProviderSpendStatus> {
     return firstValueFrom(this.http.get<ProviderSpendStatus>(
       `/api/logosdb/providers/${id}/monthly-spend-cap`,
