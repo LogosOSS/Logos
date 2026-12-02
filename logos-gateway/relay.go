@@ -274,16 +274,26 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	operation := cloudOperation(r.URL.Path, r.Method)
 	c := capture{audioDuration: operation == "audio/transcriptions" || operation == "audio/translations"}
 	failure := ""
+	batchLine := r.Context().Value(batchPriorityKey{}) != nil
 	var finishRelay func()
 	defer func() {
 		if finishRelay != nil {
 			defer finishRelay()
 		}
+		if batchLine && errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+			failure = batchLineTimeoutMessage
+		}
 		if err := g.settle(id, t, c, failure); err != nil {
 			log.Printf("settle cloud request %d: %T", id, err)
 		}
 	}()
-	ctx, cancel := context.WithCancelCause(context.WithoutCancel(r.Context()))
+	upstream := context.WithoutCancel(r.Context())
+	if batchLine {
+		// Queued lines have no downstream HTTP client to drain after their
+		// execution deadline. Cancel even an unsolicited SSE response.
+		upstream = r.Context()
+	}
+	ctx, cancel := context.WithCancelCause(upstream)
 	defer cancel(nil)
 	client, detach := context.WithCancel(r.Context())
 	defer detach()

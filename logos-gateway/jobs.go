@@ -26,6 +26,10 @@ type jobRuntime struct {
 }
 type cloudJobKey struct{}
 
+func asyncExecutionTimeout() time.Duration {
+	return time.Duration(batchSetting("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", 1800000)) * time.Millisecond
+}
+
 func (g *Gateway) startJobs(ctx context.Context) error {
 	origin := strings.TrimRight(configured("LOGOS_GATEWAY_PUBLIC_ORIGIN", ""), "/")
 	if origin != "" {
@@ -38,7 +42,7 @@ func (g *Gateway) startJobs(ctx context.Context) error {
 		publicOrigin: origin,
 		life:         ctx,
 		slots:        make(chan struct{}, batchSetting("LOGOS_GATEWAY_MAX_ASYNC_JOBS", 16)),
-		timeout:      time.Duration(batchSetting("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", 1800000)) * time.Millisecond,
+		timeout:      asyncExecutionTimeout(),
 	}
 	// An interrupted request may have reached the provider. End its job without
 	// submitting the paid work a second time. A live job has a bounded deadline.

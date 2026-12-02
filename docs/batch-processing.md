@@ -178,6 +178,11 @@ authorizes, routes, logs and meters it in the same way as a request from a
 client. The batch therefore shows in the statistics and budgets request by
 request while it runs.
 
+`LOGOS_GATEWAY_ASYNC_TIMEOUT_MS` sets the time limit for each cloud request
+attempt. The default is 30 minutes. The 24-hour completion window can end the
+attempt earlier. If a request exceeds either limit, Logos records HTTP 504 for
+that line in the output file.
+
 Logos holds the input files and result files in the
 database. The UI can serve them, and a redeploy does not delete them. Logos
 publishes the progress while the batch runs, so `request_counts.completed`

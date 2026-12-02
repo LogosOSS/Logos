@@ -29,6 +29,8 @@ type queueLine struct {
 	body           json.RawMessage
 }
 
+const batchLineTimeoutMessage = "Batch line execution deadline exceeded"
+
 type queuedDispatch func(context.Context, int, string, http.Header, []byte) (int, []byte, http.Header)
 
 func (g *Gateway) claimQueue(ctx context.Context, ttl int) (queueLease, error) {
@@ -238,10 +240,22 @@ func runQueueLine(ctx, admit context.Context, b queueLease, line queueLine, slot
 			<-slots
 			return 0, nil, false
 		}
-		status, body, responseHeader := dispatch(ctx, b.key.id, line.path, h, line.body)
+		// A cancellation request stops admissions, while an admitted attempt
+		// may finish until its own timeout or the batch completion deadline.
+		deadline := time.Now().Add(asyncExecutionTimeout())
+		if b.deadline.Before(deadline) {
+			deadline = b.deadline
+		}
+		execution, finish := context.WithDeadline(ctx, deadline)
+		status, body, responseHeader := dispatch(execution, b.key.id, line.path, h, line.body)
+		timedOut := errors.Is(execution.Err(), context.DeadlineExceeded)
+		finish()
 		<-slots
 		if ctx.Err() != nil {
 			return 0, nil, false
+		}
+		if timedOut {
+			return http.StatusGatewayTimeout, []byte(`{"error":{"message":"` + batchLineTimeoutMessage + `"}}`), true
 		}
 		if status != 429 {
 			return status, body, true

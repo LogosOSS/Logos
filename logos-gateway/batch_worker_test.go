@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
@@ -26,7 +27,7 @@ func TestQueueRateLimitRetryAndCancellation(t *testing.T) {
 		}
 		return 200, []byte(`{"x":2}`), nil
 	}
-	b := queueLease{key: gatewayKey{id: 123}, logLevel: "FULL"}
+	b := queueLease{key: gatewayKey{id: 123}, logLevel: "FULL", deadline: time.Now().Add(time.Hour)}
 	status, raw, ok := runQueueLine(t.Context(), t.Context(), b, line, slots, run)
 	if !ok || status != 200 || string(raw) != `{"x":2}` || calls.Load() != 2 {
 		t.Fatalf("status %d after %d attempts", status, calls.Load())

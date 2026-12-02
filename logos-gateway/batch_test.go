@@ -80,6 +80,8 @@ func TestProviderBatchPostgres(t *testing.T) {
 	}
 	var mu sync.Mutex
 	file := ""
+	var stallMedia string
+	headersSent := make(chan struct{}, 1)
 	refuseCreation := false
 	calls := map[string]int{}
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +110,17 @@ func TestProviderBatchPostgres(t *testing.T) {
 		case "GET /v1/files/file-ci-provider/content":
 			fmt.Fprint(w, file)
 		case "POST /v1/chat/completions":
+			if stallMedia != "" {
+				w.Header().Set("Content-Type", stallMedia)
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				headersSent <- struct{}{}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(8 * time.Second):
+				}
+				return
+			}
 			fmt.Fprint(w, `{"id":"native-queue-response","object":"chat.completion","model":"ci-model","choices":[{"message":{"role":"assistant","content":"executed in Go"}}],"usage":{"prompt_tokens":1000,"completion_tokens":300}}`)
 		case "POST /v1/batches":
 			if refuseCreation {
@@ -270,6 +283,72 @@ func TestProviderBatchPostgres(t *testing.T) {
 	mu.Unlock()
 	if sent != 1 {
 		t.Fatalf("provider inference dispatches after refusal = %d", sent)
+	}
+	for _, tc := range []struct {
+		name, media, status string
+		expire              bool
+	}{
+		{"cancelled line reaches its execution limit", "application/json", "cancelled", false},
+		{"batch window bounds an unsolicited stream", "text/event-stream", "expired", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			t.Setenv("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", "1000")
+			mu.Lock()
+			stallMedia = tc.media
+			mu.Unlock()
+			defer func() { mu.Lock(); stallMedia = ""; mu.Unlock() }()
+			g.drainTimeout = time.Minute
+			created := objectOf([]byte(ask(k, "POST", "/v1/batches", create, "application/json", 200)))
+			batchID := textOf(created["id"])
+			if tc.expire {
+				t.Setenv("LOGOS_GATEWAY_ASYNC_TIMEOUT_MS", "60000")
+				exec("UPDATE batch_objects SET created_at=now()-interval '24 hours'+interval '1 second' WHERE upstream_id=$1", batchID)
+			}
+			b, err := g.claimQueue(ctx, 120)
+			if err != nil || b.publicID != batchID {
+				t.Fatal(b.publicID, err)
+			}
+			slots := make(chan struct{}, 1)
+			done := make(chan error, 1)
+			go func() { done <- g.runQueue(ctx, b, 120, slots, g.executeQueued) }()
+			select {
+			case <-headersSent:
+			case err := <-done:
+				t.Fatalf("worker returned before response headers: %v", err)
+			case <-ctx.Done():
+				t.Fatal("provider did not send response headers")
+			}
+			if !tc.expire {
+				exec("UPDATE batch_objects SET cancel_requested=true,status='cancelling' WHERE id=$1", b.id)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("worker lost its checkpoint context: %v", err)
+			}
+			var status, message string
+			var failed, responseStatus int
+			var released, settled bool
+			err = db.QueryRowContext(ctx, `SELECT b.status,b.failed_requests,b.runner_id IS NULL AND b.lease_expires_at IS NULL,
+				b.settled_at IS NOT NULL,(r.row#>>'{response,status_code}')::int,r.row#>>'{error,message}'
+				FROM batch_objects b JOIN batch_line_results r ON r.batch_object_id=b.id
+				JOIN batch_objects f ON f.kind='file' AND f.upstream_id=b.output_file_id
+				JOIN batch_file_contents c ON c.batch_object_id=f.id
+				WHERE b.id=$1 AND r.custom_id='sample' AND convert_from(c.content,'UTF8')::jsonb=r.row`, b.id).
+				Scan(&status, &failed, &released, &settled, &responseStatus, &message)
+			if err != nil || status != tc.status || failed != 1 || !released || !settled || responseStatus != 504 || message != batchLineTimeoutMessage {
+				t.Fatalf("batch=%s failed=%d released=%t settled=%t line=%d %q err=%v", status, failed, released, settled, responseStatus, message, err)
+			}
+			if len(slots) != 0 || g.inFlight.Load() != 0 {
+				t.Fatal("timed-out line retained an inference slot")
+			}
+			var chargedAsError bool
+			err = db.QueryRowContext(ctx, `SELECT result_status='error' AND cost_finalized AND error_message=$2 FROM log_entry
+				WHERE api_key_id=$1 AND request_id LIKE 'gw-%' ORDER BY id DESC LIMIT 1`, k.id, batchLineTimeoutMessage).Scan(&chargedAsError)
+			if err != nil || !chargedAsError {
+				t.Fatalf("timeout was not settled as an error: %v", err)
+			}
+		})
 	}
 	checkQueueFileLifecycle(t, &g, k, policy, upload.filename, buf, media, ask)
 	exec("DELETE FROM team_provider_permissions WHERE team_id=$1", id)
