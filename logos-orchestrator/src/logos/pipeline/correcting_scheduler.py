@@ -122,6 +122,10 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         # planner exists). Nothing wakes or loads a lane there on its own, so
         # only a lane already awake can serve a request.
         self._worker_locked: Callable[[int], bool] = lambda _provider_id: False
+        # Whether locked lanes leave no room for a model on a worker (also set
+        # by main). The planner never evicts a locked lane, so no lane of the
+        # model can be loaded or woken there.
+        self._locked_lanes_block_model: Callable[[int, str], bool] = lambda _provider_id, _model_name: False
         self._prefix_router = prefix_router if prefix_router is not None else PrefixAffinityRouter()
         self._latency_store = latency_store
 
@@ -511,6 +515,10 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         """Tell the scheduler which workers an operator locked (see _compute_candidate_scores)."""
         self._worker_locked = worker_locked
 
+    def set_locked_lane_block_check(self, locked_lanes_block_model: Callable[[int, str], bool]) -> None:
+        """Tell the scheduler where locked lanes leave a model no room (see _compute_candidate_scores)."""
+        self._locked_lanes_block_model = locked_lanes_block_model
+
     def _ranking_score(
         self,
         weight: float,
@@ -641,6 +649,20 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                         self._logosnode.get_provider_name(provider_id) or provider_id,
                     )
                     continue
+
+                # Same dead end one level down: the worker would have to load
+                # or wake a lane, and the VRAM for it is held by locked lanes.
+                # Queueing here waits for a lane that cannot appear, so the
+                # worker is no candidate, not even as a queue fallback.
+                if provider_type == "logosnode" and ettft.tier not in (ReadinessTier.WARM, ReadinessTier.BUSY):
+                    model_name = self._logosnode.get_model_name(model_id, provider_id)
+                    if model_name and self._locked_lanes_block_model(provider_id, model_name):
+                        logger.debug(
+                            "Skipping model=%s worker=%s: locked lanes leave no room to load or wake it",
+                            model_name,
+                            self._logosnode.get_provider_name(provider_id) or provider_id,
+                        )
+                        continue
 
                 if ettft.tier == ReadinessTier.UNAVAILABLE:
                     logger.debug(

@@ -12,6 +12,7 @@ from tests.unit.main.test_worker_stream_cancellation import PROVIDER_ID, _regist
 
 import logos as main
 from logos.errors import UpstreamStreamError
+from logos.stream_keepalive import instream_error_frames
 
 ERROR_BODY = {
     "error": {
@@ -93,7 +94,7 @@ async def test_stream_media_rejection_is_invalid_request_without_retry(monkeypat
     )
     with pytest.raises(UpstreamStreamError) as exc:
         _ = [chunk async for chunk in response.body_iterator]
-    frames = main._instream_error_frames(path, exc.value)
+    frames = instream_error_frames(path, exc.value)
     body = b"".join(frames)
     assert b'"type": "invalid_request_error"' in body
     assert b'"code": "invalid_media_url"' in body

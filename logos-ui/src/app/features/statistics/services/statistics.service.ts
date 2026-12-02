@@ -79,6 +79,13 @@ export interface MaintenanceNode {
   remaining_s: number;
 }
 
+export interface MaintenanceWindow {
+  start: string;
+  end: string;
+  timezone: string;
+  benchmark_start_cutoff: string;
+}
+
 /** What holds the maintenance slot, as `GET /api/logosdb/maintenance` returns it. */
 export interface MaintenanceStatus {
   limit: number;
@@ -384,6 +391,18 @@ export class StatisticsService {
         provider_id: providerId,
       }
     ));
+  }
+
+  async getMaintenanceWindow(): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.get<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window'));
+    return response.window;
+  }
+
+  async saveMaintenanceWindow(start: string, end: string, expected: MaintenanceWindow): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.put<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window', {
+      start, end, expected_start: expected.start, expected_end: expected.end,
+    }));
+    return response.window;
   }
 
   getMaintenanceStatus(): Promise<MaintenanceStatus> {

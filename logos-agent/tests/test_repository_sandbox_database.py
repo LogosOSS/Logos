@@ -111,7 +111,7 @@ async def database(monkeypatch):
             migrations = Path(__file__).resolve().parents[2] / "logos-webservice/src/main/resources/liquibase/changelog"
             raw = await conn.get_raw_connection()
             await raw.driver_connection.execute(
-                ElementTree.parse(migrations / "122_agent_workers.xml").find(".//{*}sql").text
+                ElementTree.parse(migrations / "126_agent_workers.xml").find(".//{*}sql").text
             )
         yield engine
     finally:
@@ -1144,7 +1144,7 @@ async def test_paused_time_counts_only_recorded_intervals_and_closes_on_cancel(d
 async def test_worker_claim_result_and_event_replay_are_atomic_and_ownership_survives_disconnect(database):
     migration = (
         Path(__file__).resolve().parents[2]
-        / "logos-webservice/src/main/resources/liquibase/changelog/123_agent_worker_sessions.xml"
+        / "logos-webservice/src/main/resources/liquibase/changelog/127_agent_worker_sessions.xml"
     )
     sql = ElementTree.parse(migration).find(".//{*}sql").text
     async with database.begin() as conn:

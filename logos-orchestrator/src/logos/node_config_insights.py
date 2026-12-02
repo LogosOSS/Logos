@@ -205,7 +205,7 @@ def benchmark_view(
     summary: Mapping[str, Any] | None, runs: Mapping[int, Mapping[str, Any]], current: Mapping[str, Any]
 ):
     """The best benchmark results of a model on this node; None without one."""
-    if not summary or not summary.get("best_observed"):
+    if not summary or not (summary.get("best_observed") or summary.get("best_eligible")):
         return None
 
     def _best(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -215,7 +215,18 @@ def benchmark_view(
         settings = _configuration_keys(run.get("serving"))
         return {
             "benchmark_id": row["benchmark_id"],
-            "throughput": row["throughput"],
+            "throughput": row.get("throughput"),
+            **{
+                key: row[key]
+                for key in (
+                    "selection_policy",
+                    "median_latency_ms",
+                    "p95_latency_ms",
+                    "baseline_median_latency_ms",
+                    "baseline_p95_latency_ms",
+                )
+                if key in row
+            },
             "settings": settings,
             "recorded_at": run.get("recorded_at"),
             "ttft_s": run.get("ttft_s"),

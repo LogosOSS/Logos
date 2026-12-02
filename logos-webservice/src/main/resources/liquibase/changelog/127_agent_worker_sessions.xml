@@ -2,7 +2,13 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-    <changeSet id="123-agent-worker-sessions" author="LogosOSS">
+    <changeSet id="127-agent-worker-sessions" author="LogosOSS">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <changeSetExecuted id="123-agent-worker-sessions" author="LogosOSS"
+                    changeLogFile="liquibase/changelog/123_agent_worker_sessions.xml"/>
+            </not>
+        </preConditions>
         <sql><![CDATA[
             ALTER TABLE agent_sessions ADD COLUMN worker_id text;
             CREATE INDEX idx_agent_sessions_execution_worker ON agent_sessions (worker_id, status)

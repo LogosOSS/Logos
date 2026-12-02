@@ -53,7 +53,13 @@ The icon then shows the reason.
 
 ### Maintenance Status
 
-Above the workers, the **Maintenance** box shows what holds the maintenance
+Open **Statistics → Maintenance** to manage the daily window for automatic calibration and nightly benchmarks across all workers.
+Use **Typical hourly request load** to find quieter hours, then choose the start and end in the displayed time zone and select **Save window**.
+The end must be more than ten minutes after the start on the same day. Saving updates the deployment without a restart.
+
+![Statistics Maintenance with the daily window and hourly request load](/img/roles/logos-admin-maintenance-window.png)
+
+The **Maintenance** box shows what holds the maintenance
 slot. Calibration, benchmarks and nightly recovery share this slot. While one
 of them holds it, the others cannot start. The box shows the kind of work, the
 worker and the time when the work started. If nothing holds the slot, the box
@@ -93,7 +99,7 @@ By default, a deployment can hold it for at most 2 hours, even with renewals.
 CAUTION: Stop the deployment on the node before you release its lease.
 The node can receive requests again after the release.
 
-1. Open **Statistics → Local Providers**.
+1. Open **Statistics → Maintenance**.
 2. Find the worker and deployment ID in **Maintenance**.
 3. Click **Release node lease**.
 4. Check the worker in the confirmation dialog.
@@ -297,12 +303,16 @@ The **Timeline** shows up to 6 complete runs for the selected worker and workloa
 It includes the current deployment when a matching measurement is available.
 Read the runs from left to right in completion order.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
-A blue ring marks the benchmark for the active configuration. Select **Deployed** to find it in a long timeline.
+A blue ring marks a benchmark with the same settings as the active worker.
+Select **Matches active settings** to find it in a long timeline.
 Select **Last adoption** when available to find the last confirmed adoption if the live settings cannot be matched.
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
 Select **Show all** to see older runs.
-Expand **What does Logos check?** for the nightly adoption checks and examples of the request latency limit.
+Expand **What does Logos check?** to see how Logos selects a trial.
+Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
+Automatic adoption requires a lower median response time and a p95 at or below the same-round baseline.
+The confirmation run must meet both latency limits. Output throughput is a separate measurement.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
@@ -311,26 +321,30 @@ Select the same column again to reverse the order. Missing values stay at the en
 ![Performance overview with nightly rotation tiles, a worker selection, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
 
 Read **Currently deployed** below **Automatic benchmarks** in **Performance → Overview**.
-**Parameter changes** shows the values that differ from the round baseline for the active or latest saved trial.
-If no trial changes are available, then the summary shows the live batching limits and any reported prefix caching and speculative decoding settings.
-Expand **Configuration & selection details** for **Run selection**.
-Expand **Serving settings** to see the full worker configuration.
-The view identifies measurements with matching settings and the same measurement environment.
-Measurements from another environment appear with a historical label. They do not verify current performance.
-If a batching limit is unavailable, it shows **Not reported**.
-If no benchmark matches, then **Last confirmed adoption** can show the last adopted result and link to its benchmark.
-If a limit is unavailable and there is no saved adoption, then the summary shows **Live benchmark unverified**.
-The measurement includes its benchmark number, baseline throughput, result throughput and percentage change.
-Temporary benchmark settings and recovery states do not establish the production configuration.
-The status distinguishes an offline worker, a sleeping model and a model waiting to start. A sleeping model can still show its configured settings. Active replicas with different settings are identified separately.
-Manual measurements can show their change from the first comparable dataset baseline. The summary labels this baseline as **Starting baseline**.
-**Run selection** shows the fastest measured run, the fastest run that passed the checks and the last confirmed adoption when those results are available.
-Expand **Why other runs were excluded** to read the reasons by run. When per-request counts were recorded, **Answer length changes** shows the baseline and trial token counts and the percentage change for each answer outside the allowed range.
+Check which worker reported the state and when it sent its runtime report.
+Select **Refresh** to request the current state from this worker.
+For an active replica, check the following settings.
+
+- The maximum number of sequences.
+- The maximum number of tokens per batch.
+- The data type for the KV cache.
+- The prefix caching setting.
+- The speculative decoding configuration.
+
+A sleeping or stopped lane can still report configured values.
+If the model has no active lane, then only configured values can appear.
+**Not reported** identifies settings missing from an active replica's report.
+The card identifies temporary benchmark settings and differences between replicas.
+
+Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+Select a run in **Timeline** to compare its parameters with the round baseline.
+Expand **Warnings and exclusions** to see warnings and failed checks for each run.
+Open **Answer length changes** to see the token counts for each answer with a length warning.
 A fresh comparison must verify a historical candidate before automatic adoption.
 
-![Current worker configuration and its measured result](../static/img/roles/logos-admin-deployed-configuration.png)
+![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-Configuration details and benchmark history start closed on desktop and mobile.
+The reported settings are visible on desktop and mobile. Benchmark history starts closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.
@@ -371,8 +385,11 @@ The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
 Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 
-Use **Request workload** to select a saved dataset for the nightly schedule.
-Choose **Recent FULL request logs**, keep **Latest 100 requests** and click **Create and apply dataset**. On production, this saves up to 100 replayable requests for the model from the production log. You can also select a time window. Each dataset has a 5 MB limit.
+**Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
+If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
+This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
+
 ![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
 
 The dataset keeps its inputs when source logs are deleted.
@@ -398,11 +415,7 @@ Close the dialog to return to the same worker and timeline position.
 
 ![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
-Select the worker tile to see the workload and maintenance window.
-Select **Edit schedule** to set the daily start and end time for this model and worker.
-The default is 05:00–08:00 in Europe/Berlin. Select **Save window** to apply the change to future rounds.
-
-![Editor with the daily start and end time for the selected worker](../static/img/roles/logos-admin-nightly-edit.png)
+Select the worker tile to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
 Logos checks GPU memory for the benchmark lane and its warm-up before the round.
 If the worker needs more GPU memory, then the schedule shows **Waiting for GPU capacity**.
@@ -420,11 +433,11 @@ See [deployment-specific request sources](../admin/nightly-benchmarks.md#deploym
 To remove the pair from the nightly rotation:
 
 1. Under **Automatic benchmarks**, select the tile for the worker.
-2. Select **Edit schedule**, then **Disable automatic benchmarks**.
-3. Read the dialog and select **Disable automatic benchmarks**.
+2. Select **Disable nightly runs**.
+3. Read the dialog and select **Disable**.
 4. Check for **Disabled** and a gray dot on the worker tile.
 
-Select **Cancel** to keep the schedule active.
+Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.
 
 ![Confirmation dialog to disable nightly benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
@@ -706,7 +719,7 @@ to install the deployers.
 
 If no deployer is set up, the page says so, and the button **Deploy** is off.
 
-![Deployments page](/img/roles/logos-admin-deployments.png)
+![Deployments page](../static/img/roles/logos-admin-deployments.png)
 
 The page has these parts:
 
@@ -717,11 +730,12 @@ The page has these parts:
   **View details** to open the page of the deployment. Click **Abandon deployment**
   to stop the next steps of a deployment that this Logos started. Without a
   running deployment, the part shows the last one.
-* **New deployment.** Enter an image tag and click **Deploy**.
-  Prod shows a red banner. When you click **Deploy** on Prod, a dialog asks you
-  to confirm: click **Deploy** in the dialog to start, or **Cancel** to not
-  start. Dev and Test start at once. The button is off, with a reason, when the
-  core deployer is not online or a deployment runs.
+* **New deployment.** Choose a build, or enter an image tag, and click
+  **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
+  dialog asks you to confirm: click **Deploy** in the dialog to start, or
+  **Cancel** to not start. Dev and Test start at once, unless the check of the tag
+  has a warning. The button is off, with a reason, when the core deployer is not
+  online or a deployment runs.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
@@ -734,18 +748,31 @@ The page has these parts:
 
 ### Start a deployment
 
-1. Enter an image tag in **Image tag**. The list suggests `latest` and the tags
-   of the last deployments.
+1. Choose a build in **Build or image tag**, or enter another tag, such as
+   `1.0.2`. The field starts with the newest build of `main`. The list shows the
+   title, the time and the short commit hash of each build. Dev and Test also list
+   the builds of open pull requests, with their numbers. To search, type a part of
+   the title, the commit hash or the number. To read the list again, click the
+   refresh button.
 2. Click **Deploy**.
 3. On a protected Logos, a dialog asks you to confirm. Click **Deploy** in the
-   dialog to start. Click **Cancel** to not start.
+   dialog to start. Click **Cancel** to not start. Dev and Test show the dialog
+   only if the check of the tag has a warning.
 4. Logos opens the page of the new deployment.
 
-![Confirmation dialog of a protected Logos](/img/roles/logos-admin-deployments-confirm.png)
+![List of builds in a new deployment](../static/img/roles/logos-admin-deployments-picker.png)
+
+![Confirmation dialog of a protected Logos](../static/img/roles/logos-admin-deployments-confirm.png)
 
 A protected Logos shows the red banner **Deployments on this Logos affect live
-users**. It accepts only `latest` and release versions such as `1.0.2`. Prod is
-protected. Dev and Test are not, so they start at once.
+users**. It accepts only builds of `main` and release versions such as `1.0.2`.
+Prod is protected. Dev and Test are not.
+
+A protected Logos refuses a build that lacks a database change of the version
+that runs, and the page says why. Dev and Test warn instead. See
+[Builds that lack a database change](../deployment.md#builds-that-lack-a-database-change).
+
+![A protected Logos refuses an older build](../static/img/roles/logos-admin-deployments-refused.png)
 
 ### Follow a deployment
 
@@ -767,7 +794,7 @@ If the download failed, the node also shows a warning with the reason. A failed
 download does not stop the deployment. The worker downloads the image again when
 its own part of the deployment starts.
 
-![Current deployment with a worker that drains](/img/roles/logos-admin-deployments-running.png)
+![Current deployment with a worker that drains](../static/img/roles/logos-admin-deployments-running.png)
 
 In the figure, the core succeeded. The worker waits in the part **Drain** until
 the requests of its node end. The page updates itself.
@@ -781,7 +808,7 @@ Click a row of the history, or **View details**, to open the page of a
 deployment. The page shows the events of each node in the order that they
 happened.
 
-![Page of a deployment that succeeded](/img/roles/logos-admin-deployment-detail.png)
+![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
 
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
@@ -792,7 +819,7 @@ If the new container of a worker does not come up, the node manager starts the
 previous version again. The node then has the status **Rolled back**. The page
 shows the reason and the end of the container log of the new container.
 
-![Page of a deployment that was rolled back](/img/roles/logos-admin-deployment-rolled-back.png)
+![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
 started**. A core deployment has no automatic rollback. Fix the cause and deploy
@@ -806,7 +833,7 @@ again.
 4. Copy the key. Logos shows the key one time.
 5. Click **I have copied the key**.
 
-![Dialog with the key of a new core deployer](/img/roles/logos-admin-deployer-key.png)
+![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
 Store the key as the secret `LOGOS_DEPLOYER_KEY` of the core host. If you lose a
 key, click **New key** for the deployer. The old key stops at once. A worker

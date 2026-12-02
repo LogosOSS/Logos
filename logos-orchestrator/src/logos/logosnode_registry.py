@@ -361,6 +361,9 @@ class ProviderSession:
     last_heartbeat: datetime = field(default_factory=_utc_now)
     first_status_received: bool = False
     latest_runtime: dict[str, Any] = field(default_factory=dict)
+    # A direct admin read can precede the next runtime push. Keep its sample
+    # for the deployment display only, without advancing routing counters.
+    inspected_runtime: dict[str, Any] | None = None
     # Merged, lane-relabeled vLLM /metrics text most recently pushed by this
     # worker (see LogosNodeBridge._send_vllm_metrics on the worker side).
     # Empty until the first "vllm_metrics" message arrives; naturally
@@ -1757,6 +1760,38 @@ class LogosNodeRuntimeRegistry:
         }
         self._peek_cache[session.provider_id] = (session.snapshot_version, snapshot)
         return snapshot
+
+    async def inspect_runtime_snapshot(self, provider_id: int, *, refresh: bool) -> dict[str, Any] | None:
+        """Read the latest lane observation; a manual refresh also probes the connected worker."""
+        session = self._sessions.get(int(provider_id))
+        if session is None or session.is_stale(30):
+            return self.peek_runtime_snapshot(provider_id)
+        probed = None
+        if refresh:
+            probed = await self.send_command(provider_id, "get_runtime", {}, timeout_seconds=10)
+            if self._sessions.get(int(provider_id)) is not session:
+                raise LogosNodeOfflineError("Worker session changed during runtime inspection")
+            if (
+                not isinstance(probed, dict)
+                or not isinstance(probed.get("lanes"), list)
+                or not self._sample_timestamp(probed)
+            ):
+                raise LogosNodeCommandError("Worker returned an incomplete runtime observation")
+
+        snapshot = self.peek_runtime_snapshot(provider_id)
+        if probed is None and session.inspected_runtime is None:
+            return snapshot
+        # A concurrent push, another probe, or a request-count patch can
+        # arrive in any order. Prefer the pushed report on equal sample times.
+        samples = [sample for sample in (session.latest_runtime, session.inspected_runtime, probed) if sample]
+        newest = max(
+            samples, key=lambda sample: self._sample_timestamp(sample) or datetime.min.replace(tzinfo=timezone.utc)
+        )
+        if newest is session.latest_runtime:
+            session.inspected_runtime = None
+            return snapshot
+        session.inspected_runtime = newest
+        return {**snapshot, "first_status_received": True, "runtime": newest}
 
     def peek_vllm_metrics(self, provider_id: int) -> tuple[str, str] | None:
         """Return (worker_id, metrics_text) for the last vLLM metrics push, if any."""

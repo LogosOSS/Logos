@@ -1,7 +1,8 @@
 # Logos Deployment
 
 Logos publishes prebuilt images to public GitHub Container Registry (GHCR) at `ghcr.io/logososs`.
-The tag `latest` follows `main`. Releases use version tags.
+The tag `latest` follows `main`. Each build of `main` also has the tag of its full
+commit hash. Releases use version tags.
 A deployment consists of a compose file and a `.env` file on each node.
 All deployment workflows use GHCR. No registry login is required.
 See the [installation guide](admin/installation.md) for a self-hosted installation.
@@ -28,6 +29,7 @@ This option updates the central Dev server and leaves the GPU worker unchanged. 
 Store each host's credentials in its `.env` file.
 Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
 A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
+`LOGOS_DEPLOYMENTS_GITHUB_TOKEN` is optional (see [Deployments from Logos](#deployments-from-logos)).
 GPU worker hosts need only `LOGOS_API_KEY` in `.env`.
 The GPU worker obtains its Hugging Face token from the orchestrator when it starts.
 Restrict access to the file with `chmod 600 .env`.
@@ -149,11 +151,12 @@ They ignore legacy registry variables. Remove unused `LOGOS_HARBOR_*` variables 
 
 All images use these tags in GHCR:
 
-- Pushes to `main` update `latest`.
+- Pushes to `main` update `latest` and publish the full commit hash.
 - Releases publish their version tag without changing `latest`. The version tag has no `v`. For example, the release `v1.0.2` has the tag `1.0.2`.
-- Same-repository pull requests publish `pr-<number>`. Dependabot builds without publishing.
+- Same-repository pull requests publish `pr-<number>` and `pr-<number>-<commit hash>`. Dependabot builds without publishing.
+- A pull request build that changes nothing of the vLLM worker does not build it again. It tags the last worker image of the pull request with the new commit.
 
-When a PR closes, cleanup deletes versions whose only tag is that PR's tag.
+When a PR closes, cleanup deletes versions whose tags all belong to that PR.
 Versions with other tags remain available. Untagged manifests also remain because live image indexes can reference them.
 Cleanup uses trusted default-branch code and the workflow's `GITHUB_TOKEN`.
 The repository needs admin access to each package for version deletion.
@@ -496,8 +499,8 @@ and a worker host need different steps, because a worker needs no key of its own
 
 1. On Dev and Test, set the variable `LOGOS_DEPLOYMENTS_PROTECTED` to `false` in
    the GitHub environment of the core host. Do not set it on Prod. A protected
-   Logos asks for a confirmation in a dialog. It accepts only `latest` and
-   release versions such as `1.0.2`. Every Logos is protected unless you set
+   Logos asks for a confirmation in a dialog. It accepts only builds of `main`
+   and release versions such as `1.0.2`. Every Logos is protected unless you set
    the variable.
 2. Make sure that the core of the environment runs a version of Logos that has the
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
@@ -526,7 +529,8 @@ made for the core host. Do not give a host a key of another environment.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning, asks you to confirm in a dialog, and accepts only `latest` and release versions such as `1.0.2`. Set it to `false` on Dev and Test. |
+| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
+| `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
 | `LOGOS_DEPLOYER_KEY` | Core host | The key that the Logos of the environment made for the core deployer. |
 | `LOGOS_API_KEY` | Worker host | The worker key. The node manager of the worker uses it to ask the Logos of the environment for orders. A worker needs no `LOGOS_DEPLOYER_KEY`. |
@@ -578,12 +582,53 @@ last. A problem with the deployer does not stop the deployment.
 
 1. Open the page **Deployments** of the Logos of the environment that you want to
    deploy.
-2. Enter an image tag. Prod accepts only `latest` and release versions. For the
-   release `v1.0.2`, enter `1.0.2`.
-3. Click **Deploy**. On Prod, a dialog asks you to confirm. Click **Deploy** in
-   the dialog to start the deployment, or click **Cancel** to not start it. Dev
-   and Test start at once, without a dialog.
+2. Choose a build in **Build or image tag**. The field starts with the newest
+   build of `main`. The list shows the published builds. The newest commit is
+   first. Each build has its title, its time and its short commit hash. To search,
+   type a part of the title, the commit hash or the pull request number. To read
+   the list again, click the refresh button.
+3. Click **Deploy**. Logos checks the tag first. On Prod, a dialog asks you to
+   confirm. Click **Deploy** in the dialog to start the deployment, or click
+   **Cancel** to not start it. Dev and Test start at once, unless the check has a
+   warning for you. Then the dialog shows it.
 4. Logos opens the page of the new deployment.
+
+You can also type a tag that is not on the list, for example a release version.
+For the release `v1.0.2`, enter `1.0.2`. Prod lists the builds of `main` only. It
+accepts only these and release versions. A deployment of a build records its full
+commit hash. Dev and Test also list the builds of open pull requests. There, you
+can type `latest` or `pr-<number>`. Logos then deploys the newest build of `main`
+or of the pull request, and records its commit hash. If Logos cannot find that
+build, it deploys your tag and shows a warning.
+
+Logos reads the builds from GitHub: the successful runs of the workflow
+**Logos - Build**. It also checks that `ghcr.io/logososs` has the image. A newer
+push to `main` cancels the build of the push before it. Thus, not every commit is
+on the list.
+
+### Builds that lack a database change
+
+The new web service changes the database when it starts. Logos does not undo
+these changes. Thus, an older build can fail with the newer database. Before a
+deployment, Logos compares the database changes (the Liquibase changelog files)
+of the build with those of the version that runs.
+
+* Prod refuses a build that lacks one of them.
+* Dev and Test warn you. You decide.
+* If Logos cannot compare the build, for example because GitHub does not answer,
+  it warns you and does not refuse.
+
+The check is strict. It also refuses a build if the missing change is harmless.
+To undo a release that changed the database, revert its code. Keep its changelog
+file. Then deploy the new build. Prod also warns about a build that is older than
+the one deployed last.
+
+CAUTION: In an emergency, the node manager on the core host can deploy a refused
+build. It does not check the database, so Logos can fail to start:
+
+```bash
+docker exec logos-deployer node-manager deploy --id <new id> --tag <tag> --wait
+```
 
 Logos refuses a deployment in these cases:
 
@@ -593,6 +638,7 @@ Logos refuses a deployment in these cases:
   deployer is, but the core goes first. A worker deployer that is not online does
   not block the start.
 * The tag is not a Docker tag, or a protected Logos does not accept it.
+* A protected Logos finds that the build lacks a database change.
 
 ### A deployment that does not move
 
@@ -640,7 +686,7 @@ Deploy the webservice before the orchestrator so the database schema is ready fo
 Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
-Enabled pairs follow the deployment's 05:00–08:00 Europe/Berlin default until an admin saves a custom window for that pair.
+Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
@@ -679,11 +725,11 @@ Before activation:
 5. Check that another worker still accepts production requests.
 
 Automatic calibration runs first, from 05:00 to 08:00 in `Europe/Berlin` by default.
-Benchmarks use the remaining time and start no new configuration after 08:00.
+Benchmarks use the remaining time and start new configurations only while the window is open.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers, including manual starts. The default `1` keeps runs sequential.
 Apply `065_nightly_benchmarks.xml` and update workers for the `get_calibration_status` command.
 The coordinator releases calibration claims only after worker confirmation.
-The `LOGOS_MAINTENANCE_WINDOW_*` variables control both calibration and benchmarks.
+The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
 See the [nightly benchmark guide](admin/nightly-benchmarks.md)

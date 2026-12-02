@@ -1,0 +1,78 @@
+@use 'styles/glass' as *;
+
+:host {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.schedule-card {
+  @include glass-surface;
+  min-width: 0;
+  padding: clamp(16px, 2vw, 24px);
+}
+
+h2 {
+  margin: 0;
+  color: rgb(var(--color-typography-100));
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.schedule-hint, .schedule-notice, .schedule-error {
+  margin: 4px 0 0;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-500));
+}
+
+.schedule-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin-top: 20px;
+
+  label {
+    display: grid;
+    gap: 6px;
+    color: rgb(var(--color-typography-300));
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+
+  input {
+    width: 9.5rem;
+    min-width: 0;
+    height: 2.75rem;
+    padding: 0 12px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    border: 1px solid rgb(var(--color-outline-200));
+    color: rgb(var(--color-typography-100));
+    background: rgb(var(--color-background-0));
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+
+  input:focus-visible {
+    outline: 2px solid rgb(var(--color-text-accent));
+    outline-offset: 2px;
+  }
+
+  button { min-height: 2.75rem; justify-content: center; }
+}
+
+.schedule-notice, .schedule-error, .btn-secondary, app-public-stats-hourly { margin-top: 12px; }
+.schedule-error { color: rgb(var(--color-error)); }
+.schedule-notice { color: rgb(var(--color-success)); }
+
+@media (max-width: 540px) {
+  .schedule-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+
+    input { width: 100%; }
+    button { grid-column: 1 / -1; }
+  }
+}

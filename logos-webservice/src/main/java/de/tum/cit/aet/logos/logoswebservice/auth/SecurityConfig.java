@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.auth;
 
+import de.tum.cit.aet.logos.logoswebservice.gateway.NightlyProposalController;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -92,6 +94,7 @@ public class SecurityConfig {
                 // also authenticated with the internal secret in the controller.
                 .requestMatchers(HttpMethod.POST, "/internal/notifications").permitAll()
                 .requestMatchers(HttpMethod.GET, "/internal/provider-spend/status").permitAll()
+                .requestMatchers(HttpMethod.POST, NightlyProposalController.PATH).permitAll()
                 // Per-replica StreamingResponseBody occupancy for the gateway
                 // concurrency benchmark. Counters only; not routed via Traefik.
                 .requestMatchers("/internal/gateway_relay_stats", "/internal/gateway_relay_stats/**")
@@ -266,6 +269,7 @@ public class SecurityConfig {
                     || "/internal/models_discovered".equals(path)
                     || "/internal/notifications".equals(path)
                     || "/internal/provider-spend/status".equals(path)
+                    || NightlyProposalController.PATH.equals(path)
                     || path.equals("/internal/gateway_relay_stats")
                     || path.startsWith("/internal/gateway_relay_stats/")
                     || path.startsWith("/deployments/deployer/")) {

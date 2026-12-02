@@ -36,6 +36,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m
+    # Reach this host's HTTPS proxy via Docker's gateway while keeping the configured hostname for TLS.
+    extra_hosts:
+      - "${LOGOS_DOMAIN:-localhost}=host-gateway"
     environment:
       NODE_MANAGER_KIND: core
       # The directory of docker-compose.yaml and .env. It is mounted at the same path as on the host, because Compose
@@ -54,8 +57,7 @@ services:
       NODE_MANAGER_DEPLOYER_KEY: ${LOGOS_DEPLOYER_KEY:-}
       # How long the services get to come up, in seconds. The webservice applies its database migrations first.
       NODE_MANAGER_CORE_VERIFY_TIMEOUT_S: ${NODE_MANAGER_CORE_VERIFY_TIMEOUT_S:-900}
-      # The address that must answer after a deployment. Empty or not set: <Logos>/api/info. Set it if this host cannot
-      # reach its own public address. The check cannot be switched off.
+      # The address that must answer after a deployment. Defaults to <Logos>/api/info.
       NODE_MANAGER_CORE_HEALTH_URL: ${NODE_MANAGER_CORE_HEALTH_URL:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

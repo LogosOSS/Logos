@@ -20,3 +20,16 @@ async def cancel_and_wait(task: asyncio.Future | None) -> None:
         return
     if isinstance(result, BaseException):
         raise result
+
+
+async def cancel_and_collect(task: asyncio.Task):
+    """Stop a task and collect any result it produced before cancellation.
+
+    A finished request may own a prefetched response that the caller must close.
+    Failed and cancelled tasks have no result to hand back.
+    """
+    task.cancel()
+    try:
+        return await task
+    except (asyncio.CancelledError, Exception):
+        return None

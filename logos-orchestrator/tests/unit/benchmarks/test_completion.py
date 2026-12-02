@@ -1,4 +1,5 @@
-from logos.benchmarks.completion import description, result
+from logos.benchmarks.completion import description, notification_message, result
+from logos.benchmarks.optimization import SELECTION_POLICY
 
 
 def measurement(identifier, throughput):
@@ -38,6 +39,15 @@ def test_completion_without_successful_measurements_has_no_invented_target():
     assert description({}) == ""
 
 
+def test_baseline_with_missing_latency_is_not_reported_as_the_result():
+    baseline = measurement(1, 40)
+    baseline["configuration"]["nightly"].update(series_key="series", selection_policy=SELECTION_POLICY)
+    baseline["metrics"]["replay_samples"] = [
+        {"source_log_id": i, "output_tokens": 10, "finish_reason": "stop"} for i in range(10)
+    ]
+    assert result([baseline], [{"benchmark_id": 1, "status": "success"}]) == {}
+
+
 def test_completion_compares_throughput_with_this_rounds_baseline():
     report = [{"benchmark_id": i, "status": "success"} for i in (1, 2)]
     captured = result([measurement(1, 29.0), measurement(2, 29.5), measurement(99, 32.0)], report)
@@ -50,3 +60,30 @@ def test_recovery_status_explains_interruption_and_successful_restoration():
 
     assert status_description("interrupted_recovered") == "Benchmark interrupted; worker configuration recovered"
     assert "requires attention" in status_description("recovery_required")
+
+
+def test_latency_policy_reports_the_lower_median_and_never_ranks_by_token_rate():
+    def timed(identifier, throughput, median, p95):
+        run = measurement(identifier, throughput)
+        run["sample_size"] = 1
+        run["configuration"]["nightly"].update(series_key="series", selection_policy=SELECTION_POLICY)
+        run["metrics"].update(
+            request_totals={"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+            request_latency_ms={"successful": {"percentiles": {"p50": median, "p95": p95}}},
+            replay_samples=[{"source_log_id": 1, "output_tokens": 10, "finish_reason": "stop"}],
+        )
+        return run
+
+    runs = [timed(1, 50, 45, 80), timed(2, 40, 35, 80), timed(3, 60, 30, 95)]
+    report = [{"benchmark_id": run["id"], "status": "success"} for run in runs]
+    captured = result(runs, report)
+    assert captured["benchmark_id"] == 2
+    assert "Median 45 → 35 ms, p95 80 → 80 ms" in description(captured)
+    payload = {
+        **captured,
+        "status": "adoption_failed",
+        "reason": "Lane unavailable",
+        "parameters": {},
+        "provider_name": "Worker",
+    }
+    assert "Median 45 → 35 ms" in notification_message(payload)[1]
