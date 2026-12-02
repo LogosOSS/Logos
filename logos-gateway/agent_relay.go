@@ -34,10 +34,6 @@ var agentOperatingKey = regexp.MustCompile("^[A-Za-z0-9._~+/=-]{1,512}$")
 var agentBeta = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_,. -]*$")
 var agentRetryAfter = regexp.MustCompile("^[0-9]{1,5}$")
 
-const agentLogosProvider = `p.provider_type='cloud' AND p.cloud_provider_type='logos'
-	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
-	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))`
-
 type agentIdentity struct {
 	session           int64
 	provider, modelID int
@@ -62,7 +58,9 @@ func (g *Gateway) lookupAgentGrant(ctx context.Context, hash, tag string, withCr
 	JOIN providers p ON p.id=s.inference_provider_id
 	JOIN model_provider mp ON mp.model_id=m.id AND mp.provider_id=p.id
 	WHERE s.inference_grant_hash=$1 AND s.inference_client_tag=$2
-	AND p.base_url=s.inference_base_url AND `+agentLogosProvider+`
+	AND p.base_url=s.inference_base_url AND p.provider_type='cloud' AND p.cloud_provider_type='logos'
+	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
+	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))
 	AND s.status IN ('starting','running') AND COALESCE(s.error,'') NOT LIKE 'cancel_requested:%'`, hash, tag, withCredential).Scan(
 		&grant.session, &grant.provider, &grant.modelID, &grant.model, &base, &credential, &permitted)
 	if err == nil {

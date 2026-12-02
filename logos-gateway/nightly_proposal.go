@@ -17,7 +17,9 @@ const proposalTargetSQL = `SELECT p.id,p.base_url,coalesce(nullif(mp.api_key,'')
  FROM agent_inference_settings s JOIN models m ON m.id=s.model_id AND m.name=s.model
  JOIN providers p ON p.id=s.provider_id AND p.base_url=s.provider_base_url
  JOIN model_provider mp ON mp.provider_id=p.id AND mp.model_id=m.id
- WHERE s.id=1 AND s.mode='cloud' AND m.name=$1 AND ` + agentLogosProvider
+ WHERE s.id=1 AND s.mode='cloud' AND m.name=$1 AND p.provider_type='cloud' AND p.cloud_provider_type='logos'
+	AND ((lower(btrim(coalesce(p.auth_name,'')))='' AND coalesce(p.auth_format,'')='')
+	     OR (lower(btrim(coalesce(p.auth_name,''))) IN ('','authorization') AND p.auth_format='Bearer {}'))`
 
 type nightlyInput struct {
 	Model                 string
