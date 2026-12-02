@@ -33,7 +33,8 @@ def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) 
     """Construct one reproducible offered workload, independent of policy and time factor."""
     if pattern not in BENCHMARK_TRAFFIC_PATTERNS or n < 5 or not math.isfinite(rate) or rate <= 0:
         raise ValueError("invalid pattern, request count or arrival rate")
-    rng = random.Random(stable_pattern_seed(seed, pattern))
+    # Keep the entire run ID while preserving the original per-pattern schedules for small seeds.
+    rng = random.Random(seed ^ stable_pattern_seed(0, pattern))
     models = list(BENCHMARK_MODELS_5)
     assignments = [models[i % len(models)] for i in range(n)]
     if pattern == "sequential":
@@ -341,7 +342,9 @@ def _run(args: argparse.Namespace, binary: Path) -> int:
     os.environ["E2E_PERF_TIMING_PROFILE_HOST"] = str(args.timing_profile.resolve())
     policies = args.policy or list(POLICIES)
     patterns = args.pattern or list(BENCHMARK_TRAFFIC_PATTERNS)
-    seeds = args.seed or [42, 43, 44]
+    seeds = args.seed or [int(payload["source_sha"][:12], 16)]
+    if run_id := os.environ.get("GITHUB_RUN_ID"):
+        payload["workflow_run_id"] = run_id
     payload["expected_cases"] = [
         [policy, pattern, seed] for policy in policies for pattern in patterns for seed in seeds
     ]

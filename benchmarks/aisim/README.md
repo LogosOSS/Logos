@@ -7,7 +7,8 @@ lengths, schedules forward passes and releases tokens back through the HTTP stre
 
 ## What CI sends
 
-Each policy receives the same four schedules with 25 requests each and seed 42. Every schedule includes five requests for
+Each GitHub Actions run generates four schedules with 25 requests each. All three policies receive the same schedules.
+The numeric workflow run ID is the seed. A new run ID changes the workload; rerunning the same workflow run preserves it. Every schedule includes five requests for
 each of Qwen3.6-35B-A3B, Llama-3.1-8B-Instruct, Gemma-3-12B, Phi-4-reasoning and Gemma-3-4B. Burst submits all 25 together.
 Poisson draws the gaps between arrivals. Sequential groups by model at uniformly spaced arrivals. Mixed starts with a burst
 and spaces the remaining arrivals with exponential gaps. The nominal arrival rate is 0.3 requests per simulated second.
@@ -16,16 +17,8 @@ The [public timing profile](../../e2e/harness/gpusim/timing_profiles/dual_ada_v1
 requests in the five-model benchmark on 28 October 2026. Four models have 160 observations each and Phi has 159. For each model,
 the [schedule generator](../../e2e/harness/stack/run_performance_benchmark.py) independently samples a prompt length and an
 output length with replacement. It constructs synthetic prompt text and sets the output token limit. Original prompt text,
-arrival timestamps and observed prompt/output pairings are unavailable. For example, the first Poisson request for seed 42
-is a Qwen request with 87 input and 320 output tokens. Seed 42 and the pattern-specific seed derivation reproduce that request
-for all three policies.
-
-| CI schedule | Input tokens | Output tokens |
-| --- | ---: | ---: |
-| Burst | 3,605 | 9,736 |
-| Poisson | 3,646 | 8,326 |
-| Sequential | 3,575 | 7,372 |
-| Mixed | 3,788 | 9,206 |
+arrival timestamps and observed prompt/output pairings are unavailable. Each report records the requested lengths, arrivals,
+seed and per-pattern workload hashes. Its PR comment includes the command to replay that run's inputs on the same commit.
 
 ## Where time comes from
 

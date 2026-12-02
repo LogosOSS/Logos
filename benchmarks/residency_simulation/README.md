@@ -9,8 +9,8 @@ The E2E suite brings up the dual-Ada benchmark topology, runs the integrated
 tests, and writes observations to `E2E_SIM_REPORT_PATH`. This directory
 **gates and comments** on those facts.
 
-After the functional gate, CI exercises all three policies with the same four schedules of 25 streaming requests
-and seed 42. Each active model lane runs an [AISim vLLM scheduler](../aisim/README.md) using the existing dual-Ada
+After the functional gate, CI exercises all three policies with the same four schedules of 25 streaming requests.
+The workflow run ID determines the seed. Rerunning that ID replays the schedules; a new run generates new ones. Each active model lane runs an [AISim vLLM scheduler](../aisim/README.md) using the existing dual-Ada
 timing calibration. The orchestrator and workers make the routing and residency decisions. The policy comparison
 includes those decisions, cold starts, wakes and the HTTP stream through the orchestrator.
 

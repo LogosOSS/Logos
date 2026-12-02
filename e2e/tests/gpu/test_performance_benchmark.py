@@ -21,9 +21,11 @@ def test_profile_covers_every_model_with_measured_lengths():
 @pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
 def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     profile = load_timing_profile()
-    first = build_schedule(pattern, 250, 42, 0.3, profile)
-    assert first == build_schedule(pattern, 250, 42, 0.3, profile)
-    assert first != build_schedule(pattern, 250, 43, 0.3, profile)
+    run_id = 46963009930
+    first = build_schedule(pattern, 250, run_id, 0.3, profile)
+    assert first == build_schedule(pattern, 250, run_id, 0.3, profile)
+    assert first != build_schedule(pattern, 250, run_id + 1, 0.3, profile)
+    assert first != build_schedule(pattern, 250, run_id + (1 << 31), 0.3, profile)
     assert len(first) == 250
     assert len({r["model"] for r in first}) == 5
     assert all(r["body"]["stream"] for r in first)

@@ -259,7 +259,7 @@ jobs:
           .venv/bin/python -m harness.stack.compose down --benchmark-topology
           .venv/bin/python -m harness.stack.run_performance_benchmark \
             --project "logos-e2e-perf-ci-${{ matrix.residency_policy }}" \
-            --policy "${{ matrix.residency_policy }}" --seed 42 \
+            --policy "${{ matrix.residency_policy }}" --seed "$GITHUB_RUN_ID" \
             --requests-per-pattern 25 \
             --out "../benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}/performance.json"
           .venv/bin/python ../benchmarks/residency_simulation/attach_performance.py \

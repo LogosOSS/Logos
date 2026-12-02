@@ -246,6 +246,7 @@ def test_markdown_tables_include_lifecycle(tmp_path: Path):
 def _performance(policy="demand"):
     return {
         "synthetic": True,
+        "workflow_run_id": "31415926535",
         "source_sha": SHA,
         "time_factor": 10,
         "engine": {"name": "aisim-core", "version": "0.14.0", "binary_sha256": "b" * 64},
@@ -256,7 +257,7 @@ def _performance(policy="demand"):
             {
                 "policy": policy,
                 "pattern": pattern,
-                "seed": 42,
+                "seed": 31415926535,
                 "workload_sha256": "a" * 64,
                 "requests": [{"model": f"example-{index % 5}"} for index in range(25)],
                 "events": [
@@ -298,13 +299,35 @@ def test_performance_gate_requires_actual_engine_starts_and_the_short_ci_schedul
 
     monkeypatch.setenv("LOGOS_SIM_REQUIRE_PERFORMANCE", "1")
     perf = _performance()
+    monkeypatch.setenv("GITHUB_RUN_ID", perf["workflow_run_id"])
+    assert validate_performance(perf, "demand", SHA) == []
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    assert validate_performance(perf, "demand", SHA) == []
+    monkeypatch.setenv("GITHUB_RUN_ID", "31415926536")
+    assert any("wrong GitHub run ID" in reason for reason in validate_performance(perf, "demand", SHA))
+    monkeypatch.setenv("GITHUB_RUN_ID", perf["workflow_run_id"])
     perf["cases"][0]["events"].pop()
     assert any("AISim start evidence" in reason for reason in validate_performance(perf, "demand", SHA))
     perf = _performance()
-    perf["cases"][0]["seed"] = 43
-    assert any("seed 42" in reason for reason in validate_performance(perf, "demand", SHA))
+    perf["cases"][0]["seed"] += 1
+    assert any("run ID as the seed" in reason for reason in validate_performance(perf, "demand", SHA))
     del perf["engine"]["binary_sha256"]
     assert any("binary digest" in reason for reason in validate_performance(perf, "demand", SHA))
+
+
+def test_aggregate_requires_identical_seed_and_schedule_per_policy(tmp_path):
+    for policy in ("demand", "lru", "simple"):
+        d = tmp_path / policy
+        d.mkdir()
+        perf = _performance(policy)
+        if policy == "lru":
+            for case in perf["cases"]:
+                case["seed"] += 1
+        (d / "result.json").write_text(json.dumps({**_valid(policy), "performance": perf}))
+        (d / "junit.xml").write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>')
+    _, _, reasons = load_aggregate(tmp_path)
+    for policy in ("demand", "lru", "simple"):
+        assert "performance workloads or timing settings differ across policies" in reasons[policy]
 
 
 def test_required_performance_cannot_be_replaced_by_functional_report(monkeypatch):
@@ -321,6 +344,7 @@ def test_comment_includes_simulated_latency_comparison():
     text = build_markdown(reports, junit_by_policy=junit, policy_reasons={})
     assert "TTFT p50/p95/p99" in text
     assert "aisim-core 0.14.0" in text
+    assert "--seed 31415926535 --requests-per-pattern 25" in text
     assert "example-dual-ada" in text
     assert "No GPU performance or energy claim" in text
     assert "`simple`" in text

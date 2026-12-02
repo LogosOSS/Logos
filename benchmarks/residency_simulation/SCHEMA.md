@@ -77,7 +77,9 @@ The optional `performance` object contains the independent short performance
 matrix. CI requires it through `LOGOS_SIM_REQUIRE_PERFORMANCE=1`. Its source SHA,
 policy, complete matrix, per-case workload hash, finite latency quantiles and
 nonempty VRAM evidence are validated. The aggregate rejects different timing
-profiles, factors, offered rates or workload hashes across policy legs.
+profiles, factors, offered rates, seeds or workload hashes across policy legs. CI records the decimal GitHub
+Actions run ID in `performance.workflow_run_id` and uses it as the numeric `seed` for all four cases.
+Each case contains 25 requests. The rendered PR comment includes the command to replay that run.
 Raw outcomes and lifecycle events stay in `performance.cases`; summaries include
 TTFT, TTLT and time-to-outcome p50/p95/p99, cold loads, sleeps, wakes, rejected
 wakes (507), lane switches and VRAM violations. Timing provenance and assumptions

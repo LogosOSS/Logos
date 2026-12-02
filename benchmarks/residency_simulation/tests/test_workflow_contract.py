@@ -60,7 +60,7 @@ def test_policy_matrix_runs_integrated_functional_gates(workflow: dict):
     assert "harness.stack.run_phased_benchmark" in commands
     assert "--check --policy-file" in commands
     assert "harness.stack.run_performance_benchmark" in commands
-    assert "--seed 42" in commands and "--requests-per-pattern 25" in commands
+    assert '--seed "$GITHUB_RUN_ID"' in commands and "--requests-per-pattern 25" in commands
     assert "attach_performance.py" in commands
     assert simulate["env"]["LOGOS_SIM_REQUIRE_PERFORMANCE"] == "1"
     assert "build-aisim-lane" in simulate["needs"]

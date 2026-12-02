@@ -223,6 +223,14 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
         reasons.append("performance matrix incomplete")
     if {case.get("pattern") for case in cases} != set(REQUIRED_PATTERNS):
         reasons.append("performance patterns incomplete")
+    ci_workload = os.environ.get("LOGOS_SIM_REQUIRE_PERFORMANCE") == "1"
+    run_id = data.get("workflow_run_id")
+    if ci_workload and (
+        not isinstance(run_id, str)
+        or not re.fullmatch(r"[1-9][0-9]*", run_id)
+        or run_id != os.environ.get("GITHUB_RUN_ID", run_id)
+    ):
+        reasons.append("performance artifact has the wrong GitHub run ID")
     seen = set()
     for case in cases:
         key = (case.get("pattern"), case.get("seed"))
@@ -249,8 +257,8 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
         }
         if len(requests) != summary.get("submitted") or len(models) != 5 or not models <= started:
             reasons.append("AISim start evidence missing for workload models")
-        if os.environ.get("LOGOS_SIM_REQUIRE_PERFORMANCE") == "1" and (case.get("seed") != 42 or len(requests) != 25):
-            reasons.append("short CI workload must use seed 42 and 25 requests per pattern")
+        if ci_workload and (type(case.get("seed")) is not int or str(case["seed"]) != run_id or len(requests) != 25):
+            reasons.append("CI requires the GitHub run ID as the seed and 25 requests per pattern")
         if summary.get("vram_violations") != 0 or summary.get("vram_observations", 0) < 1:
             reasons.append("performance VRAM evidence invalid")
         for metric in ("ttft_s", "ttlt_s", "time_to_outcome_s"):
@@ -415,6 +423,16 @@ def build_markdown(
             "Prefill rates are estimated from time to first token, and concurrent decode slowdown is assumed. "
             "Latencies are observed wall time multiplied by the reported factor. No GPU performance or energy claim.",
             "",
+        ]
+        run_id = next((p["workflow_run_id"] for p in performance if p and p.get("workflow_run_id")), None)
+        if isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id):
+            lines += [
+                "To replay this run's request schedules from `e2e/` on the reported commit, use",
+                f"`.venv/bin/python -m harness.stack.run_performance_benchmark --local-images --seed {run_id} "
+                "--requests-per-pattern 25 --out /tmp/residency-replay/performance.json`.",
+                "",
+            ]
+        lines += [
             "| Policy | Pattern | Seed | Factor | Completion | TTFT p50/p95/p99 | TTLT p50/p95/p99 | "
             "Cold | Sleep | Wake | 507 | VRAM violations |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -534,7 +552,7 @@ def load_aggregate(root: Path) -> Tuple[
         else:
             reasons.setdefault(policy, [])
 
-    workloads = {}
+    workloads = set()
     settings = set()
     for policy, data in reports.items():
         perf = (data or {}).get("performance") or {}
@@ -548,10 +566,12 @@ def load_aggregate(root: Path) -> Tuple[
                 (perf.get("engine") or {}).get("binary_sha256"),
             )
         )
-        for case in perf.get("cases", []):
-            key = (case.get("pattern"), case.get("seed"))
-            workloads.setdefault(key, set()).add(case.get("workload_sha256"))
-    if len(settings) > 1 or any(len(values) > 1 for values in workloads.values()):
+        workloads.add(
+            frozenset(
+                (case.get("pattern"), case.get("seed"), case.get("workload_sha256")) for case in perf.get("cases", [])
+            )
+        )
+    if len(settings) > 1 or len(workloads) > 1:
         for policy in REQUIRED_POLICIES:
             reasons.setdefault(policy, []).append("performance workloads or timing settings differ across policies")
 
