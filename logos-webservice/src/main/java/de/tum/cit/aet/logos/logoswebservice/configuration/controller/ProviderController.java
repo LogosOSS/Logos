@@ -11,9 +11,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -25,6 +27,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddProviderRequest
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CalibrateUncalibratedRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceNodeSettingsRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CloudProviderOrderDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ConnectModelProviderRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteProviderRequestDTO;
@@ -82,6 +85,13 @@ public class ProviderController {
     @PostMapping("/get_providers")
     public ResponseEntity<?> getProviders(@RequestAttribute("authContext") AuthContext auth) {
         return ResponseEntity.ok(providerService.getProviders(auth));
+    }
+
+    @PutMapping("/providers/cloud-order")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<Void> setCloudProviderOrder(@RequestBody CloudProviderOrderDTO order) {
+        providerService.setCloudProviderOrder(order.expectedProviderIds(), order.providerIds());
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/add_provider")
@@ -251,9 +261,12 @@ public class ProviderController {
 
     @PostMapping("/node_config/insights")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<?> nodeConfigInsights(@RequestBody NodeConfigRequestDTO req) {
+    public ResponseEntity<?> nodeConfigInsights(@RequestBody NodeConfigRequestDTO req,
+                                                @RequestParam(name = "laneModel", required = false) String laneModel) {
         if (req.providerId() == null) return missing("provider_id");
-        return relay(() -> workerAdminClient.nodeConfigInsights(req.providerId()));
+        return relay(() -> laneModel == null
+            ? workerAdminClient.nodeConfigInsights(req.providerId())
+            : workerAdminClient.nodeConfigInsights(req.providerId(), laneModel));
     }
 
     @PostMapping("/providers/logosnode/stop_calibration")
@@ -400,7 +413,15 @@ public class ProviderController {
         if (req.providerId() == null || req.laneId() == null)
             return ResponseEntity.badRequest().body(Map.of("error", "provider_id and lane_id are required"));
         try {
-            return workerAdminClient.deleteLane(req.providerId(), req.laneId());
+            String laneId = req.laneId().trim();
+            Long revision = LaneLockService.WORKER_LANE_ID.equals(laneId)
+                ? null : laneLockService.lockedRevision(req.providerId(), laneId);
+            var result = workerAdminClient.deleteLane(req.providerId(), laneId);
+            if (result.getStatusCode().is2xxSuccessful() && result.getBody() != null
+                && Boolean.TRUE.equals(result.getBody().get("ok")) && revision != null) {
+                laneLockService.unlockIfUnchanged(req.providerId(), laneId, revision);
+            }
+            return result;
         } catch (RestClientResponseException e) {
             return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
         } catch (Exception e) {

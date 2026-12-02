@@ -3,9 +3,11 @@ package de.tum.cit.aet.logos.logoswebservice.configuration.service;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -84,6 +86,37 @@ public class ProviderService {
             ? providerRepository.findAllForAdmin()
             : providerRepository.findAllForUser(auth.userId());
         return projections.stream().map(p -> toProviderMap(p, admin)).toList();
+    }
+
+    @Transactional
+    public void setCloudProviderOrder(List<Integer> expectedIds, List<Integer> orderedIds) {
+        if (expectedIds == null || orderedIds == null || orderedIds.stream().anyMatch(Objects::isNull)
+                || expectedIds.size() != orderedIds.size()
+                || new HashSet<>(orderedIds).size() != orderedIds.size()
+                || !new HashSet<>(orderedIds).equals(new HashSet<>(expectedIds))) {
+            throw new IllegalArgumentException("The new order must contain each expected cloud provider once.");
+        }
+        // Concurrent inserts, deletes, type changes and reorder requests must agree on membership.
+        // Wait for row-locking editors before acquiring the table lock. Plain gateway reads can continue.
+        jdbc.execute("LOCK TABLE providers IN EXCLUSIVE MODE");
+        List<Integer> current = jdbc.queryForList(
+            "SELECT id FROM providers WHERE provider_type = 'cloud' ORDER BY cloud_routing_position", Integer.class);
+        if (!expectedIds.equals(current)) {
+            throw new ConflictException("The cloud provider list changed. Reload the list and try again.");
+        }
+        if (current.equals(orderedIds)) return;
+
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                UPDATE providers p SET cloud_routing_position = ordered.position
+                FROM unnest(?::integer[]) WITH ORDINALITY AS ordered(id, position)
+                WHERE p.id = ordered.id AND p.cloud_routing_position <> ordered.position
+                """);
+            statement.setArray(1, connection.createArrayOf("integer", orderedIds.toArray()));
+            return statement;
+        });
+        auditLog.record("provider.routing_order_updated", "provider", null, null,
+            Map.of("provider_ids", current), Map.of("provider_ids", orderedIds));
     }
 
     @Transactional

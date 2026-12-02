@@ -32,9 +32,15 @@
   <h2 class="section-title">
     Cloud Providers <span class="section-count">{{ cloudProviders().length }}</span>
   </h2>
+  <p class="routing-description">
+    Named cloud requests use the first permitted provider in this list that serves the model.
+    @if (search().trim()) { Clear the search to change the order. }
+    <span role="status">{{ orderMessage() }}</span>
+  </p>
+  @if (orderError()) { <app-error-message variant="banner" [message]="orderError()" /> }
   <app-data-table
-    [columns]="['', 'PROVIDER NAME', 'VENDOR', 'PRIVACY', 'BASE URL', '']"
-    gridCols="40px 200fr 140fr 200fr 260fr 72px"
+    [columns]="['', 'PROVIDER NAME', 'ROUTING ORDER', 'VENDOR', 'PRIVACY', 'BASE URL', '']"
+    gridCols="32px minmax(0,200fr) 110px minmax(0,120fr) minmax(0,185fr) minmax(0,240fr) 72px"
     [loading]="loading()"
     [empty]="cloudProviders().length === 0"
     [emptyMessage]="search().trim() ? 'No cloud providers match your search.' : 'No cloud providers yet.'"
@@ -110,6 +116,26 @@
         </button>
       </div>
     </div>
+
+    @if (provider.provider_type === 'cloud') {
+      <div role="cell" data-label="Routing order">
+        <div class="routing-order">
+          <span>{{ cloudPositions().get(provider.id) }}</span>
+          <button type="button" class="btn-icon"
+            [disabled]="savingOrder() || search().trim() || cloudPositions().get(provider.id) === 1"
+            [attr.aria-label]="'Move ' + provider.name + ' up'" title="Move up"
+            (click)="moveCloudProvider(provider.id, -1)">
+            <i class="pi pi-arrow-up" aria-hidden="true"></i>
+          </button>
+          <button type="button" class="btn-icon"
+            [disabled]="savingOrder() || search().trim() || cloudPositions().get(provider.id) === cloudOrder().length"
+            [attr.aria-label]="'Move ' + provider.name + ' down'" title="Move down"
+            (click)="moveCloudProvider(provider.id, 1)">
+            <i class="pi pi-arrow-down" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+    }
 
     <div class="col-type" role="cell" [attr.data-label]="provider.provider_type === 'cloud' ? 'Vendor' : 'Type'">
       <span class="type-badge">{{ typeLabel(provider) }}</span>

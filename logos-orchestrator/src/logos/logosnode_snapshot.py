@@ -23,7 +23,8 @@ import datetime
 import re
 from typing import Any, Dict, Optional
 
-from logos.dbutils.dbmanager import DBManager, derived_reported_context_length
+from logos.calibrated_context import parse_vllm_cache_bytes
+from logos.dbutils.dbmanager import DBManager
 from logos.timeouts import _env_int
 
 # Kept here (rather than in ``timeouts.py`` with the other ``_LOGOSNODE_*``
@@ -391,6 +392,15 @@ def _histogram_quantile_seconds(histogram: Any, quantile: float = 0.95) -> Optio
     return last_upper
 
 
+def _lane_kv_cache_bytes(lane: dict) -> int | None:
+    """The cache budget of the running engine, not its utilization or model calibration."""
+    if lane.get("runtime_state") not in {"loaded", "running", "sleeping"}:
+        return None
+    config = lane.get("lane_config")
+    vllm = config.get("vllm_config") if isinstance(config, dict) else None
+    return parse_vllm_cache_bytes(vllm.get("kv_cache_memory_bytes")) if isinstance(vllm, dict) else None
+
+
 def _lane_served_context_window(lane: dict, model_profiles: dict) -> int:
     """Served context window of one lane in tokens, 0 when unknown.
 
@@ -423,25 +433,6 @@ def _lane_served_context_window(lane: dict, model_profiles: dict) -> int:
     if isinstance(profile, dict):
         return _as_len(profile.get("calibration_max_model_len")) or _as_len(profile.get("max_context_length"))
     return 0
-
-
-def _profile_native_context_length(profile: dict) -> int:
-    """Largest context window a model could ever be served with here.
-
-    The widest window the model's profile reports — its own architectural
-    limit (``max_context_length``), the ``--max-model-len`` calibration settled
-    on (``calibration_max_model_len``), or the widest point of the calibrated
-    KV sweep — whichever is largest. This is the "all-time maximum" the model
-    offers, as opposed to the window a lane happens to run with right now.
-
-    Reading ``calibration_max_model_len`` matters on its own: a model
-    calibration capped its ``--max-model-len`` to fit the pinned KV budget and
-    recorded no wider KV point, so the calibrated cap is the only context the
-    profile reports. Ignoring it made such a model look context-unknown (and
-    the client fall back to a guessed window) while its worker sat connected
-    and ready to serve it at exactly that width.
-    """
-    return derived_reported_context_length(profile)
 
 
 def _build_logosnode_scheduler_signals(runtime: Dict[str, Any]) -> Dict[str, Any]:
@@ -623,6 +614,7 @@ def _build_logosnode_scheduler_signals(runtime: Dict[str, Any]) -> Dict[str, Any
             "host_ram_source": lane.get("host_ram_source"),
             "queue_waiting": _safe_float(backend_metrics.get("queue_waiting")),
             "requests_running": _safe_float(backend_metrics.get("requests_running")),
+            "kv_cache_bytes_per_gpu": _lane_kv_cache_bytes(lane),
             "gpu_cache_usage_percent": _safe_float(backend_metrics.get("gpu_cache_usage_percent")),
             "prefix_cache_hit_rate": _safe_float(backend_metrics.get("prefix_cache_hit_rate")),
             "mtp_acceptance_rate": _safe_float(backend_metrics.get("mtp_acceptance_rate")),

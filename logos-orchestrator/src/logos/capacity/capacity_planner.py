@@ -8364,6 +8364,15 @@ class CapacityPlanner:
                 )
         return None
 
+    def manual_lane_default(self, provider_id: int, model_name: str) -> dict[str, Any]:
+        """Preview the same sizing path as a manual load without a KV override."""
+        capacity = self._safe_get_capacity(provider_id)
+        if capacity is None:
+            return {}
+        profile = self._safe_get_profiles(provider_id).get(model_name)
+        params = self._build_load_params(model_name, "", profile, capacity, provider_id, preview=True)
+        return params.get("vllm_config", {})
+
     def manual_kv_context(self, provider_id: int, model_name: str, kv_cache_mib: int) -> Optional[int]:
         """Use a real calibrated point, never interpolate a deployment setting."""
         profile = self._safe_get_profiles(provider_id).get(model_name)
@@ -8878,6 +8887,8 @@ class CapacityPlanner:
         profile: Optional[ModelProfile],
         capacity=None,
         provider_id: Optional[int] = None,
+        *,
+        preview: bool = False,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lane_id": lane_id,
@@ -8924,13 +8935,14 @@ class CapacityPlanner:
             # Say so. This value appears in no config file, so a lane running
             # eager without an operator asking for it is otherwise invisible —
             # and it is expensive enough to be worth naming.
-            logger.info(
-                "%s: forcing enforce_eager for the tp=%d lane (calibration did not record a "
-                "successful graph capture at that tensor-parallel size). Set enforce_eager "
-                "under engines.vllm.model_overrides on the worker to override.",
-                model_name,
-                tp,
-            )
+            if not preview:
+                logger.info(
+                    "%s: forcing enforce_eager for the tp=%d lane (calibration did not record a "
+                    "successful graph capture at that tensor-parallel size). Set enforce_eager "
+                    "under engines.vllm.model_overrides on the worker to override.",
+                    model_name,
+                    tp,
+                )
         available_for_kv_mb = self._estimate_available_for_kv_mb(profile, capacity, provider_id, tp)
         min_context = self._min_context_tokens(profile)
         kv_mb, selected_max_model_len = self._select_kv_mb_max_model_len_pair(
@@ -8945,7 +8957,7 @@ class CapacityPlanner:
             # model. Say so, because the lane will advertise less than the
             # operator asked for until it is replaced.
             kv_mb, selected_max_model_len = self._select_kv_mb_max_model_len_pair(profile, available_for_kv_mb)
-            if kv_mb is not None:
+            if kv_mb is not None and not preview:
                 logger.warning(
                     "%s: placing a lane at max_model_len=%s, below the configured floor of %d "
                     "context tokens — no wider calibrated point fits the available KV headroom",

@@ -1,16 +1,16 @@
 <button type="button" class="nightly-tile" [class.nightly-tile--selected]="selected()"
-  [attr.aria-expanded]="selected()" [attr.aria-controls]="selected() ? 'nightly-panel-' + pairId : null"
+  [attr.aria-pressed]="selected()" aria-controls="performance-deployment performance-timeline"
   (click)="selectionChange.emit()">
   <i class="pi pi-server nightly-tile__icon" aria-hidden="true"></i>
   <span class="nightly-tile__content">
     <span class="nightly-tile__name">{{ providerName }}</span>
+    <span class="nightly-tile__connection">{{ connectionLabel() }}</span>
     <span class="nightly__status">
       <span class="status-dot" [class.status-dot--gray]="!state()?.enabled && !showRecoveryWarning"
         [class.status-dot--warn]="showRecoveryWarning" aria-hidden="true"></span>
       <span>
         @if (state(); as status) {
-          {{ status.enabled ? 'Enabled' : 'Disabled' }}
-          @if (status.deployment?.status === 'offline') { · Offline }
+          Nightly {{ status.enabled ? 'enabled' : 'disabled' }}
           @if (showRecoveryWarning) { · Recovery pending }
         } @else {
           {{ error() ? 'Status unavailable' : 'Loading…' }}
@@ -18,7 +18,7 @@
       </span>
     </span>
   </span>
-  <i class="pi nightly-tile__chevron" [class.pi-chevron-down]="!selected()" [class.pi-chevron-up]="selected()" aria-hidden="true"></i>
+  @if (selected()) { <i class="pi pi-check nightly-tile__check" aria-hidden="true"></i> }
 </button>
 
 <ng-template #details>

@@ -8,6 +8,7 @@ from sqlalchemy import text
 from logos.benchmarks import optimization
 from logos.benchmarks.configuration import SPECULATIVE_LABELS, canonical_speculative_config
 from logos.benchmarks.nightly import CAPACITY_WAITING, MAX_PAIRS_PER_NIGHT, window_changed_since_last_run
+from logos.benchmarks.nightly_rotation import submitted_parameters, trial_allocation
 from logos.dbutils.dbmanager import DBManager, _init_engine
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
 
@@ -58,7 +59,7 @@ def overview_rows() -> list[dict]:
             dict(row)
             for row in db.session.execute(
                 text(
-                    "SELECT n.*, mp.model_id, p.name AS provider_name FROM nightly_benchmarks n "
+                    "SELECT n.*, mp.model_id, mp.provider_id, p.name AS provider_name FROM nightly_benchmarks n "
                     "JOIN model_provider mp ON mp.id = n.model_provider_id "
                     "JOIN providers p ON p.id = mp.provider_id "
                     "ORDER BY n.last_run_date NULLS FIRST, n.model_provider_id"
@@ -103,6 +104,7 @@ def active_trial(pair_id: int, provider_id: int, job_id: int, worker_session: st
             db.session.execute(
                 text(
                     "SELECT n.report, n.recovery->'vllm_config' AS original, "
+                    "n.recovery->'search'->'baseline_id' AS baseline_id, "
                     "j.request_payload->'serving_overrides' AS overrides "
                     "FROM nightly_benchmarks n JOIN jobs j ON j.id = :job "
                     "WHERE n.model_provider_id = :pair_id AND n.enabled AND n.status = 'running' "
@@ -127,14 +129,7 @@ def active_trial(pair_id: int, provider_id: int, job_id: int, worker_session: st
         )
     if not row:
         return None
-    baseline_id = next(
-        (
-            outcome["benchmark_id"]
-            for outcome in row["report"]
-            if outcome.get("configuration") == 1 and outcome.get("status") == "success" and outcome.get("benchmark_id")
-        ),
-        None,
-    )
+    baseline_id = row["baseline_id"] or optimization.round_baseline_id(row["report"])
     changes = _active_trial_changes(row["original"], row["overrides"]) if baseline_id else []
     return {"baseline_id": baseline_id, "changes": changes}
 
@@ -215,7 +210,8 @@ def set_enabled(pair_id: int, enabled: bool, expected: bool, workload_id=UNCHANG
                 "UPDATE nightly_benchmarks SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP, "
                 "workload_id = CASE WHEN :change_workload THEN :workload_id ELSE workload_id END, "
                 "optimizer = CASE WHEN :change_workload AND workload_id IS DISTINCT FROM :workload_id "
-                "THEN '{}'::jsonb ELSE optimizer END, "
+                "THEN jsonb_strip_nulls(jsonb_build_object('nightly_session', optimizer->'nightly_session')) "
+                "ELSE optimizer END, "
                 "status = CASE WHEN recovery IS NOT NULL THEN status "
                 "WHEN status IN ('continuing', :capacity_waiting) THEN status "
                 "WHEN :enabled THEN 'scheduled' ELSE 'disabled' END "
@@ -239,33 +235,74 @@ def set_enabled(pair_id: int, enabled: bool, expected: bool, workload_id=UNCHANG
     return status(pair_id)
 
 
-def claim(pair_id: int, day, *, window: MaintenanceWindow | None = None) -> bool:
-    """Claim a new pair or another restored round; only distinct pairs consume the daily quota."""
+# A pair that has only waited for GPU capacity can yield its daily place.
+# Keep the marker through disable/re-enable, scheduler restarts and window edits.
+_USES_DAILY_SLOT = "NOT COALESCE((optimizer->'nightly_session'->>'slot_released')::boolean, false)"
+
+
+def claim(pair_id: int, day, *, window: MaintenanceWindow | None = None, worker_id=None, worker_plan=None) -> bool:
+    """Atomically claim the pair and journal its bounded share of the worker's trials."""
     with DBManager() as db:
         if window is not None and MaintenanceWindow.read(db, for_share=True) != window:
             return False
-        claimed = bool(
+        row = (
             db.session.execute(
                 text(
-                    "UPDATE nightly_benchmarks SET last_run_date = :day, last_run_window_revision = window_revision, "
-                    "status = 'running', report = '[]'::jsonb "
-                    "WHERE model_provider_id = :id AND enabled AND recovery IS NULL "
-                    "AND ((last_run_date = :day AND (window_revision <> last_run_window_revision "
-                    "OR status IN ('continuing', :capacity_waiting))) OR "
-                    "((last_run_date IS NULL OR last_run_date < :day) "
-                    "AND (SELECT COUNT(*) FROM nightly_benchmarks WHERE last_run_date = :day) < :limit))"
+                    "SELECT last_run_date, last_run_window_revision, window_revision, optimizer, status "
+                    "FROM nightly_benchmarks WHERE model_provider_id = :id AND enabled AND recovery IS NULL "
+                    "FOR UPDATE"
                 ),
-                {
-                    "id": pair_id,
-                    "day": day,
-                    "limit": MAX_PAIRS_PER_NIGHT,
-                    "capacity_waiting": CAPACITY_WAITING,
-                },
-            ).rowcount
+                {"id": pair_id},
+            )
+            .mappings()
+            .first()
         )
-
+        if row is None:
+            return False
+        same_day = row["last_run_date"] == day
+        revision = row["window_revision"]
+        optimizer = row["optimizer"] or {}
+        session = optimizer.get("nightly_session") or {}
+        same_window = same_day and row["last_run_window_revision"] == revision
+        resumable = row["status"] in {"continuing", CAPACITY_WAITING}
+        # Only the cluster lease owner can restart a claim orphaned before its first journal write.
+        if worker_plan and row["status"] == "running":
+            resumable = True
+        if same_window and not resumable:
+            return False
+        if row["last_run_date"] and row["last_run_date"] > day:
+            return False
+        slot_owned = same_day and not session.get("slot_released")
+        if not slot_owned and _claimed_today(db, day) >= MAX_PAIRS_PER_NIGHT:
+            return False
+        new_session = session.get("date") != str(day) or session.get("window_revision", 0) != revision
+        if new_session:
+            optimizer.pop("last_round_result", None)
+            session = {
+                "date": str(day),
+                "window_revision": revision,
+                "rounds": 0,
+                "trials_used": 0,
+                "successful_configurations": 0,
+                "slot_from_previous_window": bool(slot_owned and not same_window),
+            }
+        if worker_plan and "trial_budget" not in session:
+            session.update(
+                worker_id=worker_id, worker_plan=worker_plan, trial_budget=trial_allocation(worker_plan, pair_id)
+            )
+        session["slot_released"] = False
+        optimizer["nightly_session"] = session
+        db.session.execute(
+            text(
+                "UPDATE nightly_benchmarks SET last_run_date = :day, last_run_window_revision = window_revision, "
+                "status = 'running', report = '[]'::jsonb, "
+                "optimizer = CAST(:optimizer AS jsonb) "
+                "WHERE model_provider_id = :id"
+            ),
+            {"id": pair_id, "day": day, "optimizer": json.dumps(optimizer)},
+        )
         db.session.commit()
-        return claimed
+        return True
 
 
 def bind_workload(pair_id, workload_id):
@@ -283,11 +320,15 @@ def bind_workload(pair_id, workload_id):
         db.session.commit()
 
 
+def _claimed_today(db, day) -> int:
+    return db.session.execute(
+        text(f"SELECT COUNT(*) FROM nightly_benchmarks WHERE last_run_date = :day AND {_USES_DAILY_SLOT}"), {"day": day}
+    ).scalar_one()
+
+
 def claimed_today(day) -> int:
     with DBManager() as db:
-        return db.session.execute(
-            text("SELECT COUNT(*) FROM nightly_benchmarks WHERE last_run_date = :day"), {"day": day}
-        ).scalar_one()
+        return _claimed_today(db, day)
 
 
 def _enqueue_completion_event(db, event_id: str, payload: dict) -> None:
@@ -561,6 +602,23 @@ def execution_lock_held(connection, pair_id: int) -> bool:
         return False
 
 
+def journal_job(db, pair_id, job_id, kind):
+    """Record the dispatch in the transaction that creates the job, including its trial debit."""
+    changed = db.session.execute(
+        text(
+            "UPDATE nightly_benchmarks SET recovery = jsonb_set(CASE WHEN :kind = 'trial' "
+            "THEN jsonb_set(recovery, '{trial_jobs}', COALESCE(recovery->'trial_jobs', '[]'::jsonb) "
+            "|| to_jsonb(CAST(:job AS integer))) ELSE recovery END, '{last_job_id}', to_jsonb(CAST(:job AS integer))) "
+            "WHERE model_provider_id = :pair AND enabled AND recovery IS NOT NULL AND status = 'running' "
+            "AND window_revision = last_run_window_revision"
+        ),
+        {"pair": pair_id, "job": job_id, "kind": kind},
+    ).rowcount
+    if not changed:
+        raise RuntimeError("The scheduled benchmark no longer owns its maintenance window")
+    db.session.commit()
+
+
 def recovery_jobs(pair_id: int) -> list[int]:
     """Only jobs explicitly owned by this nightly schedule are recovery candidates."""
     with DBManager() as db:
@@ -634,6 +692,14 @@ def record_comparison(
                             "baseline_id": baseline_id,
                             "parameters": parameters,
                             "original": {key: original.get(key) for key in parameters},
+                            **(
+                                {
+                                    "baseline_key": search["baseline_key"],
+                                    "measurement_seconds": search["measurement_seconds"],
+                                }
+                                if search and search.get("baseline_key") and selection_source == "baseline"
+                                else {}
+                            ),
                             **({"selection_source": selection_source} if selection_source else {}),
                             **({"confirms_benchmark_id": confirms_benchmark_id} if confirms_benchmark_id else {}),
                             **(
@@ -673,6 +739,8 @@ def round_measurements(pair_id, ids):
 def adoption_candidate(pair_id, search, report):
     """Read successful measurements for the reserved deployment before adoption."""
     ids = [item["benchmark_id"] for item in report if item.get("status") == "success" and item.get("benchmark_id")]
+    if baseline_id := optimization.round_baseline_id(report):
+        ids.append(baseline_id)
     return optimization.adoption_candidate(search, round_measurements(pair_id, ids), report)
 
 
@@ -775,15 +843,37 @@ def _summarize(runs, workload_id, length_comparison_id):
     }
 
 
-def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
-    """Commit restored state, the observed winner and its completion event together."""
+def _remember_default_trials(db, session, key, report, trial_jobs):
+    submitted = {
+        item["job_id"]: item["parameters"]
+        for item in report
+        if item.get("kind") == "trial" and item.get("job_id") and item.get("parameters")
+    }
+    # A worker may have accepted the job before the scheduler journaled its outcome.
+    missing = trial_jobs - submitted.keys()
+    if missing:
+        for job, overrides in db.session.execute(
+            text("SELECT id, request_payload->'serving_overrides' FROM jobs WHERE id = ANY(:jobs)"),
+            {"jobs": list(missing)},
+        ):
+            if isinstance(overrides, dict):
+                submitted[job] = {k: v for k, v in overrides.items() if k in optimization.VARIED_KEYS and v is not None}
+    parameters = submitted_parameters(session, key)
+    for trial in submitted.values():
+        if trial and trial not in parameters:
+            parameters.append(trial)
+    session["default_dataset_trials"] = {"start_key": key, "parameters": parameters}
+
+
+def finish(pair_id, state, report, search=None, *, resume_after_recovery=False, next_round_recovery=None):
+    """Commit one round with either a retained lane journal or the terminal restoration."""
     from logos.benchmarks.completion import result
 
     with DBManager() as db:
         row = (
             db.session.execute(
                 text(
-                    "SELECT n.last_run_date, n.last_run_window_revision, n.status, n.optimizer, n.enabled, "
+                    "SELECT n.last_run_date, n.last_run_window_revision, n.status, n.optimizer, n.enabled, n.recovery, "
                     "mp.model_id, p.name AS provider_name "
                     "FROM nightly_benchmarks n "
                     "JOIN model_provider mp ON mp.id = n.model_provider_id JOIN providers p ON p.id = mp.provider_id "
@@ -809,15 +899,20 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
             }
         optimizer = None
         if search:
-            ids = [item["benchmark_id"] for item in report if item.get("benchmark_id")]
+            measured_ids = {item["benchmark_id"] for item in report if item.get("benchmark_id")}
+            ids = set(measured_ids)
+            if baseline_id := optimization.round_baseline_id(report):
+                ids.add(baseline_id)
+            if "baseline_id" in search:
+                session["baseline_id"] = search["baseline_id"]
             runs = (
                 list(
                     db.session.execute(
                         text(
                             "SELECT id, configuration, metrics, sample_size FROM model_provider_benchmarks "
-                            "WHERE id = ANY(:ids)"
+                            "WHERE model_provider_id = :pair AND id = ANY(:ids)"
                         ),
-                        {"ids": ids},
+                        {"pair": pair_id, "ids": list(ids)},
                     ).mappings()
                 )
                 if ids
@@ -835,6 +930,8 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
                 session["production_adoption"] = adopted
             by_id = {run["id"]: run for run in runs}
             for run in runs:
+                if run["id"] not in measured_ids:
+                    continue
                 comparison = dict(run["configuration"].get("nightly") or {})
                 details = _comparison(run, by_id.get(comparison.get("baseline_id")))
                 comparison["selection_issues"] = details["issues"]
@@ -852,8 +949,24 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
                 optimizer = dict(previous)
                 if not same_session:
                     optimizer.pop("last_round_result", None)
+            trial_jobs = set((row["recovery"] or {}).get("trial_jobs", []))
+            trial_jobs.update(item["job_id"] for item in report if item.get("kind") == "trial" and item.get("job_id"))
+            session["trials_used"] = session.get("trials_used", 0) + len(trial_jobs)
+            if not search and trial_jobs and (key := (row["recovery"] or {}).get("trial_start_key")):
+                _remember_default_trials(db, session, key, report, trial_jobs)
+            dispatched = bool((row["recovery"] or {}).get("last_job_id") or trial_jobs) or any(
+                item.get("job_id") or item.get("benchmark_id") for item in report
+            )
+            if (
+                state == CAPACITY_WAITING
+                and not session["rounds"]
+                and not session.get("slot_from_previous_window")
+                and not dispatched
+            ):
+                session["slot_released"] = True
             successful = sum(item.get("status") == "success" for item in report)
-            if state != CAPACITY_WAITING or successful:
+            # Old journals only recorded the round outcome and can lack individual job IDs.
+            if dispatched or ("worker_plan" not in session and (state != CAPACITY_WAITING or successful)):
                 session["rounds"] += 1
                 session["successful_configurations"] += successful
             optimizer["nightly_session"] = session
@@ -873,18 +986,24 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False):
                     session["recovery_retry_limit_reached"] = True
         db.session.execute(
             text(
-                "UPDATE nightly_benchmarks SET status = :state, report = CAST(:report AS jsonb), recovery = NULL, "
+                "UPDATE nightly_benchmarks SET status = :state, report = CAST(:report AS jsonb), "
+                "recovery = CAST(:recovery AS jsonb), "
                 "optimizer = COALESCE(CAST(:optimizer AS jsonb), optimizer), updated_at = CURRENT_TIMESTAMP "
                 "WHERE model_provider_id = :id"
             ),
             {
                 "id": pair_id,
                 "state": state,
-                "report": json.dumps(report),
+                "report": json.dumps([] if next_round_recovery is not None else report),
+                "recovery": json.dumps(next_round_recovery) if next_round_recovery is not None else None,
                 "optimizer": json.dumps(optimizer) if optimizer is not None else None,
             },
         )
-        if row["last_run_date"] is not None and state not in {"continuing", CAPACITY_WAITING}:
+        if (
+            next_round_recovery is None
+            and row["last_run_date"] is not None
+            and state not in {"continuing", CAPACITY_WAITING}
+        ):
             event_optimizer = optimizer or row["optimizer"] or {}
             payload = {
                 "model_provider_id": pair_id,
@@ -920,7 +1039,7 @@ def finalize_continuations(now):
             return
         end = MaintenanceWindow.current().bounds(now)[1]
         for row in rows():
-            if row["status"] not in {"continuing", CAPACITY_WAITING} or row["recovery"] is not None:
+            if row["status"] not in {"continuing", "running", CAPACITY_WAITING} or row["recovery"] is not None:
                 continue
             if (
                 not row["enabled"]
@@ -930,6 +1049,10 @@ def finalize_continuations(now):
             ):
                 if not row["enabled"]:
                     state = "disabled"
+                elif row["status"] == "running":
+                    # The cluster lease is free and the pair never journaled a worker mutation.
+                    state = "interrupted_recovered"
+                    row["report"].append({"status": state, "reason": "Scheduler stopped before worker preparation."})
                 else:
                     state = "capacity_deferred" if row["status"] == CAPACITY_WAITING else "completed"
                 finish(row["model_provider_id"], state, row["report"])

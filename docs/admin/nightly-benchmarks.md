@@ -4,8 +4,8 @@ title: Nightly Benchmarks
 
 # Nightly Benchmarks
 
-Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Automatic benchmarks**.
-Each worker tile shows its rotation status. Select a tile to see its request workload and the shared maintenance window.
+Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Workers**.
+Each worker shows its connection and nightly rotation status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
 The scheduler measures the worker's current settings first and uses each result to select a trial.
 
 Schedules are off by default and persist in PostgreSQL. The nightly plan is independent
@@ -21,7 +21,7 @@ for screenshots of the schedule controls.
 
 1. Sign in as a Logos Admin and open **Models**.
 2. Open the model's **Model Details → Performance** tab.
-3. In **Overview**, select the worker tile under **Automatic benchmarks**.
+3. In **Overview**, select the worker under **Workers** and open **Edit schedule**.
 4. Review the time window and **Request workload**. Apply any dataset change before enabling the schedule.
 5. Select **Enable automatic benchmarks**. The worker shows any missing prerequisite beside the controls.
 6. Check for **Enabled** and a green dot beside the worker.
@@ -31,7 +31,7 @@ Open **Statistics → Maintenance** to change the daily window for all automatic
 Use **Typical hourly request load** to choose a time of low demand. Select the start and end in the displayed time zone, then **Save window**.
 The end must be on the same day and more than 10 minutes after the start.
 The new times apply at the next scheduler check, including the end-of-window rule for an active benchmark. Changing the window can admit a previously tested pair again that day within its existing daily quota slot.
-To remove one pair from rotation, select **Disable nightly runs** on its worker tile, then confirm **Disable**.
+To remove one pair from rotation, select **Disable nightly runs** under **Edit schedule**, then confirm **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.
@@ -60,7 +60,7 @@ For the original payload, check the receiving provider’s request logs if its l
 ## Results
 
 **Benchmark runs** shows the run, model, changed parameters, measurement times and output throughput.
-New nightly variants link to the production baseline from the same round.
+Nightly trials link to the measured production baseline for that worker, model and maintenance window.
 **Before** shows this baseline. **After** shows the measured result. **Change** shows the percentage difference.
 The **Benchmark runs** table groups measurements by dataset identity and shows each saved dataset name.
 Runs from different comparison references remain together when they use the same frozen dataset.
@@ -72,11 +72,12 @@ Under **Performance → Analysis**, open **Compare parameter values** for matchi
 
 ## Automatic Pair Rotation
 
-Each night admits at most `LOGOS_NIGHTLY_MAX_PAIRS` enabled model/worker pairs, one after the other.
+Each night admits at most `LOGOS_NIGHTLY_MAX_PAIRS` enabled model/worker pairs with capacity.
 Pairs without a previous attempt come first, followed by the oldest previous attempt.
 The pair ID determines the initial order when previous attempt dates match.
-After a restored round, the pair waits behind the other admitted pair.
-The scheduler skips unavailable pairs before admission; they do not consume a slot.
+The scheduler tests the selected models on each worker in sequence.
+Workers can run in parallel if the maintenance limit permits it.
+If no measurement starts because a worker lacks GPU capacity, the next available pair can use its daily place.
 The scheduler excludes disabled pairs.
 
 The quota counts admitted pairs, including failed or cancelled plans. All
@@ -88,9 +89,13 @@ The shared admission cutoff can leave fewer than 2 pairs tested. Remaining
 pairs keep their priority for the next night. Recovery of an interrupted worker
 always happens before selection, even when tonight's quota is already full.
 
-After a successful round, the scheduler stores the candidate and confirms the next production configuration.
-It then gives the other admitted pair its turn.
-Further rounds can refine the candidate with the same saved inputs during the shared window.
+The scheduler divides 12 trial jobs as evenly as possible among the selected models on each worker.
+A trial retry that starts a job uses another place in the budget.
+Baseline measurements and confirmation runs have separate places.
+It allows time to repeat an eligible trial for confirmation.
+Within a model block, successive rounds use the same prepared lane and GPU reservation.
+The block ends when the budget runs out, no candidates remain, or the worker cannot continue.
+Logos restores the serving configuration and releases the reservation before it tests another model.
 The daily quota limits distinct pairs, not rounds.
 A failed baseline or a round without successful variants does not schedule another round.
 If the baseline fails, the scheduler stops the remaining variants and restores the worker.
@@ -122,7 +127,10 @@ every 15 s. These intervals do not guarantee an exact response time.
 
 ## Workload and Parameter Plan
 
-Each round measures the current production configuration as the baseline.
+The first round measures the current production configuration as the baseline.
+Later rounds can use that measurement ID if the dataset snapshot, load profile, serving configuration and measurement environment match.
+If evidence is missing or these conditions change, the scheduler measures a new baseline.
+Each new maintenance window also requires a new baseline.
 The scheduler selects up to 4 trials during the round.
 Each trial changes 1 parameter from the best eligible configuration measured in the round.
 The scheduler checks worker limits and excludes configurations it already tried.
@@ -159,7 +167,7 @@ Hugging Face runs retain the original production settings.
 
 ## Fixed Request Workloads
 
-Select the worker tile under **Automatic benchmarks**. **Request workload** shows the dataset in use for this worker.
+Select the worker and open **Edit schedule**. **Request workload** shows the dataset in use for this worker.
 Select **Change dataset** to see the available choices. Logos groups saved snapshots by source and the shared part of their name.
 If an entry has several snapshots, select a specific snapshot before you apply the change.
 
@@ -218,7 +226,7 @@ Benchmark replays, other users, failed requests and requests without FULL inputs
 The order is request arrival, newest first. The request ID resolves equal arrival times.
 The source model does not restrict selection. All tested models use the same selected inputs.
 
-Each round measures the production configuration first. The scheduler then selects a trial after each measurement.
+The scheduler selects a trial after each measurement.
 Every configuration uses all 50 saved requests with 4 concurrent requests.
 No request is replaced during a plan or after an application restart.
 Source-log deletion does not remove the saved inputs.
@@ -243,7 +251,7 @@ The fixed Dev pilot retains its reference across nights while its inputs and cap
 
 ## Iterative Optimization and the Fixed Reference
 
-Each round uses its own production baseline to assess trials.
+Rounds with comparable conditions use the same measured production baseline within the window.
 The first successful production measurement establishes the fixed reference for that workload and environment.
 The reference does not reuse measurements from another dataset or an earlier Hugging Face run.
 A change to the workload, captured hardware, worker version or other serving settings starts a separate series.
@@ -256,7 +264,7 @@ A difference in output length of more than 20% raises a warning for that request
 These checks do not score answer correctness.
 
 Logos measures end-to-end response time from the start of each request to its completion.
-The median must decrease. The p95 must stay at or below the p95 of the same-round baseline.
+The median must decrease. The p95 must stay at or below the p95 of the trial’s baseline.
 Equal medians, a higher p95, or missing latency measurements do not qualify. Output tokens per second describe throughput separately.
 Among eligible trials, Logos prefers the lowest median response time. A new search starts when the selection policy changes.
 Existing runs keep their original decision.
@@ -264,7 +272,7 @@ Existing runs keep their original decision.
 With a saved request dataset and 1 existing serving replica, Logos repeats the selected trial before automatic adoption.
 Both the trial and its confirmation must pass the completion and latency checks against the same baseline.
 If confirmation succeeds, then Logos applies the candidate settings. Otherwise, it restores the original settings.
-The next round measures the deployed settings as a fresh baseline.
+After adoption, the next round measures the new serving settings as its baseline.
 
 The PostgreSQL recovery journal records adoption intent before Logos changes the live lane.
 After the worker confirms the lane is ready, Logos stores the adopted benchmark and its parameters in `nightly_benchmarks.optimizer.production_adoption`.
@@ -277,23 +285,24 @@ After an application restart, recovery completes the recorded adoption or restor
 A disabled schedule cancels pending adoption.
 The round report identifies an adopted benchmark or an adoption failure.
 
-If the model has more than one worker, then use **Worker** in **Performance → Overview**.
+If the model has more than one worker, then select a worker under **Workers** in **Performance → Overview**.
 The selection changes **Currently deployed** and **Timeline**.
 Each completed run has one dot. Runs appear from left to right in completion order.
 The vertical axis shows output tokens per second (tok/s). Each stem starts at zero. An open circle marks a baseline.
-Trials show their change from the baseline of the same round, if available.
+Trials show their change from the linked baseline, if available.
 Slower runs and excluded trials remain visible. Select a run to open its configuration and result in a dialog.
-The collapsed timeline shows up to six runs, including the current deployment when measured.
+The collapsed timeline shows the six most recent runs when available.
 A blue ring marks a benchmark with the same settings as the active worker.
-Select **Matches active settings** to find it or **Show all** to see the full timeline.
+Select **Show all** to open the full timeline at the newest run. Scroll left to see earlier runs.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
 The timeline separates workloads and test settings. Measurements can span worker releases.
 Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
 **Currently deployed** shows the worker's latest runtime report for the selected model.
 Check the worker state and the time of its report.
-Select **Refresh** to request the current state from the worker.
+The open overview updates the worker report automatically. A stale report triggers a new request to the worker.
 
-For an active replica, the card shows the reported serving settings.
+For an active replica, the card shows the reported serving settings. **Auto** means vLLM selects the KV cache data type.
+The card can also show the resolved data type when the engine reports it. For N-gram decoding, it shows the number of draft tokens.
 A sleeping or stopped lane can still report its configuration.
 If the model has no active lane, then the card shows any explicit settings the worker reports for it.
 During a benchmark or recovery, the card identifies temporary settings.
@@ -321,7 +330,8 @@ Use repeated measurements and a separate evaluation dataset before drawing perfo
 
 ## Completion Notifications
 
-After each round, Logos stores the report and candidate after the worker confirms its production configuration.
+Logos records the measurements during each model block. A reused baseline keeps its original measurement ID.
+The timeline and the completion count include each successful measurement once.
 It emits no completion event while another round can start.
 After the final configuration check, Logos stores the final state and completion event in one transaction.
 The event includes the outcome, completed round count, total successful configuration count, reference and winner IDs.
@@ -329,7 +339,7 @@ Logos retries failed notification delivery, including outside the maintenance wi
 A stable event key prevents duplicate notifications after a retry or application restart.
 When a changed window runs again on the same day, that run has its own completion notification and round counts.
 Logos Admins receive a notification with the nightly outcome.
-The notification shows the last interruption reason and the number of retry rounds.
+The inbox summarizes the outcome in up to three lines. Select the notification to open the full report and mark it as read.
 Select **View benchmark** with its number to open the measurement in **Model Details → Performance**.
 The page selects its dataset and shows the result, baseline, percentage change and changed parameters.
 This link remains available after the notification is read.
@@ -346,7 +356,8 @@ If the window ends or the schedule is disabled, then Logos completes recovery an
 One PostgreSQL advisory lock gives 1 scheduler control of each nightly batch.
 Each batch uses at most `LOGOS_MAINTENANCE_MAX_NODES` distinct workers.
 The lock excludes new manual benchmarks until the batch finishes cleanup. A persisted
-local-date claim limits distinct pairs after an application restart. Restored rounds can continue within the same window.
+local-date claim limits distinct pairs after an application restart.
+The scheduler uses the saved progress and remaining trial budget to continue within the same window.
 Existing manual benchmarks finish before nightly admission.
 
 The selected worker must be online, healthy and not calibrating. Logos measures one vLLM lane.
@@ -488,7 +499,7 @@ or release it with **Release recovery** (see [Release a recovery](#release-a-rec
 
 `LOGOS_MAINTENANCE_MAX_NODES=1` runs automatic calibration and benchmarks sequentially.
 A larger positive integer permits parallel maintenance on different workers.
-The nightly quota remains 2 model/worker pairs per date, independent of this limit.
+The nightly quota defaults to 2 model/worker pairs per date.
 Two pairs on the same worker run sequentially.
 Use the same limit on all orchestrators. Invalid values prevent startup.
 The old `LOGOS_NIGHTLY_ALLOW_SINGLE_WORKER` variable no longer controls admission.
@@ -582,8 +593,7 @@ Status includes `enabled`, `status`, `last_run_date`, `report`,
 `last_run_date`. The raw recovery journal is not exposed. The activation response
 contains the saved status; use the status endpoint for the parameter plan.
 `last_run_date` records admission, including failed attempts, rather than the
-last successful measurement. The current pair limit is the code constant
-`MAX_PAIRS_PER_NIGHT = 2`, not a UI or environment setting.
+last successful measurement. Set `LOGOS_NIGHTLY_MAX_PAIRS` to change the default quota of 2 pairs per date.
 
 ## Operational States
 
@@ -594,7 +604,7 @@ last successful measurement. The current pair limit is the code constant
 | `preparing` / `running` | The scheduler reserves the benchmark lane's GPU group and executes the plan. |
 | `waiting_for_capacity` | The round needs more GPU capacity. The scheduler can retry within the current maintenance window. |
 | `capacity_deferred` | The maintenance window ended while the round waited for GPU capacity. |
-| `continuing` | The production configuration is confirmed. Another round waits for its turn within this window. |
+| `continuing` | The schedule has more work in this window. The scheduler uses its saved progress on restart. |
 | `completed` | The night finished. Inspect individual outcomes; this does not mean every configuration succeeded. |
 | `window_closed` | No further configuration can start after the shared window ends. |
 | `window_closed_below_half` | Fewer than half of the current test's requests completed successfully before the benchmark window ended. The UI shows **Stopped · benchmark window ended**. |

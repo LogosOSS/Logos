@@ -73,7 +73,7 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[]) {
       const comparison = benchmarkResultRow(run, runs);
       return { run, time, rate,
         gain: comparison.delta, baselineId: comparison.baselineId,
-        isBaseline: group.baselines.has(run.id), selectionNote: comparison.selectionNote,
+        isBaseline: group.baselines.has(run.id), isConfirmation: comparison.isConfirmation, selectionNote: comparison.selectionNote,
       };
     });
     const maxRate = Math.max(...points.map(point => point.rate));
@@ -83,10 +83,18 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[]) {
     const intervals = Math.ceil(maxRate / step);
     const ticks = Array.from({ length: intervals + 1 }, (_, i) => i * step);
     const settings = comparisonSettings(reference);
-    const context = `${benchmarkDatasetLabel(reference)} · ${reference.provider_name} · ${reference.sample_size} requests · ${settings['max_concurrency']} concurrent`;
+    const fullDataset = benchmarkDatasetLabel(reference);
+    const frozen = /\s*·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
+    const name = frozen ? fullDataset.slice(0, frozen.index).trim() : fullDataset;
+    const pilot = /^Qwen coding pilot\s*·\s*\d+ realistic coding conversations\s*·\s*(v\d+)$/i.exec(name);
+    const dataset = pilot ? `Qwen coding pilot ${pilot[1]}` : name;
+    const count = `${reference.sample_size} ${pilot ? 'coding requests' : 'requests'} per run`;
+    const load = `${settings['max_concurrency']} concurrent`;
+    const context = `${dataset} · ${count} · ${load}`;
     const engine = reference.configuration['tool'] === 'logos-replay' ? 'Legacy replay' : 'GuideLLM';
-    return { key, reference, points, ticks, axisMax: ticks[intervals], last, context,
-      label: `${context} · ${engine}`,
+    const label = [dataset, frozen && `frozen ${frozen[1]}`, count, load, reference.provider_name, engine]
+      .filter(Boolean).join(' · ');
+    return { key, reference, points, ticks, axisMax: ticks[intervals], last, context, label,
       runIds: ordered.map(run => run.id),
     };
   }).sort((a, b) => b.last - a.last);
