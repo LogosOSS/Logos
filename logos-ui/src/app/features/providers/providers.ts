@@ -225,6 +225,7 @@ export class Providers implements OnInit, OnDestroy {
     this.addEuVerified.set(false);
     const previous = this.suggestedBaseUrl(this.addProviderType(), this.addCloudProviderType());
     this.addProviderType.set(type);
+    if (type !== 'logosnode') this.addReserved.set(false);
     this.addApiKey.set('');
     const { cloud, privacy } = this.coercedForType(
       type,
@@ -248,6 +249,7 @@ export class Providers implements OnInit, OnDestroy {
     this.editEuVerified.set(false);
     const previous = this.suggestedBaseUrl(this.editProviderType(), this.editCloudProviderType());
     this.editProviderType.set(type);
+    if (type !== 'logosnode') this.editReserved.set(false);
     const { cloud, privacy } = this.coercedForType(
       type,
       this.editCloudProviderType(),
@@ -302,6 +304,11 @@ export class Providers implements OnInit, OnDestroy {
   addAuthFormat = signal('');
   addProviderType = signal<ProviderType>('cloud');
   addCloudProviderType = signal<CloudProviderType>('azure');
+  readonly workerAccessOptions: AppSelectOption[] = [
+    { value: 'shared', label: 'Shared' },
+    { value: 'reserved', label: 'Reserved (team opt-in)' },
+  ];
+  addReserved = signal(false);
   addEuVerified = signal(false);
   addPrivacyLevel = signal<PrivacyLevel>('CLOUD_IN_EU_BY_US_PROVIDER');
   addLoading = signal(false);
@@ -322,6 +329,7 @@ export class Providers implements OnInit, OnDestroy {
   editAuthFormat = signal('');
   editProviderType = signal<ProviderType>('cloud');
   editCloudProviderType = signal<CloudProviderType>('azure');
+  editReserved = signal(false);
   editEuVerified = signal(false);
   editPrivacyLevel = signal<PrivacyLevel>('CLOUD_IN_EU_BY_US_PROVIDER');
   editLoading = signal(false);
@@ -353,7 +361,8 @@ export class Providers implements OnInit, OnDestroy {
     const q = this.search().toLowerCase().trim();
     if (!q) return this.providers();
     return this.providers().filter(
-      (p) => p.name.toLowerCase().includes(q) || (p.base_url ?? '').toLowerCase().includes(q),
+      (p) => p.name.toLowerCase().includes(q)
+        || (p.provider_type === 'cloud' && (p.base_url ?? '').toLowerCase().includes(q)),
     );
   });
   // Listed apart: a cloud provider is configured by vendor and endpoint, a
@@ -592,6 +601,7 @@ export class Providers implements OnInit, OnDestroy {
     this.addAuthName.set('');
     this.addAuthFormat.set('');
     this.addProviderType.set('cloud');
+    this.addReserved.set(false);
     this.addCloudProviderType.set(this.defaultCloudProviderType);
     this.addEuVerified.set(false);
     this.addPrivacyLevel.set(this.defaultCloudPrivacyLevel);
@@ -610,16 +620,19 @@ export class Providers implements OnInit, OnDestroy {
     this.addError.set('');
     const payload: AddProviderPayload = {
       name: this.addName().trim(),
-      base_url: this.addBaseUrl().trim() || undefined,
-      api_key: this.addApiKey().trim() || undefined,
-      auth_name: this.addAuthName().trim() || undefined,
-      auth_format: this.addAuthFormat().trim() || undefined,
+      ...(this.addProviderType() === 'cloud' ? {
+        base_url: this.addBaseUrl().trim() || undefined,
+        api_key: this.addApiKey().trim() || undefined,
+        auth_name: this.addAuthName().trim() || undefined,
+        auth_format: this.addAuthFormat().trim() || undefined,
+      } : {}),
       provider_type: this.addProviderType(),
       cloud_provider_type:
         this.addCloudProviderType() === 'none' ? undefined : this.addCloudProviderType(),
       eu_processing_verified: this.addProviderType() === 'cloud'
         && this.addPrivacyLevel().startsWith('CLOUD_IN_EU_') && this.addEuVerified(),
       privacy_level: this.addPrivacyLevel(),
+      reserved: this.addProviderType() === 'logosnode' ? this.addReserved() : undefined,
     };
     try {
       await this.providerService.addProvider(payload);
@@ -710,6 +723,7 @@ export class Providers implements OnInit, OnDestroy {
     this.editAuthName.set(provider.auth_name ?? '');
     this.editAuthFormat.set(provider.auth_format ?? '');
     this.editProviderType.set(provider.provider_type);
+    this.editReserved.set(provider.reserved === true);
     const { cloud, privacy } = this.coercedForType(
       provider.provider_type,
       provider.cloud_provider_type ?? 'none',
@@ -734,9 +748,11 @@ export class Providers implements OnInit, OnDestroy {
     const payload: UpdateProviderPayload = {
       provider_id: target.id,
       name: this.editName().trim() || undefined,
-      base_url: this.editBaseUrl().trim(),
-      auth_name: this.editAuthName().trim(),
-      auth_format: this.editAuthFormat().trim(),
+      ...(this.editProviderType() === 'cloud' ? {
+        base_url: this.editBaseUrl().trim(),
+        auth_name: this.editAuthName().trim(),
+        auth_format: this.editAuthFormat().trim(),
+      } : {}),
       provider_type: this.editProviderType(),
       // Send 'none' literally — the application server treats null as "leave unchanged",
       // so mapping it to null makes resetting the cloud type a silent no-op.
@@ -744,6 +760,7 @@ export class Providers implements OnInit, OnDestroy {
       eu_processing_verified: this.editProviderType() === 'cloud'
         && this.editPrivacyLevel().startsWith('CLOUD_IN_EU_') && this.editEuVerified(),
       privacy_level: this.editPrivacyLevel(),
+      reserved: this.editProviderType() === 'logosnode' ? this.editReserved() : undefined,
     };
     try {
       await this.providerService.updateProvider(payload);

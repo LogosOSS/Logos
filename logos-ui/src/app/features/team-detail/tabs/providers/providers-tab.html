@@ -16,6 +16,16 @@
       }
     </div>
 
+    <label class="azure-auto-access">
+      <input type="checkbox" [checked]="allLocal()" [disabled]="!canManageLocal || updatingAllLocal()"
+        (change)="toggleAllLocal($event)" />
+      All local providers
+    </label>
+    <p>Includes current and future shared local Logos workers. Grant reserved workers individually and select models in Team Models.</p>
+    @if (localAccessError()) {
+      <app-error-message [message]="localAccessError()" />
+    }
+
     @if (autoAccessError()) {
       <app-error-message [message]="autoAccessError()" />
     }
@@ -34,6 +44,12 @@
               @if (p.base_url) {
                 <div class="provider-url">{{ p.base_url }}</div>
               }
+              @if (p.reserved) {
+                <div class="provider-url">Reserved · explicit team access</div>
+              }
+              @if (inheritsLocal(p)) {
+                <div class="provider-url">Included by All local providers</div>
+              }
               @if (isAzure(p)) {
                 <label class="azure-auto-access">
                   <input
@@ -47,7 +63,7 @@
                 </label>
               }
             </div>
-            @if (canEdit) {
+            @if (canEdit && !inheritsLocal(p)) {
               <div class="name-mobile-actions">
                 <button
                   class="btn-icon btn-icon--danger"
@@ -61,7 +77,7 @@
             }
           </div>
           <div class="col-actions" role="cell">
-            @if (canEdit) {
+            @if (canEdit && !inheritsLocal(p)) {
               <button
                 class="btn-icon btn-icon--danger"
                 type="button"
@@ -114,6 +130,9 @@
             </span>
             <span class="pick-info">
               <span class="pick-name">{{ p.name }}</span>
+              @if (p.reserved) {
+                <span class="pick-url">Reserved · explicit team access</span>
+              }
               @if (p.base_url) {
                 <span class="pick-url">{{ p.base_url }}</span>
               }

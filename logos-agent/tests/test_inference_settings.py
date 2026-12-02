@@ -244,7 +244,7 @@ async def test_remote_resume_clears_the_binding_before_thawing(monkeypatch):
         return True
 
     monkeypatch.setattr(db, "clear_agent_inference_client_tag", lambda *args: note("clear", *args))
-    monkeypatch.setattr(db, "transition_session", lambda *args: note("state", *args))
+    monkeypatch.setattr(db, "transition_session", lambda *args, capacity_reason: note("state", *args, capacity_reason))
     monkeypatch.setattr(db, "add_event", AsyncMock())
     monkeypatch.setattr(docker_engine, "connect_network", lambda *args: note("connect", *args))
     monkeypatch.setattr(docker_engine, "unpause_container", lambda *args: note("thaw", *args))
@@ -253,7 +253,7 @@ async def test_remote_resume_clears_the_binding_before_thawing(monkeypatch):
     assert called == [
         ("clear", 10),
         ("connect", "logos-agent-remote-net", "remote-container"),
-        ("state", 10, SessionStatus.RUNNING),
+        ("state", 10, SessionStatus.RUNNING, "continue"),
         ("thaw", "remote-container"),
     ]
 

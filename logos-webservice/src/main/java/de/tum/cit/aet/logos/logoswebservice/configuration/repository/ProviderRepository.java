@@ -37,7 +37,7 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
 
     @Query(value = """
         SELECT id, name, base_url, api_key, provider_type::text, cloud_provider_type::text,
-               privacy_level::text, eu_processing_verified, auth_name, auth_format
+               privacy_level::text, eu_processing_verified, reserved, auth_name, auth_format
         FROM providers ORDER BY name ASC, id ASC
         """, nativeQuery = true)
     List<ProviderProjection> findAllForAdmin();
@@ -55,7 +55,7 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
             WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
         )
         SELECT DISTINCT p.id, p.name, p.base_url, NULL::text AS api_key, p.provider_type::text,
-               p.cloud_provider_type::text, p.privacy_level::text, p.eu_processing_verified, p.auth_name, p.auth_format
+               p.cloud_provider_type::text, p.privacy_level::text, p.eu_processing_verified, p.reserved, p.auth_name, p.auth_format
         FROM providers p
         JOIN effective_provider_ids ep ON p.id = ep.id
         ORDER BY p.name ASC
@@ -67,15 +67,26 @@ public interface ProviderRepository extends JpaRepository<Provider, Integer> {
      * permissions of an API key. Selects names and ids only.
      */
     @Query(value = """
-        SELECT p.id AS provider_id, p.name AS provider_name, m.id AS model_id, m.name AS model_name
+        SELECT p.id AS provider_id, p.name AS provider_name, p.reserved, m.id AS model_id, m.name AS model_name
         FROM providers p
         LEFT JOIN model_provider mp ON mp.provider_id = p.id
         LEFT JOIN models m ON m.id = mp.model_id
-        WHERE CAST(:teamId AS integer) IS NULL OR EXISTS (
+        WHERE CASE WHEN :keyScoped THEN
+            (CAST(:teamId AS integer) IS NULL AND NOT p.reserved) OR EXISTS (
+                SELECT 1 FROM team_key_eligible_providers scope WHERE scope.provider_id = p.id AND scope.team_id = :teamId)
+        ELSE CAST(:teamId AS integer) IS NULL OR EXISTS (
             SELECT 1 FROM team_privacy_providers scope WHERE scope.provider_id = p.id AND scope.team_id = :teamId)
+        END
         ORDER BY p.name ASC, p.id ASC, m.name ASC, m.id ASC
         """, nativeQuery = true)
-    List<PermissionCatalogProjection> findPermissionCatalog(@Param("teamId") Integer teamId);
+    List<PermissionCatalogProjection> findPermissionCatalog(@Param("teamId") Integer teamId,
+                                                            @Param("keyScoped") boolean keyScoped);
+
+    @Query(value = """
+        SELECT id FROM providers WHERE CAST(:teamId AS integer) IS NULL AND NOT reserved
+        UNION SELECT provider_id FROM team_key_eligible_providers WHERE team_id = :teamId
+        """, nativeQuery = true)
+    Set<Integer> keyEligibleProviders(@Param("teamId") Integer teamId);
 
     @Query(value = """
         SELECT m.id FROM models m WHERE CAST(:teamId AS integer) IS NULL

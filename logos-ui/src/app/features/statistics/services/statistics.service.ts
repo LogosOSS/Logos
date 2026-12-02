@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
+import { NodeInsights } from '../../../shared/models/node-config.model';
 import { RequestItem, VramV2Payload } from '../statistics.models';
 import { RequestLatencyScope, RequestLatencyStats } from './request-latency.models';
 
@@ -76,6 +77,13 @@ export interface MaintenanceNode {
   deployment_id: string;
   age_s: number;
   remaining_s: number;
+}
+
+export interface MaintenanceWindow {
+  start: string;
+  end: string;
+  timezone: string;
+  benchmark_start_cutoff: string;
 }
 
 /** What holds the maintenance slot, as `GET /api/logosdb/maintenance` returns it. */
@@ -277,10 +285,16 @@ export class StatisticsService {
    * model, which can take minutes — the call simply waits for the server
    * (Spring gives the orchestrator call a ~185 s budget).
    */
-  addLane(providerId: number, model: string): Promise<unknown> {
+  addLane(providerId: number, model: string, kvCacheMib?: number): Promise<unknown> {
     return firstValueFrom(this.http.post<unknown>('/api/logosdb/providers/logosnode/lanes/add', {
       provider_id: providerId,
-      lane: { model },
+      lane: { model, ...(kvCacheMib === undefined ? {} : { kv_cache_mib: kvCacheMib }) },
+    }));
+  }
+
+  getLaneKvInsights(providerId: number): Promise<NodeInsights> {
+    return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', {
+      provider_id: providerId,
     }));
   }
 
@@ -377,6 +391,18 @@ export class StatisticsService {
         provider_id: providerId,
       }
     ));
+  }
+
+  async getMaintenanceWindow(): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.get<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window'));
+    return response.window;
+  }
+
+  async saveMaintenanceWindow(start: string, end: string, expected: MaintenanceWindow): Promise<MaintenanceWindow> {
+    const response = await firstValueFrom(this.http.put<{ window: MaintenanceWindow }>('/api/logosdb/maintenance/window', {
+      start, end, expected_start: expected.start, expected_end: expected.end,
+    }));
+    return response.window;
   }
 
   getMaintenanceStatus(): Promise<MaintenanceStatus> {

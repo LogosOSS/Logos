@@ -29,7 +29,7 @@ BEGIN
     END IF;
 
     INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, last_activity_at)
-    VALUES (plan, 143, '1.0.3', 'running', 'Tobias Wasner', base, now());
+    VALUES (plan, 143, '9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e', 'running', 'Tobias Wasner', base, now());
 
     -- The core ended well. The worker waits for the requests of its node to end.
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,
@@ -38,21 +38,21 @@ BEGIN
         (gen_random_uuid(), plan, 0, 'core', core_id, 'Docs core host', 'succeeded', 'done',
          base + interval '3 seconds', base + interval '98 seconds', base + interval '98 seconds',
          jsonb_build_array(
-             pg_temp.ev(base, 3, 'queued', 'using the compose file core.yaml of tag 1.0.3 (sha256 47b5ca620cb1)'),
-             pg_temp.ev(base, 3, 'pulling', '8 of 8 container(s) run now; deploying tag 1.0.3'),
-             pg_temp.ev(base, 5, 'draining', 'pulled the images for tag 1.0.3'),
-             pg_temp.ev(base, 19, 'verifying', 'started the services for tag 1.0.3'),
+             pg_temp.ev(base, 3, 'queued', 'using the compose file core.yaml of tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e (sha256 47b5ca620cb1)'),
+             pg_temp.ev(base, 3, 'pulling', '8 of 8 container(s) run now; deploying tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e'),
+             pg_temp.ev(base, 5, 'draining', 'pulled the images for tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e'),
+             pg_temp.ev(base, 19, 'verifying', 'started the services for tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e'),
              pg_temp.ev(base, 21, 'verifying', 'waiting: logos-rate-gateway runs 0 of 1 ready copy'),
-             pg_temp.ev(base, 98, 'done', 'succeeded: now running tag 1.0.3')),
+             pg_temp.ev(base, 98, 'done', 'succeeded: now running tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e')),
          '{}'::jsonb),
         (gen_random_uuid(), plan, 1, 'worker', worker_id, 'Docs Local Worker', 'running', 'draining',
          base + interval '102 seconds', NULL, now(),
          jsonb_build_array(
-             pg_temp.ev(base, 102, 'queued', 'using the compose file worker.yml of tag 1.0.3 (sha256 b57f17c57b06)'),
+             pg_temp.ev(base, 102, 'queued', 'using the compose file worker.yml of tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e (sha256 b57f17c57b06)'),
              pg_temp.ev(base, 102, 'pulling',
-                        'running ghcr.io/logososs/logos-workernode-vllm:1.0.2 (06c92f16c943); deploying tag 1.0.3'),
+                        'running ghcr.io/logososs/logos-workernode-vllm:4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c (06c92f16c943); deploying tag 9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e'),
              pg_temp.ev(base, 116, 'draining',
-                        'pulled ghcr.io/logososs/logos-workernode-vllm:1.0.3 (6cde94b6f62c)'),
+                        'pulled ghcr.io/logososs/logos-workernode-vllm:9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e (6cde94b6f62c)'),
              pg_temp.ev(base, 116, 'draining',
                         'cordoned the node at the orchestrator; no other node serves llama-3.1-8b-instruct, '
                         || 'so requests for it wait until this node is back'),

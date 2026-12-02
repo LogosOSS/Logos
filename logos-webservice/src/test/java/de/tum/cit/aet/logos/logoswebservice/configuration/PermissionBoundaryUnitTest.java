@@ -80,6 +80,7 @@ class PermissionBoundaryUnitTest {
     @Test
     void teamOwnerCanGrantAProviderThatTheTeamDoesNotHave() {
         keyBelongsToOwnedTeam();
+        when(providerRepo.keyEligibleProviders(TEAM_ID)).thenReturn(java.util.Set.of(6001));
 
         assertEquals(200, controller.setApiKeyProviderPermissions(
             KEY_ID, new SetProviderPermissionsRequestDTO(List.of(6001)), appAdmin).getStatusCode().value());
@@ -121,18 +122,18 @@ class PermissionBoundaryUnitTest {
 
     @Test
     void permissionCatalogGroupsModelsByProviderAndKeepsProvidersWithoutModels() {
-        when(providerRepo.findPermissionCatalog(TEAM_ID)).thenReturn(List.of(
+        when(providerRepo.findPermissionCatalog(TEAM_ID, false)).thenReturn(List.of(
             row(6001, "cloud", 5001, "gpt-4"),
             row(6001, "cloud", 5002, "gpt-3.5"),
             row(6002, "empty", null, null)));
 
-        List<Map<String, Object>> catalog = permissionService.getPermissionCatalog(TEAM_ID);
+        List<Map<String, Object>> catalog = permissionService.getPermissionCatalog(TEAM_ID, false);
 
         assertEquals(List.of(
-            Map.of("id", 6001, "name", "cloud", "models", List.of(
+            Map.of("id", 6001, "name", "cloud", "reserved", false, "models", List.of(
                 Map.of("model_id", 5001, "model_name", "gpt-4"),
                 Map.of("model_id", 5002, "model_name", "gpt-3.5"))),
-            Map.of("id", 6002, "name", "empty", "models", List.of())), catalog);
+            Map.of("id", 6002, "name", "empty", "reserved", false, "models", List.of())), catalog);
     }
 
     private static PermissionCatalogProjection row(
@@ -140,6 +141,7 @@ class PermissionBoundaryUnitTest {
         return new PermissionCatalogProjection() {
             @Override public Integer getProviderId() { return providerId; }
             @Override public String getProviderName() { return providerName; }
+            @Override public boolean getReserved() { return false; }
             @Override public Integer getModelId() { return modelId; }
             @Override public String getModelName() { return modelName; }
         };

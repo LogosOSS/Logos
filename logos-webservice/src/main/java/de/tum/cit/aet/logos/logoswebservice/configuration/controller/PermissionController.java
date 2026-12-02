@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
@@ -49,7 +50,7 @@ public class PermissionController {
             @PathVariable Integer keyId,
             @RequestAttribute("authContext") AuthContext auth) {
         enforceKeyAccess(keyId, auth);
-        return ResponseEntity.ok(permissionService.getPermissionCatalog(permissionService.teamForKey(keyId)));
+        return ResponseEntity.ok(permissionService.getPermissionCatalog(permissionService.teamForKey(keyId), true));
     }
 
     @GetMapping("/api-keys/{keyId}/effective-model-deployments")
@@ -105,7 +106,7 @@ public class PermissionController {
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public ResponseEntity<?> getTeamCatalog(@PathVariable Integer teamId, @RequestAttribute("authContext") AuthContext auth) {
         enforceTeamAccess(teamId, auth);
-        return ResponseEntity.ok(permissionService.getPermissionCatalog(teamId));
+        return ResponseEntity.ok(permissionService.getPermissionCatalog(teamId, false));
     }
 
     @GetMapping("/teams/{teamId}/model-permissions")
@@ -132,9 +133,11 @@ public class PermissionController {
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public ResponseEntity<?> getTeamProviderPermissions(
             @PathVariable Integer teamId,
+            @RequestParam(defaultValue = "false") boolean effective,
             @RequestAttribute("authContext") AuthContext auth) {
         enforceTeamAccess(teamId, auth);
-        return ResponseEntity.ok(permissionService.getTeamProviderPermissions(teamId));
+        return ResponseEntity.ok(effective ? permissionService.getEffectiveTeamProviders(teamId)
+            : permissionService.getTeamProviderPermissions(teamId));
     }
 
     @PutMapping("/teams/{teamId}/provider-permissions")
@@ -191,6 +194,58 @@ public class PermissionController {
             @PathVariable Integer providerId) {
         permissionService.removeTeamProviderPermission(teamId, providerId);
         return ResponseEntity.ok(Map.of("result", "Team provider permission removed"));
+    }
+
+    @PutMapping("/api-keys/{keyId}/model-permissions/{modelId}")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setSingleKeyModelGrant(
+            @PathVariable int keyId, @PathVariable int modelId, @RequestBody GrantRequest body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        permissionService.setSingleKeyGrant(keyId, modelId, true, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/api-keys/{keyId}/provider-permissions/{providerId}")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setSingleKeyProviderGrant(
+            @PathVariable int keyId, @PathVariable int providerId, @RequestBody GrantRequest body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        permissionService.setSingleKeyGrant(keyId, providerId, false, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/teams/{teamId}/model-permissions/{modelId}")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setSingleTeamModelGrant(
+            @PathVariable int teamId, @PathVariable int modelId, @RequestBody GrantRequest body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        permissionService.setSingleTeamModelGrant(teamId, modelId, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/teams/{teamId}/all-local-providers")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public GrantRequest getAllLocalProviders(@PathVariable int teamId, @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        return new GrantRequest(permissionService.getTeamAllLocalProviders(teamId));
+    }
+
+    @PutMapping("/teams/{teamId}/all-local-providers")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<Void> setAllLocalProviders(@PathVariable int teamId, @RequestBody GrantRequest body) {
+        permissionService.setTeamAllLocalProviders(teamId, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
+    public record GrantRequest(Boolean enabled) {
+        public GrantRequest {
+            if (enabled == null) {
+                throw new IllegalArgumentException("enabled is required");
+            }
+        }
     }
 
     private void enforceKeyAccess(Integer keyId, AuthContext auth) {

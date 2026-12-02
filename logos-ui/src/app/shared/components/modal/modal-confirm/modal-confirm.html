@@ -17,7 +17,7 @@
     <div class="confirm-error">
       <ng-content select="[modal-error]" />
     </div>
-    <div class="confirm-footer">
+    <div [class]="equalWidthActions ? 'modal-actions-grid confirm-footer--equal' : 'confirm-footer'">
       @if (!confirmOnly) {
         <button
           class="btn-secondary"

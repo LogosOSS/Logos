@@ -127,6 +127,8 @@ export interface ProviderItem {
   name: string;
   base_url?: string;
   provider_type?: 'logosnode' | 'cloud';
+  reserved?: boolean;
+  privacy_level?: string;
   cloud_provider_type?: string | null;
 }
 

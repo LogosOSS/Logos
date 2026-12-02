@@ -1,6 +1,6 @@
 // Documentation telemetry only. Use the isolated screenshots stack and seed.
 // Requires Node.js 22+. No inference or worker-control command is executed.
-// It only accepts the checks and pushes of the node configuration and node settings.
+// It reports its runtime and accepts checks and pushes of node configuration and settings.
 const origin = 'http://localhost:19080';
 const models = ['llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b'];
 const accepted = new Set(['validate_node_config', 'sync_node_config', 'sync_node_settings']);
@@ -24,25 +24,27 @@ const sessionUrl = new URL('/logosdb/providers/logosnode/session', origin.replac
 sessionUrl.searchParams.set('token', session_token);
 const ws = new WebSocket(sessionUrl);
 let timer;
-ws.addEventListener('open', () => {
-  const sendStatus = () => ws.send(JSON.stringify({
-    type: 'status',
-    runtime: {
-      supports_benchmark_restart: true,
-      supports_nightly_gpu_budget: true,
-      devices: {
-        nvidia_smi_available: true,
-        devices: [{ kind: 'nvidia', name: 'Documentation GPU', memory_total_mb: 46080 }],
-      },
-      lanes: models.map((model, index) => ({
-        lane_id: `docs-lane-${index}`, model, backend: 'vllm', runtime_state: 'running', sleep_state: 'awake', loaded: true, sleeping: false,
-        lane_config: { vllm: true, vllm_config: { max_num_seqs: 20, max_num_batched_tokens: 4096 } },
-      })),
+function runtimeStatus() {
+  return {
+    timestamp: new Date().toISOString(),
+    supports_benchmark_restart: true,
+    supports_nightly_gpu_budget: true,
+    devices: {
+      nvidia_smi_available: true,
+      devices: [{ kind: 'nvidia', name: 'Documentation GPU', memory_total_mb: 46080 }],
     },
-  }));
+    lanes: models.map((model, index) => ({
+      lane_id: `docs-lane-${index}`, model, backend: 'vllm', runtime_state: 'running', sleep_state: 'awake', loaded: true, sleeping: false,
+      // Deliberately differs from the last benchmark's 20 sequences.
+      lane_config: { vllm: true, vllm_config: { max_num_seqs: 24, max_num_batched_tokens: 8192, enable_prefix_caching: false } },
+    })),
+  };
+}
+ws.addEventListener('open', () => {
+  const sendStatus = () => ws.send(JSON.stringify({ type: 'status', runtime: runtimeStatus() }));
   ws.send(JSON.stringify({
     type: 'hello', worker_id: 'Docs Local Worker', capabilities_models: models, configured_models: models,
-    actions: [...accepted],
+    actions: ['get_runtime', ...accepted],
   }));
   sendStatus();
   timer = setInterval(sendStatus, 5000);
@@ -51,6 +53,10 @@ ws.addEventListener('open', () => {
 ws.addEventListener('message', ({ data }) => {
   const message = JSON.parse(data);
   if (message.type !== 'command') return;
+  if (message.action === 'get_runtime') {
+    ws.send(JSON.stringify({ type: 'command_result', cmd_id: message.cmd_id, success: true, result: runtimeStatus() }));
+    return;
+  }
   const reply = accepted.has(message.action)
     ? { success: true, result: { ok: true, applied: false, errors: [] } }
     : { success: false, error: 'Documentation worker: commands are disabled' };

@@ -17,6 +17,15 @@ function formatGermanDate(d: Date): string {
   return `${day}.${month}.${d.getFullYear()}`;
 }
 
+/** Local date and time as "DD.MM.YYYY, HH:mm"; "—" when the value is missing/invalid. */
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${formatGermanDate(d)}, ${time}`;
+}
+
 /**
  * "DD.MM.YYYY" for the calendar date an ISO timestamp is valid on; "—" when
  * the value is missing/invalid.

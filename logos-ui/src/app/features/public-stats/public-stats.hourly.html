@@ -1,26 +1,26 @@
-@if (load(); as release) {
-  <p class="hourly-public-period">
-    {{ release.from }} to before {{ release.until }} · {{ release.time_zone }}
-  </p>
-  <div class="hourly-public-plot" role="group" aria-label="Hourly averages for this publication period">
-    <span class="hourly-public-axis" aria-hidden="true">{{ maximum() }}</span>
+@if (slots().length) {
+  <div class="hourly-public-options">
+    <label><input type="checkbox" [checked]="includeAgent()" (change)="includeAgent.set($event.target.checked)" /> Include Logos Agent</label>
+    <label><input type="checkbox" [checked]="includeBenchmarks()" (change)="includeBenchmarks.set($event.target.checked)" /> Include benchmarks</label>
+  </div>
+  <div class="hourly-public-plot" role="group" aria-label="Average local arrivals by hour of day, Europe/Berlin">
+    <span class="hourly-public-axis" aria-hidden="true">{{ count(maximum()) }}</span>
     <div class="hourly-public-slots">
       @for (slot of slots(); track slot.hour) {
-        <div class="hourly-public-column">
+        <div class="hourly-public-column" [style.grid-column]="slot.hour + 1">
           <button type="button" class="hourly-public-hour"
-            [class.suppressed]="slot.band_start === null && !slot.zero"
-            [class.quiet]="slot.zero"
+            [class.quiet]="total(slot) === 0"
             [attr.aria-pressed]="selected() === slot.hour"
-            [attr.aria-label]="hourLabel(slot.hour) + ' to ' + hourLabel(slot.hour + 1) + ': ' + slotLabel(slot)"
-            [title]="slotLabel(slot)"
+            [attr.aria-label]="tick(slot.hour) + ': ' + count(total(slot)) + ' requests on average'"
+            [title]="count(total(slot)) + ' requests on average'"
             (click)="selected.set(slot.hour)"
             (focus)="preview.set(slot.hour)"
             (blur)="preview.set(null)"
             (pointerenter)="preview.set(slot.hour)"
             (pointerleave)="preview.set(null)">
-            <span [style.height.%]="heightPercent(slot)"></span>
+            <span [style.height.%]="total(slot) / maximum() * 100"></span>
           </button>
-          @if (slot.hour % 4 === 0) { <span class="hourly-public-tick" aria-hidden="true">{{ hourLabel(slot.hour) }}</span> }
+          @if (slot.hour % 6 === 0) { <span class="hourly-public-tick" aria-hidden="true">{{ tick(slot.hour) }}</span> }
         </div>
       }
     </div>
@@ -28,13 +28,12 @@
   <div class="hourly-public-detail">
     <output aria-live="polite">
       @if (activeSlot(); as slot) {
-        <strong>{{ hourLabel(slot.hour) }}–{{ hourLabel(slot.hour + 1) }}:</strong> {{ slotLabel(slot) }}
+        <strong>{{ tick(slot.hour) }}:</strong> {{ count(total(slot)) }} requests on average
       } @else {
-        Hover, focus, or tap a bar for its hour and range.
+        Hover, focus, or tap a bar for the average for that hour.
       }
     </output>
   </div>
-  <p class="hourly-public-note">Bars show ranges, not exact counts. Dashed marks mean there is not enough combined traffic to publish. A solid line marks zero logged requests.</p>
 } @else {
-  <p class="hourly-public-note">No hourly figures are available for the latest publication period.</p>
+  <p class="hourly-public-note">No hourly average is available for this period.</p>
 }

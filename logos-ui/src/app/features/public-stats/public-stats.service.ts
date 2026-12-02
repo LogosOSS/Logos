@@ -22,23 +22,15 @@ export const PUBLIC_STATS_DAY_OPTIONS: { value: PublicStatsDays; label: string }
 
 export const DEFAULT_PUBLIC_STATS_DAYS: PublicStatsDays = '30';
 
-/**
- * The aggregate picture of opted-in teams, as GET /api/public/stats reports
- * it. Every request figure counts settled successes inside the selected window.
- */
-export interface PublicHourlySlot {
+export interface PublicLocalArrivalHour {
   hour: number;
-  /** Lower bound of a coarse band, or null when no band is published. */
-  band_start: number | null;
-  zero: boolean;
+  regular: number;
+  agent: number;
+  benchmark: number;
 }
 
-export interface PublicHourlyLoad {
-  time_zone: string;
-  from: string;
-  until: string;
-  band_size: number;
-  hours: PublicHourlySlot[];
+export interface PublicLocalRequestArrivals {
+  hours: PublicLocalArrivalHour[];
 }
 
 export interface PublicStats {
@@ -93,8 +85,8 @@ export interface PublicStats {
   /** Independent of the window: every month since the first request. */
   monthly: PublicMonthStats[];
   agent: PublicAgentStats;
-  /** One delayed four-week release; unrelated to the rolling page window. */
-  hourly_request_load?: PublicHourlyLoad;
+  /** Average local arrivals by Berlin clock hour over the selected period. */
+  local_request_arrivals?: PublicLocalRequestArrivals;
 }
 
 /** Median and 90th percentile of one figure across active people or teams. */

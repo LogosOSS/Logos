@@ -117,6 +117,21 @@ def test_the_best_eligible_run_carries_the_throughput_of_the_run_it_was_compared
     assert view["best_eligible"]["baseline_throughput"] == 48.4
 
 
+def test_latency_recommendation_is_visible_even_without_a_throughput_record():
+    eligible = {
+        "benchmark_id": 12,
+        "selection_policy": "end_to_end_latency_v1",
+        "median_latency_ms": 32,
+        "baseline_median_latency_ms": 40,
+        "p95_latency_ms": 54,
+        "baseline_p95_latency_ms": 54,
+    }
+    view = benchmark_view({"best_eligible": eligible, "best_observed": None}, {}, {})
+    assert view["best_eligible"]["median_latency_ms"] == 32
+    assert view["best_eligible"]["baseline_p95_latency_ms"] == 54
+    assert view["best_eligible"]["throughput"] is None
+
+
 def test_a_placed_model_carries_its_placement_and_an_automatic_one_none():
     placed = {
         "model_name": "org/a",
@@ -232,7 +247,7 @@ def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibra
         provider_id=1,
         config={"revision": 1, "entries": [placed]},
         sources={},
-        profiles={"org/placed": calibrated, "org/auto": calibrated, "org/none": {"residency_source": "cached"}},
+        profiles={"org/placed": calibrated, "org/auto": calibrated, "org/none": {"residency_source": None}},
         calibrated_at={},
         snapshot={"capabilities_models": ["org/auto", "org/none"], "configured_models": [], "runtime": {}},
         supports={},
@@ -253,7 +268,7 @@ def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibra
 
 
 def test_only_a_calibrated_profile_counts_as_calibrated():
-    view = calibration_view({"residency_source": "override", "tensor_parallel_size": 1, "base_residency_mb": 9.0})
+    view = calibration_view({"residency_source": "hf", "tensor_parallel_size": 1, "base_residency_mb": 9.0})
 
     assert view["status"] == "not_calibrated"
     assert view["results"] == []
@@ -438,3 +453,19 @@ def test_a_profile_without_the_list_still_shows_the_size_it_has():
         calibration_view({"residency_source": "calibrated", "calibrations_by_tp": [{"tp": "x"}]})["results"][0]["tp"]
         == 1
     )
+
+
+def test_node_insight_exposes_the_workers_effective_context_floor():
+    model = "org/example"
+    result = build_insights(
+        provider_id=1,
+        config={"revision": 1, "entries": [{"model_name": model}]},
+        sources={},
+        profiles={model: {"max_context_length": 131072}},
+        calibrated_at={},
+        snapshot={"runtime": {"model_profiles": {model: {"min_context_fraction": 0.75}}}},
+        supports={},
+        calibrating=False,
+        benchmarks={},
+    )
+    assert result["models"][0]["min_context_tokens"] == 98304

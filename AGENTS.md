@@ -44,7 +44,7 @@ User (role: app_developer | app_admin | logos_admin)
                     use_custom_permissions=false → team's team_*_permissions (default)
 ```
 
-Team permissions are only the **default** that keys with `use_custom_permissions=false` (typically developer keys) inherit — they are **not a ceiling**. A key with custom permissions (typically an application or production key) may hold any model or provider allowed by the team’s mandatory privacy setting, including ones the team default does not contain, and a team owner (`app_admin`) granting that to a key of their own team is intended behavior, not a privilege escalation. Changing team permissions therefore never prunes custom key grants; only removing a provider from a key drops that key's models of the provider.
+Team permissions are only the **default** that keys with `use_custom_permissions=false` (typically developer keys) inherit — they are **not a ceiling**. A key with custom permissions (typically an application or production key) may hold any model or provider allowed by the team’s mandatory privacy setting, including ones the team default does not contain, and a team owner (`app_admin`) granting that to a key of their own team is intended behavior, not a privilege escalation. Changing team permissions does not prune stored custom key grants; only removing a provider from a key drops that key's models of the provider. A worker marked Reserved is an additional access boundary: even custom keys can only use it if their own team has an explicit provider grant.
 
 The older Process/Profile hierarchy (`process`, `profiles`, `profile_model_permissions`, `model_api_keys` tables) **no longer exists** — never design against it.
 
@@ -71,7 +71,8 @@ This section is a behavioral rule, not a technical control — the repository ca
 ### Conventions
 
 - Avoid the imprecise terms `frontend` and `backend` in comments and documentation — name the actual component (user interface, web application, application server, feature service, data service, infrastructure service).
-- Keep comments, docstrings, and test names focused on current behavior and implementation constraints; no issue/PR history or local provider names. A reference belongs in the commit message or the pull request, not in code that outlives it.
+- Keep comments, docstrings, and test names focused on current behavior and implementation constraints; leave out issue and PR history.
+- Never disclose real provider or worker names, hostnames, aliases, or deployment IDs in source, comments, tests, documentation, commits, screenshots, or GitHub issue and PR text or discussions. Use synthetic labels and IDs, including in performance examples.
 - Pre-commit hooks (autoflake, isort, black 120 cols, flake8) gate Python code — see `README.md` for setup and manual runs.
 
 ### Dependencies

@@ -7,6 +7,7 @@ public interface ModelHostingProviderProjection {
     String getName();
     String getProviderType();
     String getPrivacyLevel();
+    boolean getReserved();
     Long getRequestCount();
     Instant getLastRequestAt();
 }

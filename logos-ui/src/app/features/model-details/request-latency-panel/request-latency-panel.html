@@ -1,72 +1,68 @@
-@if (!loading() && charts().length) {
-  <section class="latency-charts" aria-label="Request timing measurements">
-    <p>p50: half of requests are at or below this time. p95: 95% are at or below it. Percentiles are shown separately and must not be added.</p>
-    <div class="chart-legend"><span class="p50">p50</span><span class="p95">p95</span></div>
-    @for (chart of charts(); track chart.row.modelId + '|' + chart.row.providerId + '|' + chart.row.reasoningEffort) {
-      <article class="latency-chart">
-        <h3>{{ chart.row.providerName }} · {{ chart.row.reasoningEffort || 'default effort' }}</h3>
-        <p>{{ chart.row.requestCount }} requests · {{ chart.row.ttftSamples }} first-token measurements</p>
-        @for (metric of chart.metrics; track metric.label) {
-          <div class="timing-metric">
-            <strong>{{ metric.label }}</strong>
-            <div class="timing-row"><span>p50</span><div class="bar-track"><div class="bar p50" [style.width.%]="metric.p50Width"></div></div><span>{{ formatDelay(metric.p50) }}</span></div>
-            <div class="timing-row"><span>p95</span><div class="bar-track"><div class="bar p95" [style.width.%]="metric.p95Width"></div></div><span>{{ formatDelay(metric.p95) }}</span></div>
+@if (loading()) {
+  <p class="status" role="status">Loading request measurements…</p>
+} @else if (failed()) {
+  <p class="status" role="status">Could not load request delays.</p>
+} @else if (group(); as selected) {
+  <section class="comparison" aria-label="Request timing comparison">
+    <div class="controls">
+      <div role="group" aria-label="Compare" class="switch">
+        <button type="button" [attr.aria-pressed]="dimension() === 'provider'" (click)="chosenDimension.set('provider')">{{ providerLabel() }}s</button>
+        <button type="button" [attr.aria-pressed]="dimension() === 'effort'" (click)="chosenDimension.set('effort')">Reasoning efforts</button>
+      </div>
+      <label class="filter">
+        {{ dimension() === 'provider' ? 'Reasoning effort' : providerLabel() }}
+        <select #filter (change)="chosenGroup.set(filter.value)">
+          @for (group of groups(); track group.key) {
+            <option [value]="group.key" [selected]="group.key === selected.key">{{ group.label }}</option>
+          }
+        </select>
+      </label>
+    </div>
+
+    <div class="chart" [style.--rows]="selected.rows.length">
+      <div class="labels">
+        <div class="labels-heading">{{ dimension() === 'provider' ? providerLabel() : 'Reasoning effort' }}</div>
+        @for (row of selected.rows; track row) {
+          <div class="row-label">
+            <strong>{{ rowLabel(row) }}</strong>
+            <span>{{ row.timeline?.samples ?? '—' }} / {{ row.requestCount }} timed</span>
           </div>
         }
-      </article>
-    }
-  </section>
-}
-<app-data-table
-  [columns]="columns"
-  [gridCols]="gridCols"
-  [loading]="loading()"
-  [empty]="rows().length === 0"
-  [emptyMessage]="
-    failed()
-      ? 'Could not load request delays.'
-      : 'No finished requests in the selected range.'
-  "
->
-  @for (row of rows(); track row.modelId + '|' + row.providerId + '|' + row.reasoningEffort) {
-    <div class="table-row" role="row">
-      <div role="cell" data-label="Provider">
-        <span class="cell-provider">
-          <span class="cell-name" [title]="row.providerName">{{ row.providerName }}</span>
-          <span class="cell-kind">{{ row.local ? 'Local' : 'Cloud' }}</span>
-        </span>
       </div>
-      <div role="cell" data-label="Effort">
-        @if (row.reasoningEffort) {
-          {{ row.reasoningEffort }}
-        } @else {
-          <span class="cell-muted">default</span>
-        }
-      </div>
-      <div role="cell" data-label="Requests">
-        {{ row.requestCount }}
-        @if (row.errorCount > 0) {
-          <span class="cell-errors">({{ row.errorCount }} failed)</span>
-        }
-      </div>
-      <div role="cell" data-label="Logos wait p50">{{ formatDelay(row.queueP50Ms) }}</div>
-      <div role="cell" data-label="Logos wait p95" class="cell-strong">
-        {{ formatDelay(row.queueP95Ms) }}
-      </div>
-      <div role="cell" data-label="Provider p50">{{ formatDelay(row.upstreamP50Ms) }}</div>
-      <div role="cell" data-label="Provider p95" class="cell-strong">
-        {{ formatDelay(row.upstreamP95Ms) }}
-      </div>
-      <div role="cell" data-label="TTFT p50">{{ formatDelay(row.ttftP50Ms) }}</div>
-      <div role="cell" data-label="TTFT p95" class="cell-strong">
-        {{ formatDelay(row.ttftP95Ms) }}
-      </div>
-      <div role="cell" data-label="TTFT samples">
-        {{ row.ttftSamples }}
-        @if (row.ttftSamples < row.requestCount) {
-          <span class="cell-muted">of {{ row.requestCount }}</span>
-        }
-      </div>
+      @for (phase of charts(); track phase.name) {
+        <section class="phase" [attr.aria-label]="phase.name">
+          <header>
+            <h3>{{ phase.name }}</h3>
+            <p>{{ phase.interval }}</p>
+            @if (phase.limit !== null) {
+              <div class="axis"><span>0 ms</span><span>{{ formatDelay(phase.limit) }}</span></div>
+            }
+          </header>
+          @for (value of phase.values; track value.row) {
+            <div class="measurement" role="group" [attr.aria-label]="rowLabel(value.row)">
+              <div class="mobile-label">
+                <strong>{{ rowLabel(value.row) }}</strong>
+                <span>{{ value.row.timeline?.samples ?? '—' }} / {{ value.row.requestCount }} timed</span>
+              </div>
+              @if (value.p50.value !== null || value.p95.value !== null) {
+                <div class="plot" [style.--p50]="value.p50.position" [style.--p95]="value.p95.position">
+                  <div class="track" aria-hidden="true"></div>
+                  @for (point of [value.p50, value.p95]; track point.label) {
+                    <div class="point" [class.p95]="$last" [style.--position]="point.position">
+                      @if (point.position !== null) { <i class="dot" aria-hidden="true"></i> }
+                      <span class="point-label">{{ point.label }} <b>{{ formatDelay(point.value) }}</b></span>
+                    </div>
+                  }
+                </div>
+              } @else {
+                <span class="missing">No timing</span>
+              }
+            </div>
+          }
+        </section>
+      }
     </div>
-  }
-</app-data-table>
+  </section>
+} @else {
+  <p class="status" role="status">No finished requests in the selected range.</p>
+}

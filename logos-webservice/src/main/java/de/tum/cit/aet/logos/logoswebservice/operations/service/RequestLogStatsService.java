@@ -184,6 +184,15 @@ public class RequestLogStatsService {
             m.put("ttftSamples", p.getTtftSamples());
             m.put("ttftP50Ms", p.getTtftP50Ms());
             m.put("ttftP95Ms", p.getTtftP95Ms());
+            Map<String, Object> timeline = new LinkedHashMap<>();
+            timeline.put("samples", p.getTimelineSamples());
+            timeline.put("logosP50Ms", p.getTimelineLogosP50Ms());
+            timeline.put("logosP95Ms", p.getTimelineLogosP95Ms());
+            timeline.put("providerFirstP50Ms", p.getTimelineProviderFirstP50Ms());
+            timeline.put("providerFirstP95Ms", p.getTimelineProviderFirstP95Ms());
+            timeline.put("afterFirstP50Ms", p.getTimelineAfterFirstP50Ms());
+            timeline.put("afterFirstP95Ms", p.getTimelineAfterFirstP95Ms());
+            m.put("timeline", timeline);
             rows.add(m);
         }
 

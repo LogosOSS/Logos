@@ -5,7 +5,9 @@ import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -195,9 +197,15 @@ public class ProviderPerformanceController {
         return nightlyResponse("configure", body);
     }
 
-    @PostMapping("/model_benchmarks/nightly/window")
+    @GetMapping("/maintenance/window")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<?> configureNightlyWindow(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<?> maintenanceWindow() {
+        return nightlyResponse("window/status", Map.of());
+    }
+
+    @PutMapping("/maintenance/window")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> configureMaintenanceWindow(@RequestBody Map<String, Object> body) {
         return nightlyResponse("window", body);
     }
 

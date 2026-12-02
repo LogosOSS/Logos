@@ -6,17 +6,13 @@
     <p class="page-subtitle">
       @if (activeTab() === 'requests') {
         Request volume, model mix, and outcomes across all providers.
+      } @else if (activeTab() === 'maintenance') {
+        Schedule calibration and nightly benchmarks across all workers.
       } @else {
         Live VRAM, host RAM, lane health, and hardware per local provider.
       }
     </p>
 
-    <!-- Two tabs, because the page answers two unrelated questions with two
-         unrelated refresh rates: what traffic did in a chosen period, and what
-         the hardware is doing right now. Splitting them keeps each tab to one
-         question and stops the infrastructure panels from being read as if the
-         time range applied to them - it does not; they always show the latest
-         sample. -->
     <nav class="stats-tabs" role="tablist" aria-label="Statistics sections">
       @for (tab of TABS; track tab.id) {
         <button
@@ -125,7 +121,10 @@
   </div>
 
   <!-- ── Fatal error ──────────────────────────────────────────────────────── -->
-  @if (showFatalError()) {
+  @if (activeTab() === 'maintenance') {
+    <app-stats-maintenance-schedule />
+    <app-stats-maintenance-panel [now]="nowMs()" />
+  } @else if (showFatalError()) {
     <div class="stats-fatal-error">
       <p class="stats-fatal-error__msg">{{ error() || 'Unable to load statistics.' }}</p>
       <button class="stats-fatal-error__retry" (click)="onRefresh()">Retry</button>
@@ -360,9 +359,6 @@
 
     <!-- ── Local Providers: what the hardware is doing right now ──────── -->
     } @else {
-
-      <!-- Who holds the maintenance slot, shown whatever state the providers are in. -->
-      <app-stats-maintenance-panel [now]="nowMs()" />
 
       @if (!vramReady()) {
         <div class="stats-glass-row">

@@ -240,19 +240,18 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
      */
     @Query(value = """
         SELECT ak.id AS key_id, ak.name AS key_name, ak.is_active, ak.team_id,
-               t.name AS team_name,
+               t.name AS team_name, t.privacy_scope,
                (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
                         WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)) AS model_grant
         FROM api_keys ak
         LEFT JOIN teams t ON t.id = ak.team_id
-        WHERE ak.use_custom_permissions = true
-          AND (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
-                       WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)
+        WHERE ak.use_custom_permissions = true AND ak.internal_service IS NULL
+          AND (ak.is_active
+               OR EXISTS (SELECT 1 FROM api_key_model_permissions akmp
+                          WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)
                OR EXISTS (SELECT 1 FROM allowed_key_provider_grants akpp
-                          WHERE akpp.api_key_id = ak.id
-                            AND akpp.provider_id IN (
-                                SELECT mp.provider_id FROM model_provider mp
-                                WHERE mp.model_id = :modelId)))
+                          JOIN model_provider mp ON mp.provider_id = akpp.provider_id
+                          WHERE akpp.api_key_id = ak.id AND mp.model_id = :modelId))
         ORDER BY ak.id
         """, nativeQuery = true)
     List<CustomPermissionKeyProjection> findCustomPermissionKeysForModel(@Param("modelId") int modelId);
@@ -262,15 +261,29 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
      * model, for the per-provider columns of the key section.
      */
     @Query(value = """
-        SELECT akpp.api_key_id, akpp.provider_id
-        FROM allowed_key_provider_grants akpp
-        WHERE akpp.api_key_id IN (:keyIds)
-          AND akpp.provider_id IN (
-              SELECT mp.provider_id FROM model_provider mp
-              WHERE mp.model_id = :modelId)
+        SELECT ak.id AS api_key_id, mp.provider_id,
+               (ak.team_id IS NULL OR eligible.provider_id IS NOT NULL) AS eligible,
+               (g.provider_id IS NOT NULL) AS granted,
+               (p.reserved AND NOT EXISTS (
+                   SELECT 1 FROM team_provider_permissions explicit
+                   WHERE explicit.team_id = ak.team_id AND explicit.provider_id = mp.provider_id
+               )) AS reserved_blocked
+        FROM api_keys ak
+        CROSS JOIN model_provider mp
+        JOIN providers p ON p.id = mp.provider_id
+        LEFT JOIN team_privacy_providers eligible ON eligible.team_id = ak.team_id
+             AND eligible.provider_id = mp.provider_id
+        LEFT JOIN allowed_key_provider_grants g ON g.api_key_id = ak.id AND g.provider_id = mp.provider_id
+        WHERE ak.id IN (:keyIds) AND mp.model_id = :modelId
         """, nativeQuery = true)
     List<KeyProviderGrantProjection> findProviderGrantsForKeys(
             @Param("keyIds") List<Integer> keyIds, @Param("modelId") int modelId);
+
+    @Query(value = """
+        SELECT EXISTS (SELECT 1 FROM api_keys
+                       WHERE id = :keyId AND use_custom_permissions AND internal_service IS NULL)
+        """, nativeQuery = true)
+    boolean isEditableCustomKey(@Param("keyId") int keyId);
 
     List<ApiKey> findByUserIdAndTeamIdAndKeyType(Integer userId, Integer teamId, ApiKeyType keyType);
 

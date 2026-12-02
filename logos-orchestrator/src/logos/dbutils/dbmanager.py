@@ -26,7 +26,7 @@ from logos.dbutils.types import (
     normalize_provider_type,
 )
 from logos.model_names import is_safe_model_name
-from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees
+from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees, known_residency_source
 from logos.node_config import selection_covered, selection_of
 
 # Backwards-compatible re-export (temporary; remove once all imports are migrated)
@@ -74,7 +74,7 @@ _EFFECTIVE_PERMISSIONS_CTE = """
         SELECT mp.model_id, mp.provider_id
         FROM model_provider mp
         JOIN providers p ON p.id = mp.provider_id, key_info ki
-        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode'
+        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode' AND NOT p.reserved
     )
 """
 
@@ -339,7 +339,7 @@ def _model_profile_column_params(data: Dict[str, Any]) -> Dict[str, Any]:
         "kv_per_token_bytes": _number(data.get("kv_per_token_bytes"), int),
         "max_context_length": _number(data.get("max_context_length"), int),
         "max_reported_context_length": derived_reported_context_length(data),
-        "residency_source": _text(data.get("residency_source")),
+        "residency_source": known_residency_source(data.get("residency_source")),
         "measurement_count": _number(data.get("measurement_count"), int) or 0,
         "last_measured_at": _epoch_to_datetime(data.get("last_measured_epoch")),
         "observed_gpu_memory_utilization": _number(data.get("observed_gpu_memory_utilization"), float),
@@ -5071,7 +5071,7 @@ class DBManager:
                 return self.get_log_id_by_request_id(request_id)
             raise
 
-    def set_time_at_first_token(self, log_id: int):
+    def set_time_at_first_token(self, log_id: int, *, at: datetime.datetime | None = None):
         sql = text("""
                    UPDATE log_entry
                    SET time_at_first_token = :timestamp
@@ -5080,7 +5080,7 @@ class DBManager:
         self.session.execute(
             sql,
             {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc),
+                "timestamp": at if at is not None else datetime.datetime.now(datetime.timezone.utc),
                 "log_id": log_id,
             },
         )
@@ -5181,7 +5181,7 @@ class DBManager:
         model_id=None,
         provider_id=None,
         service_tier=None,
-        set_first_token: bool = False,
+        first_response_at: datetime.datetime | None = None,
         request_id=None,
         result_status=None,
         error_message=None,
@@ -5226,7 +5226,7 @@ class DBManager:
             "timestamp": datetime.datetime.now(datetime.timezone.utc),
             "log_id": log_id,
             "request_id": request_id,
-            "first_token": datetime.datetime.now(datetime.timezone.utc) if set_first_token else None,
+            "first_token": first_response_at,
         }
         if status_value is not None:
             assignments.append("result_status     = :result_status")

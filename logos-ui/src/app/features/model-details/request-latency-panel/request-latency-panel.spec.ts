@@ -10,10 +10,10 @@ import type {
 
 const row = (over: Partial<RequestLatencyRow> = {}): RequestLatencyRow => ({
   modelId: 1,
-  modelName: 'gpt-x',
+  modelName: 'Example Reasoner',
   providerId: 2,
-  providerName: 'azure',
-  local: false,
+  providerName: 'Example Worker A',
+  local: true,
   reasoningEffort: null,
   requestCount: 10,
   errorCount: 0,
@@ -24,6 +24,15 @@ const row = (over: Partial<RequestLatencyRow> = {}): RequestLatencyRow => ({
   ttftSamples: 10,
   ttftP50Ms: 400,
   ttftP95Ms: 53_000,
+  timeline: {
+    samples: 10,
+    logosP50Ms: 12,
+    logosP95Ms: 52_000,
+    providerFirstP50Ms: 600,
+    providerFirstP95Ms: 900,
+    afterFirstP50Ms: 2_500,
+    afterFirstP95Ms: 55_000,
+  },
   ...over,
 });
 
@@ -85,71 +94,102 @@ describe('RequestLatencyPanel', () => {
     return fixture;
   }
 
-  it('loads the range and scope it is given and renders one row per model and provider', async () => {
+  async function render(rows: RequestLatencyRow[]) {
     const fixture = create();
+    respond({ range: { start: '', end: '' }, rows });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('retains a deleted provider alongside an active provider in both comparisons', async () => {
+    const fixture = await render([row(), row({ providerId: null, providerName: null })]);
+    expect(fixture.nativeElement.textContent).toContain('Unknown provider');
+    fixture.componentInstance.chosenDimension.set('effort');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.groups().map(group => group.label)).toEqual(['Example Worker A', 'Unknown provider']);
+  });
+
+  it('shows both percentiles on a shared scale for each phase and reports the timed sample', async () => {
+    const timeline = { ...row().timeline!, samples: 8, logosP50Ms: 20, logosP95Ms: 80 };
+    const fixture = await render([
+      row({ timeline }),
+      row({ providerId: 3, providerName: 'Example Worker B', timeline: { ...timeline, logosP95Ms: 40 } }),
+    ]);
     expect(calls).toEqual([
       { start: '2026-10-19T00:00:00.000Z', end: '2026-10-19T12:00:00.000Z', scope: SCOPE },
     ]);
-
-    respond({
-      range: { start: '', end: '' },
-      rows: [row(), row({ providerName: 'openai', errorCount: 2 })],
-    });
-    await fixture.whenStable();
-    fixture.detectChanges();
-
-    expect(fixture.nativeElement.querySelectorAll('.latency-chart')).toHaveLength(2);
-    expect(fixture.componentInstance.charts()[0].metrics[2].p95Width).toBe(100);
-    expect(fixture.nativeElement.querySelector('.latency-charts').textContent).toContain('must not be added');
-    const rows = fixture.nativeElement.querySelectorAll('.table-row');
-    expect(rows.length).toBe(2);
-    expect(rows[0].textContent).toContain('azure');
-    expect(rows[0].textContent).toContain('52.0 s');
-    expect(rows[1].textContent).toContain('2 failed');
+    const root: HTMLElement = fixture.nativeElement;
+    expect(Array.from(root.querySelectorAll('h3'), el => el.textContent)).toEqual([
+      'Logos latency', 'Provider TTFT', 'Response tail',
+    ]);
+    const logos = root.querySelector('.phase')!;
+    const positions = Array.from(logos.querySelectorAll<HTMLElement>('.point'), el => el.style.getPropertyValue('--position'));
+    expect(positions).toEqual(['25%', '100%', '25%', '50%']);
+    expect(logos.querySelector('.plot')?.textContent).toMatch(/P50\s+20 ms\s*P95\s+80 ms/);
+    expect(root.querySelector('.row-label')?.textContent).toContain('8 / 10 timed');
+    expect(root.querySelectorAll('.dot')).toHaveLength(12);
   });
 
-  it('shows the effort of each row, "default" when none was sent, and whether the provider is local', async () => {
-    const fixture = create();
-    respond({
-      range: { start: '', end: '' },
-      rows: [
-        row({ providerName: 'node-a', local: true, reasoningEffort: 'xhigh' }),
-        row({ providerName: 'node-a', local: true, reasoningEffort: null }),
-        row({ providerName: 'azure', local: false, reasoningEffort: 'low' }),
-      ],
-    });
-    await fixture.whenStable();
+  it('compares workers at a fixed effort and efforts at a fixed worker without another request', async () => {
+    const workerB = { providerId: 3, providerName: 'Example Worker B' };
+    const fixture = await render([
+      row({ ...workerB, reasoningEffort: 'high' }), row({ reasoningEffort: 'high' }),
+      row({ ...workerB, reasoningEffort: 'low' }), row({ reasoningEffort: 'low' }),
+    ]);
+    const root: HTMLElement = fixture.nativeElement;
+    const select = root.querySelector('select')!;
+    const names = () => Array.from(root.querySelectorAll('.row-label strong'), el => el.textContent);
+    const choose = (label: string) => {
+      select.value = Array.from(select.options).find(option => option.text === label)!.value;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+    expect(select.selectedOptions[0].text).toBe('low');
+    expect(names()).toEqual(['Example Worker A', 'Example Worker B']);
+    choose('high');
+    expect(fixture.componentInstance.group()?.rows.every(row => row.reasoningEffort === 'high')).toBe(true);
+    root.querySelectorAll('button')[1].click();
     fixture.detectChanges();
-
-    const rows = fixture.nativeElement.querySelectorAll('.table-row');
-    expect(rows.length).toBe(3);
-    const effort = (r: Element) => r.querySelector('[data-label="Effort"]')?.textContent?.trim();
-    const kind = (r: Element) => r.querySelector('.cell-kind')?.textContent?.trim();
-    expect(effort(rows[0])).toBe('xhigh');
-    expect(kind(rows[0])).toBe('Local');
-    expect(effort(rows[1])).toBe('default');
-    expect(rows[1].querySelector('.cell-muted')).not.toBeNull();
-    expect(effort(rows[2])).toBe('low');
-    expect(kind(rows[2])).toBe('Cloud');
+    choose('Example Worker B');
+    expect(names()).toEqual(['low', 'high']);
+    expect(fixture.componentInstance.group()?.rows.every(row => row.providerId === 3)).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 
-  it('shows how many requests the TTFT figures rest on', async () => {
-    const fixture = create();
-    respond({
-      range: { start: '', end: '' },
-      rows: [
-        row({ requestCount: 60, ttftSamples: 5 }),
-        row({ providerName: 'openai', requestCount: 10, ttftSamples: 10 }),
-      ],
-    });
+  it('shows default effort and cloud providers and selects a valid group after a range change', async () => {
+    const cloud = { providerName: 'Example Cloud', local: false };
+    const fixture = await render([row(cloud), row({ ...cloud, reasoningEffort: 'high' })]);
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('.filter')?.textContent).toContain('Provider');
+    expect(root.querySelector('.row-label')?.textContent).toContain('default');
+    fixture.componentInstance.chosenGroup.set('provider:2');
+    fixture.componentRef.setInput('end', '2026-10-20T00:00:00.000Z');
+    fixture.detectChanges();
+    expect(root.textContent).toContain('Loading request measurements');
+    respond({ range: { start: '', end: '' }, rows: [row({ providerId: 4, reasoningEffort: 'medium' })] });
     await fixture.whenStable();
     fixture.detectChanges();
+    expect(calls[1].end).toBe('2026-10-20T00:00:00.000Z');
+    expect(root.querySelector('select')?.selectedOptions[0].text).toBe('medium');
+    expect(root.querySelectorAll('.dot')).toHaveLength(6);
+  });
 
-    const rows = fixture.nativeElement.querySelectorAll('.table-row');
-    const samples = (r: Element) =>
-      r.querySelector('[data-label="TTFT samples"]')?.textContent?.replace(/\s+/g, ' ').trim();
-    expect(samples(rows[0])).toBe('5 of 60');
-    expect(samples(rows[1])).toBe('10');
+  it('places real zeros at the origin and omits missing percentiles and groups without timing', async () => {
+    const timeline = { ...row().timeline!, logosP50Ms: null, afterFirstP50Ms: 0, afterFirstP95Ms: 0 };
+    const fixture = await render([
+      row({ timeline }),
+      row({ providerId: 3, providerName: 'Example Worker B', timeline: undefined }),
+      row({ providerId: 4, providerName: 'Example Worker C', timeline: { ...timeline, samples: 0 } }),
+    ]);
+    const root: HTMLElement = fixture.nativeElement;
+    const [logos, , tail] = root.querySelectorAll('.phase');
+    expect(logos.querySelectorAll('.dot')).toHaveLength(1);
+    expect(logos.querySelector('.plot')?.textContent).toContain('P50 —');
+    expect(tail.querySelectorAll('.missing')).toHaveLength(2);
+    const points = Array.from(tail.querySelectorAll<HTMLElement>('.point'));
+    expect(points.map(point => point.style.getPropertyValue('--position'))).toEqual(['0%', '0%']);
+    expect(points.map(point => point.textContent?.trim())).toEqual(['P50 0 ms', 'P95 0 ms']);
   });
 
   it('reloads when the scope changes', async () => {

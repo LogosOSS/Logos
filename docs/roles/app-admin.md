@@ -105,7 +105,7 @@ providers serve. The **Models** page shows the models that you can use now.
 This tab shows the GitHub repositories that contain the applications of the
 team. Owners link a repository URL, a branch and optional path filters. For
 private repositories, owners can paste a read-only deploy key. Only one workflow analysis per repository can be in progress at a time.
-**Automatic workflow analysis** is on by default. It includes the repository in the first analysis, nightly checks for new commits, and bulk analyses.
+**Automatic workflow analysis** is on by default. It includes the repository in the first analysis, nightly refresh checks, and bulk analyses. The nightly check analyses a stable GitHub release published after the last successful analysis, if its commit is on the linked branch. Without a new release, it checks a changed linked branch after 30 days since the last successful analysis by default.
 Clear the checkbox to cancel queued automatic analyses. Analyses that already started can finish.
 Use **Queue agent analysis** to request one analysis at any time. The coding agent has a separate setting.
 
@@ -275,13 +275,20 @@ in the same section; **Save Settings** below only saves the budget and rate limi
 A confirmation appears after saving. The public page refreshes periodically, so
 changes may take up to 30 minutes to appear with the default cache setting.
 
-The public page also shows **Typical hourly request load**. It includes
-successful requests from published teams, but not internal requests. The
-chart uses the same four-week period for all time-window selections. Data
-appears at least one week after the period ends. The chart shows ranges and
-does not show hours with too little combined traffic. It does not show GPU use.
+The **Average local requests by hour** chart counts arrivals routed to local Logos
+workers, regardless of the response status. It excludes cloud requests and
+requests with no known route. The chart is an exception to the Public Stats
+setting: it counts all teams but does not identify individual teams or workers.
+Other public usage figures still use only published teams.
 
-![Public stats page with ranges for hourly request load](/img/roles/public-stats-hourly-load.png)
+The page’s time selector controls the chart. Each bar is the average for one
+Berlin clock hour over the selected period. For example, 14:00 averages the
+arrivals between 14:00 and 15:00, including occurrences with no traffic.
+Only complete hours of recorded history at least 24 hours old are included.
+Select **Include Logos Agent** or **Include benchmarks** to add that traffic.
+Both options are off by default. This chart does not show GPU utilization.
+
+![Public stats page with hourly local request arrivals](/img/roles/public-stats-hourly-load.png)
 
 Provider batches do not reserve budget. At batch creation, Logos checks only costs that it already settled.
 A provider batch counts against the budget only after it finishes and Logos settles its costs.

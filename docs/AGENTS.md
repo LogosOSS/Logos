@@ -218,6 +218,24 @@ model policy error. For the expanded message view, copy `docs/seed/agent-message
 to `<fixture-runner-artifact-root>/<seeded-session-id>/messages.json` for the running
 `docs-role-screenshots` session whose task starts with “Fix the flaky login spec”.
 
+For the Security incidents and Fleet security shots, run `logos-agent` with the
+poller and runner off, so that nothing queues or changes the seeded rows:
+
+```bash
+cd logos-agent
+DB_HOST=127.0.0.1 DB_PORT=15432 DB_PASSWORD=root \
+KEYCLOAK_JWKS_URI=http://localhost:18085/realms/tum/protocol/openid-connect/certs \
+KEYCLOAK_ISSUER_URI=http://localhost:18085/realms/tum \
+.venv/bin/python -m uvicorn app.main:app --port 8082 --lifespan off
+```
+
+Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeOrigin": true,
+"pathRewrite": {"^/api/agent": ""}}` before `/api` in the proxy configuration. Apply the
+seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
+`seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
+calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
+`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only.
+
 For `logos-admin-agent-inference.png`, apply `seed/agent-inference.sql` on the
 same disposable database after the standard seed. The fixture selects Cloud
 from the registered Logos provider and pins the example queued sessions to it.
@@ -288,10 +306,11 @@ The example replaces documentation measurements with a saved request workload.
 It adds **Docs Secondary Worker** for the worker selection on this model.
 The throughput values remain illustrative. They are not GPU results.
 This example worker supplies telemetry for **Docs Local Worker** and
-the 3 example models. It uses sequence limit 20 and batch-token limit 4096.
+the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
+The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
 These are not GPU measurements.
-It rejects inference and control commands. Authentication, schedule changes,
+It answers runtime queries and rejects inference and lane changes. Authentication, schedule changes,
 parameter plans and dataset previews use the local application services.
 
 Open **llama-3.1-8b-instruct → Performance** as `tobias.wasner`.
@@ -310,10 +329,11 @@ Then stop the screenshots stack.
 ### Public hourly load example
 
 Use the disposable screenshot stack. Apply `seed/public-hourly-request-load.sql`
-to its database after the role seed. This adds three example teams and
+to its database after the role seed. This adds 2 example teams and
 requests in the latest publication period. Allow the public stats cache to
-refresh before capture. Open `/usage` without signing in. Capture **Typical hourly
-request load** after the chart appears.
+refresh before capture. Open `/usage` without signing in. Capture **Average local requests by hour** after the chart appears.
+Open **Statistics → Maintenance** as a Logos Admin for the maintenance window and the same hourly chart.
+The capture script supplies an example node lease for the 2 lease screenshots.
 
 ### Shot matrix
 
@@ -327,8 +347,9 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `account-settings-passkeys.png` | same | `/settings` — 2 local test passkeys | same |
 | `account-settings-add-passkey.png` | same | `/settings` — **Add passkey** dialog | same |
 | `account-settings-remove-passkey.png` | same | `/settings` — **Remove passkey?** confirmation | same |
-| `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics` — active node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
-| `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
+| `logos-admin-maintenance-window.png` | `tobias.wasner` | `/statistics?tab=maintenance` — daily window and **Typical hourly request load** | `roles/logos-admin.md#maintenance-status` |
+| `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
+| `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**) | `roles/logos-admin.md` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
@@ -339,7 +360,6 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `model-request-gated.png` | `tobias.wasner` | **Gated model** dialog | `roles/logos-admin.md#model-requests` |
 | `logos-admin-nightly-enable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — nightly schedule ready to enable | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Overview → Automatic benchmarks** enabled | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-edit.png` | `tobias.wasner` | **Edit schedule** dialog with the pair's time window | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Automatic benchmarks**, **Worker**, **Currently deployed** and **Timeline** | `roles/logos-admin.md#model-benchmarks` |
@@ -355,12 +375,13 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — run details and expanded configuration | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-glossary.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — glossary groups | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Configuration & selection details** | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** of a model with requests at more than one reasoning effort (local or cloud provider) | `roles/logos-admin.md#models` |
+| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** with two example workers at the same reasoning effort | `roles/logos-admin.md#models` |
 | `logos-admin-providers.png` | `tobias.wasner` | `/providers` | `roles/logos-admin.md` |
 | `logos-admin-provider-connections.png` | `tobias.wasner` | `/providers` — a cloud provider expanded, connected models with their **Batch** labels | `roles/logos-admin.md` |
 | `logos-admin-provider-spend-cap.png` | `tobias.wasner` | `/providers` — **Monthly spend cap** editor for an expanded cloud provider | `roles/logos-admin.md#schedule-a-monthly-cloud-spend-cap` |
 | `logos-admin-add-provider.png` | `tobias.wasner` | `/providers` — **Add Provider** dialog, cloud provider **anthropic** selected, proposed base URL | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-add-reserved-worker.png` | `tobias.wasner` | `/providers` — **Add Provider** dialog, **Worker Access → Reserved (team opt-in)** | `roles/logos-admin.md#add-a-provider` |
 | `logos-admin-edit-cloud-key.png` | `tobias.wasner` | **Edit Provider** for a cloud provider with a configured key | `roles/logos-admin.md#add-a-provider` |
 | `logos-admin-rotate-cloud-key.png` | `tobias.wasner` | **Rotate** for a cloud provider, empty **New API key** field | `roles/logos-admin.md#add-a-provider` |
 | `logos-admin-remove-cloud-key.png` | `tobias.wasner` | **Remove** confirmation for a cloud provider key | `roles/logos-admin.md#add-a-provider` |
@@ -384,12 +405,15 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-security-intake.png` | `tobias.wasner` | `/agents/security` — Report an important incident expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-evidence.png` | `tobias.wasner` | `/agents/security` — Evidence & history expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-confirm.png` | `tobias.wasner` | `/agents/security` — Confirm resolved form; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
+| `logos-admin-fleet-security.png` | `tobias.wasner` | `/agents/security/fleet` — class totals, **Critical hosts**, collapsed classes; `seed/fleet-security.sql` (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#fleet-security` |
+| `logos-admin-fleet-host.png` | `tobias.wasner` | `/agents/security/fleet` — host `web02.example.org` expanded with containers and findings; `seed/fleet-security.sql` | `roles/logos-admin.md#read-a-host` |
+| `logos-admin-fleet-question.png` | `tobias.wasner` | `/agents/security/fleet` — finding `CVE-2099-2001` expanded, open question with a typed answer, override form; `seed/fleet-security.sql` | `roles/logos-admin.md#answer-a-question` |
 | `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
 | `logos-admin-agents-messages.png` | `tobias.wasner` | Expanded **Agent messages** with parent and child output, a list and code | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agents-new-session.png` | `tobias.wasner` | `/agents` — **New session**, **Repository** `docs-example/sample-app (develop)` selected (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#start-a-session` |
 | `logos-admin-my-workspace.png` | `tobias.wasner` | `/my-workspace` | `roles/logos-admin.md` |
-| `public-stats-hourly-load.png` | no sign-in | `/usage` — **Typical hourly request load**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |
+| `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |
 | `app-admin-models.png` | `alexandra.szuminska` | `/models` | `roles/app-admin.md` |
 | `app-admin-user-management.png` | `alexandra.szuminska` | `/user-management` | `roles/app-admin.md` |
 | `app-admin-team-management.png` | `alexandra.szuminska` | `/team-management` | `roles/app-admin.md` |

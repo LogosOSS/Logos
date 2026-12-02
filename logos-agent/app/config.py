@@ -8,6 +8,7 @@ values that are safe on a developer machine; production overrides them in
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from urllib.parse import quote
@@ -19,6 +20,20 @@ def _int(name: str, default: int) -> int:
         return int(raw) if raw else default
     except ValueError:
         return default
+
+
+def _analysis_refresh_days() -> int:
+    default = 30
+    days = _int("LOGOS_AGENT_ANALYSIS_REFRESH_DAYS", default)
+    return days if 1 <= days <= 36500 else default
+
+
+def _optional_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def _float(name: str, default: float) -> float:
@@ -41,6 +56,20 @@ def _csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
         return default
     return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+SEVERITY_NAMES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def _severities(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Upper-cased known severity names of a comma-separated setting; unknown names are logged and dropped."""
+    values = tuple(s.upper() for s in _csv(name, default))
+    unknown = [s for s in values if s not in SEVERITY_NAMES]
+    if unknown:
+        logging.getLogger(__name__).warning(
+            "%s: ignoring unknown severities %s (known: %s)", name, ", ".join(unknown), ", ".join(SEVERITY_NAMES)
+        )
+    return tuple(s for s in values if s in SEVERITY_NAMES)
 
 
 # The file a session writes an answer into, relative to its artefact
@@ -107,6 +136,14 @@ class Settings:
     # service refuses to start with this on unless LOGOS_AGENT_DEV_MODE is set.
     auth_disabled: bool = _bool("LOGOS_AGENT_AUTH_DISABLED", False)
     dev_mode: bool = _bool("LOGOS_AGENT_DEV_MODE", False)
+
+    # The team whose API keys may submit fleet-security data (host inventory,
+    # findings, model ratings). Unset refuses every key; operators still pass.
+    security_ingest_team_id: int | None = _optional_int("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID")
+    # Severities the model rates in the fleet view, in addition to CRITICAL and known-exploited
+    # advisories, which are always rated.
+    fleet_assess_severities: tuple[str, ...] = _severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL", "HIGH"))
+    fleet_max_active: int = _int("LOGOS_AGENT_FLEET_MAX_ACTIVE", 2)
 
     # --- the platform this runner serves ---------------------------------
     # This service (on the stack's internal network) reads capacity and
@@ -302,6 +339,7 @@ class Settings:
     # turns it off. A repository whose branch head is still the commit its
     # latest analysis described is not analysed again.
     analysis_nightly_hour_utc: int = _int("LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC", 0)
+    analysis_refresh_days: int = field(default_factory=_analysis_refresh_days)
 
     # --- storage ----------------------------------------------------------
     verification_scratch_volume: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME", "")
