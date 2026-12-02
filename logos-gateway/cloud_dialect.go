@@ -192,7 +192,9 @@ func cloudRequest(r *http.Request, op string, fields object, body []byte, d *dep
 	}
 	if !messages && !(op == "chat/completions" && (native || claudeEndpoint)) {
 		d.transcriptFormat = whisperFormat(op, fields, d.name)
-		d.images = imageRequestBilling(op, fields)
+		if isImageOperation(op) {
+			d.images = &imageBilling{direct: true, modelName: d.name, size: textOf(fields["size"])}
+		}
 		if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
 			updates := make(map[string]string)
 			if model := firstText(d.azureModel, d.requestModel); model != "" {

@@ -188,7 +188,7 @@ func imageModels(fields object) []string {
 	return names
 }
 
-func (g *Gateway) imageHeaders(ctx context.Context, keyID int, chat deployment, fields object) (http.Header, *admissionFailure) {
+func (g *Gateway) imageHeaders(ctx context.Context, keyID int, chat *deployment, fields object) (http.Header, *admissionFailure) {
 	names := imageModels(fields)
 	if len(names) == 0 {
 		return nil, nil
@@ -202,6 +202,13 @@ func (g *Gateway) imageHeaders(ctx context.Context, keyID int, chat deployment, 
 	}
 	if len(ds) == 0 {
 		return nil, &admissionFailure{status: 403, message: "The image_generation tool uses '" + names[0] + "', which this key may not use."}
+	}
+	chat.images = &imageBilling{modelName: names[0], size: imageToolSize(fields)}
+	for _, d := range ds {
+		if d.provider == chat.provider {
+			chat.images.toolModel = d.model
+			break
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(chat.cloudKind), "azure") {
 		for _, d := range ds {

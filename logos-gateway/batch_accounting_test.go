@@ -12,8 +12,8 @@ import (
 )
 
 func TestBatchOutputMetersReportedWork(t *testing.T) {
-	input := map[string]string{"ok": "model-large", "bad": "model"}
-	models := map[string]int{"model": 10, "model-large": 11}
+	input := map[string]batchRequestUsage{"ok": {model: "model-large"}, "bad": {model: "model"}}
+	models := batchModels{primary: map[string]int{"model": 10, "model-large": 11}}
 	line := []byte(`{"custom_id":"ok","response":{"status_code":200,"body":{"model":"model-large-preview","output":[{"type":"message","content":[{"text":"🙌é"},{"content":["!" ]}]},{"type":"web_search_call","action":{"queries":["a","b"]}},{"type":"web_search"}],"pages":[{},{}],"usage":{"input_tokens":18,"output_tokens":4,"contentPolicyUnits":2,"wordPolicyUnits":0,"topicPolicyUnits":-1}}}}`)
 	r, ok := batchOutputLine(line, 7, 93, models, input)
 	if !ok || r.Request != "batch-93-ok" || r.Model != 11 || r.Status != "success" {

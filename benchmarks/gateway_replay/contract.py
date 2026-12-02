@@ -70,6 +70,10 @@ class Provider(BaseHTTPRequestHandler):
         cloud = azure or self.headers.get("Authorization") == "Bearer " + CLOUD_TOKEN
         mode = payload.get("contract", "ordinary") if isinstance(payload, dict) else "ordinary"
         usage = CACHED_USAGE if mode in ("cached", "fail", "stream", "stream-error", "disconnect") else RAW_USAGE
+        if mode in ("zero", "stream-zero"):
+            usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        elif mode == "partial-zero":
+            usage = {"prompt_tokens": 0, "provider_delivered_nothing": 1, "usage_estimated": 1}
         meta = {
             "route": "cloud" if cloud else "orchestrator",
             "method": self.command,
@@ -102,7 +106,7 @@ class Provider(BaseHTTPRequestHandler):
             remaining = b": " + b"." * (64 << 10) + b"\n\n"
             remaining += b"data: " + encoded({"response": {"usage": usage}, "type": "response.completed"}) + b"\n\n"
             output = first + remaining + b"data: [DONE]\n\n"
-        elif mode in ("stream", "stream-error"):
+        elif mode in ("stream", "stream-error", "stream-zero"):
             content_type = "text/event-stream"
             chunks = [{"choices": [{"delta": {"role": "assistant"}}]}, {"choices": [{"delta": {"content": "ö"}}]}]
             if mode == "stream-error":
@@ -147,8 +151,9 @@ class Case:
     headers: dict = field(default_factory=dict)
     key: str = PUBLIC_KEY
     ledger: str | None = "success"
-    cost: int = STANDARD_COST
+    cost: int | None = STANDARD_COST
     full: bool = False
+    billing_issue: str | None = None
 
 
 def cases():
@@ -169,8 +174,19 @@ def cases():
         Case("opt-out", payload=chat(), key="lg-contract-granted", headers={"logos-logging": "no"}),
         Case("no-team-grants", payload=chat(), key="lg-contract-inherited", status=404, **deny),
         Case("billing-uncached", "/openai/completions?one=a&one=b", {"model": MODEL, "prompt": "hello"}),
+        Case("measured-zero", payload=chat(contract="zero"), cost=0),
+        Case("sse-measured-zero", payload=chat(stream=True, contract="stream-zero"), cost=0),
+        Case(
+            "partial-zero", payload=chat(contract="partial-zero"), cost=1000000, billing_issue="fallback_missing_usage"
+        ),
         *[
-            Case(operation, "/v1/" + operation, {"model": MODEL, "input": "synthetic"})
+            Case(
+                operation,
+                "/v1/" + operation,
+                {"model": MODEL, "input": "synthetic"},
+                cost=1000000 if operation.startswith("images/") else STANDARD_COST,
+                billing_issue="fallback_missing_price" if operation.startswith("images/") else None,
+            )
             for operation in (
                 "embeddings",
                 "images/generations",
@@ -253,6 +269,7 @@ def cases():
             headers={"logos-logging": "FULL"},
             full=True,
             cost=1000000,
+            billing_issue="fallback_missing_usage",
         ),
         Case(
             "large-json",
@@ -261,6 +278,7 @@ def cases():
             headers={"logos-logging": "FULL"},
             full=True,
             cost=1000000,
+            billing_issue="fallback_missing_usage",
         ),
         Case("disconnect", payload=chat(stream=True, contract="disconnect"), cost=CACHED_COST),
         Case("cap-status", "/internal/provider-spend/status", method="GET", key="evaluation-only", **deny),
@@ -331,6 +349,7 @@ def call(port, case):
             expected_type = {
                 "speech": "audio/mpeg",
                 "sse": "text/event-stream",
+                "sse-measured-zero": "text/event-stream",
                 "sse-provider-error": "text/event-stream",
             }
             assert media_type == expected_type.get(case.name, "application/json"), (case.name, media_type)
@@ -358,7 +377,9 @@ def call(port, case):
                 assert meta["raw_sha256"] == hashlib.sha256(body).hexdigest(), (case.name, meta)
             if case.name == "sse":
                 assert meta["included_usage"] is True, meta
-        if returned_usage:
+        if returned_usage and (case.cost is None or case.billing_issue is not None):
+            assert "cost" not in returned_usage and "cost_currency" not in returned_usage, (case.name, returned_usage)
+        elif returned_usage:
             assert returned_usage["cost_currency"] == "USD" and round(returned_usage["cost"] * 1e8) == case.cost, (
                 case.name,
                 returned_usage,
@@ -385,6 +406,7 @@ LEDGER_QUERY = """
 SELECT coalesce(json_agg(items ORDER BY id),'[]') FROM (
  SELECT id, result_status::text AS status, privacy_level::text AS level, reasoning_effort AS reasoning, input_payload,
  response_payload, error_message, rate_limit_admitted, service_tier, api_key_id AS key, provider_id AS provider,
+ classification_statistics #>> '{billing,issue}' AS billing_issue,
  model_id AS model, cost_finalized AS finalized,
  settled_cost_micro_cents AS cost, timestamp_response>=timestamp_request AS finished,
  CASE WHEN timestamp_provider_call IS NULL THEN NULL ELSE timestamp_forwarding<=timestamp_provider_call
@@ -408,6 +430,7 @@ def verify_ledger(rows, responses, legacy):
             row,
         )
         assert bool(row["error_message"]) == (case.ledger == "error"), (case.name, row)
+        assert row["billing_issue"] == case.billing_issue, (case.name, row)
         assert row["rate_limit_admitted"] is (False if case.name == "rpm" else None), (case.name, row)
         assert row["level"] == ("FULL" if case.full else "BILLING"), (case.name, row)
         assert row["input_payload"] == (case.payload if case.full else None), (case.name, row)
@@ -625,14 +648,13 @@ else:
             )
             for area, cases in results["java"].items():
                 for name, reference in cases.items():
-                    expected = reference
-                    if area == "ledger" and name.startswith("images/") and not legacy:
-                        # The standalone gateway also records non-token image quantities.
-                        expected = {
-                            **reference,
-                            "usage": {**reference["usage"], "billed_requests": 1, "billed_output_images": 1},
-                        }
-                    assert results["go"][area][name] == expected, (area, name, results["go"][area][name], expected, out)
+                    assert results["go"][area][name] == reference, (
+                        area,
+                        name,
+                        results["go"][area][name],
+                        reference,
+                        out,
+                    )
             print(
                 f"Verified {len(shared_cases(legacy))} HTTP cases and "
                 f"{len(results['go']['ledger'])} billing rows per implementation"

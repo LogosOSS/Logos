@@ -76,24 +76,42 @@ func (g *Gateway) reconcileBatch(ctx context.Context, b batchOwner) error {
 	return nil
 }
 
-func (g *Gateway) batchModelIndex(ctx context.Context, provider int) (map[string]int, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT m.id,m.name,coalesce(substring(mp.endpoint FROM '/deployments/([^/?]+)'),''),coalesce(be.batch_deployment,'') FROM model_provider mp
+type batchModels struct {
+	primary map[string]int // Deployment names are accepted on provider result lines.
+	image   map[string]int // Image tool pricing requires an unambiguous model name or alias on the serving provider.
+}
+
+func (g *Gateway) batchModelIndex(ctx context.Context, provider int) (batchModels, error) {
+	index := batchModels{primary: map[string]int{}, image: map[string]int{}}
+	rows, err := g.db.QueryContext(ctx, `SELECT m.id,m.name,coalesce(substring(mp.endpoint FROM '/deployments/([^/?]+)'),''),
+ coalesce(be.batch_deployment,''),coalesce(a.alias,'') FROM model_provider mp
  JOIN models m ON m.id=mp.model_id LEFT JOIN provider_model_batch_eligibility be ON be.model_id=m.id AND be.provider_id=mp.provider_id AND be.eligible
- WHERE mp.provider_id=$1 ORDER BY m.name`, provider)
+ LEFT JOIN model_aliases a ON a.model_id=m.id WHERE mp.provider_id=$1 ORDER BY m.name`, provider)
 	if err != nil {
-		return nil, err
+		return index, err
 	}
 	defer rows.Close()
-	index := map[string]int{}
 	for rows.Next() {
 		var id int
-		var name, endpoint, azureName string
-		if err := rows.Scan(&id, &name, &endpoint, &azureName); err != nil {
-			return nil, err
+		var name, endpoint, azureName, alias string
+		if err := rows.Scan(&id, &name, &endpoint, &azureName, &alias); err != nil {
+			return index, err
 		}
 		for _, v := range []string{name, endpoint, azureName} {
 			if v != "" {
-				index[strings.ToLower(v)] = id
+				index.primary[strings.ToLower(v)] = id
+			}
+		}
+		for _, v := range []string{name, alias} {
+			if v == "" {
+				continue
+			}
+			v = strings.ToLower(v)
+			prev, ok := index.image[v]
+			if !ok {
+				index.image[v] = id
+			} else if prev != id {
+				index.image[v] = 0
 			}
 		}
 	}
@@ -190,15 +208,33 @@ func batchUsage(body object) usage {
 	return u
 }
 
-type batchUsageLine struct {
-	Request string `json:"rid"`
-	Model   int    `json:"mid"`
-	Status  string `json:"status"`
-	Error   string `json:"err"`
-	Counts  usage  `json:"counts"`
+// Retain only request metadata required for pricing a result line.
+type batchRequestUsage struct {
+	model, op, size string
+	imageModels     []string
 }
 
-func batchOutputLine(raw []byte, line int, owner int, models map[string]int, input map[string]string) (batchUsageLine, bool) {
+func batchRequestMetadata(row object) batchRequestUsage {
+	body := objectOf(row["body"])
+	op := cloudOperation(textOf(row["url"]), "POST")
+	size := imageToolSize(body)
+	if isImageOperation(op) {
+		size = textOf(body["size"])
+	}
+	return batchRequestUsage{model: textOf(body["model"]), op: op, size: size, imageModels: imageModels(body)}
+}
+
+type batchUsageLine struct {
+	ImageModel int    `json:"image_model,omitempty"`
+	Tool       usage  `json:"tool"`
+	Request    string `json:"rid"`
+	Model      int    `json:"mid"`
+	Status     string `json:"status"`
+	Error      string `json:"err"`
+	Counts     usage  `json:"counts"`
+}
+
+func batchOutputLine(raw []byte, line int, owner int, models batchModels, input map[string]batchRequestUsage) (batchUsageLine, bool) {
 	rec := parseObject(raw)
 	if rec == nil {
 		return batchUsageLine{}, false
@@ -210,9 +246,9 @@ func batchOutputLine(raw []byte, line int, owner int, models map[string]int, inp
 	if custom == "" {
 		rid = "line-" + strconv.Itoa(line)
 	}
-	model := batchModelID(models, batchText(body["model"]))
+	model := batchModelID(models.primary, batchText(body["model"]))
 	if model == 0 {
-		model = batchModelID(models, input[custom])
+		model = batchModelID(models.primary, input[custom].model)
 	}
 	status := "success"
 	message := ""
@@ -223,7 +259,28 @@ func batchOutputLine(raw []byte, line int, owner int, models map[string]int, inp
 			message = truncateError(string(e))
 		}
 	}
-	return batchUsageLine{fmt.Sprintf("batch-%d-%s", owner, rid), model, status, message, batchUsage(body)}, true
+	row := batchUsageLine{Request: fmt.Sprintf("batch-%d-%s", owner, rid), Model: model, Status: status, Error: message, Counts: batchUsage(body)}
+	meta := input[custom]
+	if isImageOperation(meta.op) && body["data"] != nil {
+		request := imageBilling{direct: true, modelName: firstText(meta.model, textOf(body["model"])), size: meta.size}
+		for name, n := range request.observe(body).main {
+			row.Counts[name] = n
+		}
+	} else {
+		names := meta.imageModels
+		if len(names) == 0 {
+			names = imageModels(body)
+		}
+		request := imageBilling{size: meta.size}
+		if len(names) == 1 {
+			request.toolModel = models.image[strings.ToLower(names[0])]
+		}
+		if image := request.observe(body); image != nil {
+			row.ImageModel = image.model
+			row.Tool = image.tool
+		}
+	}
+	return row, true
 }
 func (g *Gateway) writeBatchUsage(ctx context.Context, b batchOwner, lines []batchUsageLine) error {
 	if len(lines) == 0 {
@@ -245,14 +302,23 @@ func (g *Gateway) writeBatchUsage(ctx context.Context, b batchOwner, lines []bat
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `WITH quantities AS MATERIALIZED(
- SELECT DISTINCT ON(rid) * FROM jsonb_to_recordset($1::jsonb) AS l(rid text,mid int,status text,err text,counts jsonb) ORDER BY rid
+ SELECT DISTINCT ON(rid) * FROM jsonb_to_recordset($1::jsonb) AS l(rid text,mid int,status text,err text,counts jsonb,image_model int,tool jsonb) ORDER BY rid
+ ), billable AS MATERIALIZED(
+ SELECT q.*, CASE WHEN status='error' THEN counts-ARRAY['billed_requests','billed_input_characters','billed_input_pixels','billed_input_images','billed_input_video_milliseconds','billed_input_video_milliseconds_above_8s','billed_input_video_milliseconds_above_15s','billed_output_images','billed_output_pixels','billed_output_milliseconds','billed_output_milliseconds_1080p','billed_output_milliseconds_4k'] ELSE counts END AS main
+ FROM quantities q
+ ), priced AS MATERIALIZED(
+ SELECT b.*,CASE WHEN tool IS NOT NULL OR main ? 'image_generation_request'
+ THEN logos_price_image_request(nullif(mid,0),$6,now(),'batch',main,nullif(image_model,0),tool)
+ ELSE logos_price_usage(nullif(mid,0),$6,now(),'batch',main) END AS amount FROM billable b
  ), added AS(
  INSERT INTO log_entry(timestamp_request,timestamp_response,api_key_id,team_id,user_id,environment,privacy_level,provider_id,model_id,request_id,
- service_tier,result_status,error_message,settled_cost_micro_cents,cost_finalized)
+ service_tier,result_status,error_message,settled_cost_micro_cents,cost_finalized,classification_statistics)
  SELECT now(),now(),nullif($2::int,0),nullif($3::int,0),nullif($4::int,0),ak.environment,
  coalesce(nullif($5,'')::logging_enum,ak.log,'BILLING'::logging_enum),$6,nullif(q.mid,0),q.rid,'batch',q.status::result_status_enum,nullif(q.err,''),
- logos_price_usage(nullif(q.mid,0),$6,now(),'batch',CASE WHEN q.status='error' THEN q.counts-ARRAY['billed_requests','billed_input_characters','billed_input_pixels','billed_input_images','billed_input_video_milliseconds','billed_input_video_milliseconds_above_8s','billed_input_video_milliseconds_above_15s','billed_output_images','billed_output_pixels','billed_output_milliseconds','billed_output_milliseconds_1080p','billed_output_milliseconds_4k'] ELSE q.counts END),true
- FROM quantities q LEFT JOIN api_keys ak ON ak.id=$2
+ q.amount,true,logos_merge_billing_metadata(NULL,jsonb_build_object(
+   'issue',CASE WHEN q.amount IS NULL AND q.status='success' THEN 'unknown_price' END,
+   'image_tool',CASE WHEN q.tool IS NOT NULL THEN jsonb_build_object('model_id',nullif(q.image_model,0),'quantities',q.tool) END))
+ FROM priced q LEFT JOIN api_keys ak ON ak.id=$2
  ON CONFLICT(request_id) WHERE request_id IS NOT NULL DO NOTHING RETURNING id,request_id)
  INSERT INTO usage_tokens(log_entry_id,type_id,token_count)
  SELECT a.id,t.id,v.value::integer FROM added a JOIN quantities q ON q.rid=a.request_id
@@ -299,7 +365,7 @@ func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchO
 	if err != nil {
 		return err
 	}
-	input := map[string]string{}
+	input := map[string]batchRequestUsage{}
 	file := batchText(body["input_file_id"])
 	if file == "" {
 		file = b.inputFile
@@ -309,7 +375,9 @@ func (g *Gateway) readBatchOutput(ctx context.Context, p batchProvider, b batchO
 		if err == nil {
 			for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
 				row := parseObject(line)
-				input[batchText(row["custom_id"])] = batchText(parseObject(row["body"])["model"])
+				if id := batchText(row["custom_id"]); id != "" {
+					input[id] = batchRequestMetadata(row)
+				}
 			}
 		}
 	}

@@ -17,6 +17,15 @@ type accountingConfig struct {
 	finalizeBatch, finalizeMax          int64
 }
 
+const defaultEstimateMicroCents = 1_000_000
+
+func (c accountingConfig) estimate() int64 {
+	if c.reservation > 0 {
+		return c.reservation
+	}
+	return defaultEstimateMicroCents
+}
+
 func accountingSetting(key string, defaultValue, minValue int64) int64 {
 	v := os.Getenv("LOGOS_GATEWAY_" + key)
 	if v == "" {
@@ -39,7 +48,7 @@ func loadAccountingConfig() accountingConfig {
 	ttl := accountingSeconds("BUDGET_CACHE_TTL_SECONDS", 15, 0)
 	return accountingConfig{
 		cacheTTL: ttl, cacheStale: max(ttl, accountingSeconds("BUDGET_CACHE_MAX_STALE_SECONDS", 60, 0)),
-		reservation:       accountingSetting("BUDGET_RESERVATION_MICRO_CENTS", 1000000, 0),
+		reservation:       accountingSetting("BUDGET_RESERVATION_MICRO_CENTS", defaultEstimateMicroCents, 0),
 		staleMinutes:      accountingSetting("BUDGET_RESERVATION_STALE_MINUTES", 30, 1),
 		reconcileInterval: accountingSeconds("BUDGET_RESERVATION_RECONCILE_SECONDS", 60, 1),
 		finalizeInterval:  accountingSeconds("COST_FINALIZE_SECONDS", 60, 1),
@@ -93,7 +102,7 @@ func (a *admission) reconcileStale(ctx context.Context) error {
 	_, err := a.db.ExecContext(ctx, `UPDATE log_entry SET timestamp_response=now(),result_status='error',
  settled_cost_micro_cents=0,cost_finalized=true,error_message='gateway reservation abandoned (stale)'
  WHERE result_status IS NULL AND request_id LIKE 'gw-%' AND cost_finalized
- AND settled_cost_micro_cents>0 AND timestamp_response IS NULL
+ AND timestamp_response IS NULL
  AND timestamp_request < now()-make_interval(mins=>$1)`, a.config.staleMinutes)
 	return err
 }
@@ -101,13 +110,30 @@ func (a *admission) reconcileStale(ctx context.Context) error {
 func (a *admission) finalizeUnsettled(ctx context.Context) error {
 	for i := int64(0); i < a.config.finalizeMax; i++ {
 		res, err := a.db.ExecContext(ctx, `UPDATE log_entry le
-   SET settled_cost_micro_cents=coalesce(logos_price_usage(le.model_id,le.provider_id,
-   coalesce(le.timestamp_response,le.timestamp_request),le.service_tier,
-   (SELECT jsonb_object_agg(tt.name,ut.token_count) FROM usage_tokens ut JOIN token_types tt
-    ON tt.id=ut.type_id WHERE ut.log_entry_id=le.id)),nullif($2::bigint,0)),cost_finalized=true
+   SET (settled_cost_micro_cents,classification_statistics)=(WITH priced AS MATERIALIZED (
+   SELECT coalesce(logos_price_recorded_usage(le.id,le.model_id,le.provider_id,
+                           coalesce(le.timestamp_response,le.timestamp_request),le.service_tier,le.result_status::text),
+                   CASE WHEN EXISTS(
+                           SELECT FROM usage_tokens ut JOIN token_types tt ON tt.id=ut.type_id
+                           WHERE ut.log_entry_id=le.id AND tt.name='total_tokens' AND ut.token_count=0)
+                        THEN 0 END) AS amount)
+   SELECT CASE WHEN amount IS NOT NULL OR le.request_id LIKE 'gw-batch-%' THEN amount
+               WHEN le.settled_cost_micro_cents>0 THEN le.settled_cost_micro_cents ELSE $2::bigint END,
+          logos_merge_billing_metadata(le.classification_statistics,jsonb_build_object('issue',
+               CASE WHEN le.request_id LIKE 'gw-batch-%' THEN CASE WHEN amount IS NULL THEN 'unknown_price' END
+                    WHEN EXISTS(SELECT FROM usage_tokens ut JOIN token_types tt ON tt.id=ut.type_id
+                                WHERE ut.log_entry_id=le.id AND tt.name='usage_estimated') THEN 'fallback_missing_usage'
+                    WHEN amount IS NULL THEN
+                       CASE WHEN le.classification_statistics #> '{billing,image_tool}' IS NOT NULL THEN
+                                CASE WHEN le.classification_statistics #> '{billing,image_tool,quantities}'='{}'::jsonb
+                                     THEN 'fallback_missing_usage' ELSE 'fallback_missing_price' END
+                            WHEN EXISTS(SELECT FROM usage_tokens ut JOIN token_types tt ON tt.id=ut.type_id
+                                        WHERE ut.log_entry_id=le.id AND tt.name<>'image_generation_request') THEN 'fallback_missing_price'
+                            ELSE 'fallback_missing_usage' END END))
+   FROM priced),cost_finalized=true
    WHERE le.result_status='success' AND le.cost_finalized=false AND le.id=ANY(ARRAY(
     SELECT id FROM log_entry WHERE result_status='success' AND cost_finalized=false AND request_id LIKE 'gw-%'
-    ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED))`, a.config.finalizeBatch, a.config.reservation)
+    ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED))`, a.config.finalizeBatch, a.config.estimate())
 		if err != nil {
 			return err
 		}

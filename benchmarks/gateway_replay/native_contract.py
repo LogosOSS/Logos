@@ -252,6 +252,8 @@ def probe():
             f"/v1/images/{op}", media_form(fields, "image"), {"Content-Type": "multipart/form-data; boundary=files"}
         )
         assert len(reply["data"]) == 2 and reply["data"][1] == {"url": "second"}
+        assert round(reply["usage"]["cost"] * 1e8) == (4096 if size else 1000)
+        assert reply["usage"]["cost_currency"] == "USD"
         if size:
             assert reply["data"][0]["b64_json"] == "A" * (1024 * 1024 + 128)
         results[f"image-{op}"] = len(reply["data"])
@@ -321,7 +323,7 @@ def ledger(rows):
         elif idx == 17:
             assert row["usage"] == {"billed_requests": 1} and row["cost"] == 731, row
         elif idx in (15, 16):
-            expected = {"billed_requests": 1, "billed_output_images": 2}
+            expected = {"image_generation_request": 1, "billed_output_images": 2}
             if idx == 15:
                 expected["billed_output_pixels"] = 4096
             assert row["usage"] == expected and row["cost"] == (4096 if idx == 15 else 1000), row

@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -116,13 +117,15 @@ func knownPixels(w, h int64) int64 {
 	return w * h
 }
 
+var inputImageSize = regexp.MustCompile(`^([0-9]+)\s*[xX]\s*([0-9]+)$`)
+
 func mediaPixels(p object) int64 {
 	var w, h int64
 	if json.Unmarshal(p["width"], &w) == nil && json.Unmarshal(p["height"], &h) == nil && w > 0 && h > 0 {
 		return knownPixels(w, h)
 	}
 	size := strings.TrimSpace(textOf(p["size"]))
-	if v := imageSize.FindStringSubmatch(size); v != nil && v[0] == size {
+	if v := inputImageSize.FindStringSubmatch(size); v != nil {
 		w, _ = strconv.ParseInt(v[1], 10, 32)
 		h, _ = strconv.ParseInt(v[2], 10, 32)
 		return knownPixels(w, h)

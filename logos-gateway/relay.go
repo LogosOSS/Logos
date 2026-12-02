@@ -163,6 +163,9 @@ func (s *streamWriter) write(b []byte, flush bool) {
 
 func (g *Gateway) stream(ctx context.Context, d deployment, reader *upstreamReader, dst *streamWriter, c *capture, t *timing) error {
 	c.eventStream = true
+	if d.images != nil {
+		return g.relayImages(ctx, d, c, t, reader, reader, imageStreamDestination{dst}, dst)
+	}
 	rd := bufio.NewReaderSize(reader, chunkBytes)
 	var held []byte
 	var translator *dialectStream
@@ -272,9 +275,13 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	}
 	t := timing{}
 	operation := cloudOperation(r.URL.Path, r.Method)
-	c := capture{audioDuration: operation == "audio/transcriptions" || operation == "audio/translations"}
-	failure := ""
 	batchLine := r.Context().Value(batchPriorityKey{}) != nil
+	c := capture{audioDuration: operation == "audio/transcriptions" || operation == "audio/translations"}
+	switch operation {
+	case "responses", "embeddings", "messages", "chat/completions", "completions":
+		c.tokenOperation = true
+	}
+	failure := ""
 	var finishRelay func()
 	defer func() {
 		if finishRelay != nil {
@@ -397,6 +404,13 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		return nil
 	}
 	w.WriteHeader(res.StatusCode)
+	if ok && d.images != nil {
+		c.image = d.images.observe(object{})
+		if c.image == nil {
+			c.image = &imageUsage{model: d.images.toolModel, main: usage{}, tool: usage{}}
+		}
+		c.counts = c.image.main
+	}
 	if !ok {
 		d.images = nil
 		failure = fmt.Sprintf("Upstream HTTP %d", res.StatusCode)
@@ -411,7 +425,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 			case timedOut || errors.Is(context.Cause(ctx), usageDrained) || err == nil:
 				if !timedOut && rd.first.IsZero() {
 					failure = "Provider delivered no response body"
-				} else {
+				} else if !batchLine {
 					c.estimate(k.input)
 				}
 				err = nil
@@ -464,7 +478,7 @@ func (g *Gateway) relayJSON(ctx context.Context, w http.ResponseWriter, d deploy
 		if readErr != nil {
 			return readErr
 		}
-		return relayLargeImage(w, io.MultiReader(bytes.NewReader(body), rd), d.images, c)
+		return g.relayImages(ctx, d, c, t, rd, io.MultiReader(bytes.NewReader(body), rd), w, nil)
 	}
 	if len(body) > 0 {
 		if _, err := w.Write(body); err != nil {

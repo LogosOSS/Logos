@@ -56,7 +56,7 @@ Use a Docker host with enough capacity for the gateway, database, Valkey, worklo
 scratch=$(mktemp -d)
 export GATEWAY_REPLAY_BIN="$scratch/bin"
 mkdir -p "$GATEWAY_REPLAY_BIN"
-git worktree add --detach "$scratch/reference" 2bb398709ed1eab434132c05d2d784aa03c03e9a
+git worktree add --detach "$scratch/reference" 67d04e0c36af6e5fc89df408af221c418c25d948
 mvn -q -f "$scratch/reference/logos-webservice/pom.xml" -DskipTests package
 export GATEWAY_REPLAY_WAR="$scratch/reference/logos-webservice/target/logos-webservice-0.0.1-SNAPSHOT.war"
 export GATEWAY_REPLAY_JRE=eclipse-temurin:25-jre
@@ -69,6 +69,10 @@ go -C benchmarks/gateway_replay build -trimpath -o "$GATEWAY_REPLAY_BIN/upstream
 
 cd benchmarks/gateway_replay
 python3 contract.py run --out "$scratch/contract.json"
+
+# Reproduce the published performance comparison with its original Java build.
+git -C "$scratch/reference" switch --detach 2bb398709ed1eab434132c05d2d784aa03c03e9a
+mvn -q -f "$scratch/reference/logos-webservice/pom.xml" -DskipTests clean package
 python3 measure.py setup
 for pair in 'java 1' 'go 1' 'go 2' 'java 2' 'java 3' 'go 3'; do
   set -- $pair

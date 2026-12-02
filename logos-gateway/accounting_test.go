@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -193,7 +194,159 @@ func TestAccountingPostgres(t *testing.T) {
 			t.Fatalf("row %d: got %d %q finalized=%v payload=%v counts=%d err=%v", id, realCost, realStatus, final, hasPayload, entries, err)
 		}
 	}
+	assertBilling := func(id int, wantCost int64, wantIssue string) {
+		t.Helper()
+		var cost, view int64
+		var issue string
+		err := db.QueryRowContext(ctx, `SELECT le.settled_cost_micro_cents,lc.cost_micro_cents,
+             coalesce(le.classification_statistics #>> '{billing,issue}','') FROM log_entry le
+             JOIN log_entry_cost lc ON lc.log_entry_id=le.id WHERE le.id=$1 AND le.cost_finalized`, id).Scan(&cost, &view, &issue)
+		if err != nil || cost != wantCost || view != cost || issue != wantIssue {
+			t.Fatalf("log %d: stored %d, view %d, issue %q, err %v", id, cost, view, issue, err)
+		}
+	}
 	assertRow(id, 56000, "success", 3, true)
+	t.Run("image tool settled once with both model prices", func(t *testing.T) {
+		var toolModel int
+		if err := db.QueryRowContext(ctx, "INSERT INTO models(name) VALUES($1) RETURNING id", queueID("test-image")).Scan(&toolModel); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = db.Exec("DELETE FROM token_prices WHERE model_id=$1", toolModel)
+			_, _ = db.Exec("DELETE FROM models WHERE id=$1", toolModel)
+		})
+		exec("INSERT INTO model_provider(model_id,provider_id) VALUES ($1,501)", toolModel)
+		exec("INSERT INTO model_aliases(model_id,alias) VALUES ($1,'synthetic-image-alias')", toolModel)
+		t.Cleanup(func() {
+			_, _ = db.Exec("DELETE FROM model_aliases WHERE model_id=$1", toolModel)
+			_, _ = db.Exec("DELETE FROM model_provider WHERE model_id=$1", toolModel)
+		})
+		index, err := g.batchModelIndex(ctx, d.provider)
+		if err != nil || index.image["synthetic-image-alias"] != toolModel {
+			t.Fatalf("unresolved image alias: %v", err)
+		}
+		exec(`INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+		 SELECT id,$1,501,'image',0,'default','2020-01-01',500000 FROM token_types WHERE name='billed_output_images'`, toolModel)
+		response := []byte(`{"usage":{"input_tokens":1000,"output_tokens":300},"output":[{"type":"image_generation_call","result":"A"},{"type":"image_generation_call","result":"B"}]}`)
+		testDeployment := d
+		testDeployment.images = &imageBilling{toolModel: toolModel}
+		var captured capture
+		priced := objectOf(g.observe(ctx, testDeployment, &captured, response, &timing{}, at))
+		var cost float64
+		if err := json.Unmarshal(objectOf(priced["usage"])["cost"], &cost); err != nil || math.Round(cost*1e8) != 57000 {
+			t.Fatalf("observed image price: %f %v", cost, err)
+		}
+		logID := newRow()
+		for range 2 {
+			if err := g.settle(logID, times, captured, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertImage := func(id int, expectedModel int) {
+			t.Helper()
+			var model sql.NullInt64
+			var delivered int
+			err := db.QueryRowContext(ctx, `SELECT classification_statistics #>> '{billing,image_tool,model_id}',
+                 classification_statistics #>> '{billing,image_tool,quantities,billed_output_images}'
+                 FROM log_entry WHERE id=$1`, id).Scan(&model, &delivered)
+			if err != nil || delivered != 2 || model.Valid != (expectedModel != 0) || model.Int64 != int64(expectedModel) {
+				t.Fatalf("image model %v, delivered %d, err %v", model, delivered, err)
+			}
+			if expectedModel != 0 {
+				assertBilling(id, 57_000, "")
+			} else {
+				assertBilling(id, defaultEstimateMicroCents, "fallback_missing_price")
+			}
+		}
+		assertImage(logID, toolModel)
+		testDeployment.images.toolModel = 0
+		priced = objectOf(g.observe(ctx, testDeployment, &captured, response, &timing{}, at))
+		if objectOf(priced["usage"])["cost"] != nil {
+			t.Fatal("unmapped tool received a partial chat price")
+		}
+		unknown := newRow()
+		if err := g.settle(unknown, times, captured, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertImage(unknown, 0)
+		direct := newRow()
+		directCounts := usage{"image_generation_request": 1}
+		if err := g.settle(direct, times, capture{counts: directCounts, image: &imageUsage{main: directCounts}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		assertBilling(direct, defaultEstimateMicroCents, "fallback_missing_usage")
+		exec(`UPDATE log_entry SET cost_finalized=false,settled_cost_micro_cents=NULL,
+                 classification_statistics=classification_statistics #- '{billing,issue}' WHERE id IN ($1,$2,$3)`, logID, unknown, direct)
+		if err := a.finalizeUnsettled(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertImage(logID, toolModel)
+		assertImage(unknown, 0)
+		assertBilling(direct, defaultEstimateMicroCents, "fallback_missing_usage")
+		t.Run("failed Responses event preserves provider usage without a wire price", func(t *testing.T) {
+			testDeployment.images.toolModel = toolModel
+			for _, toolUsed := range []bool{false, true} {
+				nested := objectOf(response)
+				nested["error"] = json.RawMessage(`{"message":"provider failed after inference"}`)
+				nested["status"] = json.RawMessage(`"failed"`)
+				if !toolUsed {
+					delete(nested, "output")
+				}
+				event, _ := json.Marshal(map[string]any{"type": "response.failed", "response": nested})
+				stream := "event: response.failed\r\ndata: " + string(event) + "\r\n\r\n"
+				rd := readUpstream(ctx, strings.NewReader(stream))
+				writer := httptest.NewRecorder()
+				dst := streamWriter{w: writer}
+				cap := capture{image: &imageUsage{model: toolModel, tool: usage{}}}
+				if err := g.stream(ctx, testDeployment, rd, &dst, &cap, &timing{}); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(writer.Body.String(), `"cost"`) || cap.providerError == "" || cap.counts["prompt_tokens"] != 1000 || cap.counts["completion_tokens"] != 300 {
+					t.Fatalf("failure capture=%+v", cap)
+				}
+				failed := newRow()
+				if err := g.settle(failed, times, cap, cap.providerError); err != nil {
+					t.Fatal(err)
+				}
+				if toolUsed {
+					assertImage(failed, toolModel)
+				} else {
+					assertRow(failed, 56000, "error", 2, false)
+				}
+			}
+		})
+		t.Run("large measured pixel count agrees with the client price", func(t *testing.T) {
+			exec(`INSERT INTO token_prices(type_id,model_id,provider_id,unit,min_context_tokens,service_tier,valid_from,price_per_k_unit)
+			 SELECT id,$1,501,'pixel',0,'default','2020-01-01',1000 FROM token_types WHERE name='billed_output_pixels'`, toolModel)
+			depl := d
+			depl.model = toolModel
+			depl.images = &imageBilling{direct: true}
+			var captured capture
+			resp := objectOf(g.observe(ctx, depl, &captured, []byte(`{"usage":{},"data":[{"b64_json":"A","size":"50000x50000"}]}`), &timing{}, at))
+			var usd float64
+			if err := json.Unmarshal(objectOf(resp["usage"])["cost"], &usd); err != nil || usd != 25 {
+				t.Fatalf("measured image cost on the wire: %g %v", usd, err)
+			}
+			id := newRow()
+			exec("UPDATE log_entry SET model_id=$1 WHERE id=$2", depl.model, id)
+			if err := g.settle(id, times, captured, ""); err != nil {
+				t.Fatal(err)
+			}
+			assertBilling(id, 2_500_000_000, "")
+		})
+		batch := batchUsageLine{Request: queueID("test-batch-image"), Model: d.model, Status: "success", Counts: captured.counts, ImageModel: toolModel, Tool: captured.image.tool}
+		t.Cleanup(func() { _, _ = db.Exec("DELETE FROM log_entry WHERE request_id=$1", batch.Request) })
+		for range 2 {
+			if err := g.writeBatchUsage(ctx, batchOwner{provider: d.provider, key: k.id, team: k.team}, []batchUsageLine{batch}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var batchID int
+		if err := db.QueryRowContext(ctx, "SELECT id FROM log_entry WHERE request_id=$1", batch.Request).Scan(&batchID); err != nil {
+			t.Fatal(err)
+		}
+		assertImage(batchID, toolModel)
+	})
 	var reason, label, tier string
 	err = db.QueryRowContext(ctx, `SELECT reasoning_effort,input_payload->>'input',service_tier FROM log_entry WHERE id=$1`, id).Scan(&reason, &label, &tier)
 	if err != nil || reason != "high" || label != "fixture" || tier != "default" {
@@ -245,10 +398,66 @@ func TestAccountingPostgres(t *testing.T) {
 	if err != nil || !denied {
 		t.Fatalf("missing recorded rejection: %v", err)
 	}
-	a.config.reservation = 0
-	if id, err := g.reserve(ctx, k, d, time.Now()); id != 0 || err != nil {
-		t.Fatalf("zero reservation returned %d: %v", id, err)
-	}
+	t.Run("disabled hold retains the log and books only successful estimates", func(t *testing.T) {
+		a.config.reservation = 0
+		t.Cleanup(func() { a.config.reservation = defaultEstimateMicroCents })
+		for _, tc := range []struct {
+			label   string
+			capture capture
+			failure string
+			cost    int64
+			issue   string
+		}{
+			{"missing usage", capture{}, "", defaultEstimateMicroCents, "fallback_missing_usage"},
+			{"unpriced usage", capture{counts: usage{"integration_metric": 1}}, "", defaultEstimateMicroCents, "fallback_missing_price"},
+			{"unpriced tool", capture{counts: c.counts, image: &imageUsage{tool: usage{"billed_output_images": 1}}}, "", defaultEstimateMicroCents, "fallback_missing_price"},
+			{"empty direct image", capture{counts: usage{"image_generation_request": 1}, image: &imageUsage{}}, "", defaultEstimateMicroCents, "fallback_missing_usage"},
+			{"reported zero", capture{nothing: true}, "", 0, ""},
+			{"error", capture{}, "upstream unavailable", 0, ""},
+			{"unmeasured failure", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "upstream unavailable", 0, ""},
+			{"priced usage", c, "", 56_000, ""},
+			{"estimated tokens", capture{counts: usage{"prompt_tokens": 1000, "usage_estimated": 1}}, "", 20_000, "fallback_missing_usage"},
+		} {
+			t.Run(tc.label, func(t *testing.T) {
+				id := newRow()
+				var held sql.NullInt64
+				if err := db.QueryRowContext(ctx, `SELECT settled_cost_micro_cents FROM log_entry WHERE id=$1`, id).Scan(&held); err != nil || held.Valid {
+					t.Fatalf("expected a log without a hold, got %v, err %v", held, err)
+				}
+				exec(`UPDATE log_entry SET classification_statistics='{"retained":true}' WHERE id=$1`, id)
+				if err := g.settle(id, times, tc.capture, tc.failure); err != nil {
+					t.Fatal(err)
+				}
+				assertBilling(id, tc.cost, tc.issue)
+				var retained bool
+				if err := db.QueryRowContext(ctx, `SELECT classification_statistics->>'retained' FROM log_entry WHERE id=$1`, id).Scan(&retained); err != nil || !retained {
+					t.Fatal("classification data lost at settlement", err)
+				}
+			})
+		}
+		id := newRow()
+		exec("UPDATE log_entry SET timestamp_request=now()-interval '2 days' WHERE id=$1", id)
+		if err := a.reconcileStale(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertRow(id, 0, "error", 0, false)
+	})
+	t.Run("estimates use the actual hold then the current estimate setting", func(t *testing.T) {
+		t.Cleanup(func() { a.config.reservation = defaultEstimateMicroCents })
+		for _, held := range []int64{0, 12345} {
+			a.config.reservation = held
+			id := newRow()
+			a.config.reservation = 78_900
+			if err := g.settle(id, times, capture{}, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := held
+			if want == 0 {
+				want = a.config.reservation
+			}
+			assertBilling(id, want, "fallback_missing_usage")
+		}
+	})
 	if err := g.settle(0, times, c, ""); err != nil {
 		t.Fatal(err)
 	}

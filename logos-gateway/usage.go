@@ -17,10 +17,13 @@ import (
 type usage map[string]int64
 
 type capture struct {
+	image                                 *imageUsage
 	meter                                 *operationMeter
 	counts                                usage
 	tier, providerError, eventType        string
 	eventStream, final, terminal, nothing bool
+	nativeZeroInput                       bool
+	tokenOperation, meteredZero           bool
 	audioDuration                         bool
 	outputChars                           int64
 	responseBody                          []byte
@@ -86,7 +89,8 @@ func normalize(raw map[string]json.RawMessage) usage {
 			continue
 		}
 		switch name {
-		case "approximate_total", "eval_count", "eval_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration", "total_duration":
+		case "approximate_total", "eval_count", "eval_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration", "total_duration",
+			"usage_estimated", "provider_delivered_nothing":
 			continue
 		case "cache_read_input_tokens", "cacheReadInputTokens", "cache_creation_input_tokens", "cacheCreationInputTokens", "cacheWriteInputTokens":
 			out["usage_shape_disjoint"] = 1
@@ -138,6 +142,33 @@ func tokenCount(raw json.RawMessage) (int64, bool) {
 	return n, valid
 }
 
+// A single missing or zero component cannot establish that the provider delivered no tokens.
+func reportedZeroUsage(reported jsonObject, counts usage, zeroInput bool) bool {
+	for name, count := range counts {
+		if name != "usage_shape_disjoint" && count > 0 {
+			return false
+		}
+	}
+	var output bool
+	for name, raw := range reported {
+		if count, valid := tokenCount(raw); !valid || count != 0 {
+			continue
+		}
+		if alias, ok := aliases[name]; ok {
+			name = alias
+		}
+		switch name {
+		case "total_tokens":
+			return true
+		case "prompt_tokens":
+			zeroInput = true
+		case "completion_tokens":
+			output = true
+		}
+	}
+	return zeroInput && output
+}
+
 func normalizeCacheWrites(raw jsonObject, out usage) {
 	if split := objectOf(raw["cache_creation"]); split != nil {
 		out["usage_shape_disjoint"] = 1
@@ -173,8 +204,10 @@ func normalizeCacheWrites(raw jsonObject, out usage) {
 // Disconnect estimates use UTF-16 code units for the request and Unicode
 // code points for generated output, matching the gateway's billing convention.
 func (c *capture) estimate(request []byte) {
+	if c.image != nil {
+		return
+	}
 	if c.final {
-		c.nothing = len(c.counts) == 0
 		return
 	}
 	var units int64
@@ -326,12 +359,25 @@ func (c *capture) event(root, nested jsonObject, typ string) {
 }
 
 func settled(raw jsonObject) bool {
-	for _, key := range []string{"prompt_tokens", "input_tokens", "inputTokens", "promptTokens", "total_tokens"} {
+	for _, key := range []string{"prompt_tokens", "input_tokens", "inputTokens", "promptTokens", "promptTokenCount", "total_tokens", "totalTokens", "totalTokenCount"} {
 		if _, ok := raw[key]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+// A zero token report cannot settle an image, search, or other separately measured operation.
+func (c *capture) onlyTextUnits() bool {
+	if !c.tokenOperation || c.meter == nil {
+		return false
+	}
+	for name, n := range c.meter.counts {
+		if n > 0 && name != "billed_requests" && name != "billed_input_characters" && name != "billed_output_characters" {
+			return false
+		}
+	}
+	return true
 }
 
 func geminiFinished(target jsonObject) bool {
@@ -379,7 +425,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		c.tier = strings.ToLower(tier)
 	}
 	target := root
-	nestedTarget := nested["usage"] != nil || nested["usageMetadata"] != nil
+	nestedTarget := nested["usage"] != nil || nested["usageMetadata"] != nil || (d.images != nil && c.eventStream && nested != nil)
 	if nestedTarget {
 		target = nested
 	}
@@ -391,19 +437,16 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		gemini = len(latest) > 0
 	}
 	settledMetadata := gemini && (!c.eventStream || geminiFinished(target))
-	if len(latest) > 0 && typ != "message_start" && (!gemini || settledMetadata) {
-		c.final = true
-	}
 	counts := normalize(latest)
-	if d.images != nil && !c.eventStream && root["error"] == nil {
-		counts = d.images.quantities(counts, imageCount(root["data"]))
-	}
 	if c.audioDuration {
 		counts = audioCounts(root, latest, counts)
 	}
 	nativeStream := c.eventStream && (d.dialect == fromMessages || d.dialect == nativeMessages)
 	if nativeStream && typ == "message_start" {
-		c.counts = normalize(objectOf(objectOf(root["message"])["usage"]))
+		startUsage := objectOf(objectOf(root["message"])["usage"])
+		c.counts = normalize(startUsage)
+		input, present := tokenCount(startUsage["input_tokens"])
+		c.nativeZeroInput = present && input == 0
 		return raw
 	}
 	if nativeStream && typ == "message_delta" {
@@ -415,11 +458,33 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		}
 		counts = c.counts
 	}
-	if len(counts) == 0 {
+	imageEvent := d.images != nil &&
+		(target["usage"] != nil || target["data"] != nil || target["output"] != nil || target["tool_usage"] != nil || strings.HasSuffix(typ, ".completed"))
+	if imageEvent {
+		c.image = d.images.observe(target)
+		if c.image != nil {
+			counts = c.image.main
+			c.final = true
+		}
+	}
+	if len(latest) > 0 && (!gemini || settledMetadata) {
+		zero := c.image == nil && reportedZeroUsage(latest, counts, nativeStream && c.nativeZeroInput)
+		c.nothing = zero && c.meter == nil
+		c.meteredZero = zero && c.onlyTextUnits()
+		if typ != "message_start" && (len(counts) != 0 || c.nothing || c.meteredZero) {
+			c.final = true
+		}
+	}
+	if len(counts) == 0 && !c.nothing && !c.meteredZero && (!imageEvent || c.image == nil) {
 		return raw
 	}
 	c.counts = counts
-	if (!settled(reported) && !settledMetadata && !(nativeStream && typ == "message_delta" && len(reported) > 0)) || g.db == nil {
+	// A failed Responses event still reports work the provider performed.
+	// Keep its measured counts for settlement and forward the original usage.
+	if d.images != nil && (c.providerError != "" || textOf(target["status"]) == "failed") {
+		return raw
+	}
+	if g.db == nil || (!imageEvent && !settledMetadata && !settled(reported) && !(nativeStream && typ == "message_delta" && len(reported) > 0)) {
 		return raw
 	}
 
@@ -430,12 +495,21 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		}
 	}
 	c.meter.addTo(billable)
-	if len(billable) == 0 {
-		return raw
-	}
 	canonical, _ := json.Marshal(billable)
 	var cost sql.NullInt64
-	err := g.db.QueryRowContext(ctx, `SELECT logos_price_usage($1,$2,$3,nullif($4,''),$5::jsonb)`, d.model, d.provider, optionalTime(time.Now()), c.tier, string(canonical)).Scan(&cost)
+	var err error
+	if c.nothing {
+		cost = sql.NullInt64{Valid: true}
+	} else if imageEvent && c.image != nil {
+		err = g.db.QueryRowContext(ctx, `SELECT logos_price_image_request($1,$2,$3,nullif($4,''),$5::jsonb,nullif($6::int,0),$7::jsonb)`,
+			d.model, d.provider, optionalTime(time.Now()), c.tier, string(canonical), c.image.model, c.image.toolJSON()).Scan(&cost)
+	} else {
+		err = g.db.QueryRowContext(ctx, `SELECT logos_price_usage($1,$2,$3,nullif($4,''),$5::jsonb)`, d.model, d.provider, optionalTime(time.Now()), c.tier, string(canonical)).Scan(&cost)
+	}
+	// Price real request or character tariffs first, including when the provider reports zero tokens.
+	if err == nil && !cost.Valid && c.meteredZero {
+		cost = sql.NullInt64{Valid: true}
+	}
 	if err != nil || !cost.Valid {
 		return raw
 	}

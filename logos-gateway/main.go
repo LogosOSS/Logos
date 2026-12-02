@@ -469,7 +469,7 @@ func (g *Gateway) forwardNamed(w http.ResponseWriter, r *http.Request, k gateway
 	if g.serveCached(w, r, &k, d, fields, op, arrived) {
 		return
 	}
-	d.extraHeaders, denied = g.imageHeaders(r.Context(), k.id, d, fields)
+	d.extraHeaders, denied = g.imageHeaders(r.Context(), k.id, &d, fields)
 	if denied == nil {
 		k.budget, denied = g.admission.check(r.Context(), k, policy, d, len(body))
 	}

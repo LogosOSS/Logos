@@ -31,23 +31,32 @@ func (s *priceStub) Prepare(string) (driver.Stmt, error) {
 func (s *priceStub) Close() error              { return nil }
 func (s *priceStub) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
 func (s *priceStub) QueryContext(_ context.Context, sql string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.HasPrefix(sql, "INSERT INTO log_entry") {
+		return &stubResult{value: int64(1)}, nil
+	}
+	if strings.Contains(sql, "SELECT known FROM complete") {
+		return &stubResult{value: true}, nil
+	}
 	if !strings.Contains(sql, "logos_price_usage") {
 		return nil, errors.New("unexpected query")
 	}
 	s.calls = args
-	return &fixedPrice{}, s.err
+	return &stubResult{value: int64(30000000)}, s.err
 }
 
-type fixedPrice struct{ sent bool }
+type stubResult struct {
+	value driver.Value
+	sent  bool
+}
 
-func (f *fixedPrice) Columns() []string { return []string{"cost"} }
-func (f *fixedPrice) Close() error      { return nil }
-func (f *fixedPrice) Next(values []driver.Value) error {
+func (f *stubResult) Columns() []string { return []string{"result"} }
+func (f *stubResult) Close() error      { return nil }
+func (f *stubResult) Next(values []driver.Value) error {
 	if f.sent {
 		return io.EOF
 	}
 	f.sent = true
-	values[0] = int64(30000000)
+	values[0] = f.value
 	return nil
 }
 
@@ -226,7 +235,8 @@ func (fn relayRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 // The provider returns a response header, then stays silent until canceled.
 func TestSilentProviderDrainReleasesOwner(t *testing.T) {
 	started := make(chan struct{})
-	g := &Gateway{admission: &admission{}, drainTimeout: 20 * time.Millisecond}
+	g := relayTestGateway(t)
+	g.drainTimeout = 20 * time.Millisecond
 	g.client.Transport = relayRoundTripper(func(r *http.Request) (*http.Response, error) {
 		pr, pw := io.Pipe()
 		go func() { <-r.Context().Done(); _ = pw.CloseWithError(context.Cause(r.Context())) }()
@@ -255,8 +265,15 @@ func TestSilentProviderDrainReleasesOwner(t *testing.T) {
 	}
 }
 
+func relayTestGateway(t *testing.T) *Gateway {
+	t.Helper()
+	db := sql.OpenDB(&priceStub{})
+	t.Cleanup(func() { db.Close() })
+	return &Gateway{db: db, admission: &admission{}}
+}
+
 func TestProviderHeadersAndMethod(t *testing.T) {
-	g := &Gateway{admission: &admission{}}
+	g := relayTestGateway(t)
 	g.client.Transport = relayRoundTripper(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodPut || r.Header.Get("Authorization") != "Bearer provider" || r.Header.Get("X-Image-Deployment") != "image" || r.Header.Get("logos-key") != "" || r.Header.Get("Cookie") != "" {
 			t.Fatalf("upstream headers %v method %s", r.Header, r.Method)
@@ -274,7 +291,7 @@ func TestProviderHeadersAndMethod(t *testing.T) {
 }
 
 func TestIncompleteProviderBodyAbortsCommittedResponse(t *testing.T) {
-	g := &Gateway{admission: &admission{}}
+	g := relayTestGateway(t)
 	g.client.Transport = relayRoundTripper(func(*http.Request) (*http.Response, error) {
 		body := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}, Body: io.NopCloser(body)}, nil
