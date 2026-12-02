@@ -72,6 +72,22 @@ class GatewayImageUsageTest {
     }
 
     @Test
+    void failedResponsesRetainReportedUsageWithoutEnrichingTheError() throws Exception {
+        String body = """
+            {"type":"response.failed","response":{"status":"failed","error":{"message":"generation stopped"},
+            "usage":{"input_tokens":11,"output_tokens":4},"tool_usage":{"image_gen":{"output_tokens":2}}}}
+            """.replace("\n", "");
+        var capture = send("event: response.failed\ndata: " + body + "\n\n", true, tool,
+            (image, tier) -> { throw new AssertionError("A failed response must not be enriched"); });
+        assertThat(capture.upstreamError()).contains("generation stopped");
+        assertThat(capture.usage()).containsEntry("prompt_tokens", 11L).containsEntry("completion_tokens", 4L);
+        assertThat(capture.imageUsage().tool()).containsEntry("completion_tokens", 2L);
+        String data = wire.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("data:"))
+            .findFirst().orElseThrow().substring(5);
+        assertThat(json.readTree(data)).isEqualTo(json.readTree(body));
+    }
+
+    @Test
     void unknownPriceLeavesUsageWithoutACostAndPreservesOriginalCounts() throws Exception {
         var cap = send("{\"usage\":{\"output_tokens\":3},\"data\":[{\"url\":\"example\"}]}",
             false, direct, (image, tier) -> OptionalDouble.empty());

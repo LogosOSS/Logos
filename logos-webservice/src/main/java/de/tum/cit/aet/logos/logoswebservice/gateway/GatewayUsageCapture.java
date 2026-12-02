@@ -170,7 +170,7 @@ final class GatewayUsageCapture extends OutputStream {
         String tier = GatewayUsageExtractor.serviceTier(node);
         if (tier != null) serviceTier = tier;
         boolean terminal = node.has("usage") || node.has("data") || node.has("output") || node.has("tool_usage");
-        if (!terminal || node.hasNonNull("error")) return OptionalDouble.empty();
+        if (!terminal) return OptionalDouble.empty();
         GatewayImageUsage found = imageRequest.observe(node);
         if (found != null) {
             imageUsage = found;
@@ -179,6 +179,10 @@ final class GatewayUsageCapture extends OutputStream {
             if (node.path("output").isArray() || node.has("usage")) imageUsage = null;
             Map<String, Long> counts = GatewayUsageExtractor.fromEnvelope(node);
             if (!counts.isEmpty()) usage = counts;
+        }
+        // Keep measured work for failure settlement without adding a price to the error response.
+        if (upstreamError != null || node.hasNonNull("error") || "failed".equals(node.path("status").asText())) {
+            return OptionalDouble.empty();
         }
         try {
             if (imageUsage != null) {
