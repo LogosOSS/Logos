@@ -1,0 +1,37 @@
+{
+  "traffic": {
+    "source": {
+      "type": "trace",
+      "format": "mooncake",
+      "paths": [
+        "workload.jsonl"
+      ],
+      "block_size": 16
+    },
+    "load": {
+      "type": "concurrency",
+      "concurrency": 8
+    }
+  },
+  "engine": {
+    "mode": "aggregated",
+    "model": "Qwen/Qwen3-8B",
+    "hardware": "h200_sxm",
+    "backend": "vllm",
+    "backend_version": "0.30.0",
+    "workers": {
+      "aggregated": {
+        "parallelism": {
+          "tensor": 1
+        },
+        "scheduler": {
+          "max_sequences": 8,
+          "max_batched_tokens": 2048
+        },
+        "kv_cache": {
+          "prefix_caching": false
+        }
+      }
+    }
+  }
+}

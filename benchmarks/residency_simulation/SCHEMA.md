@@ -14,7 +14,7 @@ LOGOS_RESIDENCY_POLICY: ${E2E_RESIDENCY_POLICY:-demand}
 
 | Variable | Role |
 |---|---|
-| `E2E_RESIDENCY_POLICY` | `demand` or `lru` (matrix leg) |
+| `E2E_RESIDENCY_POLICY` | `demand`, `lru` or `simple` (matrix leg) |
 | `E2E_SIM_REPORT_PATH` | Absolute path of the JSON file to write |
 | `E2E_SIM_SOURCE_SHA` | Expected 40-hex PR-head SHA. Emitter must `git rev-parse HEAD` and verify it matches this value — do not trust the merge-ref `GITHUB_SHA` blindly. |
 
@@ -69,13 +69,13 @@ LOGOS_BENCH_PR_COMMENT_DRY_RUN=1 \
 ```
 
 
-The optional `performance` object contains the independent short performance
-matrix. CI requires it through `LOGOS_SIM_REQUIRE_PERFORMANCE=1`. Its source SHA,
+The optional `performance` object holds results from the local synthetic timing
+runner. Set `LOGOS_SIM_REQUIRE_PERFORMANCE=1` to require this object when
+checking a local report. If the object is present, its source SHA,
 policy, complete matrix, per-case workload hash, finite latency quantiles and
 nonempty VRAM evidence are validated. The aggregate rejects different timing
 profiles, factors, offered rates or workload hashes across policy legs.
 Raw outcomes and lifecycle events stay in `performance.cases`; summaries include
 TTFT, TTLT and time-to-outcome p50/p95/p99, cold loads, sleeps, wakes, rejected
 wakes (507), lane switches and VRAM violations. Timing provenance and assumptions
-are retained with the measurements. The short CI matrix is distinct from the
-longer local matrix documented in `e2e/tests/benchmark/README.md`.
+are retained with the measurements. See the [local runner documentation](../../e2e/tests/benchmark/README.md#local-synthetic-performance-comparison).

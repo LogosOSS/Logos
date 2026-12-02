@@ -105,6 +105,7 @@ updates:
       - "/e2e"
       - "/tools/pre-commit"
       - "/benchmarks"
+      - "/benchmarks/aisim"
       - "/benchmarks/gateway_concurrency"
     schedule:
       interval: "weekly"
@@ -124,6 +125,7 @@ updates:
   - package-ecosystem: "docker"
     directories:
       - "/agent-gateway"
+      - "/benchmarks/aisim"
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"

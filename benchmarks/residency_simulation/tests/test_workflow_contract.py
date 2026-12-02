@@ -52,6 +52,17 @@ def test_simulate_checks_out_pr_head_not_default_merge(workflow: dict):
     assert env["LOGOS_SIM_SOURCE_SHA"] == "${{ github.event.pull_request.head.sha }}"
 
 
+def test_policy_matrix_runs_integrated_functional_gates(workflow: dict):
+    simulate = workflow["jobs"]["simulate"]
+    assert set(simulate["strategy"]["matrix"]["residency_policy"]) == {"demand", "lru", "simple"}
+    commands = "\n".join(step.get("run", "") for step in simulate["steps"])
+    assert "tests/node/test_benchmark_topology_stack.py" in commands
+    assert "harness.stack.run_phased_benchmark" in commands
+    assert "--check --policy-file" in commands
+    assert "harness.stack.run_performance_benchmark" not in commands
+    assert "LOGOS_SIM_REQUIRE_PERFORMANCE" not in _WORKFLOW.read_text(encoding="utf-8")
+
+
 def test_aggregate_also_checks_out_pr_head(workflow: dict):
     agg = workflow["jobs"]["aggregate"]
     assert agg["if"] == "always()"

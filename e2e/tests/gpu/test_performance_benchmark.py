@@ -3,9 +3,10 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from harness.gpusim.performance import DEFAULT_PROFILE, PerformanceTiming, load_timing_profile
-from harness.stack.run_performance_benchmark import build_schedule, percentile, summarize
+from harness.stack.run_performance_benchmark import build_schedule, percentile, run_requests, summarize
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -61,6 +62,27 @@ def test_failed_requests_do_not_become_success_latency_samples():
     assert summary["wake_rejected"] == 1
     assert summary["lane_switches"] == 1
     assert percentile([], 0.99) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("omit", [None, "text", "finish", "done"])
+async def test_stream_requires_content_finish_reason_and_done(monkeypatch, omit):
+    events = {
+        "text": '{"choices":[{"delta":{"content":"hi"}}]}',
+        "finish": '{"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        "done": "[DONE]",
+    }
+
+    def respond(request):
+        assert json.loads(request.content)["stream"] is True
+        body = "".join(f"data: {event}\n\n" for name, event in events.items() if name != omit)
+        return httpx.Response(200, text=body)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+    schedule = build_schedule("burst", 5, 42, 1, load_timing_profile())
+    (result,) = await run_requests(schedule[:1], url="http://test", speed=1, timeout_s=5)
+    assert result["ok"] is (omit is None)
 
 
 def test_profile_rejects_invalid_rates(tmp_path):

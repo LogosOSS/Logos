@@ -1,0 +1,1 @@
+aisim @ https://pypi.nvidia.com/aisim/aisim-0.14.0-cp311-abi3-manylinux_2_28_x86_64.whl#sha256=7d3aee35c648b5ea204cc7c924d7ff966a633c0acd6832a6b544a35f6eaf2fc0
