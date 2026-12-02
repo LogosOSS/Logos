@@ -10,16 +10,16 @@ def result(runs, report):
     measured = [run for run in runs if run["id"] in successful and complete(run)]
     if not measured:
         return {}
-    by_id = {run["id"]: run for run in measured}
+    by_id = {run["id"]: run for run in runs}
     adopted = next((item.get("benchmark_id") for item in report if item.get("status") == "adopted"), None)
-    selected = by_id.get(adopted)
+    selected = next((run for run in measured if run["id"] == adopted), None)
     if selected is None:
         baseline = next(
             (
-                run
+                by_id[config["baseline_id"]]
                 for run in measured
-                if run["configuration"].get("nightly", {}).get("baseline_id") == run["id"]
-                and run["configuration"]["nightly"].get("selection_policy") == SELECTION_POLICY
+                if (config := run["configuration"].get("nightly") or {}).get("selection_policy") == SELECTION_POLICY
+                and config.get("baseline_id") in by_id
             ),
             None,
         )
@@ -34,7 +34,13 @@ def result(runs, report):
                 and run["configuration"]["nightly"].get("baseline_id") == baseline["id"]
                 and eligible(run, baseline)
             ]
-            selected = min(candidates, key=lambda run: (median_latency(run), run["id"]), default=baseline)
+            selected = min(
+                candidates,
+                key=lambda run: (median_latency(run), run["id"]),
+                default=baseline if baseline["id"] in successful else None,
+            )
+            if selected is None:
+                return {}
         else:
             # Older rounds stored throughput as their selection objective.
             legacy = [

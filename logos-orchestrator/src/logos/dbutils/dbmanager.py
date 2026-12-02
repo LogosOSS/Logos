@@ -757,6 +757,8 @@ class DBManager:
         user_id: Optional[int],
         environment: Optional[str],
         status: str = JobStatus.PENDING.value,
+        *,
+        commit: bool = True,
     ) -> int:
         """
         Persist a new async job with profile isolation.
@@ -778,7 +780,8 @@ class DBManager:
                 "env": environment,
             },
         ).fetchone()
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return row.id
 
     def get_model_provider_benchmark_target(self, model_provider_id: int) -> Optional[Dict[str, Any]]:

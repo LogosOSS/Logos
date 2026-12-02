@@ -33,6 +33,7 @@ from logos.benchmarks.huggingface_datasets import dataset_metadata, search_datas
 from logos.benchmarks.nightly import (
     NIGHTLY_BASELINE_CONFIG,
     NIGHTLY_CONTEXT,
+    NIGHTLY_JOB_KIND,
     PROGRESS,
     NightlyCapacityDeferred,
     NightlyStopped,
@@ -792,7 +793,10 @@ async def internal_run_model_benchmark(data: InternalBenchmarkRequest, request: 
                     team_id=None,
                     user_id=None,
                     environment="model-provider-benchmark",
+                    commit=NIGHTLY_JOB_KIND.get() is None,
                 )
+                if kind := NIGHTLY_JOB_KIND.get():
+                    nightly_store.journal_job(db, data.model_provider_id, job_id, kind)
                 if not NIGHTLY_CONTEXT.get() and _main._maintenance_coordinator:
                     nightly_store.claim_benchmark(db, job_id, provider_id)
                 break

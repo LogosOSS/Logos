@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import math
+from importlib.metadata import PackageNotFoundError, version
 
 from logos.benchmarks.configuration import ServingOverrides, canonical_kv_cache_dtype
 from logos.benchmarks.workloads import canonical
@@ -69,6 +70,96 @@ def context(current, snapshot, workload, previous):
         "source_selection": source_selection,
         "workload": {key: workload[key] for key in ("id", "name", "request_count", "provenance")},
     }
+
+
+def baseline_key(schedule, search, settings, recovery, snapshot, lane):
+    """Fingerprint a frozen replay on the original lane in this particular window."""
+    runtime = snapshot.get("runtime") or {}
+    hardware = runtime.get("devices") or {}
+    worker_version = runtime.get("version_checksum")
+    if worker_version in (None, "", "unknown"):
+        worker_version = runtime.get("service_version")
+    config = recovery["lane_config"]
+    placement = lane.get("occupied_gpu_devices") or lane.get("effective_gpu_devices") or config.get("gpu_devices")
+    devices = hardware.get("devices") or []
+    if (
+        not settings.workload_id
+        or not schedule.get("last_run_date")
+        or schedule.get("last_run_window_revision") is None
+        or schedule["last_run_window_revision"] != schedule.get("window_revision")
+        or not worker_version
+        or not lane.get("nightly_vllm_version")
+        or not lane.get("nightly_engine_fingerprint")
+        or not config.get("vllm_config")
+        or not placement
+        or not (hardware.get("telemetry_available") or hardware.get("nvidia_smi_available"))
+        or not devices
+        or hardware.get("degraded_reason")
+        or any(
+            not device.get("device_id") or not device.get("name") or not _positive(device.get("memory_total_mb"))
+            for device in devices
+        )
+    ):
+        return None
+    try:
+        engine_version = version("guidellm")
+    except PackageNotFoundError:
+        return None
+    identity = {
+        "guidellm_version": engine_version,
+        "date": str(schedule["last_run_date"]),
+        "window_revision": schedule["last_run_window_revision"],
+        "series": search["series_key"],
+        "replay": settings.model_dump(exclude={"serving_overrides"}),
+        "provider": recovery["provider_id"],
+        "model": recovery["model"],
+        "lane_id": recovery["lane_id"],
+        "original_lane_config": config,
+        "placement": placement,
+        "worker_version": worker_version,
+        "worker_started": runtime.get("process_started_at"),
+        "vllm_version": lane["nightly_vllm_version"],
+        "engine_settings": lane["nightly_engine_fingerprint"],
+        "devices": [
+            {
+                **{key: device.get(key) for key in ("device_id", "name", "kind", "health", "memory_total_mb")},
+                "index": (device.get("extra") or {}).get("index"),
+                "capability": (device.get("extra") or {}).get("compute_capability"),
+            }
+            for device in devices
+        ],
+    }
+    return hashlib.sha256(canonical(identity).encode()).hexdigest()
+
+
+def reusable_baseline(run, search, settings, current):
+    """Recheck the recorded reference itself before skipping a measurement."""
+    if not run or not search.get("baseline_key"):
+        return False
+    config = run["configuration"]
+    nightly = config.get("nightly") or {}
+    return (
+        nightly.get("baseline_key") == search["baseline_key"]
+        and nightly.get("baseline_id") == run["id"]
+        and nightly.get("selection_source") == "baseline"
+        and nightly.get("parameters") == {}
+        and _positive(nightly.get("measurement_seconds"))
+        and nightly.get("series_key") == search["series_key"]
+        and config.get("workload", {}).get("id") == settings.workload_id
+        and run["sample_size"] == settings.samples
+        and config.get("serving") == current
+        and eligible(run, run)
+    )
+
+
+def round_baseline_id(report):
+    """Resolve the measured reference for new rounds and historical reports."""
+    for row in report:
+        if row.get("configuration") == 1 and row.get("status") == "success":
+            return row.get("benchmark_id")
+        if row.get("kind") in {"trial", "confirmation"} and row.get("baseline_id"):
+            return row["baseline_id"]
+    return None
 
 
 def _positive(value):
@@ -268,10 +359,7 @@ def select_state(search, runs, report):
     """Persist an observed winner, not production adoption or a statistical claim."""
     state = copy.deepcopy(search["state"])
     by_id = {run["id"]: run for run in runs}
-    baseline_id = next(
-        (row.get("benchmark_id") for row in report if row.get("configuration") == 1 and row.get("status") == "success"),
-        None,
-    )
+    baseline_id = round_baseline_id(report)
     baseline = by_id.get(baseline_id)
     if baseline is None or not eligible(baseline, baseline):
         return state
@@ -299,10 +387,7 @@ def select_state(search, runs, report):
 
 def adoption_candidate(search, runs, report):
     """Select only a measured improvement over this round's production baseline."""
-    baseline_id = next(
-        (row.get("benchmark_id") for row in report if row.get("configuration") == 1 and row.get("status") == "success"),
-        None,
-    )
+    baseline_id = round_baseline_id(report)
     baseline = next((run for run in runs if run["id"] == baseline_id), None)
     if baseline is None or not eligible(baseline, baseline):
         return None

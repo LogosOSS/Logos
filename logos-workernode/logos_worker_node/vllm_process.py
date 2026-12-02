@@ -50,6 +50,7 @@ from logos_worker_node.models import (
     WorkerConfig,
     model_uses_sharded_checkpoint,
 )
+from logos_worker_node.profile_fingerprint import key_hash
 from logos_worker_node.request_content import DISABLED_MEDIA_DOMAIN
 from logos_worker_node.serving_settings import launch_settings, observed_cache_dtype
 from logos_worker_node.vllm_compat import (
@@ -694,6 +695,7 @@ class VllmProcessHandle:
         self._lane_config: LaneConfig | None = None
         self.launch_settings: dict[str, str] | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._launch_engine_fingerprint: str | None = None
         self._http: httpx.AsyncClient | None = None
         self._log_task: asyncio.Task | None = None
         self._recent_logs: deque[str] = deque(maxlen=200)
@@ -876,6 +878,8 @@ class VllmProcessHandle:
         # BEFORE building the command — sets self._sharded_model_dir on success.
         self._sharded_model_dir = None
         await self._maybe_prepare_sharded_checkpoint(lane_config)
+        self._launch_engine_fingerprint = None
+        engine_fingerprint = self._engine_fingerprint()
         cmd = self._build_cmd(lane_config)
         self._require_c_compiler()
         self._require_nvcc(lane_config)
@@ -926,6 +930,7 @@ class VllmProcessHandle:
 
         self.launch_settings = launch_settings(cmd)
         self._last_cold_load_s = asyncio.get_event_loop().time() - _spawn_t0
+        self._launch_engine_fingerprint = engine_fingerprint
         logger.info(
             "[%s] Cold load completed in %.1f s",
             self.lane_id,
@@ -961,6 +966,19 @@ class VllmProcessHandle:
         else:
             self._stuck_vram = False
         return self.status()
+
+    def _engine_fingerprint(self) -> str:
+        # Per-model overrides are already applied to the lane_config in the status.
+        return key_hash(self._vllm_engine_config.model_dump(mode="json", exclude={"model_overrides"}))
+
+    @property
+    def nightly_engine_fingerprint(self) -> str | None:
+        """Identify the live engine settings only while a new trial would use the same settings."""
+        if self._process is None or self._process.returncode is not None:
+            return None
+        if self._launch_engine_fingerprint != self._engine_fingerprint():
+            return None
+        return self._launch_engine_fingerprint
 
     @property
     def last_cold_load_s(self) -> float | None:
