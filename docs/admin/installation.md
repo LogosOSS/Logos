@@ -94,8 +94,7 @@ docker build -t "$REGISTRY/logos-rate-gateway:$IMAGE_TAG" -f rate-limit-gateway/
 
 The full stack needs all eight images. `logos-rate-gateway` is the only router
 on the public entrypoints. Without it, the stack serves no public traffic. If
-the `logos-agent-workspace` image is absent, the agent runner refuses to start
-a session.
+the agent profile is enabled, start the dedicated worker with pinned images. See the [dedicated agent worker guide](agent-worker.md).
 
 Set the same `REGISTRY` and `IMAGE_TAG` in `.env`, then start the stack. Build
 the worker node image on the GPU host instead (see the worker node guide):
@@ -136,8 +135,8 @@ The production stack keeps the following data:
 | --- | --- | --- |
 | `postgres_data` | named volume | PostgreSQL data |
 | `data_volume` | named volume | orchestrator working data (`/src/logos`) |
-| `agent_artifacts` | named volume | agent session artifacts |
-| `agent_state` (literal name `logos_agent_state`) | named volume | agent session state |
+| `agent_artifacts` | named volume | historical agent artifacts on Core (read-only) |
+| `agent_state` (literal name `logos_agent_state`) | named volume | historical agent state on Core (read-only) |
 | `./letsencrypt` | bind mount | Traefik Let's Encrypt certificate state |
 
 Before an upgrade, back up these volumes and the `./letsencrypt` directory.

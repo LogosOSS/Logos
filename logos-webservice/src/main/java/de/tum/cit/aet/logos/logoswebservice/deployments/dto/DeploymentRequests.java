@@ -8,6 +8,6 @@ public final class DeploymentRequests {
 
     public record StartPlan(String tag) {}
 
-    /** {@code kind} is optional. Only {@code core} is made here: a worker needs no deployer made. */
+    /** {@code kind} is optional. Defaults to {@code core}. GPU workers register with their provider key. */
     public record CreateDeployer(String name, String kind) {}
 }

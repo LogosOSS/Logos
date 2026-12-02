@@ -45,6 +45,17 @@
 <rect x="745" y="505" width="270" height="76" fill="#fff" stroke="#241c3b" stroke-width="2" stroke-dasharray="8 6"/>
 <text x="880.0" y="542.0" text-anchor="middle" font-size="21" font-weight="700" fill="#241c3b">logos-agent-gateway</text>
 <text x="880.0" y="565.0" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">optional profile</text>
+<path d="M 0 495 L 16 479 L 286 479 L 286 664 L 270 680 L 270 495 Z" fill="#ede9fe" stroke="#241c3b" stroke-width="2" stroke-linejoin="round"/>
+<path d="M 270 495 L 286 479" fill="none" stroke="#241c3b" stroke-width="2"/>
+<rect x="0" y="495" width="270" height="185" fill="#fff" stroke="#241c3b" stroke-width="2"/>
+<text x="135.0" y="524" text-anchor="middle" font-size="19" font-weight="400" fill="#3b3160">«device»</text>
+<text x="135.0" y="555" text-anchor="middle" font-size="25" font-weight="800" fill="#241c3b">Agent worker VM</text>
+<rect x="25" y="584" width="220" height="76" fill="#fff" stroke="#241c3b" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="135.0" y="622.0" text-anchor="middle" font-size="23" font-weight="700" fill="#241c3b">agent-worker</text>
+<text x="135.0" y="645.0" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">session containers</text>
+<path d="M 270 605 H 420" fill="none" stroke="#241c3b" stroke-width="2"/>
+<text x="345" y="570" text-anchor="middle" font-size="20" font-weight="600" fill="#241c3b">HTTPS 443</text>
+<text x="345" y="593" text-anchor="middle" font-size="19" font-weight="400" fill="#5f5688">outbound</text>
 <path d="M 1190 40 L 1206 24 L 1496 24 L 1496 354 L 1480 370 L 1480 40 Z" fill="#ede9fe" stroke="#241c3b" stroke-width="2" stroke-linejoin="round"/>
 <path d="M 1480 40 L 1496 24" fill="none" stroke="#241c3b" stroke-width="2"/>
 <rect x="1190" y="40" width="290" height="330" fill="#fff" stroke="#241c3b" stroke-width="2"/>

@@ -118,4 +118,7 @@
     <include file="liquibase/changelog/123_global_maintenance_window.xml"/>
     <include file="liquibase/changelog/124_cloud_provider_order.xml"/>
     <include file="liquibase/changelog/125_image_usage_accounting.xml"/>
+    <include file="liquibase/changelog/126_agent_workers.xml"/>
+    <include file="liquibase/changelog/127_agent_worker_sessions.xml"/>
+    <include file="liquibase/changelog/128_agent_worker_deployer.xml"/>
 </databaseChangeLog>
