@@ -225,7 +225,7 @@ async def test_manual_lane_preview_uses_planner_and_honors_fixed_worker_setting(
         lambda *_: {
             "models": [
                 {"model_name": "org/model-a", "configured_kv": None, "configured_context": None},
-                {"model_name": "org/model-pinned", "configured_kv": "4G", "configured_context": 8192},
+                {"model_name": "org/model-pinned", "configured_kv": "8g", "configured_context": 8192},
             ]
         },
     )
@@ -245,5 +245,5 @@ async def test_manual_lane_preview_uses_planner_and_honors_fixed_worker_setting(
     planner.manual_lane_default.assert_called_once_with(1, "org/model-a")
 
     _, pinned = await preview("org/model-pinned")
-    assert pinned["manual_lane_default_kv_bytes"] == 4 * 1024**3
+    assert pinned["manual_lane_default_kv_bytes"] == 8 * 1024**3
     assert pinned["manual_lane_default_context"] == 8192

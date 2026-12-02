@@ -1158,8 +1158,12 @@ async def internal_logosnode_node_config_insights(data: InternalNodeConfigInsigh
         if selected is not None:
             planner = _main._capacity_planner
             planned = planner.manual_lane_default(data.provider_id, data.lane_model) if planner is not None else {}
+            configured_kv = selected["configured_kv"]
+            if isinstance(configured_kv, str):
+                # The worker normalizes saved overrides before passing them to vLLM.
+                configured_kv = configured_kv.strip().upper()
             selected["manual_lane_default_kv_bytes"] = parse_vllm_cache_bytes(
-                selected["configured_kv"] or planned.get("kv_cache_memory_bytes")
+                configured_kv or planned.get("kv_cache_memory_bytes")
             )
             selected["manual_lane_default_context"] = selected["configured_context"] or planned.get("max_model_len")
     return insights
