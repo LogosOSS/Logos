@@ -33,6 +33,8 @@ RUN printf '#!/bin/sh\nexec python -m logos_node_manager "$@"\n' > /usr/local/bi
 COPY docker-compose.yaml /compose/core.yaml
 COPY logos-workernode/docker-compose.yml /compose/worker.yml
 COPY logos-node-manager/docker-compose.core.yml /compose/deployer.yml
+COPY logos-agent/compose.worker.yaml /compose/agent-worker.yaml
+COPY logos-node-manager/docker-compose.agent-worker.yml /compose/agent-worker-deployer.yml
 LABEL io.logos.compose-bundle="1"
 
 # Marks every image of the manager. The deploy workflows remove the unused ones by this label after an update: once a

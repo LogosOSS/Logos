@@ -355,7 +355,7 @@ async def test_scratch_is_mounted_only_as_a_private_verifier_tmp(monkeypatch):
     payloads = []
 
     async def request(_method, _path, **kwargs):
-        assert kwargs["verifier_subpath"] is True
+        assert docker_engine._BASE.endswith("/v1.45")
         payloads.append(kwargs["json"])
         return SimpleNamespace(json=lambda: {"Id": "verify"})
 

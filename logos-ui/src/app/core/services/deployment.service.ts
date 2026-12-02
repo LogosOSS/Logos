@@ -4,6 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import {
   BuildList,
   DeployerCreated,
+  KeyedDeployerKind,
   DeploymentOverview,
   DeploymentPlan,
   TagCheck,
@@ -52,10 +53,10 @@ export class DeploymentService {
     );
   }
 
-  /** Makes a core deployer. A worker needs none made: it uses the worker key of its provider. */
-  createDeployer(name: string): Promise<DeployerCreated> {
+  /** GPU workers enroll with their existing provider credentials. */
+  createDeployer(name: string, kind: KeyedDeployerKind): Promise<DeployerCreated> {
     return firstValueFrom(
-      this.http.post<DeployerCreated>(`${DeploymentService.BASE}/deployers`, { name }),
+      this.http.post<DeployerCreated>(`${DeploymentService.BASE}/deployers`, { name, kind }),
     );
   }
 

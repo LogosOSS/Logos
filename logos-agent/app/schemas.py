@@ -184,6 +184,7 @@ class InferenceSettings(InferenceSettingsUpdate):
 
 
 class SessionSummary(BaseModel):
+    worker_id: str | None = None
     id: int
     workspace_id: int
     workspace_name: str

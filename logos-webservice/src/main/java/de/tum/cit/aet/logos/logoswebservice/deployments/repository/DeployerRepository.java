@@ -36,8 +36,12 @@ public interface DeployerRepository extends JpaRepository<Deployer, UUID> {
     @Query("update Deployer d set d.name = :name where d.id = :id")
     int rename(@Param("id") UUID id, @Param("name") String name);
 
-    /** The core deployer first: {@code core} sorts before {@code worker}. */
-    List<Deployer> findAllByOrderByKindAscNameAsc();
+    /** The first rollout stage stays at the top of the overview. */
+    @Query(value = "SELECT * FROM deployers ORDER BY (kind = 'core') DESC, kind, name", nativeQuery = true)
+    List<Deployer> findInDeploymentOrder();
+
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM agent_worker_registry)", nativeQuery = true)
+    boolean hasRegisteredAgentWorker();
 
     /**
      * The heartbeat writes its own columns and no others. Loading the row and saving it would write the key hash as

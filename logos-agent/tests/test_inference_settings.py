@@ -1,6 +1,7 @@
 """Remote Agent settings are operator controlled, pinned, and credential-isolated."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from hashlib import sha256
 from unittest.mock import AsyncMock
 
@@ -284,8 +285,14 @@ async def test_capacity_endpoint_reports_remote_admission_independently_of_local
         mode=controls.PAUSED if blocked_by == "paused" else controls.RUNNING, max_parallel_override=1
     )
     monkeypatch.setattr(controls, "current", AsyncMock(return_value=control))
-    memory = AsyncMock(return_value="Host memory exhausted" if blocked_by == "memory" else "")
-    monkeypatch.setattr(sessions, "memory_admission_block", memory)
+    from app.worker_control import Resources, Status
+
+    resources = Resources(
+        max_parallel=2, session_memory_mb=2048, budget_mb=4096, cloud_relay=blocked_by != "unconfigured"
+    )
+    worker = Status("dev-runner", datetime.now(timezone.utc), True, resources)
+    monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=worker))
+    monkeypatch.setattr(db, "reserved_memory_mb", AsyncMock(return_value=4096 if blocked_by == "memory" else 0))
     main.app.dependency_overrides[main.require_agent_operator] = lambda: Principal(
         "actor", "operator", frozenset({"logos_admin"})
     )
@@ -297,17 +304,14 @@ async def test_capacity_endpoint_reports_remote_admission_independently_of_local
     assert response.status_code == 200
     result = response.json()
     assert not result["may_start"]
-    assert result["reason"] == "No local model"
+    assert result["reason"].startswith("No local model. Worker dev-runner online, last contact")
     assert result["remote_may_start"] == (blocked_by is None)
     expected = {
         None: "room for remote",
         "paused": "paused",
         "parallel": "parallel session limit",
-        "memory": "Host memory",
+        "memory": "memory budget",
         "unconfigured": "not configured",
     }
     assert expected[blocked_by] in result["remote_reason"]
-    if blocked_by in (None, "memory"):
-        memory.assert_awaited_once_with(control, override_mb=1024)
-    else:
-        memory.assert_not_awaited()
+    assert "Worker dev-runner online, last contact" in result["remote_reason"]

@@ -9,7 +9,7 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import db, model_policy
+from . import db, model_policy, worker_rpc
 from .config import settings
 
 REMOTE_GATEWAY = "http://logos-agent-remote-gateway"
@@ -135,8 +135,16 @@ async def permits_automation_repository(
     )
 
 
+@worker_rpc.read
+async def assigned_pin_permitted(session_id: int) -> bool:
+    session = await db.get_session(session_id)
+    return bool(session and await permits_pin(session))
+
+
 async def permits_pin(session: dict[str, Any]) -> bool:
     """Recheck the pin's deployment and its live repository privacy policy."""
+    if worker_rpc.enabled:
+        return await assigned_pin_permitted(int(session["id"]))
     provider_id = session.get("inference_provider_id")
     model_id = session.get("inference_model_id")
     base_url = session.get("inference_base_url")

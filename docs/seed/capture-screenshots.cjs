@@ -803,11 +803,22 @@ const SHOTS = [
   { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
   { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
   {
+    file: "roles/logos-admin-deployer-agent-worker.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await button(p, "Add a deployer").click();
+      await p.selectOption("#deployer-kind", "agent_worker");
+      await p.fill("#deployer-name", "Docs agent host");
+    },
+  },
+  {
     file: "roles/logos-admin-deployer-key.png",
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);
-      await button(p, "Add a core deployer").click();
+      await button(p, "Add a deployer").click();
       await p.fill("#deployer-name", "Docs standby host");
       await button(p, "Make the deployer").click();
       await p.locator('[data-testid="deployer-key"]').waitFor();
