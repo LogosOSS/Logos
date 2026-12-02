@@ -310,7 +310,7 @@ def _settle_in_flight(request_id: Optional[str], result_status: str) -> dict:
 def _record_rate_limit_admission(request_id: Optional[str], admitted: bool) -> None:
     """Persist whether the key's rate limiter admitted the request.
 
-    Same monitoring semantics as `_discard_in_flight`: failures are logged
+    Same monitoring semantics as `_settle_in_flight`: failures are logged
     and never break the request path.
     """
     if not request_id:
