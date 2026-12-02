@@ -17,7 +17,7 @@ import {
 } from '../../../core/services/notification.service';
 import { formatRelativeTime } from '../../utils/date';
 import { RouterLink } from '@angular/router';
-import { notificationBody, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
+import { notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
 
 const PAGE_SIZE = 15;
 /** Start loading the next page this close (px) to the end of the list. */
@@ -63,7 +63,7 @@ export class NotificationBell implements OnInit, OnDestroy {
   readonly age = formatRelativeTime;
   readonly target = notificationTarget;
   readonly externalUrl = notificationExternalUrl;
-  readonly body = notificationBody;
+  readonly previewFor = notificationPreview;
 
   constructor() {
     effect(() => {

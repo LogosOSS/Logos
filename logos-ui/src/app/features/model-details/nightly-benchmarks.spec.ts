@@ -64,19 +64,19 @@ describe('Nightly benchmark management', () => {
     fixture.detectChanges();
 
     const status: HTMLElement = fixture.nativeElement.querySelector('.nightly__status');
-    expect(status.textContent.trim()).toBe('Disabled');
+    expect(status.textContent.trim()).toBe('Nightly disabled');
     expect(status.querySelector('.status-dot--gray')).not.toBeNull();
 
     worker.state.set({ ...ready, enabled: true, status: 'scheduled' });
     fixture.detectChanges();
-    expect(status.textContent.trim()).toBe('Enabled');
+    expect(status.textContent.trim()).toBe('Nightly enabled');
     expect(status.querySelector('.status-dot--gray, .status-dot--warn')).toBeNull();
 
     const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
     for (const [phase, label] of [['preparing', 'Preparing benchmark lane'], ['running', 'Benchmark in progress']]) {
       worker.state.set({ ...ready, enabled: true, status: phase, recovery_required: true });
       fixture.detectChanges();
-      expect(status.textContent.trim()).toBe('Enabled');
+      expect(status.textContent.trim()).toBe('Nightly enabled');
       expect(status.querySelector('.status-dot--warn')).toBeNull();
       expect(details.querySelector('[role="alert"]')).toBeNull();
       expect(details.querySelector('[role="status"]')?.textContent).toContain(label);
@@ -84,7 +84,7 @@ describe('Nightly benchmark management', () => {
 
     worker.state.set({ ...ready, enabled: true, status: 'recovery_required', recovery_required: true });
     fixture.detectChanges();
-    expect(status.textContent).toMatch(/Enabled\s*· Recovery pending/);
+    expect(status.textContent).toMatch(/Nightly enabled\s*· Recovery pending/);
     expect(status.querySelector('.status-dot--warn')).not.toBeNull();
     expect(details.querySelector('[role="alert"]')?.textContent).toContain('Worker recovery is pending');
   });
@@ -391,27 +391,25 @@ describe('Nightly worker selection', () => {
     const overview: HTMLElement = fixture.nativeElement.querySelector('.nightly-overview');
     const tiles = Array.from(overview.querySelectorAll<HTMLButtonElement>('app-nightly-benchmarks button'));
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).toContain('Enabled');
-    expect(tiles[1].textContent).toContain('Disabled');
-    expect(tiles[2].textContent).toMatch(/Offline/i);
-    expect(overview.querySelector('.nightly__toggle')).toBeNull();
-
-    tiles[0].click();
-    fixture.detectChanges();
-    expect(tiles[0].getAttribute('aria-expanded')).toBe('true');
-    expect(overview.querySelector('#nightly-workload-31')).not.toBeNull();
+    expect(tiles[0].textContent).toContain('Nightly enabled');
+    expect(tiles[1].textContent).toContain('Nightly disabled');
+    expect(tiles[2].textContent).toContain('Offline');
+    expect(tiles[0].getAttribute('aria-pressed')).toBe('true');
+    const schedule = () => overview.querySelector<HTMLDetailsElement>('details.worker-disclosure')!;
+    expect(schedule().open).toBe(false);
+    schedule().querySelector('summary')!.click();
+    expect(schedule().open).toBe(true);
+    expect(schedule().querySelector('#nightly-workload-31')).not.toBeNull();
 
     tiles[1].click();
     fixture.detectChanges();
-    expect(tiles[0].getAttribute('aria-expanded')).toBe('false');
-    expect(tiles[1].getAttribute('aria-expanded')).toBe('true');
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ enabled: false, status: 'disabled' });
+    await fixture.whenStable();
+    expect(tiles[0].getAttribute('aria-pressed')).toBe('false');
+    expect(tiles[1].getAttribute('aria-pressed')).toBe('true');
+    expect(schedule().open).toBe(false);
     expect(overview.querySelector('#nightly-workload-31')).toBeNull();
-    expect(overview.querySelector('#nightly-workload-32')).not.toBeNull();
-
-    tiles[1].click();
-    fixture.detectChanges();
-    expect(tiles[1].getAttribute('aria-expanded')).toBe('false');
-    expect(overview.querySelector('.nightly__toggle')).toBeNull();
+    expect(schedule().querySelector('#nightly-workload-32')).not.toBeNull();
     http.verify();
   });
 
@@ -436,9 +434,9 @@ describe('Nightly worker selection', () => {
       measurement(3, 33, 3), measurement(4, 33, 3),
     ]);
     const root: HTMLElement = fixture.nativeElement;
-    const workers = root.querySelectorAll<HTMLButtonElement>('.overview-worker-tabs button');
+    const workers = root.querySelectorAll<HTMLButtonElement>('.nightly-tile');
     const deployed = () => root.querySelector('#performance-deployment app-deployed-configuration');
-    const deploymentNote = () => root.querySelector('#performance-timeline figcaption [role="status"]')?.textContent?.trim();
+    const deploymentNote = () => root.querySelector('#performance-deployment .deployment-match summary')?.textContent?.trim();
     const timelineRunIds = () => Array.from(root.querySelectorAll<HTMLAnchorElement>('#performance-timeline .timeline-run'),
       link => new URLSearchParams(link.search).get('benchmark'));
 
@@ -446,7 +444,7 @@ describe('Nightly worker selection', () => {
     expect(workers[1].getAttribute('aria-pressed')).toBe('true');
     expect(deployed()?.textContent).toContain('Worker 32');
     expect(timelineRunIds()).toEqual(['1', '2']);
-    expect(deploymentNote()).toBe('Worker report has insufficient detail to match a benchmark');
+    expect(deploymentNote()).toBe('Benchmark match unverified');
     expect(root.querySelector('#performance-timeline .timeline-run--deployed')).toBeNull();
 
     workers[2].click();

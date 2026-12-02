@@ -8,11 +8,11 @@
         {{ workerStatus() }}
       </span>
     </div>
-    <button class="refresh-worker" type="button" aria-label="Refresh worker status" (click)="refresh()" [disabled]="refreshing()">
-      <i class="pi pi-refresh" aria-hidden="true"></i> Refresh
-    </button>
+    @if (deployment()?.observed_at; as observed) {
+      <span class="deployment-caption">Last reported <time [attr.datetime]="observed">{{ observed | date:'dd MMM, HH:mm:ss' }}</time></span>
+    }
   </header>
-  @if (error()) { <p role="alert">Could not read the worker status. Refresh to try again.</p> }
+  @if (error()) { <p role="alert">Could not read the worker status. Retrying automatically.</p> }
   @else if (!state()) { <p role="status">Reading worker configuration…</p> }
   @else {
     @if (statusMessage(); as message) { <p role="status">{{ message }}</p> }
@@ -50,8 +50,24 @@
           }
         </section>
       }
-      @if (current.observed_at; as observed) {
-        <p class="deployment-caption">Last worker report <time [attr.datetime]="observed">{{ observed | date:'dd MMM yyyy, HH:mm:ss Z' }}</time></p>
+      @if (current.available && !current.maintenance && !current.mixed_configuration) {
+        @if (deployedRun(); as matched) {
+          <p class="deployment-match">Settings match <a [routerLink]="['/models', matched.model_id, 'details']"
+            [queryParams]="{ tab: 'performance', benchmark: matched.id }" queryParamsHandling="merge">benchmark #{{ matched.id }}</a>.
+            {{ adoption()?.benchmark_id === matched.id ? 'Automatic adoption confirmed.' : 'No matching automatic adoption on record.' }}</p>
+        } @else if (missingSettings().length) {
+          <details class="deployment-match"><summary>Benchmark match unverified</summary>
+            <p>Worker report missing or inconclusive: {{ missingSettings().join(', ') }}.</p>
+          </details>
+        } @else if (incompleteRun(); as partial) {
+          <details class="deployment-match"><summary>Benchmark match unverified</summary>
+            <p>Benchmark #{{ partial.id }} has incomplete settings: {{ partial.fields.join(', ') }}.</p>
+          </details>
+        } @else if (historicalMeasurement(); as historical) {
+          <p class="deployment-match">Historical settings match · benchmark #{{ historical.id }}. The measurement environment is unverified.</p>
+        } @else {
+          <p class="deployment-match">No verified benchmark for these settings.</p>
+        }
       }
       @if (current.maintenance) {
         @if (state()?.active_trial; as trial) {

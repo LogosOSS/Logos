@@ -52,30 +52,30 @@
       } @else {
         <ul class="panel__list">
           @for (item of items(); track item.id) {
+            @let preview = previewFor(item);
             <li class="item" [class.item--unread]="!item.read">
-                <span class="item__icon" [class]="'item__icon item__icon--' + meta(item.type).tone" aria-hidden="true">
+              <button type="button" class="item__read" (click)="markRead(item)"
+                [attr.aria-label]="(item.read ? 'Read: ' : 'Mark as read: ') + preview.title"
+                [attr.aria-describedby]="preview.summary ? 'notification-summary-' + item.id : null"
+                [title]="item.body || preview.title">
+                <span [class]="'item__icon item__icon--' + meta(item.type).tone" aria-hidden="true">
                   <i [class]="'pi ' + meta(item.type).icon"></i>
                 </span>
-                <div class="item__text">
-                  @if (externalUrl(item); as url) {
-                    <a class="item__title" [href]="url" target="_blank" rel="noopener noreferrer" (click)="markRead(item)"
-                      [attr.aria-label]="(item.read ? '' : 'Unread: ') + item.title">{{ item.title }}</a>
-                  } @else {
-                    <button type="button" class="item__title" (click)="markRead(item)"
-                      [attr.aria-label]="(item.read ? '' : 'Unread: ') + item.title">{{ item.title }}</button>
-                  }
-                  @if (body(item); as text) {
-                    <p class="item__body">{{ text }}</p>
-                  }
-                  @if (target(item); as destination) {
-                    <a class="item__link" [routerLink]="destination.commands" [queryParams]="destination.queryParams"
-                      (click)="followBenchmark(item)">View benchmark #{{ destination.queryParams.benchmark }} →</a>
-                  }
-                  <span class="item__meta">{{ meta(item.type).label }} · {{ age(item.created_at) }}</span>
-                </div>
-                @if (!item.read) {
-                  <span class="item__dot" aria-hidden="true"></span>
+                <span class="item__heading">
+                  <strong class="item__title">{{ preview.title }}</strong>
+                  <time class="item__meta" [attr.datetime]="item.created_at">{{ age(item.created_at) }}</time>
+                </span>
+                @if (preview.summary) {
+                  <span class="item__body" [id]="'notification-summary-' + item.id">{{ preview.summary }}</span>
                 }
+              </button>
+              @if (target(item); as destination) {
+                <a class="item__link" [routerLink]="destination.commands" [queryParams]="destination.queryParams"
+                  (click)="followBenchmark(item)">View benchmark #{{ destination.queryParams.benchmark }}</a>
+              } @else if (externalUrl(item); as url) {
+                <a class="item__link" [href]="url" target="_blank" rel="noopener noreferrer" (click)="markRead(item)"
+                  aria-label="View model on Hugging Face (opens in a new tab)">View model ↗</a>
+              }
             </li>
           }
         </ul>

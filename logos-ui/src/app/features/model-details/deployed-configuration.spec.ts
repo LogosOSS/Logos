@@ -52,7 +52,7 @@ describe('Deployment status on Overview', () => {
 
     fixture.componentInstance.state.update(state => ({ ...state!, deployment }));
     fixture.detectChanges();
-    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens 2048', 'KV cache dtype auto', 'Prefix caching Disabled', 'Speculative decoding Off']);
+    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens 2048', 'KV cache dtype Auto', 'Prefix caching Disabled', 'Speculative decoding Off']);
     expect(fixture.componentInstance.measurement()?.id).toBe(1);
     expect(content.querySelector('section[aria-label="Last confirmed adoption"]')).toBeNull();
 
@@ -66,8 +66,72 @@ describe('Deployment status on Overview', () => {
     }));
     fixture.detectChanges();
     expect(fixture.componentInstance.measurement()).toBeNull();
-    expect(fixture.componentInstance.deployedRun()?.id).toBe(1);
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
+    expect(fixture.componentInstance.historicalMeasurement()?.id).toBe(2);
     fixture.destroy();
+    http.verify();
+  });
+
+  it('shows the worker-confirmed cache mode and N-gram details and identifies an incomplete historical run', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    const config = { ...deployment.configuration, speculative_config:
+      '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}' };
+    const previous = run(2);
+    const previousSettings: Record<string, unknown> = { ...config };
+    delete previousSettings['kv_cache_dtype'];
+    previous.configuration['serving'] = previousSettings;
+    fixture.componentRef.setInput('runs', [previous]);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
+      deployment: { ...deployment, configuration: config, resolved_kv_cache_dtype: 'float16' },
+    });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const content: HTMLElement = fixture.nativeElement;
+    expect(content.querySelector('.key-parameters')?.textContent).toContain('Auto (float16)');
+    expect(content.querySelector('.key-parameters')?.textContent).toContain('N-gram · 3 draft tokens');
+    expect(content.querySelector('.serving-settings')?.textContent).toContain('2–5 tokens');
+    expect(content.querySelector('.deployment-match')?.textContent).toContain('Benchmark #2 has incomplete settings: KV cache dtype');
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
+
+    const complete = run(3);
+    complete.configuration['serving'] = config;
+    fixture.componentRef.setInput('runs', [previous, complete]);
+    fixture.detectChanges();
+    expect(content.querySelector('.deployment-match a')?.getAttribute('href')).toContain('benchmark=3');
+    fixture.destroy();
+    http.verify();
+  });
+
+  it('only probes stale telemetry while the overview and document are visible', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    fixture.componentRef.setInput('runs', []);
+    fixture.componentRef.setInput('visible', false);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    const endpoint = '/api/logosdb/model_benchmarks/nightly/status';
+    http.expectNone(endpoint);
+    fixture.componentRef.setInput('visible', true);
+    fixture.detectChanges();
+    const pending = http.expectOne(endpoint);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      pending.flush({ deployment: { ...deployment, available: false, status: 'stale' } });
+      await Promise.resolve();
+      http.expectNone(endpoint);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      http.expectOne(endpoint).flush({ deployment });
+      await Promise.resolve();
+      http.expectNone(endpoint);
+    } finally { hidden.mockRestore(); fixture.destroy(); }
     http.verify();
   });
 
@@ -157,24 +221,21 @@ describe('Deployment status on Overview', () => {
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
     const endpoint = '/api/logosdb/model_benchmarks/nightly/status';
-    http.expectOne(endpoint).flush({ deployment });
+    http.expectOne(endpoint).flush({ deployment: { available: false, status: 'stale', maintenance: false, configuration: {} } });
     await Promise.resolve();
     fixture.detectChanges();
     const content: HTMLElement = fixture.nativeElement;
-    const button = content.querySelector<HTMLButtonElement>('[aria-label="Refresh worker status"]')!;
-    button.click();
-    fixture.detectChanges();
-    expect(button.disabled).toBe(true);
-    fixture.componentInstance.refresh();
+    expect(content.querySelector('[aria-label="Refresh worker status"]')).toBeNull();
     const request = http.expectOne(endpoint);
     expect(request.request.body).toEqual({ model_provider_id: 31, refresh_deployment: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    http.expectNone(endpoint);
     request.flush({ deployment: { available: false, status: 'unreachable', maintenance: false, configuration: {} } });
     await Promise.resolve();
     fixture.detectChanges();
-    expect(button.disabled).toBe(false);
     expect(content.querySelector('.key-parameters')).toBeNull();
     expect(content.textContent).toContain('Worker unreachable');
-    button.click();
+    document.dispatchEvent(new Event('visibilitychange'));
     http.expectOne(endpoint).flush({ deployment: { available: false, status: 'configured', configuration: {},
       configured_settings: { tensor_parallel_size: 2 } } });
     await Promise.resolve();
@@ -305,9 +366,8 @@ describe('Deployment status on Overview', () => {
     const component = fixture.componentInstance;
     const http = TestBed.inject(HttpTestingController);
     const status = '/api/logosdb/model_benchmarks/nightly/status';
-    http.expectOne(status).flush({ deployment });
+    http.expectOne(status).flush({ deployment: { ...deployment, status: 'stale', available: false } });
     await Promise.resolve();
-    component.refresh();
     const oldProbe = http.expectOne(status);
     expect(oldProbe.request.body).toEqual({ model_provider_id: 1, refresh_deployment: true });
 

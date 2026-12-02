@@ -87,6 +87,22 @@ describe('NotificationBell', () => {
     expect(bell.items()[0].read).toBe(true);
   });
 
+  it('marks a notification read when clicking its body, timestamp or icon', async () => {
+    const selectors = ['.item__body', '.item__meta', '.item__icon'];
+    service.unreadCount.set(selectors.length);
+    service.list.mockResolvedValue({ content: selectors.map((_, i) => ({ ...item(i + 1), body: 'Job completed' })), last: true });
+    await bell.toggle();
+    fixture.detectChanges();
+    const rows: NodeListOf<HTMLElement> = fixture.nativeElement.querySelectorAll('.item');
+    selectors.forEach((selector, i) => {
+      expect(rows[i].querySelector('button')!.contains(rows[i].querySelector(selector))).toBe(true);
+      rows[i].querySelector<HTMLElement>(selector)!.click();
+    });
+    expect(service.markRead).toHaveBeenCalledTimes(3);
+    expect(bell.items().every((n) => n.read)).toBe(true);
+    expect(bell.open()).toBe(true);
+  });
+
   const gated = (payload: unknown): AppNotification => ({
     ...item(7),
     type: 'gated_model_requested',
@@ -102,12 +118,12 @@ describe('NotificationBell', () => {
     });
     await bell.toggle();
     fixture.detectChanges();
-    const title: HTMLAnchorElement = fixture.nativeElement.querySelector('a.item__title');
-    expect(title.href).toBe('https://huggingface.co/meta-llama/llama-3.1-8b');
-    expect(title.target).toBe('_blank');
-    expect(title.relList.contains('noopener')).toBe(true);
-    title.addEventListener('click', (event) => event.preventDefault(), { once: true });
-    title.click();
+    const link: HTMLAnchorElement = fixture.nativeElement.querySelector('a.item__link');
+    expect(link.href).toBe('https://huggingface.co/meta-llama/llama-3.1-8b');
+    expect(link.target).toBe('_blank');
+    expect(link.relList.contains('noopener')).toBe(true);
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    link.click();
     expect(bell.items()[0].read).toBe(true);
     expect(bell.open()).toBe(true);
   });
@@ -119,8 +135,8 @@ describe('NotificationBell', () => {
     });
     await bell.toggle();
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('a.item__title')).toBeNull();
-    fixture.nativeElement.querySelector('button.item__title').click();
+    expect(fixture.nativeElement.querySelector('a.item__link')).toBeNull();
+    fixture.nativeElement.querySelector('button.item__read').click();
     expect(bell.items()[0].read).toBe(true);
   });
 

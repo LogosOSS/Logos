@@ -44,7 +44,7 @@ export interface NightlyStatus {
   workload_policy?: { kind: 'selected' | 'recent_user'; username?: string; request_count?: number; ready?: boolean; error?: string | null };
   workload_id?: string | null;
   workloads?: SavedWorkload[];
-  optimizer?: { production_adoption?: BenchmarkSelectionMetrics & { benchmark_id: number; baseline_id: number }; reference_id?: number; best_benchmark_id?: number; iterations?: number; nightly_session?: { date: string; rounds: number; successful_configurations: number } };
+  optimizer?: { production_adoption?: BenchmarkSelectionMetrics & { benchmark_id: number; baseline_id: number }; reference_id?: number; best_benchmark_id?: number; iterations?: number; nightly_session?: { date: string; rounds: number; successful_configurations: number; production_adoption?: { benchmark_id: number } } };
   window?: NightlyWindow;
   enabled: boolean;
   status: string;
@@ -64,7 +64,17 @@ export interface NightlyStatus {
 export class NightlyBenchmarks implements OnChanges, OnDestroy {
   @Input({ required: true }) pairId!: number;
   @Input({ required: true }) providerName!: string;
+  readonly availability = input<'online' | 'offline' | 'unavailable' | 'unknown'>();
   readonly selected = input(false);
+  readonly connectionLabel = computed(() => {
+    const deployment = this.state()?.deployment?.status;
+    if (deployment === 'offline') return 'Offline';
+    if (deployment && deployment !== 'unreachable') return 'Online';
+    if (deployment === 'unreachable') return 'Unreachable';
+    const status = this.availability();
+    if (status === 'online' || status === 'unavailable') return 'Online';
+    return status === 'offline' ? 'Offline' : 'Connection unknown';
+  });
   readonly selectionChange = output<void>();
   readonly details = viewChild.required<TemplateRef<unknown>>('details');
   private readonly http = inject(HttpClient);

@@ -41,7 +41,8 @@ export interface DeploymentSnapshot {
   active_replicas?: number;
   mixed_configuration?: boolean;
   configured_settings?: Record<string, unknown>;
-  replicas?: { lane_id: string | null; configuration: Record<string, unknown> }[];
+  replicas?: { lane_id: string | null; configuration: Record<string, unknown>; resolved_kv_cache_dtype?: string }[];
+  resolved_kv_cache_dtype?: string;
   observed_at?: string | null;
   lane_state?: string;
   maintenance: boolean;
@@ -51,14 +52,21 @@ export interface DeploymentSnapshot {
 
 const NIGHTLY_SETTINGS = ['max_num_seqs', 'max_num_batched_tokens', 'kv_cache_dtype', 'enable_prefix_caching', 'speculative_config'];
 
-function reportedSettings(configuration: Record<string, unknown>, laneId?: string | null) {
+function reportedSettings(configuration: Record<string, unknown>, laneId?: string | null, resolvedPrecision?: string) {
   const parameters = servingConfigurationItems({ configuration: { serving: configuration } });
   const primary = NIGHTLY_SETTINGS.map(key => parameters.find(item => item.key === key)!)
     .map(item => item.key === 'max_num_seqs' && item.value === '0' ? { ...item, value: 'Auto' } : item);
   const additional = parameters.filter(item => item.captured && !NIGHTLY_SETTINGS.includes(item.key));
+  const dtype = primary.findIndex(item => item.key === 'kv_cache_dtype' && item.captured);
+  if (dtype >= 0) {
+    const mode = primary[dtype].value === 'auto' ? 'Auto' : primary[dtype].value;
+    primary[dtype] = { ...primary[dtype], value: resolvedPrecision && resolvedPrecision !== mode ? `${mode} (${resolvedPrecision})` : mode };
+  }
   const rawSpeculation = configuration['speculative_config'];
-  if (typeof rawSpeculation === 'string' && rawSpeculation.startsWith('{')) {
-    additional.push({ key: 'speculative_config_json', label: 'Speculative decoding configuration', value: rawSpeculation, captured: true });
+  if (typeof rawSpeculation === 'string' && rawSpeculation.startsWith('{')
+    && primary.some(item => item.value === 'N-gram · 3 draft tokens')) {
+    const config = JSON.parse(rawSpeculation);
+    additional.push({ key: 'prompt_lookup', label: 'N-gram lookup range', value: `${config.prompt_lookup_min}–${config.prompt_lookup_max} tokens`, captured: true });
   }
   const devices = configuration['gpu_devices'];
   if (Array.isArray(devices) && devices.length) {
@@ -113,7 +121,7 @@ export class DeployedConfiguration implements OnDestroy {
   private readonly http = inject(HttpClient);
   readonly state = signal<DeploymentStatus | null>(null);
   readonly error = signal(false);
-  readonly refreshing = signal(false);
+  readonly visible = input(true);
   readonly answerLengthDetails = signal<ReadonlyMap<number, AnswerLengthDetails>>(new Map());
   readonly datasetLabel = benchmarkDatasetLabel;
   readonly deployment = computed(() => this.state()?.deployment);
@@ -140,8 +148,7 @@ export class DeployedConfiguration implements OnDestroy {
   readonly deployedRun = computed(() => {
     const adopted = this.adoptionRun();
     if (!adopted) return this.measurement();
-    // The ring identifies the applied settings. Live throughput still requires the same measurement series.
-    return deployedMeasurement(this.deployment(), [adopted], false) ?? this.measurement();
+    return deployedMeasurement(this.deployment(), [adopted]) ?? this.measurement();
   });
   readonly historicalMeasurement = computed(() => this.measurement() ?? deployedMeasurement(this.deployment(),
     this.runs().filter(run => run.model_provider_id === this.pairId()), false));
@@ -151,9 +158,9 @@ export class DeployedConfiguration implements OnDestroy {
     const current = this.deployment();
     if (!current) return [];
     if (current.mixed_configuration) {
-      return (current.replicas ?? []).map(lane => reportedSettings(lane.configuration, lane.lane_id));
+      return (current.replicas ?? []).map(lane => reportedSettings(lane.configuration, lane.lane_id, lane.resolved_kv_cache_dtype));
     }
-    if (current.available) return [reportedSettings(current.configuration)];
+    if (current.available) return [reportedSettings(current.configuration, undefined, current.resolved_kv_cache_dtype)];
     if (current.configured_settings && Object.keys(current.configured_settings).length) {
       const settings = reportedSettings(current.configured_settings);
       if (current.status === 'configured') {
@@ -164,7 +171,23 @@ export class DeployedConfiguration implements OnDestroy {
     }
     return [];
   });
-  readonly hasUnverifiedSettings = computed(() => this.settingsGroups().some(group => group.primary.some(item => !item.captured || item.value === 'Custom')));
+  readonly missingSettings = computed(() => this.settingsGroups().flatMap(group =>
+    group.primary.filter(item => !item.captured || item.value === 'Custom').map(item => item.label)));
+  readonly incompleteRun = computed(() => {
+    const current = this.deployment();
+    if (!current?.available || current.maintenance || current.mixed_configuration || this.deployedRun()) return null;
+    for (const run of this.runs()) {
+      if (run.model_provider_id !== this.pairId()) continue;
+      const serving = run.configuration['serving'] as Record<string, unknown> | undefined;
+      if (!serving) continue;
+      const missing = reportedSettings(serving).primary.filter(item => !item.captured || item.value === 'Custom');
+      if (missing.length && Object.entries(serving).every(([key, value]) => key === 'command'
+        || missing.some(item => item.key === key) || canonical(current.configuration[key]) === canonical(value))) {
+        return { id: run.id, fields: missing.map(item => item.label) };
+      }
+    }
+    return null;
+  });
   readonly settingsHeading = computed(() => {
     const current = this.deployment();
     if (current?.available) return current.maintenance ? 'Settings during maintenance' : 'Active serving settings';
@@ -176,7 +199,7 @@ export class DeployedConfiguration implements OnDestroy {
     if (current.available) return current.maintenance ? 'The worker is in benchmark maintenance. Production settings await confirmation.' : '';
     switch (current.status) {
       case 'offline': return 'The worker is offline. Its current serving settings are unknown.';
-      case 'stale': return 'The last runtime report has expired. Refresh to request a new report.';
+      case 'stale': return 'The last worker report has expired. Checking for a current report.';
       case 'waiting': return 'Waiting for a timestamped runtime report from the worker.';
       case 'unreachable': return 'The worker did not answer the status request.';
       case 'transitioning': return 'The worker is updating its model lanes. Current settings are awaiting confirmation.';
@@ -199,12 +222,43 @@ export class DeployedConfiguration implements OnDestroy {
   private destroyed = false;
 
   constructor() {
-    effect(() => {
+    effect(onCleanup => {
       const id = this.pairId();
+      const visible = this.visible();
       this.state.set(null);
       this.error.set(false);
       this.answerLengthDetails.set(new Map());
-      void this.load(id, ++this.generation);
+      const generation = ++this.generation;
+      if (!visible) return;
+      let loading = false;
+      const poll = async () => {
+        if (document.hidden || loading || generation !== this.generation) return;
+        loading = true;
+        clearTimeout(this.timer);
+        try {
+          let state = await this.readStatus(id);
+          if (generation !== this.generation) return;
+          this.state.set(state);
+          if (['stale', 'waiting'].includes(state.deployment?.status ?? '') && !document.hidden) {
+            state = await this.readStatus(id, true);
+            if (generation !== this.generation) return;
+            this.state.set(state);
+          }
+          this.error.set(false);
+        } catch {
+          if (generation === this.generation) { this.state.set(null); this.error.set(true); }
+        } finally {
+          loading = false;
+          if (generation === this.generation) this.timer = setTimeout(poll, 15000);
+        }
+      };
+      void poll();
+      document.addEventListener('visibilitychange', poll);
+      onCleanup(() => {
+        this.generation++;
+        clearTimeout(this.timer);
+        document.removeEventListener('visibilitychange', poll);
+      });
     });
   }
 
@@ -236,25 +290,9 @@ export class DeployedConfiguration implements OnDestroy {
     this.answerLengthDetails.update(current => new Map(current).set(benchmarkId, details));
   }
   ngOnDestroy(): void { this.destroyed = true; this.generation++; clearTimeout(this.timer); }
-  refresh(): void {
-    if (!this.refreshing()) void this.load(this.pairId(), this.generation, true);
-  }
-  private async load(id: number, generation: number, requestWorkerReport = false): Promise<void> {
-    this.refreshing.set(true);
-    clearTimeout(this.timer);
-    try {
-      const state = await firstValueFrom(this.http.post<DeploymentStatus>(
-        '/api/logosdb/model_benchmarks/nightly/status', { model_provider_id: id, ...(requestWorkerReport ? { refresh_deployment: true } : {}) }));
-      if (this.destroyed || generation !== this.generation) return;
-      this.state.set(state); this.error.set(false);
-    } catch {
-      if (this.destroyed || generation !== this.generation) return;
-      this.state.set(null); this.error.set(true);
-    } finally {
-      if (!this.destroyed && generation === this.generation) {
-        this.refreshing.set(false);
-        this.timer = setTimeout(() => void this.load(id, generation), 15000);
-      }
-    }
+  private readStatus(id: number, probe = false): Promise<DeploymentStatus> {
+    return firstValueFrom(this.http.post<DeploymentStatus>('/api/logosdb/model_benchmarks/nightly/status', {
+      model_provider_id: id, ...(probe ? { refresh_deployment: true } : {}),
+    }));
   }
 }

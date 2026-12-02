@@ -41,3 +41,49 @@ export function notificationBody(item: AppNotification): string | null {
   return item.body?.replace('Status: interrupted_recovered.', 'Benchmark interrupted; worker configuration recovered.')
     .replace('Status: interrupted_recovery.', 'Benchmark interrupted; worker recovery in progress.') ?? null;
 }
+
+/** Short outcomes for final nightly states. Full worker reports stay attached to the record. */
+const NIGHTLY_OUTCOMES: Record<string, readonly [string, string]> = {
+  interrupted: ['Nightly interrupted', 'Benchmark did not finish'],
+  interrupted_recovered: ['Nightly interrupted', 'Worker recovered'],
+  interrupted_recovery: ['Nightly interrupted', 'Worker recovery in progress'],
+  recovery_required: ['Nightly interrupted', 'Worker recovery needs attention'],
+  capacity_deferred: ['Nightly deferred', 'Waiting for GPU capacity'],
+  window_closed_below_half: ['Nightly stopped', 'Maintenance window ended'],
+  calibration_pending: ['Nightly deferred', 'Waiting for calibration'],
+  disabled: ['Nightly stopped', 'Rotation was disabled'],
+  cancelled: ['Nightly cancelled', 'Benchmark did not finish'],
+  preparation_timeout: ['Nightly stopped', 'Worker preparation timed out'],
+  lease_lost: ['Nightly interrupted', 'Maintenance lock lost'],
+  stalled: ['Nightly stopped', 'No progress for five minutes'],
+};
+
+/** A two-line inbox preview, including for previously stored nightly reports. */
+export function notificationPreview(item: AppNotification) {
+  const fallback = { title: item.title, summary: notificationBody(item) };
+  if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return fallback;
+  const payload = item.payload as Record<string, unknown>;
+  const status = payload['status'];
+  if (typeof status !== 'string') return fallback;
+
+  const worker = typeof payload['provider_name'] === 'string' ? payload['provider_name'].trim() : '';
+  const preview = (title: string, summary: string | null) => ({ title: worker ? `${title} · ${worker}` : title, summary });
+  if (status === 'completed' || status === 'window_closed') {
+    const adoption = payload['production_adoption'];
+    const adoptedId = adoption && typeof adoption === 'object' && 'benchmark_id' in adoption
+      ? identifier(adoption.benchmark_id) : null;
+    if (adoptedId) return preview('Nightly finished', `Adopted settings from #${adoptedId}`);
+    if (adoption === null) return preview('Nightly finished', 'No settings adopted');
+    const count = payload['successful_configurations'];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      return preview('Nightly finished', `${count} successful configuration${count === 1 ? '' : 's'}`);
+    }
+    return preview('Nightly finished', fallback.summary);
+  }
+  if (status === 'adoption_failed' || status === 'failed') {
+    const reason = payload['reason'] ?? payload['interruption_reason'];
+    const title = status === 'adoption_failed' ? 'Nightly adoption failed' : 'Nightly benchmark failed';
+    return preview(title, typeof reason === 'string' ? reason : fallback.summary);
+  }
+  return Object.hasOwn(NIGHTLY_OUTCOMES, status) ? preview(...NIGHTLY_OUTCOMES[status]) : fallback;
+}
