@@ -199,27 +199,29 @@
             }
 
             <div class="lane-stats">
-              @if (row.lane.gpu_cache_usage_percent != null) {
+              @let usage = row.lane.gpu_cache_usage_percent;
+              @let budget = row.lane.kv_cache_bytes_per_gpu;
+              @if (usage != null || budget) {
                 <div class="kv-section">
                   <div class="kv-header">
-                    <span class="stat-label" title="Share of the GPU KV block pool held by in-flight requests. Idle prefix-cached blocks are not included in this gauge (vLLM does not expose a separate prefix-cache fill metric yet).">KV cache</span>
-                    <span class="stat-value" [style.color]="row.kvColor">{{ row.lane.gpu_cache_usage_percent.toFixed(1) }}%</span>
+                    <span class="stat-label">
+                      KV cache
+                      @if (budget) {
+                        <span class="stat-value neutral" title="Cache budget per GPU when this lane is awake">({{ budget / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB/GPU)</span>
+                      }
+                    </span>
+                    @if (usage != null) {
+                      <span class="stat-value" [style.color]="row.kvColor" title="Share of the GPU KV block pool held by in-flight requests">{{ usage.toFixed(1) }}%</span>
+                    }
                   </div>
-                  <div class="bar-track">
-                    <div
-                      class="bar-fill"
-                      [style.width.%]="minKvPct(row.lane.gpu_cache_usage_percent)"
-                      [style.background]="row.kvColor"
-                    ></div>
-                  </div>
+                  @if (usage != null) {
+                    <div class="bar-track">
+                      <div class="bar-fill" [style.width.%]="minKvPct(usage)" [style.background]="row.kvColor"></div>
+                    </div>
+                  }
                 </div>
               }
               <div class="metrics-row">
-                @if (row.lane.kv_cache_bytes_per_gpu; as bytes) {
-                  <span class="stat-label" title="KV cache budget per GPU with this lane awake, not current usage.">
-                    KV cache size <span class="stat-value neutral">{{ bytes / (1024 * 1024 * 1024) | number: '1.0-2' }} GiB/GPU</span>
-                  </span>
-                }
                 @if (row.ttftLabel != null) {
                   <span class="stat-label">TTFT p95 <span class="stat-value" [style.color]="row.ttftColor">{{ row.ttftLabel }}</span></span>
                 }

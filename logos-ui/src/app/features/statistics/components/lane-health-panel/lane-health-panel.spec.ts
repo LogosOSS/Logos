@@ -413,6 +413,18 @@ describe('LaneHealthPanel pending-note baseline', () => {
     fixture.detectChanges();
   });
 
+  it.each([0, null])('shows the reported budget in the KV cache header with usage %s', (usage) => {
+    fixture.componentRef.setInput('lanesByProvider', {
+      'gpu-01': { 'planner-foo': lane({ kv_cache_bytes_per_gpu: 5 * 1024 ** 3, gpu_cache_usage_percent: usage }) },
+    });
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector('.lane-stats') as HTMLElement;
+    expect(card.querySelector('.kv-header .stat-label')?.textContent).toMatch(/KV cache\s*\(5 GiB\/GPU\)/);
+    expect(card.textContent?.includes('0.0%')).toBe(usage === 0);
+    expect(!!card.querySelector('.bar-track')).toBe(usage === 0);
+    expect(card.querySelector('.metrics-row')?.textContent).not.toContain('GiB/GPU');
+  });
+
   it('excludes calibrated cache points below the effective context floor', () => {
     panel.laneKvInsight.set({
       min_context_tokens: 98304,

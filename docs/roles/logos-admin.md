@@ -148,7 +148,7 @@ again.
 Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
 The estimate does not show live capacity. The worker default previews the current placement plan and can change before
 the load starts if available GPU memory changes. A fixed worker KV cache takes priority over this choice.
-Once the lane is loaded, its row shows its cache budget per GPU when reported, separately from cache usage.
+Once the lane is loaded, its reported budget appears beside **KV cache** in GiB per GPU. The percentage and bar show current usage when available.
 Manually unloading a lane clears that lane’s lock; a new load must be locked again if it should stay warm.
 A worker-wide lock is unaffected.
 
