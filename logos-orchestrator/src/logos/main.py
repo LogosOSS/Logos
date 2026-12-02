@@ -81,9 +81,7 @@ from logos.inference_paths import require_inference_path
 from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
-from logos.logosnode_snapshot import (
-    resolve_proxy_model_from_deployments,
-)
+from logos.logosnode_snapshot import resolve_proxy_model_from_deployments
 from logos.middleware import APIPrefixStripperMiddleware
 from logos.model_profile_store import profile_needs_calibration, snapshot_is_metal
 from logos.monitoring import prometheus_metrics as prom

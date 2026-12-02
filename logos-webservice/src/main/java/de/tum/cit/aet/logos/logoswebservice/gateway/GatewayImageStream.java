@@ -21,6 +21,8 @@ final class GatewayImageStream {
     private final BufferedOutputStream output;
     private final boolean sse;
     private int prefix;
+    private boolean dataLine;
+    private boolean lastWasCR;
     private final ByteArrayOutputStream control = new ByteArrayOutputStream();
     private GatewayImageJson json;
 
@@ -37,22 +39,33 @@ final class GatewayImageStream {
     void write(byte[] bytes, int off, int len) throws IOException {
         for (int i = off; i < off + len; i++) {
             int b = bytes[i] & 0xff;
-            if (sse && b == '\n') {
+            if (!sse) {
+                json.write(b);
+                continue;
+            }
+            if (b == '\n' || b == '\r') {
                 output.write(b);
-                if (control.size() > 0) event.accept(control.toString(StandardCharsets.UTF_8));
-                prefix = 0;
-                json = null;
-                control.reset();
-            } else if (json != null) {
-                if (sse && control.size() < 128) control.write(b);
+                if (b == '\r' || !lastWasCR) endLine();
+                lastWasCR = b == '\r';
+                continue;
+            }
+            lastWasCR = false;
+            if (control.size() < 128) control.write(b);
+            if (dataLine) {
                 json.write(b);
             } else {
                 output.write(b);
-                if (control.size() < 128) control.write(b);
                 if (prefix >= 0 && b == DATA[prefix]) {
                     if (++prefix == DATA.length) {
-                        json = new GatewayImageJson(output, mapper, settle, true);
-                        prefix = -1;
+                        if (json == null) {
+                            json = new GatewayImageJson(output, mapper, settle, true);
+                        } else {
+                            // SSE joins consecutive data fields with a newline.
+                            // For JSON this is whitespace; a literal line break
+                            // inside held usage would introduce a new SSE field.
+                            json.write(' ');
+                        }
+                        dataLine = true;
                     }
                 } else {
                     prefix = -1;
@@ -60,5 +73,13 @@ final class GatewayImageStream {
             }
         }
         output.flush();
+    }
+
+    private void endLine() {
+        if (control.size() == 0) json = null;
+        else event.accept(control.toString(StandardCharsets.UTF_8));
+        prefix = 0;
+        dataLine = false;
+        control.reset();
     }
 }

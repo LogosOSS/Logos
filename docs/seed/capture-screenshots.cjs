@@ -771,6 +771,18 @@ const SHOTS = [
       sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
     },
   },
+  {
+    file: "roles/logos-admin-cloud-billing-notifications.png",
+    user: ADMIN, full: true, noDb: true, needs: "seed/billing-notices.sql",
+    go: async (p) => {
+      await p.goto(BASE + "/billing");
+      await settle(p);
+      await p.getByRole("button", { name: /^Notifications,/ }).click();
+      const inbox = p.getByRole("dialog", { name: "Notifications" });
+      await inbox.getByText("Estimated cloud charge", { exact: true }).first().waitFor();
+      await inbox.getByText("Unknown cloud charge", { exact: true }).first().waitFor();
+    },
+  },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
   { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
@@ -1295,7 +1307,7 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (shot.user && !shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
+      if (shot.user && !shot.file.endsWith("benchmark-notification.png") && !shot.file.endsWith("cloud-billing-notifications.png")) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {

@@ -21,7 +21,7 @@ final class GatewayImageJson {
     private static final int MAX_METADATA_STRING = 1024;
     private static final byte[] USAGE_PROPERTY = "\"usage\":".getBytes(StandardCharsets.US_ASCII);
 
-    private enum State { START, KEY, NAME, COLON, VALUE, PASSTHROUGH }
+    private enum State { START, KEY, NAME, LONG_NAME, COLON, VALUE, PASSTHROUGH }
     private final OutputStream client;
     private final ObjectMapper mapper;
     private final Function<JsonNode, OptionalDouble> settle;
@@ -47,6 +47,7 @@ final class GatewayImageJson {
     private int nesting;
     private boolean hasFields;
     private boolean hold;
+    private boolean usagePassthrough;
     private boolean envelope;
     private GatewayImageJson nested;
 
@@ -77,6 +78,10 @@ final class GatewayImageJson {
                 name.write(b);
                 if (!escaped && b == '"') {
                     String key = name.toString(StandardCharsets.UTF_8);
+                    if (key.indexOf('\\') >= 0) {
+                        JsonNode decoded = GatewayUsageExtractor.parseJsonBody(mapper, name.toByteArray());
+                        if (decoded != null) key = '"' + decoded.asText() + '"';
+                    }
                     hold = key.equals("\"usage\"");
                     envelope = allowEnvelope && key.equals("\"response\"");
                     if (!hold) {
@@ -87,11 +92,18 @@ final class GatewayImageJson {
                     }
                     state = State.COLON;
                 } else if (name.size() >= MAX_METADATA) {
-                    // Oversized/invalid field name: preserve the wire response.
                     nextField();
                     name.writeTo(client);
-                    state = State.PASSTHROUGH;
+                    name.reset();
+                    hold = false;
+                    envelope = false;
+                    state = State.LONG_NAME;
                 }
+                escaped = b == '\\' && !escaped;
+            }
+            case LONG_NAME -> {
+                client.write(b);
+                if (!escaped && b == '"') state = State.COLON;
                 escaped = b == '\\' && !escaped;
             }
             case COLON -> {
@@ -133,6 +145,7 @@ final class GatewayImageJson {
                 client.write(USAGE_PROPERTY);
                 heldUsage.writeTo(client);
                 hold = false;
+                usagePassthrough = true;
                 heldUsage.reset();
             }
         } else {
@@ -155,7 +168,7 @@ final class GatewayImageJson {
         JsonNode node = noMetadata ? null : GatewayUsageExtractor.parseJsonBody(mapper, metadata.toByteArray());
         OptionalDouble price = node == null ? OptionalDouble.empty() : settle.apply(node);
         byte[] priced = null;
-        if (price.isPresent()) {
+        if (!usagePassthrough && price.isPresent()) {
             JsonNode original = heldUsage.size() == 0 ? mapper.createObjectNode()
                 : GatewayUsageExtractor.parseJsonBody(mapper, heldUsage.toByteArray());
             if (original instanceof com.fasterxml.jackson.databind.node.ObjectNode usage) {

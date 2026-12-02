@@ -140,6 +140,10 @@ class TokenCostFunctionTest {
         assertThat(jdbc.queryForObject(sql, Long.class, chat, provider, chatUsage, image, tool)).isNull();
         seedPrice(image, provider, "billed_output_text", "token", 0, "default", 1000000, "2025-01-01");
         assertThat(jdbc.queryForObject(sql, Long.class, chat, provider, chatUsage, image, tool)).isEqualTo(1264700L);
+        int unpricedInput = seedModel();
+        seedPrice(unpricedInput, provider, "billed_output_text", "token", 0, "default", 800000, "2025-01-01");
+        String cachedOnly = "{\"prompt_tokens\":100,\"prompt_cached_tokens\":100,\"completion_tokens\":1}";
+        assertThat(jdbc.queryForObject(sql, Long.class, unpricedInput, provider, cachedOnly, image, tool)).isNull();
     }
 
     @Test
@@ -159,6 +163,8 @@ class TokenCostFunctionTest {
         assertThat(jdbc.queryForObject(sql, Long.class, image, provider, mixed)).isNull();
         String split = mixed.replace("}", ",\"prompt_cache_read_image_tokens\":10}");
         assertThat(jdbc.queryForObject(sql, Long.class, image, provider, split)).isEqualTo(143750L);
+        String textSplit = split.replace("\"prompt_image_tokens\":50", "\"prompt_text_tokens\":50");
+        assertThat(jdbc.queryForObject(sql, Long.class, image, provider, textSplit)).isEqualTo(143750L);
     }
 
     @Test

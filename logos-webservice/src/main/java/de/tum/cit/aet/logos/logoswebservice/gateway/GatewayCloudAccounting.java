@@ -80,16 +80,20 @@ public class GatewayCloudAccounting {
      */
     private static final String SETTLED_COST_SNAPSHOT_SQL = """
         UPDATE log_entry le
-           SET settled_cost_micro_cents = COALESCE(
-                   logos_price_usage(
+           SET (settled_cost_micro_cents, billing_issue) = (
+                   WITH priced AS MATERIALIZED (SELECT logos_price_usage(
                        le.model_id, le.provider_id,
                        COALESCE(le.timestamp_response, le.timestamp_request),
                        le.service_tier,
                        (SELECT jsonb_object_agg(tt.name, ut.token_count)
                           FROM usage_tokens ut
                           JOIN token_types tt ON tt.id = ut.type_id
-                         WHERE ut.log_entry_id = le.id)),
-                   CAST(:reservation AS BIGINT)),
+                         WHERE ut.log_entry_id = le.id)) AS amount)
+                   SELECT COALESCE(amount, CAST(:reservation AS BIGINT)),
+                          CASE WHEN amount IS NULL AND le.result_status = 'success'
+                               THEN CASE WHEN CAST(:reservation AS BIGINT) IS NULL THEN 'unknown_price'
+                                         ELSE 'fallback_missing_price' END END
+                   FROM priced),
                cost_finalized = TRUE
          WHERE le.result_status = CAST(:resultStatus AS result_status_enum)
            AND le.cost_finalized = FALSE
@@ -246,8 +250,11 @@ public class GatewayCloudAccounting {
                SET timestamp_response = :responded, %s,
                    result_status = CAST(:status AS result_status_enum), error_message = :failure,
                    service_tier = :tier, cost_finalized = TRUE,
-                   settled_cost_micro_cents = logos_price_image_request(model_id, provider_id, :responded,
-                       :tier, CAST(:main AS jsonb), CAST(:imageModel AS integer), CAST(:tool AS jsonb))
+                   (settled_cost_micro_cents, billing_issue) = (
+                       WITH priced AS MATERIALIZED (SELECT logos_price_image_request(model_id, provider_id, :responded,
+                           :tier, CAST(:main AS jsonb), CAST(:imageModel AS integer), CAST(:tool AS jsonb)) AS amount)
+                       SELECT amount, CASE WHEN amount IS NULL AND :status = 'success' THEN 'unknown_price' END
+                       FROM priced)
              WHERE id = :id AND result_status IS NULL
             """.formatted(TIMINGS_SET), params);
         if (claimed == 0) return;
@@ -479,6 +486,8 @@ public class GatewayCloudAccounting {
                    %s,
                    result_status = 'success',
                    service_tier = :serviceTier,
+                   billing_issue = CASE WHEN settled_cost_micro_cents IS NULL THEN 'unknown_price'
+                                        ELSE 'fallback_missing_usage' END,
                    cost_finalized = TRUE
              WHERE id = :id
                AND result_status IS NULL

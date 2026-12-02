@@ -122,7 +122,7 @@ final class GatewayUsageCapture extends OutputStream {
         imageRequest = request;
         imagePricer = price;
         imageUsage = request.direct() ? request.observe(objectMapper.createObjectNode())
-            : new GatewayImageUsage(false, request.toolModelId(), Map.of(), Map.of());
+            : new GatewayImageUsage(request.toolModelId(), Map.of(), Map.of());
         if (!sse && !jsonBody) return;
         imageStream = new GatewayImageStream(new OutputStream() {
             @Override

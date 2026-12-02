@@ -33,7 +33,11 @@ public enum NotificationType {
     /** Benchmark results are ready for review (audience: Logos admin). */
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
-    calibration_failed;
+    calibration_failed,
+    /** Successful cloud requests settled with an estimated charge. */
+    cloud_billing_fallback,
+    /** Successful cloud requests for which a complete charge is unknown. */
+    cloud_billing_unknown;
 
     /** @return the type whose value equals {@code value}, if any. */
     public static Optional<NotificationType> fromValue(String value) {

@@ -412,12 +412,6 @@ _PERSIST_CENTRAL_PROFILE_SQL = (
 )
 
 
-# Snapshot the settled cost of a finalised request into log_entry so a later
-# catalogue refresh cannot rewrite completed budget history. Deliberately carries
-# no ``settled_cost_micro_cents IS NULL`` guard: finalisation is retryable, and a
-# retry that corrects the persisted usage rows must be able to correct the stored
-# cost. It is recomputed from the current usage_tokens on every finalisation and
-# is idempotent for a request whose usage no longer changes.
 # Resolve a tool model only among the deployments of the provider that ran the
 # request. An ambiguous spelling cannot establish a price.
 _IMAGE_TOOL_MODEL_SQL = """
@@ -431,16 +425,23 @@ _IMAGE_TOOL_MODEL_SQL = """
     )
 """
 
+# Snapshot the settled cost of a finalised request into log_entry so a later
+# catalogue refresh cannot rewrite completed budget history. Deliberately carries
+# no ``settled_cost_micro_cents IS NULL`` guard: finalisation is retryable, and a
+# retry that corrects the persisted usage rows must be able to correct the stored
+# cost. It is recomputed from the current usage_tokens on every finalisation and
+# is idempotent for a request whose usage no longer changes.
 _SETTLED_COST_SNAPSHOT_SQL = """
     UPDATE log_entry le
-    SET settled_cost_micro_cents = (
+    SET (settled_cost_micro_cents, billing_issue) = (
+        WITH priced AS MATERIALIZED (
         SELECT CASE WHEN iu.log_entry_id IS NOT NULL OR q.billable ? 'image_generation_request'
             THEN logos_price_image_request(le.model_id, le.provider_id,
                 COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier,
                 q.billable, iu.model_id, iu.quantities)
             ELSE logos_price_usage(le.model_id, le.provider_id,
                 COALESCE(le.timestamp_response, le.timestamp_request), le.service_tier, q.billable)
-        END
+        END AS amount
         FROM (
             SELECT jsonb_object_agg(tt.name, ut.token_count) AS tokens
             FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
@@ -465,6 +466,11 @@ _SETTLED_COST_SNAPSHOT_SQL = """
             amounts.tokens
         END AS billable) q
         LEFT JOIN log_entry_image_usage iu ON iu.log_entry_id = le.id
+        )
+        SELECT amount, CASE WHEN amount IS NULL AND le.result_status = 'success'
+                            AND EXISTS (SELECT 1 FROM providers p
+                                        WHERE p.id = le.provider_id AND p.provider_type = 'cloud')
+                            THEN 'unknown_price' END FROM priced
     ), cost_finalized = TRUE
     WHERE {where_clause}
 """
@@ -4313,7 +4319,7 @@ class DBManager:
                     -- committed by an earlier attempt of this same settlement
                     -- (the chunks commit before the batch is marked settled);
                     -- it is skipped, not an error.
-                    ON CONFLICT (request_id) DO NOTHING RETURNING id, request_id"""
+                    ON CONFLICT (request_id) WHERE request_id IS NOT NULL DO NOTHING RETURNING id, request_id"""
                 ),
                 params,
             ).fetchall()
@@ -5138,7 +5144,8 @@ class DBManager:
             return
         # Every reported name registers its type (a metered response can
         # report a quantity as 0 without the type being new); only strictly
-        # positive counts upsert a usage row.
+        # positive counts normally upsert a usage row. Direct images also keep
+        # reported zeroes to distinguish known modality counts from absent ones.
         type_ids = dict()
         names = list(usage)
         type_ids.update(

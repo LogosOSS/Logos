@@ -849,6 +849,15 @@ the costs from the usage logs and from the configured catalogue prices.
 
 ![Billing page](/img/roles/logos-admin-billing.png)
 
+### Cloud billing notifications
+
+Open **Notifications** in the top bar to see successful cloud requests that need a billing check.
+An **Estimated cloud charge** shows the amount Logos booked using the fallback and explains why it did so.
+An **Unknown cloud charge** means Logos could not determine the full amount. Check the reported usage and configured tariffs
+for the model and provider named in the notice. Each notice gives the number of affected requests and their UTC time window.
+
+![Notifications showing a fallback estimate and an unknown charge for example cloud requests](/img/roles/logos-admin-cloud-billing-notifications.png)
+
 ## Users
 
 Use the role selector in **Users** to promote or demote an account, including accounts that sign in with Keycloak. The next management request uses the saved Logos role. To demote a team owner to App Developer, assign another eligible owner and remove the original ownership first. Keycloak continues to supply identity details and account availability.

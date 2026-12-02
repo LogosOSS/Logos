@@ -761,10 +761,24 @@ class GatewayCloudBillingEndToEndTest {
         runForward(f, requestBody(false));
 
         assertThat(cost(logId)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(logId)).isEqualTo("fallback_missing_price");
         assertThat(usageTokens(logId)).containsEntry("prompt_tokens", 1000);
     }
 
     // ------------------------------------------------------- fallback paths
+
+    @Test
+    void measuredAmountsAtZeroAndAtTheReservationHaveNoBillingIssue() throws Exception {
+        responseBody = "{\"usage\":{\"prompt_tokens\":1000}}";
+        for (long tariff : List.of(0L, RESERVATION)) {
+            Fixture f = seedUnpricedDeployment();
+            seedPrice(f.modelId(), f.providerId(), "billed_input_uncached", tariff);
+            int logId = admit(f);
+            runForward(f, requestBody(false));
+            assertThat(cost(logId)).isEqualTo(tariff);
+            assertThat(billingIssue(logId)).isNull();
+        }
+    }
 
     @Test
     void streamWithoutUsage_keepsTheReservationRatherThanBillingNothing() throws Exception {
@@ -781,6 +795,7 @@ class GatewayCloudBillingEndToEndTest {
         runForward(f, requestBody(true));
 
         assertThat(cost(logId)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(logId)).isEqualTo("fallback_missing_usage");
         assertThat(usageTokens(logId)).isEmpty();
         assertThat(status(logId)).isEqualTo("success");
     }
@@ -1093,6 +1108,7 @@ class GatewayCloudBillingEndToEndTest {
         assertThat(response.path("usage").has("cost")).isFalse();
         assertThat(settledCost(log)).isNull();
         assertThat(cost(log)).isNull();
+        assertThat(billingIssue(log)).isEqualTo("unknown_price");
         assertThat(jdbc.queryForObject("SELECT cost_finalized FROM log_entry WHERE id=?", Boolean.class, log)).isTrue();
     }
 
@@ -1176,6 +1192,10 @@ class GatewayCloudBillingEndToEndTest {
     private Long settledCost(int logEntryId) {
         return jdbc.queryForObject(
             "SELECT settled_cost_micro_cents FROM log_entry WHERE id = ?", Long.class, logEntryId);
+    }
+
+    private String billingIssue(int logEntryId) {
+        return jdbc.queryForObject("SELECT billing_issue FROM log_entry WHERE id=?", String.class, logEntryId);
     }
 
     private String status(int logEntryId) {

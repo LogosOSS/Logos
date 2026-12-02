@@ -81,9 +81,49 @@ class GatewayImageUsageTest {
 
     @Test
     void offeringTheImageToolWithoutCallingItUsesTheChatPrice() throws Exception {
-        var cap = send("{\"usage\":{\"input_tokens\":2},\"output\":[{\"type\":\"message\"}]}",
-            false, tool, (image, tier) -> { throw new AssertionError("The tool did not run"); });
+        var cap = send("""
+            {"usage":{"input_tokens":2},"output":[{"type":"message"}],
+             "tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}
+            """, false, tool, (image, tier) -> { throw new AssertionError("The tool did not run"); });
         assertThat(cap.imageUsage()).isNull();
         assertThat(json.readTree(wire.toByteArray()).path("usage").path("cost").asDouble()).isEqualTo(0.001);
+    }
+
+    @Test
+    void multipleSseDataLinesCarryOneJsonDocument() throws Exception {
+        send("data: {\"usage\":{\r\ndata: \"input_tokens\":1},\"data\":[]}\r\n\r\n", true, direct,
+            (image, tier) -> OptionalDouble.of(0.25));
+        String document = wire.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("data:"))
+            .map(line -> line.substring(5)).collect(java.util.stream.Collectors.joining("\n"));
+        JsonNode response = json.readTree(document);
+        assertThat(response.path("usage").path("input_tokens").asInt()).isEqualTo(1);
+        assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(0.25);
+        assertThat(response.path("data").isArray()).isTrue();
+    }
+
+    @Test
+    void addingThePricePreservesUnrelatedFieldsInTheOriginalUsage() throws Exception {
+        String extra = "u".repeat(4096);
+        String body = """
+            {"usage":{"input_tokens":3,"provider_metadata":"%s"},"data":[{"url":"example"}]}
+            """.formatted(extra);
+        send(body, false, direct, (image, tier) -> OptionalDouble.of(0.125));
+        JsonNode usage = json.readTree(wire.toByteArray()).path("usage");
+        assertThat(usage.path("provider_metadata").asText()).isEqualTo(extra);
+        assertThat(usage.path("cost").asDouble()).isEqualTo(0.125);
+    }
+
+    @Test
+    void directCompletedStreamUsesTheDeliveredSizeAndReportedCacheSplit() throws Exception {
+        String body = """
+            {"type":"image_generation.completed","b64_json":"test","size":"1024x1024","usage":{
+            "input_tokens":100,"input_tokens_details":{"cached_tokens":30,"image_tokens":60,
+            "cached_tokens_details":{"cached_image_tokens":0,"cached_text_tokens":30}},"output_tokens":5}}
+            """.replace("\n", "");
+        var cap = send("data: " + body + "\n\n", true, direct, (image, tier) -> OptionalDouble.empty());
+        assertThat(cap.usage()).containsEntry("billed_output_pixels", 1024L * 1024)
+            .containsEntry("prompt_cache_read_image_tokens", 0L)
+            .containsEntry("prompt_cache_read_text_tokens", 30L)
+            .containsEntry("completion_image_tokens", 5L);
     }
 }

@@ -89,9 +89,19 @@ def test_image_tool_invocation_with_missing_usage_and_unused_tool_have_distinct_
     request = {"tools": [{"type": "image_generation"}]}
     assert image_tool_billing(request, {"output": [{"type": "message"}]}) is None
     assert image_tool_billing(request, {"tool_usage": {"image_gen": {}}, "output": []}) is None
+    assert image_tool_billing(request, {"tool_usage": {"image_gen": {"output_tokens": 0}}}) is None
     output = {"output": [{"type": "image_generation_call"}]}
     assert image_tool_billing(request, output) == ("gpt-image-1", {})
     assert image_tool_billing({}, output) == (None, {})
+
+
+def test_only_returned_images_with_known_sizes_contribute_to_total_pixels():
+    first = {"type": "image_generation_call", "size": "1024x1024", "result": "encoded"}
+    last = {"type": "image_generation_call", "size": "1536x1024", "result": "encoded"}
+    _, quantities = image_tool_billing({}, {"output": [first, last, {"type": "image_generation_call"}]})
+    assert quantities == {"billed_output_images": 2, "billed_output_pixels": 1024 * (1024 + 1536)}
+    _, unknown = image_tool_billing({}, {"output": [first, dict(last, size="auto")]})
+    assert unknown == {"billed_output_images": 2}
 
 
 def test_image_cache_details_are_numeric_disjoint_subsets_and_missing_output_details_stay_unknown_for_tool():

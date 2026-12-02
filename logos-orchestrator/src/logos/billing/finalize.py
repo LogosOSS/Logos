@@ -1,5 +1,6 @@
 """Prepare the usage values needed for billing."""
 
+import re
 from typing import Any
 
 from logos.billing.quantities import derive_billable_quantities
@@ -76,11 +77,20 @@ def image_tool_billing(request: Any, response: Any) -> tuple[str | None, dict[st
         for item in (output if isinstance(output, list) else [])
         if isinstance(item, dict) and item.get("type") == "image_generation_call"
     ]
-    if not calls and not quantities:
+    if not calls and not any(quantities.values()):
         return None
-    completed_images = sum(isinstance(item.get("result"), str) and bool(item["result"]) for item in calls)
+    completed_images = [item for item in calls if isinstance(item.get("result"), str) and item["result"]]
     if completed_images:
-        quantities["billed_output_images"] = completed_images
+        quantities["billed_output_images"] = len(completed_images)
+        total_pixels = 0
+        for item in completed_images:
+            size = item.get("size", response.get("size"))
+            match = re.fullmatch(r"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})", size) if isinstance(size, str) else None
+            if match is None:
+                break
+            total_pixels += int(match[1]) * int(match[2])
+        else:
+            quantities["billed_output_pixels"] = total_pixels
     models = requested_image_models(request) or requested_image_models(response)
     return (models[0] if len(models) == 1 else None), quantities
 
@@ -102,7 +112,7 @@ def finalize_billing_inputs(
         ["images", "variations"],
     )
     if direct_image and isinstance(response_payload, dict) and isinstance(response_payload.get("data"), list):
-        normalized_usage.update(_image_token_usage(provider_usage))
+        normalized_usage = _image_token_usage(provider_usage)
         normalized_usage["image_generation_request"] = 1
         model = request_payload.get("model") if isinstance(request_payload, dict) else None
         if (

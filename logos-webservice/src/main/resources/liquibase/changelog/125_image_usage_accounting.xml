@@ -27,8 +27,8 @@
                 rates jsonb;
                 input_count bigint := (u->>'prompt_tokens')::bigint;
                 output_count bigint := (u->>'completion_tokens')::bigint;
-                image_in bigint := COALESCE((u->>'prompt_image_tokens')::bigint, 0);
-                image_out bigint := (u->>'completion_image_tokens')::bigint;
+                image_in bigint := COALESCE((u->>'prompt_image_tokens')::bigint, input_count-(u->>'prompt_text_tokens')::bigint);
+                image_out bigint := COALESCE((u->>'completion_image_tokens')::bigint, output_count-(u->>'completion_text_tokens')::bigint);
                 cached bigint := COALESCE((u->>'prompt_cached_tokens')::bigint, 0);
                 cached_image bigint := (u->>'prompt_cache_read_image_tokens')::bigint;
                 delivered bigint := COALESCE((u->>'billed_output_images')::bigint, 0);
@@ -60,8 +60,12 @@
                 IF rates IS NULL THEN RETURN NULL; END IF;
 
                 IF rates ? 'billed_output_image_tokens' THEN
+                    IF image_in IS NULL AND (input_count=0 OR NOT rates ? 'billed_input_image_tokens') THEN
+                        image_in := 0;
+                    END IF;
                     IF input_count IS NULL OR output_count IS NULL OR image_out IS NULL
-                       OR output_count < image_out OR input_count < image_in OR input_count < cached
+                       OR image_in IS NULL OR image_in NOT BETWEEN 0 AND input_count
+                       OR image_out NOT BETWEEN 0 AND output_count OR input_count < cached
                        OR (delivered > 0 AND image_out = 0)
                     THEN RETURN NULL; END IF;
                     IF cached_image IS NULL THEN
@@ -101,6 +105,9 @@
                        OR (COALESCE((main_usage->>'completion_tokens')::bigint,0) > 0
                         AND logos_resolve_unit_price('billed_output_text', main_model_id, serving_provider_id,
                                 valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
+                       OR (COALESCE((main_usage->>'prompt_cached_tokens')::bigint,0) > 0
+                        AND logos_resolve_unit_price('billed_input_cache_read', main_model_id, serving_provider_id,
+                                valid_at, (main_usage->>'prompt_tokens')::bigint, tier) IS NULL)
                     THEN RETURN NULL; END IF;
                 END IF;
                 RETURN chat_cost + round(image_cost)::bigint;
@@ -108,5 +115,19 @@
             $fn$;
         ]]></sql>
         <rollback><sql>DROP FUNCTION logos_price_image_request(integer,integer,timestamptz,text,jsonb,integer,jsonb)</sql></rollback>
+    </changeSet>
+    <changeSet id="125-billing-issue-at-settlement" author="logos">
+        <sql>ALTER TABLE log_entry ADD COLUMN billing_issue text
+             CHECK (billing_issue IN ('fallback_missing_usage','fallback_missing_price','unknown_price')),
+             ADD COLUMN billing_notice_id bigint;</sql>
+        <rollback>
+            <dropColumn tableName="log_entry" columnName="billing_notice_id"/>
+            <dropColumn tableName="log_entry" columnName="billing_issue"/>
+        </rollback>
+    </changeSet>
+    <changeSet id="125-billing-issue-notification-index" author="logos" runInTransaction="false">
+        <sql>CREATE INDEX CONCURRENTLY idx_log_entry_billing_issue_time
+             ON log_entry (timestamp_response, id) WHERE billing_issue IS NOT NULL AND billing_notice_id IS NULL;</sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY idx_log_entry_billing_issue_time</sql></rollback>
     </changeSet>
 </databaseChangeLog>

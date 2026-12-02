@@ -6,7 +6,7 @@ import java.util.Map;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /** Billable quantities for one direct image request or one Responses image tool invocation. */
-record GatewayImageUsage(boolean direct, Integer toolModelId, Map<String, Long> main, Map<String, Long> tool) {
+record GatewayImageUsage(Integer toolModelId, Map<String, Long> main, Map<String, Long> tool) {
 
     @FunctionalInterface
     interface Pricer {
@@ -30,13 +30,15 @@ record GatewayImageUsage(boolean direct, Integer toolModelId, Map<String, Long> 
             if (direct) {
                 Map<String, Long> quantities = imageTokens(reported);
                 quantities.put("image_generation_request", 1L);
-                if (modelName != null && modelName.toLowerCase(java.util.Locale.ROOT).startsWith("gpt-image-1")
+                if (modelName != null && modelName.toLowerCase(java.util.Locale.ROOT).matches("gpt-image-1(?:[.-].*)?")
                         && !reported.path("output_tokens_details").isObject()) {
                     addCount(quantities, "completion_image_tokens", reported.path("output_tokens"));
                 }
                 JsonNode images = response.path("data");
                 if (response.path("b64_json").isTextual() && response.path("type").asText().endsWith(".completed")) {
                     quantities.put("billed_output_images", 1L);
+                    long area = pixels(response, response);
+                    if (area > 0) quantities.put("billed_output_pixels", area);
                 }
                 if (images.isArray()) {
                     long count = 0;
@@ -52,7 +54,7 @@ record GatewayImageUsage(boolean direct, Integer toolModelId, Map<String, Long> 
                     if (count > 0) quantities.put("billed_output_images", count);
                     if (sizesKnown && totalPixels > 0) quantities.put("billed_output_pixels", totalPixels);
                 }
-                return new GatewayImageUsage(true, null, quantities, null);
+                return new GatewayImageUsage(null, quantities, null);
             }
 
             JsonNode image = response.path("tool_usage").path("image_gen");
@@ -75,7 +77,7 @@ record GatewayImageUsage(boolean direct, Integer toolModelId, Map<String, Long> 
             if (count > 0) quantities.put("billed_output_images", count);
             if (sizesKnown && totalPixels > 0) quantities.put("billed_output_pixels", totalPixels);
             if (!invoked && quantities.values().stream().noneMatch(n -> n > 0)) return null;
-            return new GatewayImageUsage(false, toolModelId, GatewayUsageExtractor.normalize(reported), quantities);
+            return new GatewayImageUsage(toolModelId, GatewayUsageExtractor.normalize(reported), quantities);
         }
     }
 
@@ -87,6 +89,9 @@ record GatewayImageUsage(boolean direct, Integer toolModelId, Map<String, Long> 
         addCount(counts, "prompt_tokens", image.path("input_tokens"));
         addCount(counts, "completion_tokens", image.path("output_tokens"));
         addCount(counts, "completion_image_tokens", image.path("output_tokens_details").path("image_tokens"));
+        addCount(counts, "completion_text_tokens", image.path("output_tokens_details").path("text_tokens"));
+        addCount(counts, "prompt_image_tokens", image.path("input_tokens_details").path("image_tokens"));
+        addCount(counts, "prompt_text_tokens", image.path("input_tokens_details").path("text_tokens"));
         JsonNode cached = image.path("input_tokens_details").path("cached_tokens_details");
         addCount(counts, "prompt_cache_read_image_tokens", cached.path("image_tokens"));
         addCount(counts, "prompt_cache_read_text_tokens", cached.path("text_tokens"));

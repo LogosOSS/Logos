@@ -10,6 +10,8 @@ export type NotificationType =
   | 'model_request_succeeded'
   | 'batch_job_finished'
   | 'budget_hit'
+  | 'cloud_billing_fallback'
+  | 'cloud_billing_unknown'
   | 'new_models_available'
   | 'model_access_requested'
   | 'gated_model_requested'
@@ -54,6 +56,8 @@ export const NOTIFICATION_TYPE_META: Record<string, NotificationTypeMeta> = {
   model_request_succeeded: { label: 'Model available', icon: 'pi-check-circle', tone: 'success' },
   batch_job_finished: { label: 'Batch finished', icon: 'pi-list-check', tone: 'success' },
   budget_hit: { label: 'Budget reached', icon: 'pi-wallet', tone: 'warning' },
+  cloud_billing_fallback: { label: 'Fallback estimate', icon: 'pi-calculator', tone: 'warning' },
+  cloud_billing_unknown: { label: 'Unpriced usage', icon: 'pi-question-circle', tone: 'error' },
   new_models_available: { label: 'New models', icon: 'pi-sparkles', tone: 'primary' },
   model_access_requested: { label: 'Access request', icon: 'pi-key', tone: 'primary' },
   gated_model_requested: { label: 'Gated model', icon: 'pi-exclamation-triangle', tone: 'warning' },
