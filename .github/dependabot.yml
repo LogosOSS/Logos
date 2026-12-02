@@ -105,7 +105,6 @@ updates:
       - "/e2e"
       - "/tools/pre-commit"
       - "/benchmarks"
-      - "/benchmarks/aisim"
       - "/benchmarks/gateway_concurrency"
     schedule:
       interval: "weekly"
@@ -121,6 +120,11 @@ updates:
       python-security:
         applies-to: security-updates
         patterns: ["*"]
+
+  - package-ecosystem: "cargo"
+    directory: "/benchmarks/aisim"
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-dependencies
 
   - package-ecosystem: "docker"
     directories:

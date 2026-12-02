@@ -1,15 +1,18 @@
 # GPU-less residency simulation (CI reporter)
 
-The functional CI gate exercises the `demand`, `lru` and `simple` residency
-policies against the real orchestrator and workernode with a simulated vLLM
-process. It checks request completion, lane lifecycle and VRAM limits. Use
-the [AISim benchmark](../aisim/README.md) for offline engine performance
-estimates and the [local timing runner](../../e2e/tests/benchmark/README.md#local-synthetic-performance-comparison)
-to compare residency policies under synthetic load.
+Functional exercise of residency policies (`demand` / `lru`) against the real
+orchestrator and workernode with a fake vLLM below the worker. **Not a GPU
+performance benchmark** — timings are synthetic; results must not make
+scientific claims.
 
 The E2E suite brings up the dual-Ada benchmark topology, runs the integrated
 tests, and writes observations to `E2E_SIM_REPORT_PATH`. This directory
 **gates and comments** on those facts.
+
+After the functional gate, CI exercises all three policies with the same four schedules of 25 streaming requests
+and seed 42. Each active model lane runs an [AISim vLLM scheduler](../aisim/README.md) using the existing dual-Ada
+timing calibration. The orchestrator and workers make the routing and residency decisions. The policy comparison
+includes those decisions, cold starts, wakes and the HTTP stream through the orchestrator.
 
 ## Layout
 
@@ -37,7 +40,7 @@ LOGOS_BENCH_PR_COMMENT_DRY_RUN=1 \
 Workflow: `.github/workflows/logos_benchmark-simulation.yml`
 
 - Checks out `pull_request.head.sha` (not the merge ref); sets `E2E_SIM_SOURCE_SHA` to that head.
-- Matrix `E2E_RESIDENCY_POLICY=demand|lru|simple` with isolated compose projects and ports.
+- Matrix `E2E_RESIDENCY_POLICY=demand|lru` with isolated compose projects and ports.
 - `simulate` (read-only): compose `--benchmark-topology`, bootstrap, pytest + JUnit, upload per-policy artifacts; always tear down its project.
 - `aggregate` (read-only): download artifacts (tolerant), render `comment.md`, upload it, then fail the gate if red.
 - `post-comment` (write token): downloads `comment.md` only and posts via inline `actions/github-script@v9` — no PR checkout or PR Python. Forks soft-fail the post step; the gate stays red.

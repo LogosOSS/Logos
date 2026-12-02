@@ -18,9 +18,7 @@ from harness.benchmark_topology import (
     BOUNDED_REQUESTS_PER_PATTERN,
     FULL_SIZE_REPLAY,
 )
-from harness.gpusim.performance import load_timing_profile
 from harness.stack.phase_state import ENV_INVOCATION_ID, ENV_STATE_PATH, build_traffic_state, write_state
-from harness.stack.run_performance_benchmark import build_schedule, run_requests
 from harness.workload import assert_each_model_completed, run_all_patterns
 from tests.node._benchmark_common import (
     ADA,
@@ -104,13 +102,6 @@ async def test_four_patterns_each_model_valid_completion(
     )
     assert observations["cold_load"] >= 1, "no cold-load evidence on any lane"
     assert_vram_safety(sample_card_vram(admin, bench_nodes), observations, where="post-traffic")
-
-
-@pytest.mark.asyncio
-async def test_chat_stream_returns_content_finish_reason_and_done(bench_nodes, orchestrator_url):
-    schedule = build_schedule("burst", len(BENCHMARK_MODELS_5), 42, 1, load_timing_profile())
-    (result,) = await run_requests(schedule[:1], url=orchestrator_url, speed=1, timeout_s=REQUEST_TIMEOUT_S)
-    assert result["ok"], result
 
 
 def test_persist_traffic_phase_state(observations):

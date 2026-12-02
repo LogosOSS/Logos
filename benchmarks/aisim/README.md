@@ -1,27 +1,64 @@
-# Offline vLLM serving predictions
+# AISim in the residency benchmark
 
-This CPU benchmark compares the `max_num_seqs` settings that Logos can apply to a vLLM lane. It models one Qwen3-8B replica on one reference H200 SXM with the vLLM 0.30.0 operator performance tables bundled in AISim 0.14.0. The Docker image contains the simulator, its model configuration and the tables. The replay runs with networking disabled. No model weights, NVIDIA driver, serving cluster or credentials are required.
+Each simulated vLLM lane in the [residency performance comparison](../../e2e/tests/benchmark/README.md#synthetic-performance-comparison)
+runs one AISim 0.14.0 vLLM scheduler. The real Logos orchestrator selects the worker and decides which models stay resident.
+The real worker starts, sleeps and wakes each lane. When a request reaches that lane, AISim receives its prompt and generation
+lengths, schedules forward passes and releases tokens back through the HTTP stream. Concurrent requests share the same engine.
 
-## Workload and comparison
+## What CI sends
 
-The runner samples 32 prompt and generation lengths from the Qwen3.6-35B-A3B distributions in the [public Logos E2E timing profile](../../e2e/harness/gpusim/timing_profiles/dual_ada_v1.json), using seed 42. The sampling follows the [existing E2E schedule](../../e2e/harness/stack/run_performance_benchmark.py). Only token counts are transferred to Qwen3-8B. Each request gets distinct synthetic block IDs. The source profile supplies neither the reference engine's timing nor evidence that this traffic is typical for Qwen3-8B.
+Each policy receives the same four schedules with 25 requests each and seed 42. Every schedule includes five requests for
+each of Qwen3.6-35B-A3B, Llama-3.1-8B-Instruct, Gemma-3-12B, Phi-4-reasoning and Gemma-3-4B. Burst submits all 25 together.
+Poisson draws the gaps between arrivals. Sequential groups by model at uniformly spaced arrivals. Mixed starts with a burst
+and spaces the remaining arrivals with exponential gaps. The nominal arrival rate is 0.3 requests per simulated second.
 
-Both replays consume the same generated `workload.jsonl` with eight concurrent requests, one tensor-parallel rank, a 2,048-token batch limit and prefix caching disabled. The reference lane admits eight sequences and the comparison lane admits four. These values exercise the sequence limit exposed by [Logos benchmark settings](../../logos-orchestrator/src/logos/benchmarks/configuration.py). Model, hardware, estimator version and load settings live in [scenario.json](scenario.json).
+The [public timing profile](../../e2e/harness/gpusim/timing_profiles/dual_ada_v1.json) retains token counts from 799 successful
+requests in the five-model benchmark on 28 October 2026. Four models have 160 observations each and Phi has 159. For each model,
+the [schedule generator](../../e2e/harness/stack/run_performance_benchmark.py) independently samples a prompt length and an
+output length with replacement. It constructs synthetic prompt text and sets the output token limit. Original prompt text,
+arrival timestamps and observed prompt/output pairings are unavailable. For example, the first Poisson request for seed 42
+is a Qwen request with 87 input and 320 output tokens. Seed 42 and the pattern-specific seed derivation reproduce that request
+for all three policies.
 
-GitHub runs the benchmark on changes to its inputs or workflow and on manual dispatch. The step summary compares predicted p95 time to first token, p95 time per output token and output tokens per simulated second. The `aisim-engine-predictions` artifact includes the replay trace, effective inputs and full `prediction.json` for each case. The job fails when the workload is incomplete, token totals disagree, latency samples are missing, throughput is internally inconsistent or the estimator uses a different performance table.
+| CI schedule | Input tokens | Output tokens |
+| --- | ---: | ---: |
+| Burst | 3,605 | 9,736 |
+| Poisson | 3,646 | 8,326 |
+| Sequential | 3,575 | 7,372 |
+| Mixed | 3,788 | 9,206 |
 
-The simulator measures no Logos application code or physical GPU time. Use deployment measurements before selecting a setting for a worker. The [functional residency simulation](../residency_simulation/README.md) exercises the real orchestrator and worker across residency policies.
+## Where time comes from
 
-## Reproduce from the repository root
+The public profile describes two workers with two RTX 6000 Ada GPUs each. AISim's bundled operator tables lack that GPU.
+The [engine adapter](src/main.rs) therefore supplies AISim's public `TimingModel` interface with the existing Logos calibrations:
+
+- Prefill uses the profile's prompt-token rate, estimated from the fastest decile of observed time to first token. Decode
+  uses the inverse median time per output token.
+- A batch of `n` sequences uses the profile's multiplier `1 + 0.15 × (n − 1)` on its per-sequence time. This is a declared
+  concurrency assumption. AISim chooses the tokens, requests and batch size of each forward pass.
+- The eight-sequence ceiling from the comparison remains in effect alongside the lane's context, token-batch and block-size
+  settings. The logical block budget can hold one full context. Original observations contain no cache keys or prefix-reuse
+  measurements, so prefix reuse is disabled in this workload. The worker's separate VRAM ledger still enforces the calibrated
+  card limits for residency decisions.
+- Cold start and wake keep their existing model-specific timings. Arrival intervals, engine passes and planner timers use
+  the configured time factor. Process startup, HTTP and operating-system scheduling consume wall time.
+
+CI measures completed streaming responses, time to first and last token, and time to outcome through Logos. Its report
+also records observed cold starts, wakes, sleeps and lane switches. These measurements support comparisons among `demand`,
+`lru` and `simple` under the same synthetic load. Physical GPU sizing requires target-hardware measurements.
+The [AISim engine API](https://github.com/ai-dynamo/aisim/blob/v0.14.0/crates/core/src/engine/runtime.rs)
+and [timing interface](https://github.com/ai-dynamo/aisim/blob/v0.14.0/crates/core/src/engine/timing.rs) describe the
+engine boundary.
+
+## Build and run
+
+The performance runner builds the Linux executable using Docker when `E2E_AISIM_LANE_BINARY` is unset. CI builds the
+executable once and supplies the same bytes to all policy runs. To build it explicitly on the Docker engine's architecture:
 
 ```sh
-docker build --platform linux/amd64 --tag logos-aisim:local benchmarks/aisim
-results=$(mktemp -d)
-docker run --rm --platform linux/amd64 --network=none --user "$(id -u):$(id -g)" \
-  -v "$results:/output" \
-  -v "$PWD/e2e/harness/gpusim/timing_profiles/dual_ada_v1.json:/profile.json:ro" \
-  logos-aisim:local /output /profile.json
-cat "$results/summary.md"
+docker build --output type=local,dest=/tmp/logos-aisim benchmarks/aisim
+export E2E_AISIM_LANE_BINARY=/tmp/logos-aisim/logos-aisim-lane
 ```
 
-The lock targets the Python and glibc versions in the Linux/amd64 image. The direct dependency refers to the hashed official NVIDIA wheel because the PyPI archive is a download stub. Update the wheel URL and hash together, regenerate the lock with `scripts/lock-requirements.sh`, then replay both cases offline. See the [AISim release](https://github.com/ai-dynamo/aisim/releases/tag/v0.14.0) and its [prediction report contract](https://github.com/ai-dynamo/aisim/blob/v0.14.0/docs/getting-started/understand-results.md).
+The build runs the Rust tests and uses the committed Cargo lock. The helper is installed only in the simulated
+performance lanes. For the complete comparison, run the [E2E performance runner](../../e2e/tests/benchmark/README.md#synthetic-performance-comparison).

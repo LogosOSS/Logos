@@ -87,10 +87,8 @@ export E2E_SIM_REPORT_PATH=/tmp/sim-report-lru/result.json
 
 ### Phased runner contract
 
-1. **Traffic pytest** (`tests/node/test_benchmark_traffic.py`) checks topology,
-   completions for every model and traffic pattern, and one streaming chat
-   completion with text, a finish reason and the `[DONE]` event. Passing traffic
-   writes the observed counts to `E2E_SIM_PHASE_STATE`.
+1. **Traffic pytest** (`tests/node/test_benchmark_traffic.py`) — topology + 5×4
+   completions; on pass writes unique `E2E_SIM_PHASE_STATE` (real counts only).
 2. **External prepare** — `prepare_lifecycle_isolation` with orchestrator
    restart + foreign `lanes/delete` (also
    `python -m harness.stack.bootstrap_benchmark --prepare-lifecycle`).
@@ -130,7 +128,12 @@ for sleep_L1 headroom is simulated below the worker OS collector
 (`LOGOS_SIM_HOST_RAM_*`, 512 GiB total). Fake-engine physics lives under
 `harness/gpusim/`.
 
-## Local synthetic performance comparison
+## Synthetic performance comparison
+
+The timed fake-vLLM endpoint runs one [AISim engine](../../../benchmarks/aisim/README.md) per live lane. AISim
+schedules concurrent requests using the model's existing timing calibration. The original seed and four arrival
+patterns feed the real Logos policy, using the same two-worker, four-card residency topology as the functional suite.
+The runner accepts a prebuilt Linux binary via `E2E_AISIM_LANE_BINARY` or exports one from the locked Docker build.
 
 The separate performance runner measures streaming TTFT, TTLT and time to every
 outcome through the real orchestrator and workers. It resets its isolated stack
@@ -139,9 +142,9 @@ timing model. Workload hashes must agree across policies.
 
 The local default is 250 requests per pattern, four patterns and three seeds
 (42, 43, 44): 1,000 requests per policy and seed, 9,000 across all policies.
-Pull requests exercise routing, VRAM and worker lifecycle through
-`harness.stack.run_phased_benchmark`. For offline engine performance estimates,
-see the [AISim benchmark](../../../benchmarks/aisim/README.md).
+The CI probe uses 25 requests per pattern and seed 42 so it remains short.
+CI still invokes `harness.stack.run_phased_benchmark` for functional lifecycle
+coverage before the performance probe.
 
 ```bash
 cd e2e

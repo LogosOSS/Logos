@@ -248,6 +248,9 @@ def _performance(policy="demand"):
         "synthetic": True,
         "source_sha": SHA,
         "time_factor": 10,
+        "engine": {"name": "aisim-core", "version": "0.14.0", "binary_sha256": "b" * 64},
+        "timing_profile": "example-dual-ada",
+        "timing_profile_sha256": "c" * 64,
         "matrix_complete": True,
         "cases": [
             {
@@ -255,6 +258,11 @@ def _performance(policy="demand"):
                 "pattern": pattern,
                 "seed": 42,
                 "workload_sha256": "a" * 64,
+                "requests": [{"model": f"example-{index % 5}"} for index in range(25)],
+                "events": [
+                    {"event": "aisim_ready", "engine": "aisim-core", "version": "0.14.0", "model": f"example-{index}"}
+                    for index in range(5)
+                ],
                 "summary": {
                     "submitted": 25,
                     "completed": 25,
@@ -285,6 +293,20 @@ def test_performance_gate_rejects_partial_matrix_and_missing_latencies():
     assert validate_performance(perf, "demand", SHA)
 
 
+def test_performance_gate_requires_actual_engine_starts_and_the_short_ci_schedule(monkeypatch):
+    from report import validate_performance
+
+    monkeypatch.setenv("LOGOS_SIM_REQUIRE_PERFORMANCE", "1")
+    perf = _performance()
+    perf["cases"][0]["events"].pop()
+    assert any("AISim start evidence" in reason for reason in validate_performance(perf, "demand", SHA))
+    perf = _performance()
+    perf["cases"][0]["seed"] = 43
+    assert any("seed 42" in reason for reason in validate_performance(perf, "demand", SHA))
+    del perf["engine"]["binary_sha256"]
+    assert any("binary digest" in reason for reason in validate_performance(perf, "demand", SHA))
+
+
 def test_required_performance_cannot_be_replaced_by_functional_report(monkeypatch):
     monkeypatch.setenv("LOGOS_SIM_REQUIRE_PERFORMANCE", "1")
     verdict, reasons = gate_policy_report(_valid(), {"tests": 1, "failures": 0, "errors": 0})
@@ -298,5 +320,7 @@ def test_comment_includes_simulated_latency_comparison():
     junit = {policy: {"tests": 1, "failures": 0, "errors": 0} for policy in reports}
     text = build_markdown(reports, junit_by_policy=junit, policy_reasons={})
     assert "TTFT p50/p95/p99" in text
+    assert "aisim-core 0.14.0" in text
+    assert "example-dual-ada" in text
     assert "No GPU performance or energy claim" in text
     assert "`simple`" in text

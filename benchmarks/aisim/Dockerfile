@@ -1,10 +1,8 @@
-FROM python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+FROM rust:1.94.0-bookworm@sha256:365468470075493dc4583f47387001854321c5a8583ea9604b297e67f01c5a4f AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src/ src/
+RUN cargo test --locked --release && cargo build --locked --release
 
-WORKDIR /benchmark
-COPY requirements.lock .
-RUN python -m pip install --no-deps --require-hashes --only-binary=:all: --no-cache-dir -r requirements.lock \
-    && python -m pip check
-
-ENV HOME=/tmp MPLCONFIGDIR=/tmp/matplotlib
-COPY scenario.json run.py ./
-ENTRYPOINT ["python", "run.py"]
+FROM scratch
+COPY --from=build /src/target/release/logos-aisim-lane /logos-aisim-lane

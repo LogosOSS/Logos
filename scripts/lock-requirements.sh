@@ -148,14 +148,6 @@ compile "$E2E/requirements.lock" "$dir" \
   --universal --python-version 3.13 --all-extras pyproject.toml worker-requirements.txt build-system.txt
 finish "$E2E/requirements.lock" "$dir"
 
-# The AISim engine ships a native wheel for Linux x86_64. Match its CI image.
-dir="$WORK/aisim"
-mkdir -p "$dir"
-cp "$ROOT/benchmarks/aisim/requirements.txt" "$dir/requirements.txt"
-compile "$ROOT/benchmarks/aisim/requirements.lock" "$dir" \
-  --python-platform x86_64-manylinux_2_36 --python-version 3.12.13 --only-binary=:all: requirements.txt
-finish "$ROOT/benchmarks/aisim/requirements.lock" "$dir"
-
 # ── Plain requirements input → lock pairs ────────────────────────────────────
 for pair in \
   tools/pre-commit/requirements.txt:tools/pre-commit/requirements.lock \
