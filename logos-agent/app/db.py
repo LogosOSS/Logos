@@ -9,16 +9,23 @@ them.
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any, Sequence
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
-from . import pulse
+from . import pulse, worker_rpc
 from .analysis_cadence import MAX_TARGET_ATTEMPTS, commit_sha, link_scope
 from .config import settings
 from .schemas import ACTIVE_STATUSES, TERMINAL_STATUSES, EventKind, SessionStatus
+
+# Worker requests use a savepoint for each store method. Its commit and the
+# delivery receipt commit in the same outer transaction on the core.
+worker_transaction: ContextVar[async_sessionmaker | None] = ContextVar("worker_transaction", default=None)
+worker_identity: ContextVar[str | None] = ContextVar("worker_identity", default=None)
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker | None = None
@@ -26,6 +33,8 @@ _sessionmaker: async_sessionmaker | None = None
 
 def engine() -> AsyncEngine:
     global _engine, _sessionmaker
+    if worker_rpc.enabled:
+        raise RuntimeError("The dedicated worker uses HTTPS for all core operations")
     if _engine is None:
         _engine = create_async_engine(
             settings.database_url,
@@ -38,6 +47,8 @@ def engine() -> AsyncEngine:
 
 
 def sessionmaker() -> async_sessionmaker:
+    if transaction := worker_transaction.get():
+        return transaction
     engine()
     assert _sessionmaker is not None
     return _sessionmaker
@@ -97,6 +108,7 @@ async def active_key_team(key_value: str) -> int | None:
     return None if key is None else key[1]
 
 
+@worker_rpc.read
 async def agent_key_id() -> int | None:
     """Stable accounting id; revocation is shared by runner and issuer."""
     async with sessionmaker()() as db:
@@ -106,6 +118,7 @@ async def agent_key_id() -> int | None:
     return int(value) if value is not None else None
 
 
+@worker_rpc.read
 async def reachable_deployments() -> list[dict[str, Any]]:
     """Same local-only scope as DBManager.get_deployments_for_api_key.
 
@@ -250,6 +263,7 @@ async def agent_cloud_allowed_for_repository(
         )
 
 
+@worker_rpc.write
 async def set_agent_inference_grant(session_id: int, digest: str) -> bool:
     async with sessionmaker()() as db:
         changed = await db.execute(
@@ -265,6 +279,7 @@ async def set_agent_inference_grant(session_id: int, digest: str) -> bool:
     return bool(changed.rowcount)
 
 
+@worker_rpc.write
 async def clear_agent_inference_client_tag(session_id: int) -> None:
     async with sessionmaker()() as db:
         await db.execute(
@@ -288,6 +303,7 @@ class Unchanged:
 UNCHANGED = Unchanged()
 
 
+@worker_rpc.read
 async def get_instructions() -> dict[str, Any] | None:
     """The standing instructions, or None when the row is missing."""
     async with sessionmaker()() as db:
@@ -342,6 +358,7 @@ async def set_instructions(
 # --- what an operator changed while the runner was running ----------------
 
 
+@worker_rpc.read
 async def get_controls() -> dict[str, Any] | None:
     """The one row of runtime controls, or None if it is missing."""
     async with sessionmaker()() as db:
@@ -422,8 +439,23 @@ async def set_controls(
 # --- workspaces -----------------------------------------------------------
 
 
+def cache_volume_for(workspace) -> str:
+    """Resolve the matching cache for existing name-based and generated checkout volumes."""
+    checkout = workspace.get("volume_name") or ""
+    suffix = checkout.removeprefix("logos_agent_ws_") if checkout.startswith("logos_agent_ws_") else workspace["name"]
+    return f"logos_agent_cache_{suffix}"
+
+
+async def _queue_volume_cleanup(conn, workspace) -> None:
+    await conn.execute(
+        text("""INSERT INTO agent_worker_cleanup (volume_name, cache_name) VALUES (:volume, :cache)
+                ON CONFLICT (volume_name) DO NOTHING"""),
+        {"volume": workspace["volume_name"], "cache": cache_volume_for(workspace)},
+    )
+
+
 async def create_workspace(name: str, base_branch: str, created_by: str, *, ephemeral: bool = False) -> dict[str, Any]:
-    volume = f"logos_agent_ws_{name}"
+    volume = f"logos_agent_ws_{uuid4().hex}"
     async with sessionmaker()() as db:
         row = (
             (
@@ -520,6 +552,7 @@ async def workspace_capacity() -> tuple[int, int]:
     return int(row["total"] or 0), int(row["free"] or 0)
 
 
+@worker_rpc.write
 async def set_workspace_base_branch(workspace_id: int, base_branch: str) -> None:
     """Point a workspace at another branch.
 
@@ -536,6 +569,7 @@ async def set_workspace_base_branch(workspace_id: int, base_branch: str) -> None
         await db.commit()
 
 
+@worker_rpc.read
 async def get_workspace(workspace_id: int) -> dict[str, Any] | None:
     async with sessionmaker()() as db:
         row = (
@@ -589,6 +623,7 @@ async def coding_repository(link_id: int) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+@worker_rpc.read
 async def sandbox_permissions(link_id: int | None, repo_slug: str | None) -> dict[str, Any]:
     """What sessions of a linked repository may do beyond the default sandbox.
 
@@ -609,8 +644,12 @@ async def sandbox_permissions(link_id: int | None, repo_slug: str | None) -> dic
                     SELECT agent_egress_hosts, agent_egress_unrestricted, agent_may_comment
                       FROM team_repositories
                      WHERE id = :id AND agent_enabled = TRUE AND lower(repo_slug) = lower(:slug)
+                       AND (CAST(:worker AS text) IS NULL OR EXISTS (
+                           SELECT 1 FROM agent_sessions s
+                           WHERE s.team_repository_id = :id AND lower(s.repo_slug) = lower(:slug)
+                             AND s.worker_id = :worker AND s.status IN ('starting', 'running', 'paused', 'finalizing')))
                     """),
-                    {"id": link_id, "slug": repo_slug},
+                    {"id": link_id, "slug": repo_slug, "worker": worker_identity.get()},
                 )
             )
             .mappings()
@@ -628,6 +667,7 @@ async def sandbox_permissions(link_id: int | None, repo_slug: str | None) -> dic
     }
 
 
+@worker_rpc.read
 async def egress_grant(session_id: int) -> dict[str, Any] | None:
     """What the egress proxy needs to decide about one session's connection."""
     async with sessionmaker()() as db:
@@ -709,6 +749,7 @@ async def mark_comments_scanned(moment: datetime) -> None:
         await db.commit()
 
 
+@worker_rpc.read
 async def disposable_workspaces(idle_before: datetime) -> list[dict[str, Any]]:
     """Ephemeral workspaces whose work is done and whose volume can go.
 
@@ -737,6 +778,8 @@ async def disposable_workspaces(idle_before: datetime) -> list[dict[str, Any]]:
                             ORDER BY s.id DESC LIMIT 1) AS push_repo_slug
                       FROM agent_workspaces w
                      WHERE w.ephemeral = TRUE
+                       AND (CAST(:worker AS text) IS NULL OR EXISTS (SELECT 1 FROM agent_sessions owned
+                            WHERE owned.workspace_id = w.id AND owned.worker_id = :worker))
                        AND w.archived_at IS NULL
                        AND NOT EXISTS (
                              SELECT 1 FROM agent_sessions s
@@ -750,7 +793,11 @@ async def disposable_workspaces(idle_before: datetime) -> list[dict[str, Any]]:
                            ) < :idle_before
                      ORDER BY w.id
                     """),
-                    {"idle_before": idle_before, "active": [s.value for s in ACTIVE_STATUSES]},
+                    {
+                        "worker": worker_identity.get(),
+                        "idle_before": idle_before,
+                        "active": [s.value for s in ACTIVE_STATUSES],
+                    },
                 )
             )
             .mappings()
@@ -759,7 +806,8 @@ async def disposable_workspaces(idle_before: datetime) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-async def archive_workspace(workspace_id: int) -> bool:
+@worker_rpc.write
+async def archive_workspace(workspace_id: int, expected_volume: str | None = None) -> bool:
     """Retire a workspace without deleting anything that happened in it.
 
     The row stays: `agent_sessions.workspace_id` cascades, so deleting it
@@ -775,11 +823,19 @@ async def archive_workspace(workspace_id: int) -> bool:
     """
     async with sessionmaker()() as db:
         existing = (
-            await db.execute(
-                text("SELECT id FROM agent_workspaces WHERE id = :id AND archived_at IS NULL FOR UPDATE"),
-                {"id": workspace_id},
+            (
+                await db.execute(
+                    text(
+                        "SELECT id, name, volume_name FROM agent_workspaces WHERE id = :id AND archived_at IS NULL "
+                        "AND (CAST(:expected AS text) IS NULL OR volume_name = :expected) "
+                        "AND (CAST(:worker AS text) IS NULL OR ephemeral) FOR UPDATE"
+                    ),
+                    {"id": workspace_id, "worker": worker_identity.get(), "expected": expected_volume},
+                )
             )
-        ).scalar_one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if existing is None:
             await db.rollback()
             return False
@@ -795,15 +851,21 @@ async def archive_workspace(workspace_id: int) -> bool:
         if active:
             await db.rollback()
             return False
+        next_volume = existing["volume_name"]
+        if worker_identity.get():
+            await _queue_volume_cleanup(db, existing)
+            # A new claim or revival can create this checkout immediately,
+            # even if removal of the archived checkout is delayed offline.
+            next_volume = f"logos_agent_ws_{uuid4().hex}"
         await db.execute(
-            text("UPDATE agent_workspaces SET archived_at = :now WHERE id = :id"),
-            {"id": workspace_id, "now": _now()},
+            text("UPDATE agent_workspaces SET archived_at = :now, volume_name = :volume WHERE id = :id"),
+            {"id": workspace_id, "now": _now(), "volume": next_volume},
         )
         await db.commit()
     return True
 
 
-async def delete_workspace(workspace_id: int) -> bool:
+async def delete_workspace(workspace_id: int, *, cleanup: bool = False) -> bool:
     """Delete a workspace. Refuses while it still has non-terminal sessions.
 
     The workspace row is locked before the active count is taken, and
@@ -814,11 +876,15 @@ async def delete_workspace(workspace_id: int) -> bool:
     """
     async with sessionmaker()() as db:
         existing = (
-            await db.execute(
-                text("SELECT id FROM agent_workspaces WHERE id = :id FOR UPDATE"),
-                {"id": workspace_id},
+            (
+                await db.execute(
+                    text("SELECT id, name, volume_name FROM agent_workspaces WHERE id = :id FOR UPDATE"),
+                    {"id": workspace_id},
+                )
             )
-        ).scalar_one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if existing is None:
             await db.rollback()
             return False
@@ -833,6 +899,8 @@ async def delete_workspace(workspace_id: int) -> bool:
         ).scalar_one()
         if active:
             raise ValueError(f"workspace has {active} active session(s)")
+        if cleanup:
+            await _queue_volume_cleanup(db, existing)
         result = await db.execute(text("DELETE FROM agent_workspaces WHERE id = :id"), {"id": workspace_id})
         await db.commit()
     return result.rowcount > 0
@@ -1216,6 +1284,7 @@ async def handled_trigger_refs(refs: Sequence[str]) -> set[str]:
     return {row[0] for row in rows}
 
 
+@worker_rpc.read
 async def session_is_starting(session_id: int) -> bool:
     """Whether the row is still the 'starting' one a launch claimed.
 
@@ -1230,6 +1299,7 @@ async def session_is_starting(session_id: int) -> bool:
     return status == SessionStatus.STARTING.value
 
 
+@worker_rpc.read
 async def sessions_owing_a_reply(max_attempts: int) -> list[dict[str, Any]]:
     """Finished sessions whose answer has not reached GitHub yet.
 
@@ -1246,13 +1316,18 @@ async def sessions_owing_a_reply(max_attempts: int) -> list[dict[str, Any]]:
                     SELECT id, reply_target, reply_attempts
                       FROM agent_sessions
                      WHERE reply_target IS NOT NULL
+                       AND (CAST(:worker AS text) IS NULL OR worker_id = :worker)
                        AND reply_posted_at IS NULL
                        AND reply_attempts < :max_attempts
                        AND status = ANY(:terminal)
                      ORDER BY id
                      LIMIT 20
                     """),
-                    {"max_attempts": max_attempts, "terminal": [s.value for s in TERMINAL_STATUSES]},
+                    {
+                        "worker": worker_identity.get(),
+                        "max_attempts": max_attempts,
+                        "terminal": [s.value for s in TERMINAL_STATUSES],
+                    },
                 )
             )
             .mappings()
@@ -1261,6 +1336,7 @@ async def sessions_owing_a_reply(max_attempts: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+@worker_rpc.write
 async def record_reply_attempt(session_id: int, *, delivered: bool) -> None:
     """Count an attempt, and stamp the delivery when it worked."""
     async with sessionmaker()() as db:
@@ -1276,6 +1352,7 @@ async def record_reply_attempt(session_id: int, *, delivered: bool) -> None:
         await db.commit()
 
 
+@worker_rpc.read
 async def last_session_branch(workspace_id: int, *, before_session_id: int) -> str | None:
     """The branch the previous session in this workspace worked on.
 
@@ -1300,6 +1377,7 @@ async def last_session_branch(workspace_id: int, *, before_session_id: int) -> s
         ).scalar_one_or_none()
 
 
+@worker_rpc.read
 async def published_checkout_fork(
     workspace_id: int, repo_slug: str, branch: str, *, has_publication_receipt: bool = False
 ) -> str | None:
@@ -1328,6 +1406,7 @@ async def published_checkout_fork(
         ).scalar_one_or_none()
 
 
+@worker_rpc.write
 async def update_session_usage(session_id: int, *, tokens_in: int, tokens_out: int) -> None:
     """Record what a running session has spent so far.
 
@@ -1349,6 +1428,7 @@ async def update_session_usage(session_id: int, *, tokens_in: int, tokens_out: i
         await db.commit()
 
 
+@worker_rpc.write
 async def abandon_reply(session_id: int, *, attempts: int) -> None:
     """Stop owing an answer that can never be written.
 
@@ -1401,7 +1481,7 @@ _ANALYSIS_TARGET_FROM_REF = """
 """
 
 _SESSION_SELECT = f"""
-    SELECT s.id, s.workspace_id, w.name AS workspace_name, s.task, s.status,
+    SELECT s.id, s.workspace_id, w.name AS workspace_name, s.task, s.status, s.worker_id,
            s.model, s.inference_provider_id, s.inference_model_id, s.inference_base_url,
            s.branch_name, s.pr_url, s.created_by, s.created_at,
            s.started_at, s.finished_at, s.exit_code, s.error,
@@ -1455,6 +1535,7 @@ def _session_select_with_pauses(selected: str) -> str:
     """
 
 
+@worker_rpc.read
 async def get_session(session_id: int, *, include_pauses: bool = False) -> dict[str, Any] | None:
     async with sessionmaker()() as db:
         selected = _SESSION_SELECT + " WHERE s.id = :id"
@@ -1588,6 +1669,7 @@ async def move_in_queue(session_id: int, move: str, *, by: str) -> dict[str, Any
     return dict(row) if row else None
 
 
+@worker_rpc.read
 async def attempts_for_trigger(ref: str) -> int:
     """How many sessions this one request has already had."""
     if not ref:
@@ -1602,6 +1684,7 @@ async def attempts_for_trigger(ref: str) -> int:
     return int(count or 0)
 
 
+@worker_rpc.read
 async def has_waiting_remote_sessions() -> bool:
     """Only read remote admission state when a pinned session actually needs it."""
     async with sessionmaker()() as db:
@@ -1613,6 +1696,7 @@ async def has_waiting_remote_sessions() -> bool:
             """)))
 
 
+@worker_rpc.read
 async def next_queued_session(*, include_triggered: bool = True, remote: bool = False) -> dict[str, Any] | None:
     """The session a claim would take next, without taking it.
 
@@ -1673,6 +1757,7 @@ async def next_queued_session(*, include_triggered: bool = True, remote: bool = 
     return dict(row) if row else None
 
 
+@worker_rpc.write
 async def claim_session(
     session_id: int,
     *,
@@ -1800,11 +1885,22 @@ async def claim_session(
             return None
         await db.execute(
             text(
-                "UPDATE agent_sessions SET status = 'starting', "
+                "UPDATE agent_sessions SET status = 'starting', worker_id = :worker, "
                 "memory_mb = COALESCE(CAST(:memory_mb AS INTEGER), memory_mb) WHERE id = :session_id"
             ),
-            {"session_id": session_id, "memory_mb": memory_mb},
+            {"session_id": session_id, "memory_mb": memory_mb, "worker": worker_identity.get()},
         )
+        if worker_id := worker_identity.get():
+            await db.execute(
+                text("""
+                    INSERT INTO agent_events (session_id, kind, payload)
+                    SELECT :sid, 'log', jsonb_build_object('lines', jsonb_build_array(
+                        format('Assigned to worker %s. Last contact %s UTC.', worker_id,
+                               to_char(last_contact AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))))
+                      FROM agent_worker_registry WHERE worker_id = :worker
+                """),
+                {"sid": session_id, "worker": worker_id},
+            )
         row = (
             (await db.execute(text(_SESSION_SELECT + " WHERE s.id = :session_id"), {"session_id": session_id}))
             .mappings()
@@ -1990,6 +2086,7 @@ async def claim_queued_sessions(limit: int, *, include_triggered: bool = True) -
     return [dict(r) for r in rows]
 
 
+@worker_rpc.read
 async def sessions_awaiting_checks() -> list[dict[str, Any]]:
     """Finished sessions whose pushed commit nobody has judged yet.
 
@@ -1999,18 +2096,25 @@ async def sessions_awaiting_checks() -> list[dict[str, Any]]:
     and almost always empty.
     """
     async with sessionmaker()() as db:
-        rows = (await db.execute(text("""
+        rows = (
+            await db.execute(
+                text("""
                     SELECT id, workspace_id, task, model, branch_name, checks_sha,
                            trigger_kind, trigger_ref, reply_target, reaction_target,
                            priority, priority_reason, open_pull_request, finished_at,
                            repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch, no_push
                       FROM agent_sessions
                      WHERE checks_watch = 'pending'
+                       AND (CAST(:worker AS text) IS NULL OR worker_id = :worker)
                      ORDER BY id
-                    """))).mappings()
+                    """),
+                {"worker": worker_identity.get()},
+            )
+        ).mappings()
         return [dict(row) for row in rows]
 
 
+@worker_rpc.read
 async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) -> list[dict[str, Any]]:
     """Failed requests that were never taken up again, and still could be.
 
@@ -2040,6 +2144,7 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                            {_ANALYSIS_TARGET_FROM_REF} AS workflow_analysis_target
                       FROM agent_sessions s
                      WHERE s.status = 'failed'
+                       AND (CAST(:worker AS text) IS NULL OR s.worker_id = :worker)
                        AND COALESCE(s.trigger_ref, '') <> ''
                        AND COALESCE(s.trigger_kind, '') NOT IN ('security-analysis', 'security-fix', 'security-fleet')
                        AND (s.trigger_kind IS DISTINCT FROM 'analysis' OR EXISTS (
@@ -2059,12 +2164,13 @@ async def sessions_owing_a_replacement(*, max_attempts: int, since: datetime) ->
                            ) < :max_attempts
                      ORDER BY s.id
                     """),
-                {"since": since, "max_attempts": max_attempts},
+                {"worker": worker_identity.get(), "since": since, "max_attempts": max_attempts},
             )
         ).mappings()
         return [dict(row) for row in rows]
 
 
+@worker_rpc.write
 async def update_session(session_id: int, **fields: Any) -> None:
     """Patch a session row. Callers pass only the columns they mean to change."""
     if not fields:
@@ -2111,6 +2217,7 @@ async def update_session(session_id: int, **fields: Any) -> None:
         await db.commit()
 
 
+@worker_rpc.write
 async def transition_session(
     session_id: int,
     target: SessionStatus,
@@ -2183,6 +2290,7 @@ async def count_sessions_by_status() -> dict[str, int]:
     return {r["status"]: int(r["n"]) for r in rows}
 
 
+@worker_rpc.write
 async def record_session_activity(
     session_id: int, count: int | None, percent: int | None, elapsed: int | None, reported: datetime | None
 ) -> None:
@@ -2207,19 +2315,25 @@ async def record_session_activity(
         await conn.commit()
 
 
+@worker_rpc.write
 async def record_memory_peaks(samples: dict[int, int]) -> None:
     """Only a higher observed total writes the row, even across runner restarts."""
     async with sessionmaker()() as conn:
         await conn.execute(
             text("""
                 UPDATE agent_sessions SET memory_peak_bytes = :usage
-                 WHERE id = :id AND (memory_peak_bytes IS NULL OR memory_peak_bytes < :usage)
+                 WHERE id = :id AND (CAST(:worker AS text) IS NULL OR worker_id = :worker)
+                   AND (memory_peak_bytes IS NULL OR memory_peak_bytes < :usage)
                 """),
-            [{"id": session_id, "usage": usage} for session_id, usage in samples.items()],
+            [
+                {"id": session_id, "usage": usage, "worker": worker_identity.get()}
+                for session_id, usage in samples.items()
+            ],
         )
         await conn.commit()
 
 
+@worker_rpc.read
 async def session_memory_mb(session_id: int) -> int | None:
     """The memory limit a session was started with, or None when it recorded none."""
     async with sessionmaker()() as db:
@@ -2229,6 +2343,7 @@ async def session_memory_mb(session_id: int) -> int | None:
     return int(value) if value else None
 
 
+@worker_rpc.read
 async def reserved_memory_mb(default_mb: int) -> int:
     """The memory the sessions that hold a container, or are about to, have reserved.
 
@@ -2251,13 +2366,17 @@ async def reserved_memory_mb(default_mb: int) -> int:
     return int(value or 0)
 
 
+@worker_rpc.read
 async def sessions_in_status(status: SessionStatus) -> list[dict[str, Any]]:
     async with sessionmaker()() as db:
         rows = (
             (
                 await db.execute(
-                    text(_SESSION_SELECT + " WHERE s.status = :status ORDER BY s.started_at"),
-                    {"status": status.value},
+                    text(
+                        _SESSION_SELECT + " WHERE s.status = :status AND "
+                        "(CAST(:worker AS text) IS NULL OR s.worker_id = :worker) ORDER BY s.started_at"
+                    ),
+                    {"status": status.value, "worker": worker_identity.get()},
                 )
             )
             .mappings()
@@ -2269,6 +2388,7 @@ async def sessions_in_status(status: SessionStatus) -> list[dict[str, Any]]:
 # --- events ---------------------------------------------------------------
 
 
+@worker_rpc.write
 async def add_event(session_id: int, kind: EventKind, payload: dict[str, Any]) -> None:
     async with sessionmaker()() as db:
         await db.execute(

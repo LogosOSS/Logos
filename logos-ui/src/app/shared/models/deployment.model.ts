@@ -15,7 +15,8 @@ export type StepStatus =
   | 'failed'
   | 'cancelled';
 
-export type DeployerKind = 'core' | 'worker';
+export type KeyedDeployerKind = 'core' | 'agent_worker';
+export type DeployerKind = KeyedDeployerKind | 'worker';
 
 export interface StepBrief {
   name: string;
@@ -246,7 +247,7 @@ export function phaseStates(step: PhaseInput): PhaseState[] {
 
 /** The kind of a node as the page says it. */
 export function nodeKindLabel(kind: DeployerKind): string {
-  return kind === 'core' ? 'Core node' : 'GPU worker';
+  return { core: 'Core node', worker: 'GPU worker', agent_worker: 'Agent worker' }[kind];
 }
 
 /** The first line of a text, for a status line that must stay short. */

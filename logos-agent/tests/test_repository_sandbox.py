@@ -7,7 +7,6 @@ import base64
 import json
 import os
 import sys
-import tempfile
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +17,6 @@ from app import (
     db,
     disclosure,
     docker_engine,
-    egress_grants,
     egress_proxy,
     github,
     github_broker,
@@ -312,15 +310,6 @@ class TestTheCommandInTheSession:
 
 
 # --- egress proxy -------------------------------------------------------------
-
-
-@pytest.fixture
-async def grant_socket(monkeypatch):
-    # Unix socket paths have a platform-dependent length limit.
-    with tempfile.TemporaryDirectory() as directory:
-        monkeypatch.setenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", str(Path(directory) / "grants.sock"))
-        async with egress_grants.listen():
-            yield
 
 
 class TestEgressProxy:
@@ -722,7 +711,6 @@ class TestManualLinkedSessions:
         monkeypatch.setattr(db, "create_session", create_session)
         monkeypatch.setattr(db, "get_session", get_session)
         monkeypatch.setattr(main, "_summary_fields", lambda row: dict(row))
-        monkeypatch.setattr(main.manager, "request_scheduler_pass", lambda: None)
         return rows
 
     async def test_the_session_targets_the_repository_with_its_instructions(self, created):

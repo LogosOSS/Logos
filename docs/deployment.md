@@ -17,10 +17,9 @@ A deployment consists of:
 - Zero or more **worker nodes**. A worker node is a GPU machine that runs local
   vLLM models and connects out to the core node (see the
   [worker node guide](admin/worker-node.md)).
-- Optionally, the **agent stack** on the core node. It runs coding agents on
-  spare serving capacity (see the
-  [agent runner reference](https://github.com/LogosOSS/Logos/blob/main/logos-agent/README.md)).
-  It is opt-in. To enable it, set `COMPOSE_PROFILES=agent`.
+- Optionally, one **dedicated agent worker** per environment. It connects to Core over HTTPS and runs the session containers.
+  Set `COMPOSE_PROFILES=agent` on Core to enable the queue and API. Start the worker on its own VM.
+  Follow the [dedicated agent worker guide](admin/agent-worker.md).
 
 If a change requires no worker update, then set **deploy-workers** to `false` in **Logos - Deploy to Dev**.
 This option updates the central Dev server and leaves the GPU worker unchanged. The default updates both.
@@ -31,8 +30,8 @@ Store each host's credentials in its `.env` file.
 Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
 A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
 `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` is optional (see [Deployments from Logos](#deployments-from-logos)).
-Worker hosts need only `LOGOS_API_KEY` in `.env`.
-The worker obtains its Hugging Face token from the orchestrator when it starts.
+GPU worker hosts need only `LOGOS_API_KEY` in `.env`.
+The GPU worker obtains its Hugging Face token from the orchestrator when it starts.
 Restrict access to the file with `chmod 600 .env`.
 
 ### Data service passwords
@@ -124,12 +123,11 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik reads Docker metadata through the `traefik-discovery` proxy.
-The proxy mounts the host Docker socket and has no network interface except loopback.
-It listens on a private Unix socket that only Traefik mounts.
-Its policy selects containers in the same Compose project with the label `traefik.enable=true`.
-It hides environment variables and denies container commands, file access, and Docker API writes.
-The agent runner mounts the host Docker socket to manage session containers.
+On Core, Traefik discovers services through the private Unix socket of `traefik-discovery`.
+The discovery proxy mounts the host Docker socket and has only a loopback network interface.
+Its policy selects containers labelled `traefik.enable=true` in the same Compose project,
+redacts container environment variables and restricts Docker operations to service discovery.
+The runner on the dedicated worker uses its own host's Docker socket to manage session containers.
 PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry
@@ -141,10 +139,13 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway`, `logos-agent-workspace` | the agent stack (only with the `agent` profile) |
+| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
+
+For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
 
 `REGISTRY` defaults to `ghcr.io/logososs`, and `IMAGE_TAG` defaults to `latest`.
 Deployment workflows write this registry and the selected tag into each node's `.env`.
@@ -461,11 +462,13 @@ A deployment has two stages:
 
 1. The core deployer replaces the services of the core. It checks that all
    services run and that Logos answers.
-2. If the core succeeded, all worker deployers start. Each worker drains its
+2. If the core succeeded, all worker deployers start. Each GPU worker drains its
    node first. If the new container fails, the worker starts the previous
    version again.
 
-During stage 1, each worker already downloads the new image. The page
+A registered dedicated agent worker updates the runner, workspace image and relays from the same build. Its node manager reports the outcome on **Deployments**. See [Deploy a build from Logos](admin/agent-worker.md#deploy-a-build-from-logos) for enrollment and upgrades.
+
+During stage 1, each GPU worker already downloads the new image. The page
 **Deployments** shows this download in the part **Pull** of the worker. The
 download does not change the worker that runs. Then stage 2 is shorter. The core
 and the node manager of the worker need a version that can do this. If one of
@@ -507,7 +510,7 @@ and a worker host need different steps, because a worker needs no key of its own
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
    environment, for example **Logos - Deploy to Dev**. The page shows no deployer
    yet.
-3. On the page, click **Add a core deployer**. Enter the name of the core host.
+3. On the page, click **Add a deployer** and select **Core node**. Enter the name of the core host.
    Copy the key. Logos shows the key once.
 4. In the GitHub environment of the core host, set the secret `LOGOS_DEPLOYER_KEY`
    to the key.
@@ -533,7 +536,8 @@ made for the core host. Do not give a host a key of another environment.
 | `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
 | `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
-| `LOGOS_DEPLOYER_KEY` | Core host | The key that the Logos of the environment made for the core deployer. |
+| `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
+| `LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED` | Core | Set to `true` to require an agent deployer before first enrollment. A bound agent worker also requires its deployer. |
 | `LOGOS_API_KEY` | Worker host | The worker key. The node manager of the worker uses it to ask the Logos of the environment for orders. A worker needs no `LOGOS_DEPLOYER_KEY`. |
 
 ### Change the settings of a host
@@ -864,9 +868,9 @@ service without a limit:
 
 | Middleware | Routers | Default (avg rps / burst) |
 |---|---|---|
-| `rl-model` | `/v1`, `/openai` | 100 / 200 |
+| `rl-model` | `/v1`, `/openai`, `/api/agent/worker/v1/` | 100 / 200 |
 | `rl-jobs` | `/jobs` | 50 / 100 |
-| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions, agent) | 20 / 40 |
+| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions and agent operator API) | 20 / 40 |
 
 The limiters are defined on the Traefik container itself and not on one of the
 services. Every app container references at least one of them. They must

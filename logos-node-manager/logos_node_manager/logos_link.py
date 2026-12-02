@@ -82,7 +82,7 @@ class Order:
     id: str
     tag: str
     requested_by: str
-    # The kind of host the order is for (``worker`` or ``core``). Empty: not said.
+    # The kind of host the order is for (``worker``, ``core`` or ``agent_worker``). Empty: not said.
     kind: str
 
 
@@ -321,7 +321,7 @@ class LogosLink:
         while not self._stop.is_set():
             began = self._clock()
             try:
-                # Only a worker waits for its order while another host is deployed, so only a worker downloads early.
+                # GPU workers support the prefetch announcement while the core deploys.
                 known = self._known_prefetch if self._settings.kind == WORKER else None
                 orders, rejections, announced = self._client.poll(self._settings.order_wait_s, known_prefetch=known)
             except LogosError as exc:

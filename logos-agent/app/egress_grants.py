@@ -11,7 +11,9 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from . import db
+import httpx
+
+from . import worker_client
 
 logger = logging.getLogger("logos-agent.egress-grants")
 _REQUEST = re.compile(rb"([0-9]{1,12}) ([0-9a-f]{64})\n")
@@ -23,7 +25,7 @@ async def _reply(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
             request = _REQUEST.fullmatch(await reader.readline())
             policy = None
             if request:
-                grant = await db.egress_grant(int(request[1]))
+                grant = await worker_client.post("store/egress_grant", {"session_id": int(request[1])})
                 if (
                     grant
                     and grant["status"] == "running"
@@ -33,7 +35,7 @@ async def _reply(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> 
                     policy = {"hosts": grant["hosts"], "unrestricted": grant.get("unrestricted") is True}
             writer.write(json.dumps(policy).encode("ascii") + b"\n")
             await writer.drain()
-    except (TimeoutError, OSError, ValueError):
+    except (TimeoutError, OSError, ValueError, httpx.HTTPError):
         pass
     except Exception:
         logger.exception("Could not look up egress grant")

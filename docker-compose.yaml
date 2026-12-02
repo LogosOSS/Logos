@@ -457,6 +457,7 @@ services:
       # to false on Dev and Test. LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the
       # list of builds. See docs/deployment.md#deployments-from-logos.
       LOGOS_DEPLOYMENTS_PROTECTED: "${LOGOS_DEPLOYMENTS_PROTECTED:-true}"
+      LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
       LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
       # Origins the webservice accepts browser requests from. Browsers attach an
@@ -629,17 +630,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # The runner hands session directories to their UID and maintains their files.
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
+    # Historical artifacts may belong to a workspace UID.
+    cap_add: [DAC_OVERRIDE]
     container_name: logos-agent
-    # Long enough to freeze every running session before the process is
-    # killed. A deploy restarts this service and the model gateway together;
-    # a session frozen first survives that, one left talking to a gateway
-    # being replaced loses the turn it was in the middle of.
-    stop_grace_period: 30s
     restart: unless-stopped
     # Opt-in: the service does nothing until a profile enables it, so an
     # existing deployment that does not want agent sessions is unchanged by
@@ -648,19 +641,13 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      # The sessions' model endpoint is this gateway. A targeted
-      # `docker compose up -d logos-agent` must bring it up with the runner,
-      # or every session's model call fails DNS resolution.
       logos-agent-gateway:
         condition: service_healthy
       logos-agent-remote-gateway:
         condition: service_healthy
-        required: false
-      # Sessions of linked repositories with allowed hosts reach the internet
-      # only through this proxy.
-      logos-agent-egress-proxy:
-        condition: service_healthy
     environment:
+      LOGOS_AGENT_ENVIRONMENT: "${LOGOS_AGENT_ENVIRONMENT:-}"
+      LOGOS_AGENT_WORKER_KEYS_FILE: /run/secrets/agent_worker_keys
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -685,36 +672,6 @@ services:
 
       # Optional default among the managed identity's locally served models.
       LOGOS_AGENT_DEFAULT_MODEL: "${LOGOS_AGENT_DEFAULT_MODEL:-}"
-      # The cloud workspace stays isolated from the managed local-only credential.
-      LOGOS_AGENT_REMOTE_NETWORK: "${LOGOS_AGENT_REMOTE_NETWORK:-logos-agent-remote-net}"
-
-      # Sessions run in this image, on this network, under these ceilings.
-      LOGOS_AGENT_WORKSPACE_IMAGE: "${REGISTRY:-ghcr.io/logososs}/logos-agent-workspace:${IMAGE_TAG:-latest}"
-      # The internal session network: no external egress, the model gateway
-      # is the only reachable peer. The egress network is for the runner's
-      # trusted helper containers (checkout preparation, post-agent
-      # commit/push, screenshots) — never for the agent itself.
-      LOGOS_AGENT_SESSION_NETWORK: "${LOGOS_AGENT_SESSION_NETWORK:-logos-agent-net}"
-      LOGOS_AGENT_SESSION_EGRESS_NETWORK: "${LOGOS_AGENT_SESSION_EGRESS_NETWORK:-logos-agent-egress-net}"
-      # Where sessions send model traffic: the gateway that exposes only the
-      # local Logos gateway's /v1 model surface on the session network.
-      LOGOS_AGENT_SESSION_MODEL_URL: "${LOGOS_AGENT_SESSION_MODEL_URL:-http://logos-agent-gateway}"
-      # The allowlisting HTTPS proxy on the session network; empty disables
-      # internet access for every session.
-      LOGOS_AGENT_EGRESS_GRANT_SOCKET: /run/logos-egress/grants.sock
-      LOGOS_AGENT_EGRESS_PROXY_URL: "${LOGOS_AGENT_EGRESS_PROXY_URL-http://logos-agent-egress-proxy:3128}"
-      LOGOS_AGENT_MAX_PARALLEL_SESSIONS: "${LOGOS_AGENT_MAX_PARALLEL_SESSIONS:-10}"
-      LOGOS_AGENT_SESSION_MEMORY_MB: "${LOGOS_AGENT_SESSION_MEMORY_MB:-4096}"
-      LOGOS_AGENT_MEMORY_BUDGET_MB: "${LOGOS_AGENT_MEMORY_BUDGET_MB:-0}"
-      LOGOS_AGENT_HOST_MEMORY_SHARE: "${LOGOS_AGENT_HOST_MEMORY_SHARE:-0.5}"
-      LOGOS_AGENT_SESSION_CPUS: "${LOGOS_AGENT_SESSION_CPUS:-2}"
-      # The uid the session image runs as; the runner chowns the per-session
-      # artefact directories it creates to this user.
-      LOGOS_AGENT_SESSION_UID: "${LOGOS_AGENT_SESSION_UID:-10001}"
-      # Empty by default: a session ends when the agent is done, not when a
-      # clock says so. Set a number of seconds only if a deployment wants
-      # one — what protects capacity here is the pause and the ceilings,
-      # neither of which cares how long a session has been at it.
       # Whose word the agent acts on: membership of these teams in the
       # repository's organisation. Empty falls back to "may write to this
       # repository", which is what the runner used before.
@@ -759,41 +716,29 @@ services:
       LOGOS_AGENT_TRIGGERS_ENABLED: "${LOGOS_AGENT_TRIGGERS_ENABLED:-true}"
       LOGOS_AGENT_ANALYSIS_REFRESH_DAYS: "${LOGOS_AGENT_ANALYSIS_REFRESH_DAYS:-30}"
       LOGOS_AGENT_DEV_BASE_URL: "${LOGOS_AGENT_DEV_BASE_URL:-https://logos-dev.aet.cit.tum.de}"
-      # The volume that backs the runner's per-session state (the pause mark).
-      # It must name the *actual* Docker volume behind the mount below. A
-      # compose volume with no explicit name is project-scoped
-      # (<project>_agent_state), which is not this name — so the volume is given
-      # a literal name and this matches it. That is what keeps the child's bind
-      # source on the same storage the runner writes the mark into.
-      LOGOS_AGENT_STATE_VOLUME: "${LOGOS_AGENT_STATE_VOLUME:-logos_agent_state}"
-      LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME: "${LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME:-logos_agent_verifier_scratch}"
-      LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB: "${LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB:-20}"
-      LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB: "${LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB:-10}"
     volumes:
-      # Needed to create session containers. This is the one privileged thing
-      # the runner holds — and precisely what it never passes on: session
-      # containers get no socket, no root, and no capabilities.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - agent_egress_grants:/run/logos-egress
-      - agent_artifacts:/var/lib/logos-agent/artifacts
-      # Runner-owned session state, shared with the child read-only: a pause
-      # mark written here is the mark the agent container reads.
-      - agent_state:/var/lib/logos-agent/state
-      - type: volume
-        source: agent_verification_scratch
-        target: /var/lib/logos-agent/verification-scratch
-        volume:
-          nocopy: true
+      - agent_model_local:/run/logos-agent-local:ro
+      - agent_model_cloud:/run/logos-agent-cloud:ro
+      - agent_artifacts:/var/lib/logos-agent/artifacts:ro
+      - agent_state:/var/lib/logos-agent/state:ro
+      # Mount the directory so atomic file replacement is visible on the next request.
+      - type: bind
+        source: "${LOGOS_AGENT_IDENTITIES_DIR:-./agent-worker-identities}"
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     expose:
       - "8082"
-    # On purpose *not* attached to the agent network: the runner controls
-    # everything through the Docker socket, and attaching it there would let
-    # an agent container reach the runner's own API. The only peer on that
-    # network is the gateway, and that is the whole design.
     labels:
       - "traefik.enable=true"
 
       # === Routing: /api/agent ===
+      - "traefik.http.routers.agent-worker.rule=PathPrefix(`/api/agent/worker/v1/`)"
+      - "traefik.http.routers.agent-worker.entrypoints=internal8090"
+      - "traefik.http.routers.agent-worker.service=logos-agent-svc"
+      - "traefik.http.routers.agent-worker.middlewares=strip-api-agent,rl-model"
+      - "traefik.http.routers.agent-worker.priority=210"
       - "traefik.http.routers.agent-api.rule=PathPrefix(`/api/agent`)"
       - "traefik.http.routers.agent-api.entrypoints=internal8090"
       - "traefik.http.routers.agent-api.service=logos-agent-svc"
@@ -804,13 +749,7 @@ services:
     networks:
       - internal
 
-  # The only bridge between the session network and the internal network.
-  # Sessions run with permission prompts disabled and hold no credentials,
-  # so they must not be able to reach the orchestrator's other endpoints
-  # (or, via `internal`, the database, Keycloak, and worker APIs): this
-  # gateway forwards exactly the /v1 model surface, and nothing else — and
-  # it is also where the model credential lives, injected into the traffic
-  # so the session containers never carry it. See agent-gateway/nginx.conf.
+  # The authenticated agent API forwards model requests to these internal gateways.
   logos-agent-gateway:
     # The nginx configuration is baked into this image, not mounted from the
     # host: a deployment copies only the compose file to its VM, so a bind
@@ -833,15 +772,16 @@ services:
     depends_on:
       - logos-orchestrator
       - logos-webservice
+    volumes:
+      - agent_model_local:/run/logos-agent-model
     environment:
       # Existing internal trust root; only short-lived inference tokens are
       # forwarded, never this secret or credentials to session containers.
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
     networks:
       - internal
-      - agent
 
-  # Separate bridge so a remote session cannot opt into the local model credential.
+  # The cloud route requires a grant for the session and selected deployment.
   logos-agent-remote-gateway:
     image: ${REGISTRY:-ghcr.io/logososs}/logos-agent-gateway:${IMAGE_TAG:-latest}
     restart: unless-stopped
@@ -853,43 +793,13 @@ services:
       retries: 5
     depends_on:
       - logos-webservice
+    volumes:
+      - agent_model_cloud:/run/logos-agent-model
     environment:
       LOGOS_AGENT_MODEL_GATEWAY_MODE: "remote"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
     networks:
       - internal
-      - agent-remote
-
-  # The only route from the session network to the internet, and only for
-  # sessions of a linked repository whose link names allowed hosts: HTTPS
-  # CONNECT to those hosts, to public addresses, authenticated with a
-  # per-session token. Everything else is refused. See app/egress_proxy.py.
-  logos-agent-egress-proxy:
-    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent:${IMAGE_TAG:-latest}
-    container_name: logos-agent-egress-proxy
-    command: ["python", "-m", "app.egress_proxy"]
-    # Unlike the runner it needs no Docker socket and no root.
-    user: "65534:65534"
-    restart: unless-stopped
-    profiles: ["agent"]
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    read_only: true
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    environment:
-      LOGOS_AGENT_EGRESS_GRANT_SOCKET: /run/logos-egress/grants.sock
-    volumes:
-      - agent_egress_grants:/run/logos-egress:ro
-    networks:
-      - agent-proxy-egress
-      - agent
-      - agent-remote
 
   logos-ui:
     image: ${REGISTRY:-ghcr.io/logososs}/logos-ui:${IMAGE_TAG:-latest}
@@ -917,20 +827,13 @@ services:
 
 volumes:
   traefik-discovery:
+  agent_model_local:
+  agent_model_cloud:
   data_volume:
   postgres_data:
-  agent_egress_grants:
   agent_artifacts:
-  # Named literally (not project-scoped) so its Docker name is exactly the
-  # value LOGOS_AGENT_STATE_VOLUME hands to the runner: a bind source is
-  # resolved on the daemon host, so the two must name the same volume, or the
-  # child mounts a directory the runner never writes the pause mark into.
   agent_state:
     name: logos_agent_state
-  # Compose creates this plain local volume for the verifier on the Docker host.
-  agent_verification_scratch:
-    driver: local
-    name: "${LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME:-logos_agent_verifier_scratch}"
 
 networks:
   internal:
@@ -939,26 +842,4 @@ networks:
   # gateway share it, so the gateway — which sees every public request —
   # cannot reach any other service on its own.
   ratelimit:
-    driver: bridge
-  # The untrusted agent phase lives here. It is *internal*: Docker gives
-  # containers on it no external egress at all, so the only reachable peer
-  # is the gateway on the same network, which is precisely where model
-  # traffic must go. The runner creates it if it does not exist.
-  agent:
-    name: ${LOGOS_AGENT_SESSION_NETWORK:-logos-agent-net}
-    driver: bridge
-    internal: true
-  agent-remote:
-    name: ${LOGOS_AGENT_REMOTE_NETWORK:-logos-agent-remote-net}
-    driver: bridge
-    internal: true
-  # The proxy reaches approved public hosts on its own bridge.
-  agent-proxy-egress:
-    driver: bridge
-  # The runner's trusted helper containers (checkout preparation, post-agent
-  # commit/push, screenshots) run here: a plain bridge with egress, because
-  # they legitimately talk to GitHub and the dev environment — and because
-  # the agent itself never runs on it.
-  agent-egress:
-    name: ${LOGOS_AGENT_SESSION_EGRESS_NETWORK:-logos-agent-egress-net}
     driver: bridge

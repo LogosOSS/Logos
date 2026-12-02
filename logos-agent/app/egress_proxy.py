@@ -23,7 +23,7 @@ where that list is enforced.
 The proxy sees only the encrypted stream; it carries no credentials of its
 own into that stream.
 
-Run as ``python -m app.egress_proxy`` from the runner image.
+Run as ``python -m app.egress_proxy --worker`` on the dedicated worker.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ import logging
 import os
 import re
 import socket
+import sys
 import time
 from collections import defaultdict
 from typing import Any
@@ -274,6 +275,8 @@ class EgressProxy:
 
 
 async def serve() -> None:
+    if not os.environ.get("LOGOS_AGENT_EGRESS_GRANT_SOCKET"):
+        raise RuntimeError("The egress proxy requires the worker grant socket configuration")
     proxy = EgressProxy()
     server = await asyncio.start_server(proxy.handle, LISTEN_HOST, LISTEN_PORT, limit=HEAD_LIMIT)
     logger.info("egress proxy listening on %s:%s", LISTEN_HOST, LISTEN_PORT)
@@ -283,4 +286,6 @@ async def serve() -> None:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+    if sys.argv[1:] not in ([], ["--worker"]):
+        raise SystemExit("usage: python -m app.egress_proxy [--worker]")
     asyncio.run(serve())

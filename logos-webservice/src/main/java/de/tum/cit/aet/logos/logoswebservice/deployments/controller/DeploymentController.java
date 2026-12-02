@@ -105,7 +105,7 @@ public class DeploymentController {
     }
 
     /**
-     * Make a core deployer. The key in the answer is shown once and cannot be read again. A worker is not made here: it
+     * Enroll a core or agent-worker deployer. The key in the answer is shown once and cannot be read again. A worker is not made here: it
      * uses the worker key of its provider and shows up when its node manager asks for orders for the first time.
      */
     @PostMapping("/deployers")
@@ -116,7 +116,7 @@ public class DeploymentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(created(created));
     }
 
-    /** Give a core deployer a new key. The old key stops working at once. A worker has no deployer key. */
+    /** Give a core or agent-worker deployer a new key. The old key stops working at once. A worker has no deployer key. */
     @PostMapping("/deployers/{id}/key")
     public DeployerDTO.Created replaceKey(@PathVariable UUID id) {
         return created(deployers.replaceKey(id));

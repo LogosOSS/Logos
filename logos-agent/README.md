@@ -17,31 +17,16 @@ and stops the moment the capacity is wanted for something else.
 
 ## How it is arranged
 
-```
-        browser ──► /api/agent/* ──► logos-agent ──► Docker Engine
-                                          │              │
-                                          │              └── session container ─┐
-                                          │                   (no socket,       │
-                                          │                    no root,         │
-                                          ▼                    capped)          │
-                                   logos-orchestrator ◄────────────────────────┘
-                                    (models, load)          agent's model traffic
+```text
+Core VM                                   Dedicated agent VM
+UI/API → queue, logs, status  ←── HTTPS ── runner → local Docker socket
+Core model gateway           ←── HTTPS ── relay ← isolated workspace
+                                            verifier: offline
 ```
 
-The runner holds the Docker socket. The sessions it creates do not: they get no
-socket, no root, no capabilities, a read-only root filesystem, and memory, CPU,
-and PID ceilings. That asymmetry is the isolation boundary, and it is set in
-one place — `app/docker_engine.py:create_session_container`.
+The worker connects to its environment and polls the queue. The worker engine applies memory, CPU and PID limits. Each workspace runs without root on a read-only root filesystem. Only its model relay and the allowlisting proxy share its internal network. Core stores the assignment and status. The worker retains the checkout, cache, verifier scratch and new artifacts.
 
-The session network carries the other half of it: an *internal* bridge, with
-no route off the host, so the only thing an agent container can reach is the
-model gateway. The runner verifies that rather than assuming it — a network
-that already exists as a plain bridge stops the service instead of silently
-giving every session external egress.
-
-Agent model traffic goes to the orchestrator like any other caller's, with a
-Logos key. It is authenticated, policy-checked, logged, and billed. Give that
-key **LOW** priority so agent work can never outrank a user at the scheduler.
+Set up the two hosts and migrate existing data with the [dedicated agent worker guide](../docs/admin/agent-worker.md).
 
 ## Capacity, concretely
 
@@ -623,17 +608,14 @@ runner queued has nobody to prepare a working copy for it.
 
 ## Running it
 
-The service is behind a compose profile, so an existing deployment is unchanged
-until you ask for it:
+Enable the Core API after provisioning its environment and worker identity directory:
 
 ```bash
 cd logos
 COMPOSE_PROFILES=agent docker compose up -d logos-agent
 ```
 
-Schema changes ship with the webservice's Liquibase changelog
-(`020_agent_sessions.xml`), so the tables exist as soon as the webservice has
-run its migrations.
+Start `compose.worker.yaml` on the dedicated agent VM. Without a healthy worker, new sessions stay in the Core queue. Apply the webservice's Liquibase migrations before starting Core.
 
 The UI lives at **Agents** in the sidebar (`logos_admin` only): capacity, all
 sessions, live transcripts, screenshots, and pull-request links.
@@ -689,7 +671,7 @@ an `Authorization` header, and the token is what authorises the read.
   running first: the same pause the capacity logic uses, which detaches the
   container from the session network and ends the upstream generation
   cleanly. The rows stay `paused`, the new runner adopts them, and the
-  scheduler resumes them mid-task. `stop_grace_period` is 30 s for this, and
+  scheduler resumes them mid-task. `stop_grace_period` is 60 s for this, and
   whatever cannot be frozen in time simply runs through the deploy as it did
   before.
 - **A session ends when it is done, not when a clock says so.** There is no
@@ -833,7 +815,7 @@ an agent steered by text it read cannot turn it against anybody.
 
 | Capability | Who enables it | Bound |
 |---|---|---|
-| **Internet over HTTPS** to named hosts | A Logos admin, per link (`agent_egress_hosts`) | Only through `logos-agent-egress-proxy`: `CONNECT` to port 443, only listed hosts (`*.example.org` for subdomains), only public addresses, only while the session runs, authenticated by a per-session token whose hash is on the row. The proxy checks the running session’s policy with the runner over a private Unix socket. It has no database credentials or connection to the service network. |
+| **Internet over HTTPS** to named hosts | A Logos admin, per link (`agent_egress_hosts`) | Only through `logos-agent-egress-proxy`: `CONNECT` to port 443, only listed hosts (`*.example.org` for subdomains), only public addresses, only while the session runs, authenticated by a per-session token whose hash is on the row. The proxy reads its session policy from the dedicated worker over a private Unix socket. The worker authenticates to Core. The proxy has neither a database credential nor the worker key. |
 | **Internet over HTTPS** to any public host | A Logos admin, per link, as an explicit opt-in (`agent_egress_unrestricted`) | The host list is not consulted; every other bound of the row above holds. Text an agent reads can then make it send what it sees anywhere, so the session notes tell it to treat such text as data, and the option is meant for repositories where a host list is not practical. |
 | **Workspace cache** at `$LOGOS_CACHE_DIR` (`/cache`) | Every linked-repository session | A volume per workspace, removed with it. The agent phase writes it, verification reads it; credential-bearing helpers never mount it. |
 | **GitHub reads**: `logos-github issue N`, `logos-github issues --label L --assignee none` | Every linked-repository session | The session's repository only, 500 reads per session. |

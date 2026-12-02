@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -61,6 +63,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 })
 @Sql(scripts = "/sql/seed-identity.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
+    "DELETE FROM agent_worker_registry",
     "DELETE FROM deployment_steps",
     "DELETE FROM deployment_plans",
     "DELETE FROM deployers",
@@ -201,6 +204,84 @@ class DeploymentFlowTest {
                 .contentType("application/json")
                 .content("{\"name\":\"x\",\"kind\":\"banana\"}"))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void oneAgentWorkerUsesItsOwnRotatableKeyAndNoProvider() throws Exception {
+        JsonNode created = createDeployer("agent-host", "agent_worker");
+        JsonNode deployer = created.get("deployer");
+        String oldKey = created.get("key").asText();
+        assertThat(deployer.get("kind").asText()).isEqualTo("agent_worker");
+        assertThat(deployer.has("key")).isFalse();
+        assertThat(jdbc.queryForObject("SELECT provider_id FROM deployers WHERE id = ?::uuid",
+            Integer.class, deployer.get("id").asText())).isNull();
+        poll(oldKey);
+        mvc.perform(post("/deployments/deployers").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"name\":\"second-agent\",\"kind\":\"agent_worker\"}"))
+            .andExpect(status().isConflict());
+
+        String path = "/deployments/deployers/" + deployer.get("id").asText();
+        String newKey = body(mvc.perform(post(path + "/key").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())).get("key").asText();
+        rawPoll(oldKey).andExpect(status().isUnauthorized());
+        poll(newKey);
+        mvc.perform(delete(path).with(TestJwt.logosAdmin())).andExpect(status().isNoContent());
+        rawPoll(newKey).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void agentExecutionHostRequiresAnOnlineDeployerBeforeTheCoreChanges() throws Exception {
+        String core = createDeployer("core-host", "core").get("key").asText();
+        poll(core);
+        jdbc.update("""
+            INSERT INTO agent_worker_registry(environment, worker_id, installation_id, last_contact, ready, resources)
+            VALUES ('dev', 'agent-host', gen_random_uuid(), now(), true, '{}')
+            """);
+        mvc.perform(get("/deployments/overview").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.can_start").value(false));
+        rawStart("1.0.2").andExpect(status().isConflict())
+            .andExpect(jsonPath("$.detail").value("The dedicated agent worker requires an agent-worker deployer. Add it on the Deployments page."));
+
+        String agent = createDeployer("agent-host", "agent_worker").get("key").asText();
+        rawStart("1.0.2").andExpect(status().isConflict())
+            .andExpect(jsonPath("$.detail").value("The agent-worker deployer agent-host has not connected yet."));
+        poll(agent);
+        jdbc.update("UPDATE deployers SET last_seen_at = now() - interval '1 hour' WHERE kind = 'agent_worker'");
+        rawStart("1.0.2").andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_plans", Integer.class)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"succeeded", "failed"})
+    void theAgentWorkerReportsItsOwnStepAfterTheCoreAndThePlanRecordsItsResult(String result) throws Exception {
+        String core = createDeployer("core-host", "core").get("key").asText();
+        String agent = createDeployer("agent-host", "agent_worker").get("key").asText();
+        poll(core);
+        poll(agent);
+        JsonNode started = body(rawStart("1.0.2").andExpect(status().isCreated()));
+        String planId = started.get("id").asText();
+        String coreStep = step(started, "core-host").get("id").asText();
+        JsonNode agentStep = step(started, "agent-host");
+        String agentId = agentStep.get("id").asText();
+        assertThat(agentStep.get("kind").asText()).isEqualTo("agent_worker");
+        assertThat(agentStep.get("status").asText()).isEqualTo("waiting");
+        assertThat(poll(agent).get("orders")).isEmpty();
+        report(agent, snapshot(coreStep, "done", "succeeded", "wrong host"));
+        assertThat(step(plan(planId), "core-host").get("status").asText()).isEqualTo("ordered");
+        report(core, snapshot(coreStep, "done", "succeeded", "core ready"));
+
+        JsonNode order = poll(agent).get("orders").get(0);
+        assertThat(order.get("id").asText()).isEqualTo(agentId);
+        assertThat(order.get("tag").asText()).isEqualTo("1.0.2");
+        assertThat(poll(agent).get("orders").get(0)).isEqualTo(order);
+        report(agent, snapshot(agentId, "pulling", null, "pulling the selected build"));
+        assertThat(poll(agent).get("orders")).isEmpty();
+        Map<String, Object> terminal = snapshot(agentId, "done", result, "worker readiness result");
+        report(agent, terminal);
+        report(agent, terminal);
+        JsonNode ended = plan(planId);
+        assertThat(ended.get("status").asText()).isEqualTo(result);
+        assertThat(step(ended, "agent-host").get("message").asText()).isEqualTo("worker readiness result");
     }
 
     @Test

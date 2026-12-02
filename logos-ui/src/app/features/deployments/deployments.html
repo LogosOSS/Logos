@@ -4,7 +4,7 @@
     <div>
       <h1 class="page-title">Deployments</h1>
       <p class="page-subtitle">
-        Roll out an image to the core node and the GPU workers of this Logos, one node at a time.
+        Deploy a build to this environment’s core node and registered workers.
       </p>
     </div>
   </header>
@@ -78,8 +78,7 @@
           <p class="lg-hint nodes__hint">
             <i class="pi pi-info-circle" aria-hidden="true"></i>
             <span>
-              The core goes first. Then the GPU workers start, and the orchestrator keeps only one
-              node out of service at a time.
+              Workers update after the core succeeds. The orchestrator drains one GPU worker at a time.
             </span>
           </p>
 
@@ -120,7 +119,7 @@
         <div>
           <div class="lg-panel__title">New deployment</div>
           <div class="lg-panel__sub">
-            Choose a build, or enter an image tag. It goes to the core node and every GPU worker.
+            Choose a build, or enter an image tag. The plan includes the core node and the registered workers.
           </div>
         </div>
       </div>
@@ -261,18 +260,23 @@
         <div>
           <div class="lg-panel__title">Deployers</div>
           <div class="lg-panel__sub">
-            The programs on the hosts that take the orders of this page. A worker needs no key of its own: it uses its
-            worker key and shows up here when its node manager asks Logos for orders. The key of a core deployer is
-            shown once.
+            The core node and the dedicated agent worker each have their own deployer key. GPU workers register automatically with their provider key.
           </div>
         </div>
         <button type="button" class="btn-secondary" (click)="toggleAdd()">
-          <i class="pi pi-plus" aria-hidden="true"></i> Add a core deployer
+          <i class="pi pi-plus" aria-hidden="true"></i> Add a deployer
         </button>
       </div>
       <div class="lg-panel__body">
         @if (addOpen()) {
           <form class="add" (ngSubmit)="createDeployer()">
+            <div class="add__name">
+              <label class="lg-label" for="deployer-kind">Node type</label>
+              <select id="deployer-kind" class="lg-input" name="kind" [ngModel]="newKind()" (ngModelChange)="newKind.set($event)">
+                <option value="core">Core node</option>
+                <option value="agent_worker">Agent worker</option>
+              </select>
+            </div>
             <div class="add__name">
               <label class="lg-label" for="deployer-name">Name</label>
               <input
@@ -337,7 +341,7 @@
                   </td>
                   <td data-label="Version">{{ d.version ?? '—' }}</td>
                   <td class="deployers__actions">
-                    @if (d.kind === 'core') {
+                    @if (d.kind !== 'worker') {
                       <button type="button" class="btn-secondary" (click)="replaceTarget.set(d)">New key</button>
                     }
                     <button type="button" class="btn-secondary" (click)="removeTarget.set(d)">Remove</button>

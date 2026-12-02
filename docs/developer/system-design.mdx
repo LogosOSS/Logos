@@ -61,22 +61,19 @@ nodes. The replicas share two things in Valkey: the sliding window
 of the cloud rate limits, and a pub/sub channel for notifications. The web service sends cloud requests directly to the cloud
 provider. It sends local and mixed requests to `logos-orchestrator`.
 
-The optional agent runner (`logos-agent`) is not in the diagram. Its
-`logos-agent-gateway` sends the requests of the agent sessions directly to
-`logos-orchestrator`. These requests do not go through the gateway.
+The dedicated agent worker sends model requests over HTTPS to Core. The Core model gateways forward them to `logos-webservice`.
 
 ## Deployment
 
 A typical deployment has the entire core stack on one **core node**. It has
 zero or more **worker nodes** on GPU machines. The diagram uses the same
-«device» style as the Artemis documentation. The clients are on the left, the
-main server is in the center, and the specialized workers are on the right.
+«device» style as the Artemis documentation. The core node is in the center. The optional agent worker connects to it from a separate machine.
 The boxes are the containers of the compose files. Dashed boxes are optional
 profiles.
 
 <img
   src={useBaseUrl('/img/system-design/deployment.svg')}
-  alt="UML deployment diagram of Logos — user device, core node with its containers, GPU worker nodes, cloud AI provider and organisation IdP"
+  alt="UML deployment diagram of Logos — user device, core node with its containers, GPU worker nodes, dedicated agent worker, cloud AI provider and organisation IdP"
   style={{width: '100%', height: 'auto', marginTop: '1rem', marginBottom: '0.5rem'}}
 />
 
@@ -89,6 +86,7 @@ profiles.
 - **Worker nodes** open an **outbound WebSocket** to the orchestrator. The core
   does not connect into a worker. Thus NAT and locked-down GPU networks work
   without inbound ports.
+- The **agent worker** pulls jobs over HTTPS. Its Docker engine holds the workspace, verifier and session artifacts.
 - In production, you can replace the bundled Keycloak with the existing IdP of
   the organisation (see [installation](../admin/installation.md)).
 

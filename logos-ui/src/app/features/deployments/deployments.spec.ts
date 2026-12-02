@@ -429,7 +429,7 @@ describe('Deployments', () => {
 
       await component.createDeployer();
 
-      expect(service['createDeployer']).toHaveBeenCalledWith('prod-core');
+      expect(service['createDeployer']).toHaveBeenCalledWith('prod-core', 'core');
       expect(component.createdKey()).toEqual(created);
       expect(component.addOpen()).toBe(false);
       expect(component.newName()).toBe('');
@@ -437,9 +437,9 @@ describe('Deployments', () => {
       expect(component.createdKey()).toBeNull();
     });
 
-    it('offers a new key for a core deployer only, because a worker uses its worker key', async () => {
+    it('offers key rotation for the core and agent worker', async () => {
       overview = makeOverview({
-        deployers: [makeDeployer(), makeDeployer({ id: 'd-worker', name: 'deioma', kind: 'worker' })],
+        deployers: [makeDeployer(), makeDeployer({ id: 'd-agent', name: 'Agent', kind: 'agent_worker' }), makeDeployer({ id: 'd-worker', name: 'GPU', kind: 'worker' })],
       });
       await create();
 
@@ -447,8 +447,8 @@ describe('Deployments', () => {
         (fixture.nativeElement as HTMLElement).querySelectorAll('.deployers__actions button'),
       ).map((button) => button.textContent?.trim());
 
-      expect(labels.filter((label) => label === 'New key')).toHaveLength(1);
-      expect(labels.filter((label) => label === 'Remove')).toHaveLength(2);
+      expect(labels.filter((label) => label === 'New key')).toHaveLength(2);
+      expect(labels.filter((label) => label === 'Remove')).toHaveLength(3);
     });
 
     it('asks for a name', async () => {
