@@ -30,6 +30,7 @@ import { combineLatest, firstValueFrom, Subscription } from 'rxjs';
 
 import { ModelManagementService } from '../../core/services/model-management.service';
 import { Model } from '../../shared/models/model.model';
+import { formatBenchmarkDuration } from '../../shared/utils/benchmark-duration';
 import { ModelProviderPrices } from '../../shared/models/model-price.model';
 import {
   GuideLlmStatusDistributionSummary,
@@ -1637,13 +1638,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     this.delayRefresh.update(n => n + 1);
   }
 
-  formatDuration(milliseconds: number | null): string {
-    if (milliseconds === null || !Number.isFinite(milliseconds)) return '—';
-    if (milliseconds < 1) return '<1 ms';
-    if (milliseconds < 1000) return `${Math.round(milliseconds)} ms`;
-    const seconds = milliseconds / 1000;
-    return `${seconds.toFixed(seconds >= 10 ? 1 : 2)} s`;
-  }
+  readonly formatDuration = formatBenchmarkDuration;
 
   formatMb(value: number | null): string {
     return value === null || !Number.isFinite(value) ? '—' : `${value.toFixed(0)} MB`;

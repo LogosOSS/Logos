@@ -177,11 +177,20 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
 .timeline-run--baseline .timeline-dot { background: rgb(var(--color-surface-0)); }
 .timeline-run--deployed { --marker: var(--deployment-marker); }
 .timeline-run--deployed .timeline-dot { outline: 2px solid var(--marker); outline-offset: 2px; }
+.timeline-settings-boundary { border-inline-start: 1px dashed var(--axis-color); }
+.timeline-changes { margin-top: .75rem; font-size: .875rem; }
+.timeline-changes summary { cursor: pointer; }
+.timeline-change {
+  display: block; margin-top: .5rem; border: 0; border-radius: .25rem; padding: .3rem 0;
+  background: transparent; color: rgb(var(--color-text-accent)); font: inherit; font-size: .875rem; text-align: start; cursor: pointer;
+  &:hover { text-decoration: underline; }
+  i { margin-inline-end: .25rem; }
+}
 .timeline-axis-title { margin: .75rem 0 0; text-align: center; }
 .timeline-toggle {
   border: 0; padding: 12px 0; background: transparent; color: rgb(var(--color-primary-600)); font: inherit; cursor: pointer;
 }
-.timeline-run:focus-visible, .timeline-deployment:focus-visible, .timeline-toggle:focus-visible, .timeline-dataset:focus-visible {
+.timeline-change:focus-visible, .timeline-run:focus-visible, .timeline-deployment:focus-visible, .timeline-toggle:focus-visible, .timeline-dataset:focus-visible {
   outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px;
 }
 .timeline-policy {

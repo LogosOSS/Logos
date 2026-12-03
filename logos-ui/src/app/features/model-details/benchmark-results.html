@@ -11,8 +11,8 @@
           <tbody>
             @for (metric of row.metrics; track metric.label) {
               <tr><th scope="row">{{ metric.label }}</th>
-                <td data-label="Baseline">{{ metric.before === null ? '—' : (metric.before | number:'1.1-3') }}</td>
-                <td data-label="Result">{{ metric.after === null ? '—' : (metric.after | number:'1.1-3') }}</td>
+                <td data-label="Baseline">{{ metric.before }}</td>
+                <td data-label="Result">{{ metric.after }}</td>
                 <td data-label="Change">{{ metric.change === null ? '—' : ((metric.change > 0 ? '+' : '') + (metric.change | number:'1.1-2') + '%') }}</td>
               </tr>
             }
@@ -100,9 +100,10 @@
                   @let rate = point.rate | number:'1.1-1';
                   @let description = kind + ' #' + point.run.id + ' · ' + rate + ' tok/s · ' + (point.time | date:'dd MMM yyyy, HH:mm') +
                     (point.isBaseline ? '' : point.baselineId && change ? ' · ' + change + ' vs. baseline #' + point.baselineId : ' · No linked baseline') +
+                    (point.settingsChange ? ' · ' + point.settingsChange : '') +
                     (point.selectionNote ? ' · Excluded from adoption' : '') +
                     (isDeployed ? ' · Matches active settings' : point.run.id === lastAdoptionId() ? ' · Last confirmed adoption' : '');
-                  <li><a class="timeline-run" [class.timeline-run--baseline]="point.isBaseline"
+                  <li [class.timeline-settings-boundary]="!!point.settingsChange"><a class="timeline-run" [class.timeline-run--baseline]="point.isBaseline"
                     [class.timeline-run--deployed]="isDeployed" [attr.aria-label]="description" [title]="description"
                     [attr.data-benchmark-id]="point.run.id"
                     [routerLink]="['/models', point.run.model_id, 'details']" [queryParams]="{ tab: 'performance', benchmark: point.run.id }"
@@ -123,6 +124,19 @@
         </div>
         <p class="timeline-axis-title">Benchmark run <span>· oldest to newest</span></p>
       </figure>
+      @if (chart.changes.length === 1) {
+        @let change = chart.changes[0];
+        <button type="button" class="timeline-change" (click)="focusTimelineBenchmark(change.run.id)">
+          <i class="pi pi-sliders-h" aria-hidden="true"></i> #{{ change.run.id }} · {{ change.settingsChange }}
+        </button>
+      } @else if (chart.changes.length > 1) {
+        <details class="timeline-changes">
+          <summary>Measurement settings changes ({{ chart.changes.length }})</summary>
+          @for (change of chart.changes; track change.run.id) {
+            <button type="button" class="timeline-change" (click)="focusTimelineBenchmark(change.run.id)">#{{ change.run.id }} · {{ change.settingsChange }}</button>
+          }
+        </details>
+      }
       @if (chart.points.length > timelineLimit) {
         <button type="button" class="timeline-toggle" [attr.aria-expanded]="expandedTimeline() === chart.key"
           (click)="toggleTimeline(chart.key)">
@@ -189,7 +203,7 @@
       }
     </section>
   }
-  <p class="results-note">Each run compared with its recorded nightly baseline. Starting measurements show 0% change.</p>
+  <p class="results-note">Runs with a recorded baseline show their change from that baseline. Starting measurements show 0% change.</p>
   <table>
     <thead><tr>
       @for (column of columns; track column.key) {

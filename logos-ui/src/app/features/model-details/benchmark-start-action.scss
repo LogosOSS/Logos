@@ -44,7 +44,7 @@
 .performance-detail-section { @include panel.expandable; &[open] { @include panel.expanded; } }
 .performance-workspace { --performance-panel-padding: 24px; display: grid; gap: 24px; }
 .performance-nav {
-  display: flex; flex-wrap: wrap; gap: 8px;
+  display: flex; flex-wrap: wrap; gap: 12px;
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 8px 16px;
     border: 1px solid rgb(var(--color-typography-100) / .16); border-radius: 8px;
@@ -66,9 +66,9 @@
 .nightly-overview > h3, .deployment-overview > h3 { margin: 0 0 20px; font-size: var(--model-detail-heading-size); font-weight: 500; }
 .nightly-overview__workers {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
-  gap: 8px;
-  max-width: 37rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+  max-width: 47rem;
 }
 .worker-disclosure {
   margin-top: 8px;

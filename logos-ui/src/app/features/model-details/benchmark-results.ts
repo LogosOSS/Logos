@@ -1,6 +1,7 @@
-import { afterNextRender, inject, Injector, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { afterNextRender, inject, Injector, LOCALE_ID, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
+import { DatePipe, DecimalPipe, formatNumber } from '@angular/common';
 import { RouterLink } from '@angular/router';
+import { benchmarkDurationPair } from '../../shared/utils/benchmark-duration';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { benchmarkConfigurationItems, benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
@@ -27,6 +28,7 @@ export class BenchmarkResults {
   readonly deployedBenchmarkIds = input<ReadonlySet<number>>(new Set<number>());
   readonly lastAdoptionId = input<number | null>(null);
   private readonly injector = inject(Injector);
+  private readonly locale = inject(LOCALE_ID);
   readonly selectedRunId = input<number | null>(null);
   readonly loading = input(false);
   readonly loadError = input(false);
@@ -42,15 +44,21 @@ export class BenchmarkResults {
         return candidate.model_provider_id === row.run.model_provider_id && replay?.confirms_benchmark_id === row.run.id
           && replay.baseline_id === row.baselineId;
       }) : undefined;
-    return { ...row, confirmationId: confirmation?.id };
+    const formatRate = (rate: number | null) => rate === null ? '—' : formatNumber(rate, this.locale, '1.1-1');
+    const metrics = row.metrics.map(metric => {
+      const [before, after] = metric.duration ? benchmarkDurationPair(metric.before, metric.after)
+        : [formatRate(metric.before), formatRate(metric.after)];
+      return { label: metric.label, before, after, change: metric.change };
+    });
+    return { ...row, metrics, confirmationId: confirmation?.id };
   });
   private readonly timelineScroll = viewChild<ElementRef<HTMLElement>>('timelineScroll');
-  readonly progress = computed(() => benchmarkProgress(this.runs()));
+  readonly progress = computed(() => benchmarkProgress(this.runs(), this.locale));
   readonly progressKey = signal('');
   readonly deploymentGroups = computed(() => {
     const ids = this.deployedBenchmarkIds();
     return new Map(this.progress().flatMap(group => {
-      const deployed = group.points.find(point => ids.has(point.run.id));
+      const deployed = group.points.filter(point => ids.has(point.run.id)).at(-1);
       return deployed ? [[group.key, deployed] as const] : [];
     }));
   });
