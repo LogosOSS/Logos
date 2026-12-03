@@ -7,15 +7,15 @@ at one second from the start of the lookup, including the owner's role.
 * ``LOGOS_REF_CACHE_TTL_S`` (default 1.0) — entry lifetime in seconds.
   0 disables the cache (legacy per-request reads).
 
-The cache is generic (``load(key, loader)``): the DB call stays in the module
-that owns it, so test doubles patched onto that module keep working. All
-access is synchronous on the single event-loop thread, so no locking is
-needed.
+Each request keeps its cache instance through the database read and write.
+The notification listener replaces the process-wide instance under a lock,
+without touching the entries used by requests already in progress.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -110,10 +110,24 @@ class RefCache:
 
 
 _cache: Optional[RefCache] = None
+_cache_lock = threading.Lock()
 
 
 def get_ref_cache() -> RefCache:
     global _cache
-    if _cache is None:
-        _cache = RefCache()
-    return _cache
+    with _cache_lock:
+        if _cache is None:
+            _cache = RefCache()
+        return _cache
+
+
+def invalidate_ref_cache() -> None:
+    """Replace this process's snapshot of keys, roles, team defaults and permitted deployments.
+
+    An in-flight lookup holds its original cache through its eventual write,
+    so a database read started before the signal cannot refill the new snapshot.
+    """
+    global _cache
+    with _cache_lock:
+        if _cache is not None:
+            _cache = RefCache(ttl_s=_cache.ttl_s)

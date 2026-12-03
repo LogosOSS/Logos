@@ -247,7 +247,8 @@ _make_submodule(sa_ext, "declarative", {"declarative_base": lambda **_: _DummyBa
 # 8. psycopg2  (PostgreSQL driver — loaded by SQLAlchemy at runtime)
 # ---------------------------------------------------------------------------
 
-_make_module("psycopg2")
+psycopg2 = _make_module("psycopg2", {"Error": OSError, "OperationalError": ConnectionError})
+_make_submodule(psycopg2, "extensions", {"POLL_OK": 0, "POLL_READ": 1, "POLL_WRITE": 2})
 _make_module("psycopg2.extras")
 
 # ---------------------------------------------------------------------------

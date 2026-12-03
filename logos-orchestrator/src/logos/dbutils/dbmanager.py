@@ -161,6 +161,13 @@ def _init_engine():
     return _ENGINE
 
 
+def open_notification_connection():
+    """Open a dedicated psycopg2 connection using the request pool's configured DSN."""
+    engine = _init_engine()
+    args, kwargs = engine.dialect.create_connect_args(engine.url)
+    return engine.dialect.connect(*args, **kwargs, async_=True)
+
+
 def _ensure_metadata(engine):
     global _METADATA_REFLECTED
     if _METADATA_REFLECTED:

@@ -171,6 +171,24 @@ def test_slow_positive_lookup_expires_from_its_start(monkeypatch, auth_clock):
     assert fake_db.key_reads == 2
 
 
+def test_invalidation_during_database_read_keeps_old_role_out_of_new_cache(monkeypatch, auth_clock):
+    fake_db = _patch_db(monkeypatch, {**_api_key_row(), "role": "logos_admin"})
+    read = fake_db.get_api_key_by_value
+
+    def demote_while_reading(key):
+        row = read(key)
+        fake_db.row = {**row, "role": "app_developer"}
+        refcache.invalidate_ref_cache()
+        return row
+
+    headers = {"logos-key": "lg-test-abc"}
+    monkeypatch.setattr(fake_db, "get_api_key_by_value", demote_while_reading)
+    assert auth.authenticate_api_key(headers).role == "logos_admin"
+    monkeypatch.setattr(fake_db, "get_api_key_by_value", read)
+    assert auth.authenticate_api_key(headers).role == "app_developer"
+    assert fake_db.key_reads == 2
+
+
 def test_unknown_key_can_be_activated_within_the_same_window(monkeypatch, auth_clock):
     monkeypatch.setattr(refcache, "_cache", refcache.RefCache(ttl_s=1))
     fake_db = _patch_db(monkeypatch, None)

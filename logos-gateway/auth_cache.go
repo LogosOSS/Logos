@@ -30,21 +30,23 @@ func (m authMetadata) requestKey() gatewayKey {
 }
 
 type authLookup struct {
-	meta     authMetadata
-	expires  time.Time
-	done     chan struct{}
-	err      error
-	canceled bool
+	meta        authMetadata
+	expires     time.Time
+	done        chan struct{}
+	invalidated <-chan struct{}
+	err         error
+	canceled    bool
 }
 
 type authCache struct {
-	mu       sync.Mutex
-	entries  map[[sha256.Size]byte]*authLookup
-	pending  map[[sha256.Size]byte]*authLookup
-	slots    [][sha256.Size]byte
-	next     int
-	ttl      time.Duration
-	capacity int
+	mu          sync.Mutex
+	invalidated chan struct{}
+	entries     map[[sha256.Size]byte]*authLookup
+	pending     map[[sha256.Size]byte]*authLookup
+	slots       [][sha256.Size]byte
+	next        int
+	ttl         time.Duration
+	capacity    int
 }
 
 func newAuthCache() authCache {
@@ -53,10 +55,11 @@ func newAuthCache() authCache {
 		seconds = 1
 	}
 	return authCache{
-		entries:  make(map[[sha256.Size]byte]*authLookup),
-		pending:  make(map[[sha256.Size]byte]*authLookup),
-		ttl:      time.Duration(max(0, min(seconds, 1)) * float64(time.Second)),
-		capacity: 1024,
+		invalidated: make(chan struct{}),
+		entries:     make(map[[sha256.Size]byte]*authLookup),
+		pending:     make(map[[sha256.Size]byte]*authLookup),
+		ttl:         time.Duration(max(0, min(seconds, 1)) * float64(time.Second)),
+		capacity:    1024,
 	}
 }
 
@@ -65,56 +68,72 @@ func (c *authCache) lookup(ctx context.Context, secret string, load func(context
 		return load(ctx, secret)
 	}
 	digest := sha256.Sum256([]byte(secret))
-	for {
-		if err := ctx.Err(); err != nil {
-			return authMetadata{}, err
-		}
+	for ctx.Err() == nil {
 		f, owner := c.claim(digest)
 		if f == nil {
 			return load(ctx, secret)
 		}
 		if owner {
 			f.meta, f.err = load(ctx, secret)
-			c.finish(ctx, digest, f)
+			if c.finish(ctx, digest, f) {
+				return f.meta, f.err
+			}
+			continue
+		}
+		switch f.wait(ctx) {
+		case useSharedLookup:
 			return f.meta, f.err
-		}
-		fresh, err := f.wait(ctx)
-		if err != nil {
-			return authMetadata{}, err
-		}
-		if !fresh {
+		case loadIndependently:
 			// A slower database must not serialize callers into successive
 			// lookups that each outlive the cache window.
 			return load(ctx, secret)
 		}
-		if f.canceled {
-			continue
-		}
-		return f.meta, f.err
 	}
+	return authMetadata{}, ctx.Err()
 }
+
+type authWaitResult uint8
+
+const (
+	retryLookup authWaitResult = iota
+	useSharedLookup
+	loadIndependently
+)
 
 // Completed hits need no timer. A pending lookup can serve another caller only
 // until its deadline; after that the caller uses its own database context.
-func (f *authLookup) wait(ctx context.Context) (bool, error) {
+func (f *authLookup) wait(ctx context.Context) authWaitResult {
 	select {
 	case <-f.done:
 	default:
 		remaining := time.Until(f.expires)
 		if remaining <= 0 {
-			return false, ctx.Err()
+			return loadIndependently
 		}
 		timer := time.NewTimer(remaining)
 		defer timer.Stop()
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
+			return retryLookup
+		case <-f.invalidated:
+			return retryLookup
 		case <-timer.C:
-			return false, ctx.Err()
+			return loadIndependently
 		case <-f.done:
 		}
 	}
-	return f.err != nil || time.Now().Before(f.expires), ctx.Err()
+	select {
+	case <-f.invalidated:
+		return retryLookup
+	default:
+	}
+	if f.canceled || ctx.Err() != nil {
+		return retryLookup
+	}
+	if f.err == nil && !time.Now().Before(f.expires) {
+		return loadIndependently
+	}
+	return useSharedLookup
 }
 
 // A full pending table leaves unrelated requests to use their normal database
@@ -132,14 +151,18 @@ func (c *authCache) claim(digest [sha256.Size]byte) (*authLookup, bool) {
 	if len(c.pending) >= c.capacity {
 		return nil, false
 	}
-	f := &authLookup{expires: now.Add(c.ttl), done: make(chan struct{})}
+	f := &authLookup{expires: now.Add(c.ttl), done: make(chan struct{}), invalidated: c.invalidated}
 	c.pending[digest] = f
 	return f, true
 }
 
-func (c *authCache) finish(ctx context.Context, digest [sha256.Size]byte, f *authLookup) {
+func (c *authCache) finish(ctx context.Context, digest [sha256.Size]byte, f *authLookup) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer close(f.done)
+	if c.pending[digest] != f {
+		return false
+	}
 	if err := ctx.Err(); err != nil {
 		// PostgreSQL may report query cancellation as a driver error.
 		f.meta, f.err, f.canceled = authMetadata{}, err, true
@@ -148,7 +171,20 @@ func (c *authCache) finish(ctx context.Context, digest [sha256.Size]byte, f *aut
 		c.store(digest, f)
 	}
 	delete(c.pending, digest)
-	close(f.done)
+	return true
+}
+
+// Pending queries from before the notification cannot publish their results.
+// Wake their waiters so they can share a new query immediately.
+func (c *authCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(c.invalidated)
+	c.invalidated = make(chan struct{})
+	clear(c.entries)
+	clear(c.pending)
+	c.slots = c.slots[:0]
+	c.next = 0
 }
 
 // Fixed FIFO slots bound the number of successful credentials held per instance.
