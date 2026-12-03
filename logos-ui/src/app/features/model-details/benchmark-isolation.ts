@@ -96,6 +96,27 @@ export function batchingSignature(run: ModelProviderBenchmark): string | null {
   return canCompare(run) ? signature(run, 'batching') : null;
 }
 
+/** Locate differing fields in the canonical comparison, without publishing arbitrary recorded values. */
+export function batchingSignatureChanges(before: string, after: string) {
+  const changes: { path: string[]; beforeRecorded: boolean; afterRecorded: boolean }[] = [];
+  function compare(left: unknown, right: unknown, path: string[]) {
+    if (JSON.stringify(left) === JSON.stringify(right)) return;
+    // Recognized benchmark settings are at most three levels deep. Keep other payloads opaque.
+    const previous = record(left), current = record(right);
+    const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
+    if (keys.size && path.length < 3) {
+      for (const key of keys) {
+        compare(Object.hasOwn(previous, key) ? previous[key] : undefined,
+          Object.hasOwn(current, key) ? current[key] : undefined, [...path, key]);
+      }
+    } else {
+      changes.push({ path, beforeRecorded: left !== undefined, afterRecorded: right !== undefined });
+    }
+  }
+  compare(JSON.parse(before), JSON.parse(after), []);
+  return changes;
+}
+
 export function isolatedRuns(runs: readonly ModelProviderBenchmark[], baseline: ModelProviderBenchmark,
   parameter: ComparisonParameter): ModelProviderBenchmark[] {
   if (!canCompare(baseline) || parameterValue(baseline, parameter) === null) return [];

@@ -305,7 +305,7 @@ This selection changes **Currently deployed** and **Timeline** together.
 Logos gives priority to an online worker with saved measurements.
 The **Timeline** initially shows the six most recent completed runs for the selected worker and workload.
 Read the runs from left to right in completion order. Each saved dataset has one timeline.
-A marker shows where the context limit per request changed.
+A dashed line marks a change in the recorded measurement conditions.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
 A blue ring marks a benchmark with the same settings as the active worker.
 Select **Matches active settings** to find it in a long timeline.
@@ -323,6 +323,13 @@ Select **Before**, **After** or **Change** to sort all results from highest to l
 Select the same column again to reverse the order. Missing values stay at the end.
 
 ![Worker selection, automatic benchmark status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+
+Select the info icon above a dashed line to compare the two adjacent runs.
+The table shows which settings caused the marker and the value from each run.
+**Other run settings** lists additional differences between the same two runs.
+If a run did not record a setting, its value is unknown.
+
+![Timeline settings for two adjacent runs, including a newly recorded KV cache data type](../static/img/roles/logos-admin-timeline-settings.png)
 
 Read **Currently deployed** below **Workers** in **Performance → Overview**.
 Check which worker reported the state and when it sent its runtime report.

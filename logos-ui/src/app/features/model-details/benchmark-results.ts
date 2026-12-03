@@ -6,6 +6,7 @@ import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { benchmarkConfigurationItems, benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
 import { comparisonValue } from './benchmark-comparison';
+import { BenchmarkChangeButton } from './benchmark-change-button';
 import { benchmarkProgress, recordConfiguration } from './benchmark-progress';
 import { batchingSignature } from './benchmark-isolation';
 import { benchmarkResultRow, SavedNightlyComparison } from './benchmark-result-row';
@@ -15,7 +16,7 @@ type ResultColumn = 'runId' | 'measuredFrom' | 'before' | 'after' | 'delta';
 @Component({
   selector: 'app-benchmark-results',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, ModalFormComponent, RouterLink],
+  imports: [DatePipe, DecimalPipe, ModalFormComponent, RouterLink, BenchmarkChangeButton],
   templateUrl: './benchmark-results.html',
   styleUrl: './benchmark-results.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -85,6 +86,7 @@ export class BenchmarkResults {
     if (this.expandedTimeline() === chart.key) return chart.points;
     return chart.points.slice(-this.timelineLimit);
   });
+  readonly visibleSettingsChanges = computed(() => this.timelineRuns().some(point => point.settingsChange));
   readonly showAll = signal(false);
   readonly sort = signal<{ key: ResultColumn; direction: 'ascending' | 'descending' } | null>(null);
   readonly columns: readonly { key: ResultColumn; label: string }[] = [

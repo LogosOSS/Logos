@@ -3,6 +3,7 @@ import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { comparisonValue } from './benchmark-comparison';
 import { batchingSignature, comparisonSettings } from './benchmark-isolation';
 import { benchmarkResultRow } from './benchmark-result-row';
+import { measurementEngine, timelineSettingChanges } from './benchmark-timeline-settings';
 
 function completedAt(run: ModelProviderBenchmark): number {
   const ended = (run.configuration['measurement'] as { ended_at?: string } | undefined)?.ended_at;
@@ -32,34 +33,6 @@ export function recordConfiguration(run: ModelProviderBenchmark): string {
 function datasetKey(run: ModelProviderBenchmark): string {
   const workload = run.configuration['workload'] as { id?: string } | undefined;
   return JSON.stringify([run.model_provider_id, run.model_id, workload?.id ? 'saved' : 'dataset', workload?.id ?? run.dataset]);
-}
-
-function measurementEngine(run: ModelProviderBenchmark): string {
-  return run.configuration['tool'] === 'logos-replay' ? 'Legacy replay' : 'GuideLLM';
-}
-
-function contextLimit(value: string | undefined, locale: string): string {
-  if (value === undefined) return 'not recorded';
-  if (value === '0') return 'auto';
-  const tokens = Number(value);
-  return Number.isSafeInteger(tokens) && tokens > 0 ? `${tokens.toLocaleString(locale)} tokens` : value;
-}
-
-function measurementChange(previous: ModelProviderBenchmark, current: ModelProviderBenchmark, locale: string): string {
-  const before = comparisonSettings(previous), after = comparisonSettings(current);
-  const changes = [];
-  if (before['max_model_len'] !== after['max_model_len']) {
-    const oldLimit = contextLimit(before['max_model_len'], locale), newLimit = contextLimit(after['max_model_len'], locale);
-    const from = newLimit.endsWith(' tokens') ? oldLimit.replace(/ tokens$/, '') : oldLimit;
-    changes.push(`Context limit per request: ${from} → ${newLimit}`);
-  }
-  if (before['max_concurrency'] !== after['max_concurrency']) {
-    changes.push(`Concurrent requests: ${before['max_concurrency']} → ${after['max_concurrency']}`);
-  }
-  if (measurementEngine(previous) !== measurementEngine(current)) {
-    changes.push(`Measurement engine: ${measurementEngine(previous)} → ${measurementEngine(current)}`);
-  }
-  return changes.join(' · ') || 'Benchmark settings changed';
 }
 
 /** Group the display by dataset, but validate every measurement against its own round's settings. */
@@ -103,11 +76,13 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[], local
     const last = completedAt(ordered[ordered.length - 1]);
     const points = ordered.map((run, index) => {
       const previous = ordered[index - 1];
-      const settingsChange = previous && signatures.get(previous.id) !== signatures.get(run.id)
-        ? measurementChange(previous, run, locale) : null;
+      const previousSignature = previous && signatures.get(previous.id), signature = signatures.get(run.id);
+      const transition = previousSignature && signature && previousSignature !== signature
+        ? timelineSettingChanges(previous, run, previousSignature, signature, locale) : null;
       const time = completedAt(run), rate = comparisonValue(run, 'throughput')!;
       const comparison = benchmarkResultRow(run, runs);
-      return { run, time, rate, settingsChange, matchingBaseline: matchingBaselines.get(signatures.get(run.id)),
+      return { run, time, rate, settingsChange: transition?.summary ?? null, settingsChanges: transition?.changes ?? [],
+        previousRunId: transition ? previous.id : null, matchingBaseline: matchingBaselines.get(signature),
         gain: comparison.delta, baselineId: comparison.baselineId,
         isBaseline: group.baselines.has(run.id), isConfirmation: comparison.isConfirmation, selectionNote: comparison.selectionNote,
       };

@@ -71,7 +71,7 @@ The chart shows the dataset, requests per run and concurrency. Select a trial to
 Select **Benchmarks** to configure a manual run.
 Select **Request measurements** for production request times, or **Analysis** for comparisons and saved configurations.
 Expand **Overview → Benchmark runs** for the history. Active jobs remain visible in every section.
-Each saved dataset has one timeline. A marker identifies a change to the context limit per request.
+Each saved dataset has one timeline. Select the info icon above a dashed line to compare the saved settings of the two adjacent runs.
 Select a run in **Timeline** or **Benchmark runs** to open its details in a dialog.
 
 The screenshots show the local application with example data, navigation and complete page content.

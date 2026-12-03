@@ -73,7 +73,7 @@
         </select>
       }
 
-      <figure class="timeline-chart">
+      <figure class="timeline-chart" [class.timeline-chart--changes]="visibleSettingsChanges()">
         <figcaption>
           <div>Output throughput <span>(tok/s)</span></div>
           @if (deployedPoint(); as deployed) {
@@ -103,20 +103,29 @@
                     (point.settingsChange ? ' · ' + point.settingsChange : '') +
                     (point.selectionNote ? ' · Excluded from adoption' : '') +
                     (isDeployed ? ' · Matches active settings' : point.run.id === lastAdoptionId() ? ' · Last confirmed adoption' : '');
-                  <li [class.timeline-settings-boundary]="!!point.settingsChange"><a class="timeline-run" [class.timeline-run--baseline]="point.isBaseline"
-                    [class.timeline-run--deployed]="isDeployed" [attr.aria-label]="description" [title]="description"
-                    [attr.data-benchmark-id]="point.run.id"
-                    [routerLink]="['/models', point.run.model_id, 'details']" [queryParams]="{ tab: 'performance', benchmark: point.run.id }"
-                    queryParamsHandling="merge" [preserveFragment]="true" aria-haspopup="dialog">
-                    <span class="timeline-measure" aria-hidden="true" [attr.data-rate]="rate">
-                      <span class="timeline-stem" [style.height.%]="100 * (point.rate / chart.axisMax)">
-                        <span class="timeline-dot"></span><strong class="timeline-value">{{ rate }}</strong>
+                  <li [class.timeline-settings-boundary]="!!point.settingsChange">
+                    @if (point.settingsChange) {
+                      <button type="button" class="timeline-change-marker" [appBenchmarkChange]="point"
+                        [attr.aria-label]="'Settings change at #' + point.run.id + ': ' + point.settingsChange"
+                        [title]="point.settingsChange" (showRun)="focusTimelineBenchmark(point.run.id)">
+                        <i class="pi pi-info-circle" aria-hidden="true"></i>
+                      </button>
+                    }
+                    <a class="timeline-run" [class.timeline-run--baseline]="point.isBaseline"
+                      [class.timeline-run--deployed]="isDeployed" [attr.aria-label]="description" [title]="description"
+                      [attr.data-benchmark-id]="point.run.id"
+                      [routerLink]="['/models', point.run.model_id, 'details']" [queryParams]="{ tab: 'performance', benchmark: point.run.id }"
+                      queryParamsHandling="merge" [preserveFragment]="true" aria-haspopup="dialog">
+                      <span class="timeline-measure" aria-hidden="true" [attr.data-rate]="rate">
+                        <span class="timeline-stem" [style.height.%]="100 * (point.rate / chart.axisMax)">
+                          <span class="timeline-dot"></span><strong class="timeline-value">{{ rate }}</strong>
+                        </span>
                       </span>
-                    </span>
-                    <strong class="timeline-id">#{{ point.run.id }}</strong>
-                    <small [title]="point.baselineId ? 'Change vs. baseline #' + point.baselineId : kind">{{ point.isBaseline ? 'Baseline' : change || kind }}</small>
-                    @if (point.selectionNote) { <small>Excluded</small> }
-                  </a></li>
+                      <strong class="timeline-id">#{{ point.run.id }}</strong>
+                      <small [title]="point.baselineId ? 'Change vs. baseline #' + point.baselineId : kind">{{ point.isBaseline ? 'Baseline' : change || kind }}</small>
+                      @if (point.selectionNote) { <small>Excluded</small> }
+                    </a>
+                  </li>
                 }
               </ol>
             </div>
@@ -126,14 +135,16 @@
       </figure>
       @if (chart.changes.length === 1) {
         @let change = chart.changes[0];
-        <button type="button" class="timeline-change" (click)="focusTimelineBenchmark(change.run.id)">
-          <i class="pi pi-sliders-h" aria-hidden="true"></i> #{{ change.run.id }} · {{ change.settingsChange }}
+        <button type="button" class="timeline-change" [appBenchmarkChange]="change" (showRun)="focusTimelineBenchmark(change.run.id)">
+          <i class="pi pi-info-circle" aria-hidden="true"></i> #{{ change.run.id }} · {{ change.settingsChange }}
         </button>
       } @else if (chart.changes.length > 1) {
         <details class="timeline-changes">
           <summary>Measurement settings changes ({{ chart.changes.length }})</summary>
           @for (change of chart.changes; track change.run.id) {
-            <button type="button" class="timeline-change" (click)="focusTimelineBenchmark(change.run.id)">#{{ change.run.id }} · {{ change.settingsChange }}</button>
+            <button type="button" class="timeline-change" [appBenchmarkChange]="change" (showRun)="focusTimelineBenchmark(change.run.id)">
+              <i class="pi pi-info-circle" aria-hidden="true"></i> #{{ change.run.id }} · {{ change.settingsChange }}
+            </button>
           }
         </details>
       }

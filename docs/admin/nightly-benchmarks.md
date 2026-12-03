@@ -295,7 +295,8 @@ The collapsed timeline shows the six most recent runs when available.
 A blue ring marks a benchmark with the same settings as the active worker.
 Select **Show all** to open the full timeline at the newest run. Scroll left to see earlier runs.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
-The timeline separates workloads and test settings. Measurements can span worker releases.
+Each saved workload has one timeline. Measurements can span worker releases.
+Select the info icon at a dashed line to see which settings changed since the previous run.
 Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
 **Currently deployed** shows the worker's latest runtime report for the selected model.
 Check the worker state and the time of its report.

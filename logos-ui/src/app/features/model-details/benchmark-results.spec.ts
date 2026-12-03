@@ -640,13 +640,76 @@ describe.each(['logos-replay', 'guidellm'])('Fixed request reference (%s)', (too
     expect(chart.changes.map(point => point.run.id)).toEqual([3]);
     expect(content.querySelector('.timeline-deployment')?.textContent).toContain('#8');
     const change = content.querySelector<HTMLButtonElement>('.timeline-change')!;
-    expect(change.textContent).toContain('#3 · Context limit per request: 16,368 → 15,360 tokens');
+    expect(change.textContent).toContain(chart.changes[0].settingsChange);
+    const popup = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Measurement settings change"]');
     change.click();
     fixture.detectChanges();
     await fixture.whenStable();
+    expect(popup()?.textContent).toContain('#2');
+    expect(popup()?.textContent).toContain('#3');
+    expect(popup()?.textContent).toContain('16,368');
+    expect(popup()?.textContent).toContain('15,360');
+    expect(content.querySelector('.timeline-scroll')?.contains(popup())).toBe(false);
+    popup()!.querySelector<HTMLButtonElement>('.timeline-change-jump')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
     expect(document.activeElement).toBe(content.querySelector('[data-benchmark-id="3"]'));
+    const marker = content.querySelector<HTMLButtonElement>('.timeline-change-marker')!;
+    marker.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(marker.getAttribute('aria-expanded')).toBe('true');
+    expect(popup()?.textContent).toContain('15,360');
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await fixture.whenStable();
+    expect(popup()).toBeNull();
+    expect(document.activeElement).toBe(marker);
     expect(content.querySelector('.timeline-settings-boundary a')?.getAttribute('aria-label')).toContain('Context limit per request');
     expect(content.querySelector('[data-benchmark-id="4"]')?.getAttribute('aria-label')).toContain('vs. baseline #3');
+  });
+
+  it('compares both neighboring runs and separates newly recorded fields from simultaneous tuning', () => {
+    const first = replay(1, 40), lastTrial = replay(2, 42, 1), next = replay(3, 41), laterTrial = replay(4, 43, 3);
+    const ngram = '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}';
+    first.configuration['serving'] = { max_num_seqs: 4, max_num_batched_tokens: 2000, speculative_config: '' };
+    lastTrial.configuration['serving'] = { max_num_seqs: 5, max_num_batched_tokens: 2400, speculative_config: '' };
+    next.configuration['serving'] = { max_num_seqs: 10, max_num_batched_tokens: 2560, speculative_config: ngram, kv_cache_dtype: 'auto' };
+    laterTrial.configuration['serving'] = { ...next.configuration['serving'] as object, max_num_seqs: 12, speculative_config: '' };
+    const chart = benchmarkProgress([laterTrial, next, first, lastTrial])[0];
+    expect(chart.points.map(point => point.previousRunId)).toEqual([null, null, 2, null]);
+    expect(chart.changes).toHaveLength(1);
+    expect(chart.changes[0].settingsChange).toBe('KV cache dtype: Not recorded → auto');
+    expect(chart.changes[0].settingsChanges).toEqual([
+      { label: 'KV cache dtype', before: 'Not recorded', after: 'auto', boundary: true },
+      { label: 'Max sequences', before: '5', after: '10', boundary: false },
+      { label: 'Max batched tokens', before: '2,400', after: '2,560', boundary: false },
+      { label: 'Speculative decoding', before: 'Off', after: 'N-gram · 3 draft tokens', boundary: false },
+    ]);
+  });
+
+  it('preserves a missing batch limit and localizes the recorded context limits', () => {
+    const before = replay(1, 40), after = replay(2, 41);
+    before.configuration['vllm'] = { max_model_len: 16368, max_num_batched_tokens: 1792 };
+    delete before.configuration['serving'];
+    after.configuration['serving'] = { max_model_len: 15360 };
+    const point = benchmarkProgress([before, after], 'de-DE')[0].changes[0];
+    expect(point.settingsChange).toBe('Context limit per request: 16.368 → 15.360 tokens');
+    expect(point.settingsChanges).toMatchObject([
+      { label: 'Context limit per request', before: '16.368 tokens', after: '15.360 tokens', boundary: true },
+      { label: 'Max batched tokens', before: '1.792', after: 'Not recorded', boundary: false },
+    ]);
+  });
+
+  it('describes an opaque signature change without disclosing arbitrary keys or values', () => {
+    const before = replay(1, 40), after = replay(3, 42);
+    before.configuration['serving'] = { extra_args: ['--private-flag', 'first private value'] };
+    after.configuration['serving'] = { extra_args: ['--private-flag', 'second private value'] };
+    const changes = benchmarkProgress([before, after])[0].changes[0];
+    expect(changes.settingsChanges).toMatchObject([
+      { label: 'Other serving settings', before: 'Recorded', after: 'Different recorded value', boundary: true },
+    ]);
+    expect(changes.settingsChanges).toHaveLength(1);
+    expect(changes.settingsChange).not.toContain('private');
   });
 
   it('marks a change of measurement engine on the same saved dataset', () => {
