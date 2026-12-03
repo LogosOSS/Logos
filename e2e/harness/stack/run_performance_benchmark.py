@@ -11,6 +11,7 @@ import math
 import os
 import random
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -32,7 +33,8 @@ def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) 
     """Construct one reproducible offered workload, independent of policy and time factor."""
     if pattern not in BENCHMARK_TRAFFIC_PATTERNS or n < 5 or not math.isfinite(rate) or rate <= 0:
         raise ValueError("invalid pattern, request count or arrival rate")
-    rng = random.Random(stable_pattern_seed(seed, pattern))
+    # Keep the entire run ID while preserving the original per-pattern schedules for small seeds.
+    rng = random.Random(seed ^ stable_pattern_seed(0, pattern))
     models = list(BENCHMARK_MODELS_5)
     assignments = [models[i % len(models)] for i in range(n)]
     if pattern == "sequential":
@@ -159,6 +161,13 @@ def summarize(results: list[dict], events: list[dict]) -> dict[str, Any]:
             summary[f"{metric}_{name}"] = percentile([r[metric] for r in samples if r[metric] is not None], q)
     counts = Counter(e["event"] for e in events)
     summary.update({key: counts[key] for key in ("cold_load", "sleep", "wake", "wake_rejected", "stop")})
+    scheduled_models = {r["model"] for r in results if "model" in r}
+    live_models = {
+        e["model"]
+        for e in events
+        if e["event"] == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == "0.14.0"
+    }
+    summary["models_without_aisim"] = sorted(scheduled_models - live_models)
     memory = [d for event in events for d in event.get("memory", [])]
     summary["vram_observations"] = len(memory)
     summary["vram_violations"] = sum(d["used_mb"] > d["total_mb"] + 0.01 or d["used_mb"] < 0 for d in memory)
@@ -188,6 +197,7 @@ def write_outputs(path: Path, payload: dict) -> None:
             not c["summary"]["failures"]
             and not c["summary"]["vram_violations"]
             and c["summary"]["vram_observations"] > 0
+            and not c["summary"]["models_without_aisim"]
             for c in payload["cases"]
         )
         else "INCOMPLETE_OR_FAILED"
@@ -204,9 +214,9 @@ def write_outputs(path: Path, payload: dict) -> None:
     lines = [
         "# Synthetic residency performance",
         "",
-        "Real orchestrator and workers; simulated GPU and token service.",
+        "The Logos orchestrator and workers drive AISim's vLLM scheduler (aisim-core 0.14.0).",
         "No GPU performance or energy claim. Latencies below are wall seconds multiplied by the time factor.",
-        f"Time factor: {payload['time_factor']}x. Profile: `{payload['timing_profile']}`.",
+        f"The `{payload['timing_profile']}` calibration profile runs at a {payload['time_factor']}x time factor.",
         "",
         "| Policy | Pattern | Seed | Completion | TTFT p50/p95 | TTLT p50/p95 | "
         "Cold | Sleep | Wake | 507 | VRAM violations |",
@@ -255,7 +265,42 @@ def configure(*, project: str, speed: float, local_images: bool) -> None:
     compose.NODE_SERVICES = compose.BENCHMARK_NODE_SERVICES
 
 
+def _lane_binary(directory: Path) -> Path:
+    supplied = os.environ.get("E2E_AISIM_LANE_BINARY")
+    if supplied:
+        binary = Path(supplied).resolve()
+    else:
+        binary = directory / "logos-aisim-lane"
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "--output",
+                f"type=local,dest={directory}",
+                str(Path(__file__).resolve().parents[3] / "benchmarks" / "aisim"),
+            ],
+            check=True,
+        )
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError(f"AISim lane binary is missing or not executable: {binary}")
+    return binary
+
+
 def run(args: argparse.Namespace) -> int:
+    with tempfile.TemporaryDirectory(prefix="logos-aisim-lane-") as directory:
+        binary = _lane_binary(Path(directory))
+        previous = os.environ.get("E2E_AISIM_LANE_BINARY")
+        os.environ["E2E_AISIM_LANE_BINARY"] = str(binary)
+        try:
+            return _run(args, binary)
+        finally:
+            if previous is None:
+                del os.environ["E2E_AISIM_LANE_BINARY"]
+            else:
+                os.environ["E2E_AISIM_LANE_BINARY"] = previous
+
+
+def _run(args: argparse.Namespace, binary: Path) -> int:
     profile = load_timing_profile(args.timing_profile)
     configure(project=args.project, speed=args.time_factor, local_images=args.local_images)
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -272,6 +317,11 @@ def run(args: argparse.Namespace) -> int:
         "schema_version": 1,
         "synthetic": True,
         "source_sha": git_head_sha(),
+        "engine": {
+            "name": "aisim-core",
+            "version": "0.14.0",
+            "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        },
         "time_factor": args.time_factor,
         "timing_profile": profile["profile_id"],
         "timing_profile_sha256": hashlib.sha256(args.timing_profile.read_bytes()).hexdigest(),
@@ -293,7 +343,9 @@ def run(args: argparse.Namespace) -> int:
     os.environ["E2E_PERF_TIMING_PROFILE_HOST"] = str(args.timing_profile.resolve())
     policies = args.policy or list(POLICIES)
     patterns = args.pattern or list(BENCHMARK_TRAFFIC_PATTERNS)
-    seeds = args.seed or [42, 43, 44]
+    seeds = args.seed or [int(payload["source_sha"][:12], 16)]
+    if run_id := os.environ.get("GITHUB_RUN_ID"):
+        payload["workflow_run_id"] = run_id
     payload["expected_cases"] = [
         [policy, pattern, seed] for policy in policies for pattern in patterns for seed in seeds
     ]
@@ -350,12 +402,7 @@ def run(args: argparse.Namespace) -> int:
     finally:
         write_outputs(args.out, payload)
         compose.down(benchmark_topology=True)
-    return int(
-        any(
-            c["summary"]["failures"] or c["summary"]["vram_violations"] or not c["summary"]["vram_observations"]
-            for c in payload["cases"]
-        )
-    )
+    return int(payload["verdict"] != "PASS")
 
 
 def main() -> int:
