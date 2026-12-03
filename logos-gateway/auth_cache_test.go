@@ -210,6 +210,67 @@ func TestAuthCacheTTLStartsBeforeLookup(t *testing.T) {
 	})
 }
 
+func TestAuthCacheSlowLookupAllowsParallelFreshReads(t *testing.T) {
+	t.Setenv("LOGOS_REF_CACHE_TTL_S", "1")
+	synctest.Test(t, func(t *testing.T) {
+		first, fresh := make(chan struct{}), make(chan struct{})
+		releaseFirst := sync.OnceFunc(func() { close(first) })
+		releaseFresh := sync.OnceFunc(func() { close(fresh) })
+		defer releaseFirst()
+		defer releaseFresh()
+		var started atomic.Bool
+		a, db := newTestKeyAdmission(t, func(context.Context, string) (int64, error) {
+			if started.CompareAndSwap(false, true) {
+				<-first
+				return 1, nil
+			}
+			<-fresh
+			return 2, nil
+		})
+		const waiters = 3
+		results := make(chan int, 1+waiters+1)
+		authenticate := func() {
+			key, _, err := a.auth(t.Context(), "shared")
+			if err != nil {
+				t.Errorf("auth: %v", err)
+			}
+			results <- key.id
+		}
+		go authenticate()
+		synctest.Wait()
+		for range waiters {
+			go authenticate()
+		}
+		synctest.Wait()
+		if got := db.reads.Load(); got != 1 {
+			t.Fatalf("concurrent SQL reads before expiry: %d; want 1", got)
+		}
+
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		before := db.reads.Load()
+		go authenticate()
+		synctest.Wait()
+		if db.reads.Load() != before+1 {
+			t.Error("request arriving after expiry waited for the old SQL read")
+		}
+		releaseFirst()
+		synctest.Wait()
+		if id := <-results; id != 1 {
+			t.Fatalf("first caller got key ID %d; want 1", id)
+		}
+		if got := db.reads.Load() - 1; got != waiters+1 {
+			t.Errorf("%d fresh SQL reads started while blocked; want %d", got, waiters+1)
+		}
+		releaseFresh()
+		for range waiters + 1 {
+			if id := <-results; id != 2 {
+				t.Errorf("waiting caller got key ID %d; want the fresh ID 2", id)
+			}
+		}
+	})
+}
+
 func TestAuthCacheWaiterRecoversWhenInitiatorCancels(t *testing.T) {
 	t.Setenv("LOGOS_REF_CACHE_TTL_S", "1")
 	synctest.Test(t, func(t *testing.T) {

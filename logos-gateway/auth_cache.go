@@ -78,18 +78,43 @@ func (c *authCache) lookup(ctx context.Context, secret string, load func(context
 			c.finish(ctx, digest, f)
 			return f.meta, f.err
 		}
-		select {
-		case <-ctx.Done():
-			return authMetadata{}, ctx.Err()
-		case <-f.done:
+		fresh, err := f.wait(ctx)
+		if err != nil {
+			return authMetadata{}, err
 		}
-		// The caller that started the lookup might have disconnected. A
-		// waiting request with time left may still authenticate independently.
-		if f.canceled || (f.err == nil && !time.Now().Before(f.expires)) {
+		if !fresh {
+			// A slower database must not serialize callers into successive
+			// lookups that each outlive the cache window.
+			return load(ctx, secret)
+		}
+		if f.canceled {
 			continue
 		}
 		return f.meta, f.err
 	}
+}
+
+// Completed hits need no timer. A pending lookup can serve another caller only
+// until its deadline; after that the caller uses its own database context.
+func (f *authLookup) wait(ctx context.Context) (bool, error) {
+	select {
+	case <-f.done:
+	default:
+		remaining := time.Until(f.expires)
+		if remaining <= 0 {
+			return false, ctx.Err()
+		}
+		timer := time.NewTimer(remaining)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-timer.C:
+			return false, ctx.Err()
+		case <-f.done:
+		}
+	}
+	return f.err != nil || time.Now().Before(f.expires), ctx.Err()
 }
 
 // A full pending table leaves unrelated requests to use their normal database
