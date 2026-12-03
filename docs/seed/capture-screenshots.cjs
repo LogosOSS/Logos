@@ -248,21 +248,21 @@ async function setNightly(page, enabled) {
   }
   await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: "Overview", exact: true }).click();
   const rotation = page.getByRole("region", { name: "Workers", exact: true });
-  const tile = rotation.getByRole("button", { name: /^Docs Local Worker .*Nightly (enabled|disabled)\b/i });
+  const tile = rotation.getByRole("button", { name: /^Docs Local Worker .*Auto benchmarks (enabled|disabled)\b/i });
   await tile.waitFor();
   if (await tile.getAttribute("aria-pressed") !== "true") await tile.click();
   const schedule = rotation.locator("details").filter({ has: page.getByText("Edit schedule", { exact: true }) });
   if ((await schedule.getAttribute("open")) === null) await schedule.locator("summary").first().click();
   const worker = rotation.getByRole("region", { name: "Docs Local Worker", exact: true });
-  if (/Nightly\s+enabled/i.test(await tile.textContent()) === enabled) return;
+  if (/Auto benchmarks\s+enabled/i.test(await tile.textContent()) === enabled) return;
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
-    await button(worker, "Disable nightly runs").click();
+    await button(worker, "Disable automatic benchmarks").click();
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
     await button(dialog, "Disable").evaluate(b => b.click());
   }
-  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker .*Nightly enabled\b/i : /^Docs Local Worker .*Nightly disabled\b/i }).waitFor();
+  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker .*Auto benchmarks enabled\b/i : /^Docs Local Worker .*Auto benchmarks disabled\b/i }).waitFor();
   await page.waitForTimeout(600);
 }
 
@@ -1016,7 +1016,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, true);
-      await button(p, "Disable nightly runs").click();
+      await button(p, "Disable automatic benchmarks").click();
       await p.waitForTimeout(800);
     },
     after: async (p) => {
@@ -1150,7 +1150,7 @@ const SHOTS = [
         } });
       });
       await nightlyView(p, ids, true);
-      await p.getByText(/Latest \d+ successful FULL requests/).waitFor();
+      await p.getByText(/Each scheduled session uses the latest \d+ successful FULL requests/).waitFor();
     },
     after: async (p) => {
       await p.unroute(NIGHTLY_SCHEDULE);

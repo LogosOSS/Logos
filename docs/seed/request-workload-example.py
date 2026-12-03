@@ -87,7 +87,9 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
         runs = cursor.fetchall()
         if not runs:
             raise SystemExit("Apply the illustrative benchmark seed first")
-        reference = runs[0]["id"]
+        latest_date = runs[-1]["recorded_at"].date()
+        latest_runs = [run for run in runs if run["recorded_at"].date() == latest_date]
+        reference = latest_runs[0]["id"]
         production = {
             "max_num_seqs": 16,
             "max_num_batched_tokens": 4096,
@@ -99,7 +101,11 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "devices": {"devices": [{"kind": "nvidia", "name": "Documentation GPU", "memory_total_mb": 46080}]}
             }
         }
-        series = context(production, runtime, workload, {})["series_key"]
+        # The same workload spans two context limits in the documentation timeline.
+        recent = {**production, "max_model_len": 24576}
+        earlier = {**production, "max_model_len": 32768}
+        series = context(recent, runtime, workload, {})["series_key"]
+        earlier_series = context(earlier, runtime, workload, {})["series_key"]
         for run in runs:
             configuration = run["configuration"]
             configuration.update(
@@ -107,14 +113,15 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 workload={key: workload[key] for key in ("id", "name", "provenance", "request_count", "created_at")},
             )
             nightly = configuration["nightly"]
+            current = run["recorded_at"].date() == latest_date
             nightly.update(
-                reference_id=reference,
-                series_key=series,
+                reference_id=reference if current else runs[0]["id"],
+                series_key=series if current else earlier_series,
                 workload_id=workload["id"],
                 selection_policy=SELECTION_POLICY,
                 eligible_for_selection=True,
             )
-            configuration["serving"] = {**production, **nightly.get("parameters", {})}
+            configuration["serving"] = {**(recent if current else earlier), **nightly.get("parameters", {})}
             run["sample_size"] = 10
             metrics = run["metrics"]
             rate = (
@@ -144,7 +151,7 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "WHERE id=%s",
                 (Json(configuration), Json(metrics), "requests/" + workload["id"], run["id"]),
             )
-        best = min(runs, key=median_latency)
+        best = min(latest_runs, key=median_latency)
         baseline = next(run for run in runs if run["id"] == best["configuration"]["nightly"]["baseline_id"])
         optimizer = {
             "selection_policy": SELECTION_POLICY,
@@ -168,8 +175,6 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "baseline_p95_latency_ms": p95_latency(baseline),
             },
         }
-        latest_date = runs[-1]["recorded_at"].date()
-        latest_runs = [run for run in runs if run["recorded_at"].date() == latest_date]
         optimizer["nightly_session"] = {
             "date": latest_date.isoformat(),
             "rounds": len({run["configuration"]["nightly"]["baseline_id"] for run in latest_runs}),

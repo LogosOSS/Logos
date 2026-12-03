@@ -5,7 +5,7 @@ title: Nightly Benchmarks
 # Nightly Benchmarks
 
 Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Workers**.
-Each worker shows its connection and nightly rotation status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
+Each worker shows its connection and automatic benchmark status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
 The scheduler measures the worker's current settings first and uses each result to select a trial.
 
 Schedules are off by default and persist in PostgreSQL. The nightly plan is independent
@@ -17,7 +17,7 @@ restores the worker before it returns to production.
 See the [illustrated admin walkthrough](../roles/logos-admin.md#nightly-benchmarks)
 for screenshots of the schedule controls.
 
-![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
+![Automatic benchmarks enabled in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
 1. Sign in as a Logos Admin and open **Models**.
 2. Open the model's **Model Details → Performance** tab.
@@ -31,7 +31,7 @@ Open **Statistics → Maintenance** to change the daily window for all automatic
 Use **Typical hourly request load** to choose a time of low demand. Select the start and end in the displayed time zone, then **Save window**.
 The end must be on the same day and more than 10 minutes after the start.
 The new times apply at the next scheduler check, including the end-of-window rule for an active benchmark. Changing the window can admit a previously tested pair again that day within its existing daily quota slot.
-To remove one pair from rotation, select **Disable nightly runs** under **Edit schedule**, then confirm **Disable**.
+To remove one pair from rotation, select **Disable automatic benchmarks** under **Edit schedule**, then confirm **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.
