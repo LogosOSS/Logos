@@ -1,14 +1,8 @@
-"""In-memory TTL cache for non-authorization DB reference reads .
+"""Process-local TTL cache for database reads on the request path.
 
-The request happy path reads a handful of rows that rarely change. Only the
-*team* row (rate-limit defaults) is served from this cache: its contents are
-configuration, not authorization. The api-key row (is_active) and the
-permission lookups (deployments, resolve_proxy_model) are deliberately read
-fresh on every request — caching them would let a revoked key or a removed
-permission keep working until the TTL expires, which is an authorization
-behavior change the optimization must not make . Re-enabling a
-full reference cache needs push invalidation from the webservice (the rows
-are written there, not in the orchestrator), not a shorter TTL.
+Team defaults, permitted deployments and active API key metadata can be
+reused across requests. Raw-key authentication caps the age of its snapshot
+at one second from the start of the lookup, including the owner's role.
 
 * ``LOGOS_REF_CACHE_TTL_S`` (default 1.0) — entry lifetime in seconds.
   0 disables the cache (legacy per-request reads).
@@ -61,19 +55,20 @@ class RefCache:
         self.ttl_s = _ttl_from_env() if ttl_s is None else ttl_s
         self._entries: Dict[Tuple[Any, ...], Tuple[float, Any]] = {}
 
-    def get(self, key: Tuple[Any, ...]) -> Any:
+    def get(self, key: Tuple[Any, ...], *, max_age_s: Optional[float] = None) -> Any:
         if self.ttl_s <= 0:
             return _MISSING
         entry = self._entries.get(key)
         if entry is None:
             return _MISSING
         built_at, value = entry
-        if time.monotonic() - built_at >= self.ttl_s:
+        ttl_s = self.ttl_s if max_age_s is None else min(max_age_s, self.ttl_s)
+        if time.monotonic() - built_at >= ttl_s:
             del self._entries[key]
             return _MISSING
         return value
 
-    def set(self, key: Tuple[Any, ...], value: Any) -> None:
+    def set(self, key: Tuple[Any, ...], value: Any, *, built_at: Optional[float] = None) -> None:
         if self.ttl_s <= 0:
             return
         now = time.monotonic()
@@ -83,7 +78,7 @@ class RefCache:
             self._evict_oldest()
         if self._count_namespace(key[0]) >= self.MAX_ENTRIES_PER_NAMESPACE:
             self._evict_oldest_in(key[0])
-        self._entries[key] = (now, value)
+        self._entries[key] = (now if built_at is None else built_at, value)
 
     def _evict_expired(self, now: float) -> None:
         for k in [k for k, (built_at, _) in self._entries.items() if now - built_at >= self.ttl_s]:

@@ -4,6 +4,14 @@ Python FastAPI service — LLM gateway, proxy, scheduling, and capacity manageme
 
 See the root [README](../README.md) for the full project overview.
 
+## API key authentication
+
+Each orchestrator process reuses a successful raw API key lookup and the owner's
+role for up to one second. Inference and batch requests share this entry. Key
+rotation, deactivation and role changes take effect when the entry expires.
+`LOGOS_REF_CACHE_TTL_S` can shorten the window. Set it to `0` to read on every
+request. Signed agent and batch credentials are validated on each use.
+
 ## Model-provider benchmarks
 
 The orchestrator reserves the selected worker/model pair, including lanes created
