@@ -1001,7 +1001,8 @@ const SHOTS = [
     go: async (p, ids) => {
       await nightlyView(p, ids, false);
       await p.getByText("Change dataset", { exact: true }).click();
-      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("recent");
+      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("");
+      await button(p, "Apply dataset").waitFor();
     },
   },
   {

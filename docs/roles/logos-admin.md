@@ -393,10 +393,11 @@ In each maintenance window, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligib
 
 **Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
 If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+
+![Changed dataset source ready to apply](../static/img/roles/logos-admin-nightly-workload.png)
+
 To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
 This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
-
-![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
 
 The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
