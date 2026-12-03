@@ -2,6 +2,12 @@
 // the benchmark, the advanced settings. The rest is in ../node-page.scss.
 @use 'styles/glass' as *;
 
+.model-links {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1.5rem;
+}
+
 .chip {
   padding: 4px 12px;
   border-radius: 999px;
@@ -109,6 +115,26 @@
     padding: 6px 0;
     border-top: 0;
   }
+}
+
+.lane-settings {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-size: var(--font-size-sm);
+
+  th, td {
+    padding: 8px 4px;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  tbody tr { border-top: 1px solid rgb(var(--color-outline-200) / var(--opacity-muted)); }
+  tbody th { font-weight: var(--font-weight-medium); }
+  small { display: block; color: rgb(var(--color-typography-700)); }
+  td div + div { margin-top: 6px; }
 }
 
 .facts--compact {

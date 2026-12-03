@@ -66,8 +66,8 @@ describe('NodeModel', () => {
   let service: Record<string, ReturnType<typeof vi.fn>>;
   let query: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
-  const create = async (model: string | null = 'org/a'): Promise<HTMLElement> => {
-    query = new BehaviorSubject(convertToParamMap(model ? { model } : {}));
+  const create = async (model: string | null = 'org/a', params = {}): Promise<HTMLElement> => {
+    query = new BehaviorSubject(convertToParamMap(model ? { model, ...params } : {}));
     TestBed.configureTestingModule({
       imports: [NodeModel],
       providers: [
@@ -125,6 +125,62 @@ describe('NodeModel', () => {
     expect(root.textContent).toContain('Placement');
     expect(root.textContent).toContain('Set');
     expect(root.textContent).toContain('Online');
+  });
+
+  it('opens the requested editor and links to the same worker even without benchmark history', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ model_id: 9 })]));
+    const root = await create('org/a', { edit: 'true' });
+
+    expect(fixture.componentInstance.editing()).toBe(true);
+    expect(root.querySelector('.model-links a:last-child')?.getAttribute('href')).toBe('/models/9/details?tab=performance&worker=4');
+  });
+
+  it('keeps an offline configuration readable when opened from Performance', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ model_id: 9 })], false));
+    const root = await create('org/a', { edit: 'true' });
+
+    expect(fixture.componentInstance.editing()).toBe(false);
+    expect(root.textContent).toContain('View performance');
+  });
+
+  it('compares saved settings with each live lane while keeping automatic and missing values distinct', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [{
+      model_name: 'org/a', capability: { gpu_devices: '0,1' },
+      overrides: { max_model_len: 4096, kv_cache_dtype: 'fp8', extra_args: ['--max-num-seqs=8', '--kv-cache-dtype', 'auto', '-pp=2', '--no-enable-prefix-caching'] },
+    }] });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      running: { tensor_parallel_size: 9 },
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, kv_cache_memory: '2G', max_num_seqs: 4, kv_cache_dtype: 'auto', gpu_devices: [0] }, resolved_kv_cache_dtype: 'fp8' },
+        { lane_id: 'b', configuration: { tensor_parallel_size: 1, kv_cache_memory_bytes: 1073741824, max_model_len: 2048, max_num_seqs: 8, gpu_devices: [1] } },
+      ] },
+    })]));
+    const root = await create();
+    const rows = new Map(Array.from(root.querySelectorAll('.lane-settings tbody tr')).map(row => [
+      row.querySelector('th')!.textContent!.trim(),
+      [row.children[1].textContent!.trim(), ...Array.from(row.querySelectorAll('td div'), cell => cell.textContent!.trim())],
+    ]));
+    expect(rows.get('Tensor parallel size')).toEqual(['Automatic', 'Lane a 2', 'Lane b 1']);
+    expect(rows.get('KV cache per GPU')).toEqual(['Automatic', 'Lane a 2 GB', 'Lane b 1 GB']);
+    expect(rows.get('Max. context length')).toEqual(['4,096 tokens', 'Lane a Not reported', 'Lane b 2,048 tokens']);
+    expect(rows.get('Max sequences')).toEqual(['8', 'Lane a 4', 'Lane b 8']);
+    expect(rows.get('KV cache dtype')).toEqual(['Automatic', 'Lane a fp8', 'Lane b Not reported']);
+    expect(rows.get('Pipeline parallel size')).toEqual(['2', 'Lane a Not reported', 'Lane b Not reported']);
+    expect(rows.get('Prefix caching')).toEqual(['Disabled', 'Lane a Not reported', 'Lane b Not reported']);
+    expect(rows.get('GPU devices')).toEqual(['0,1', 'Lane a 0', 'Lane b 1']);
+    expect(root.textContent).not.toContain('Running now');
+  });
+
+  it('keeps the saved placement visible when the configured model has no serving lane', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ deployment: { status: 'configured', replicas: [] } })]));
+    const root = await create();
+    const comparison = root.querySelector('[aria-labelledby="lane-settings-title"]')!;
+    expect(comparison.textContent).toContain('No live lane is serving this model.');
+    const rows = Array.from(comparison.querySelectorAll('tbody tr'), row => Array.from(row.children, cell => cell.textContent!.trim()));
+    expect(rows).toContainEqual(['Tensor parallel size', '4', 'Not reported']);
+    expect(rows).toContainEqual(['KV cache per GPU', '4 GB', 'Not reported']);
+    expect(rows).toContainEqual(['Max. context length', '32,768 tokens', 'Not reported']);
   });
 
   it('lists what the entry sets besides the placement', async () => {
@@ -548,7 +604,7 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('Recommendation not in use');
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('48.4 → 52.3 tok/s, benchmark #7.');
-      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance');
+      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance&worker=4');
     });
 
     it('shows response-time recommendations when throughput is unavailable', async () => {

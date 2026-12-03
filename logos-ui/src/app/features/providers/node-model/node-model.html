@@ -1,5 +1,12 @@
 <div class="node-model">
-  <a class="breadcrumb" routerLink="/providers"><i class="pi pi-chevron-left" aria-hidden="true"></i> Provider Management</a>
+  <nav class="model-links" aria-label="Related pages">
+    <a class="breadcrumb" routerLink="/providers"><i class="pi pi-chevron-left" aria-hidden="true"></i> Provider Management</a>
+    @if (!loading() && !error() && insight()?.model_id; as modelId) {
+      <a class="breadcrumb" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId() }">
+        View performance <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
+      </a>
+    }
+  </nav>
 
   <div class="head">
     <h1 class="page-title">{{ modelName() || 'Model' }}</h1>
@@ -448,18 +455,18 @@
                 <b>Automatic placement</b>
                 <span>The worker chooses TP, KV cache and context itself. Set them here to choose them yourself.</span>
               </div>
-              @if (runningFigures().length > 0) {
+              @if (!deployment() && runningFigures().length > 0) {
                 <h3 class="running-title">Running now</h3>
                 <div class="tiles">
                   @for (f of runningFigures(); track f.caption) {
                     <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
                   }
                 </div>
-              } @else if (expectedFigures().length > 0) {
+              } @else if (!reportedLanes().length && expectedFigures().length > 0) {
                 <h3 class="running-title">Expected when loaded</h3>
                 @if (workerOnline()) {
                   <p class="running-note">
-                    No lane holds this model right now. With free GPU memory the worker will use these values from the calibration.
+                    With free GPU memory the worker will use these values from the calibration.
                     @if (expectedKvMin(); as min) {
                       With less memory it will choose a smaller KV cache, down to {{ min }}.
                     }
@@ -470,14 +477,39 @@
                     <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
                   }
                 </div>
-              } @else if (workerOnline()) {
+              } @else if (!deployment() && workerOnline()) {
                 <p class="running-note">No lane holds this model right now. The values it runs with appear here while it is loaded.</p>
               }
             }
           </section>
         }
 
-        @if (!editing() && !insight()?.configured && runningSettings().length > 0) {
+        @if (deployment(); as live) {
+          <section class="card" aria-labelledby="lane-settings-title">
+            <h2 id="lane-settings-title">Serving settings</h2>
+            @if (liveLaneMessage(live.status); as message) { <p class="sub">{{ message }}</p> }
+            <table class="lane-settings" aria-labelledby="lane-settings-title">
+              <thead><tr><th scope="col">Setting</th><th scope="col">Configured</th><th scope="col">Reported</th></tr></thead>
+              <tbody>
+                @for (row of comparison(); track row.key) {
+                  <tr>
+                    <th scope="row">{{ row.label }}</th><td>{{ row.configured }}</td>
+                    <td>
+                      @for (value of row.reported; track $index) {
+                        <div>
+                          @if (reportedLanes().length > 1) {
+                            <small>{{ reportedLanes()[$index].lane_id != null ? 'Lane ' + reportedLanes()[$index].lane_id : 'Replica ' + ($index + 1) }}</small>
+                          }
+                          {{ value ?? 'Not reported' }}
+                        </div>
+                      } @empty { Not reported }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </section>
+        } @else if (!editing() && !insight()?.configured && runningSettings().length > 0) {
           <section class="card" aria-labelledby="run-title">
             <div class="card-head">
               <h2 id="run-title">Running settings</h2>
@@ -626,7 +658,7 @@
                 </div>
               }
               @if (insight()?.model_id; as modelId) {
-                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance' }">
+                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId() }">
                   Open all benchmarks <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
                 </a>
               }
