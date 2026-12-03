@@ -59,6 +59,7 @@ import {
   storedSettings,
   withFlag,
 } from './node-model-format';
+import { liveLaneMessage, servingComparison } from './node-model-serving';
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
@@ -91,6 +92,10 @@ export class NodeModel implements OnInit {
   readonly workerOnline = computed(() => this.insights()?.worker.online ?? false);
   readonly settings = computed(() => entrySettings(this.entry()));
   readonly advanced = computed(() => advancedSettings(this.entry()));
+  readonly deployment = computed(() => this.insight()?.deployment);
+  readonly reportedLanes = computed(() => this.deployment()?.replicas ?? []);
+  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
+  readonly liveLaneMessage = liveLaneMessage;
   readonly label = computed<CalibrationLabel | null>(() => {
     const insight = this.insight();
     return insight ? calibrationLabel(insight) : null;
@@ -437,12 +442,14 @@ export class NodeModel implements OnInit {
         }
         this.providerId.set(id);
         this.modelName.set(model);
+        this.editRequested = query.get('edit') === 'true';
         void this.load();
       });
   }
 
   /** The latest request for the page data; an answer to an older one is dropped. */
   private loadToken = 0;
+  private editRequested = false;
 
   /** The model this page shows; an action that finishes for another one leaves the page alone. */
   private pageKey(): string {
@@ -485,10 +492,15 @@ export class NodeModel implements OnInit {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
       }
+      return;
     } finally {
       if (token === this.loadToken) {
         this.loading.set(false);
       }
+    }
+    if (this.editRequested && !this.editing()) {
+      this.editRequested = false;
+      this.startEdit();
     }
   }
 

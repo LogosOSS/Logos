@@ -339,6 +339,10 @@ If the model has no active lane, then only configured values can appear.
 **Not reported** identifies settings missing from an active replica's report.
 The card identifies temporary benchmark settings and differences between replicas.
 
+Select **Edit configuration** to open the model editor for the selected worker.
+Under **Serving settings**, compare the saved values with the values each lane reports.
+Select **View performance** to return to the same worker's overview and timeline.
+
 Expand **Benchmark history** to inspect measurements and previous adoption decisions.
 Select a run in **Timeline** to compare its parameters with the round baseline.
 Expand **Warnings and exclusions** to see warnings and failed checks for each run.
@@ -607,6 +611,10 @@ The page has these parts:
   calibration measured. Hatching marks what it did not measure.
 - **Figures**: the GPU memory in use, the context capacity, the load times and, if a benchmark ran
   this placement, its throughput and latencies.
+- **Serving settings** shows the **Configured** and **Reported** values for this worker and model.
+  **Automatic** means the worker chooses the value. **Not reported** means the lane did not supply the value.
+  When several replicas serve the model, use each lane's identifier to compare them.
+  If the model has no live lane, the table still shows the saved values.
 - **Advanced settings**: the settings of the model that are not part of the placement.
   Select **N set** to open or close the list.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
