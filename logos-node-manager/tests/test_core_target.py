@@ -49,6 +49,7 @@ class FakeProject:
         ]
         self.service_names = list(SERVICES)
         self.replica_count = 1
+        self.gateway_count = 1
         self.pull_error: str | None = None
         self.up_error: str | None = None
         # What ``up`` does to the containers. None: replace the two Logos services. A function can do anything else.
@@ -82,8 +83,10 @@ class FakeProject:
         self.on_up()
         return CommandResult(("up",), 0)
 
-    def replicas(self) -> int:
-        return self.replica_count
+    def replicas(self, service: str | None = None) -> int:
+        if service in (None, "logos-webservice"):
+            return self.replica_count
+        return self.gateway_count if service == "logos-gateway" else 1
 
     def services(self) -> list[str]:
         return list(self.service_names)
@@ -217,6 +220,16 @@ def test_the_record_notes_the_containers_that_ran_before(make_core):
 
     assert record.previous_container_ids == ["old-orch", "old-web", "old-db"]
     assert record.events[0]["note"] == "3 of 3 container(s) run now; deploying tag v2"
+
+
+def test_core_deployment_waits_for_every_inference_gateway(make_core, project):
+    project.gateway_count = 2
+    project.service_names.append("logos-gateway")
+    project.on_up = lambda: project.containers.append(ProjectContainer("logos-gateway", container("only-gateway")))
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert "logos-gateway runs 1 of 2 ready copies" in record.message
 
 
 def test_the_replica_count_is_passed_to_the_scaled_service(make_core, project):

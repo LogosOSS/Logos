@@ -20,7 +20,7 @@ import {
 } from '../../../core/services/notification.service';
 import { formatDateTime, formatRelativeTime } from '../../utils/date';
 import { RouterLink } from '@angular/router';
-import { notificationBody, notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
+import { isCloudBillingNotice, notificationBody, notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
 
 const PAGE_SIZE = 15;
 /** Start loading the next page this close (px) to the end of the list. */
@@ -66,6 +66,7 @@ export class NotificationBell implements OnInit, OnDestroy {
    */
   private generation = 0;
 
+  readonly isCloudBillingNotice = isCloudBillingNotice;
   readonly meta = notificationMeta;
   readonly age = formatRelativeTime;
   readonly dateTime = formatDateTime;
@@ -79,6 +80,12 @@ export class NotificationBell implements OnInit, OnDestroy {
       const pushed = this.notifications.latest();
       if (!pushed) return;
       untracked(() => {
+        if (pushed.read) {
+          if (this.detail()?.id === pushed.id) this.detail.set(pushed);
+          if (this.unreadOnly() && this.open()) void this.reload();
+          else this.items.update(list => list.map(item => item.id === pushed.id ? pushed : item));
+          return;
+        }
         if (this.items().some((n) => n.id === pushed.id)) return;
         this.items.update((list) => [pushed, ...list]);
       });
@@ -158,7 +165,7 @@ export class NotificationBell implements OnInit, OnDestroy {
     }
   }
 
-  followBenchmark(item: AppNotification): void {
+  followLink(item: AppNotification): void {
     void this.markRead(item);
     this.detail.set(null);
     this.detailTrigger = undefined;

@@ -48,7 +48,7 @@ A change to `.env` does not change the database role.
 If you choose to change the database password, schedule a maintenance period and follow these steps:
 
 1. Back up the database.
-2. Stop the application services with `docker compose stop logos-orchestrator logos-webservice`.
+2. Stop the application services with `docker compose stop logos-gateway logos-orchestrator logos-webservice`.
 3. If the agent profile is active, stop `logos-agent` too.
 4. Open a database shell with `docker exec -it logos-db psql -U postgres -d logosdb`.
 5. Run `\password postgres` and enter the new database password twice.
@@ -135,7 +135,8 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | Image | Contents |
 |---|---|
 | `logos-orchestrator` | orchestrator |
-| `logos-webservice` | Spring admin/statistics service and public inference gateway (`/v1`, `/openai`, `/jobs`) |
+| `logos-webservice` | Spring management/statistics service and Liquibase schema migrations |
+| `logos-gateway` | Go public inference gateway (`/v1`, `/openai`, `/jobs`) |
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
@@ -746,7 +747,7 @@ for activation, the fixed workload, parameter values, API requests and diagnosti
 The API surface of the orchestrator has tiers:
 
 - **User-facing** (`/v1`, `/openai`, `/jobs`) — any valid Logos API key.
-  Traefik sends these requests to **logos-webservice** (inference gateway). The
+  Traefik sends these requests to **logos-gateway**. The
   gateway answers pure-cloud named-model requests. It reverse-proxies local/logosnode
   traffic and mixed traffic to the orchestrator on the compose network.
 - **Cluster-internal** (`/logosdb/scheduler_state`, `/internal/*`) — the shared
@@ -938,57 +939,27 @@ Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
 
 ## Inference Gateway Replicas
 
-Public `/v1`, `/openai`, and `/jobs` traffic goes to **logos-webservice**. The
-service has no fixed `container_name`, so Compose can run more than one
-replica. Traefik load-balances the replicas under `logos-webservice-svc`.
+Traefik sends public inference traffic to the Go service `logos-gateway`, including
+`/v1`, `/v2`, `/openai`, `/jobs` and the unversioned pooling, scoring, classification
+and tokenization paths.
+A running gateway needs PostgreSQL with the Liquibase schema already applied. Rate-limited
+cloud traffic also uses Valkey. Local inference and automatic model selection require the orchestrator.
 
-On every deploy, the deploy workflows (`logos_deploy-{dev,test,prod}.yml`) scale
-to this count automatically. The default is **1** when `.env` does not set
-`LOGOS_WEBSERVICE_REPLICAS`. More replicas hide crashes and routine deploys from
-the inference gateway. Cloud RPM and TPM stay shared across replicas through
-Valkey (see the options below). Set the count in the `.env` of the core node:
+Set `LOGOS_GATEWAY_REPLICAS=2` in the core node's `.env` and run
+`docker compose --env-file .env up -d`. `LOGOS_GATEWAY_REPLICAS` and
+`LOGOS_WEBSERVICE_REPLICAS` independently default to one. The gateway can serve named
+cloud models while the Java management service is stopped. Open streams and short-lived
+budget snapshots belong to individual gateway instances. All replicas share the sliding rate-limit window in Valkey.
 
-```bash
-# in the .env next to docker-compose.yaml
-LOGOS_WEBSERVICE_REPLICAS=2
+Gateway settings include the following.
 
-# Pass the same .env into Compose so the scale count is not expanded by the
-# host shell (a bare ${LOGOS_WEBSERVICE_REPLICAS:-1} would default to 1 when
-# the variable is only set in .env and not exported).
-docker compose --env-file .env up -d --scale logos-webservice=2
-```
-
-Alternatively, let Compose use the values from `.env`:
-
-```bash
-# docker-compose.yaml (or a compose override) already uses:
-#   deploy.replicas / scale via env — prefer an explicit count on --scale,
-#   or export before invoking:
-set -a && source .env && set +a
-docker compose --env-file .env up -d \
-  --scale "logos-webservice=${LOGOS_WEBSERVICE_REPLICAS:-1}"
-```
-
-On the **dev** compose, remove or change the host publish `18082:8081` before
-you scale. Replicas cannot share published host ports. Liquibase serializes the
-schema apply with its changelog lock. Open SSE streams and the short-TTL budget
-cache stay per-instance state (see `gateway/InferenceGatewayController`).
-
-Optional `.env` options:
-
-- `LOGOS_WEBSERVICE_REPLICAS` (default `1`) — the number of webservice replicas
-  for the core `docker-compose.yaml`. Valkey (`logos-redis`, sliding 60 s window)
-  enforces cloud RPM and TPM, and all replicas share the limits.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
   limit is set and Valkey is not reachable, then cloud admission fails closed
   (503).
-- `LOGOS_GATEWAY_ENABLED` (default `true`) — if the value is `false`, the gateway
-  still accepts the public paths. It proxies every request to the orchestrator
-  after the API-key authentication.
 - `LOGOS_GATEWAY_MAX_IN_FLIGHT` (default `0`) — the concurrent request limit for
-  each webservice replica. The value `0` disables this limit. A positive value
+  each gateway replica. The value `0` disables this limit. A positive value
   includes provider work after a client disconnects. Excess requests receive
   HTTP `503` without a gateway queue.
 
@@ -996,7 +967,7 @@ Optional `.env` options:
   sockets and database capacity. Each request can retain a 51 MiB body and an
   8 MiB cloud response buffer. The benchmark does not establish production capacity.
 - `LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS` (default `15`) — the approximate
-  limit of the budget overshoot (see `GatewayBudgetService`). When a budget
+  limit of the budget overshoot. When a budget
   snapshot is older than this, the gateway reloads it in the background. Until
   the reload completes, requests use the old snapshot and do not wait.
 - `LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS` (default `60`) — the maximum
@@ -1004,9 +975,12 @@ Optional `.env` options:
   background reloads fail), the request waits for a reload.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS` (default `1000000`) — the flat
   cost that the gateway reserves in `log_entry` before each direct-cloud
-  forward. Concurrent admissions then see the spend. When the stream completes,
-  the priced token usage replaces the reserve (or the reserve becomes zero after a
-  failure). Admission takes no lock. It does no work that grows with the size of
+  forward. Concurrent admissions then see the spend. When Logos can price the
+  reported usage, it records that amount, including zero. If a successful cloud
+  request outside a batch has no calculable charge, Logos records the positive
+  configured amount as an estimate. With reservations disabled, the estimate is
+  0.01 USD per request. See [batch billing](batch-processing.md#billing) for batch lines.
+  Admission takes no lock. It does no work that grows with the size of
   the log. Requests on one key run in parallel on every replica. The budget is
   approximate within the cache TTL.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES` (default `30`) — if a
@@ -1017,11 +991,10 @@ Optional `.env` options:
 - `LOGOS_WEBSERVICE_DB_POOL_SIZE` (default `100`) and
   `LOGOS_WEBSERVICE_DB_POOL_MIN_IDLE` (default `10`) — the maximum and the
   idle floor of the database connection pool of each webservice replica.
-  Authentication, admission and settlement each need a connection, so a few
-  slow queries must not take all of them.
+- `LOGOS_GATEWAY_DB_POOL_SIZE` (default `10`) sets the maximum database connections per Go gateway replica.
 - `LOGOS_DB_MAX_CONNECTIONS` (default `200`) — `max_connections` of `logos-db`.
   It must be larger than the sum of all pools at their maximum: the replicas
-  times `LOGOS_WEBSERVICE_DB_POOL_SIZE`, the orchestrator pools
+  times their respective webservice and gateway pool sizes, the orchestrator pools
   (`LOGOS_DB_POOL_SIZE` + `LOGOS_DB_MAX_OVERFLOW` per process) and
   `logos-agent`. Each connection uses memory, so do not set a value far above
   that sum. If you add webservice replicas, then increase this value.
@@ -1030,29 +1003,17 @@ Optional `.env` options:
 - A change to `LOGOS_DB_MAX_CONNECTIONS` or `LOGOS_DB_SHARED_BUFFERS` takes
   effect only after `logos-db` restarts.
 
-To change the gateway limit:
-
-1. Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` file.
-2. Remove any conflicting shell value. A shell value overrides the `.env` file.
-3. Recreate the webservice containers with the current replica count:
-
-   ```bash
-   docker compose --env-file .env -f docker-compose.yaml up -d --no-deps --force-recreate \
-     --scale logos-webservice=<current-replica-count> logos-webservice
-   ```
-
-A plain `docker compose restart` does not apply changed environment variables.
-Both production and development Compose files pass this limit to the webservice.
-Set the previous positive value to restore a previous limit. Set `0` to disable the limit.
+Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` and recreate the gateway
+containers with `docker compose --env-file .env up -d --no-deps --force-recreate logos-gateway`.
 
 ### Failover Verification
 
 A configuration with 2 replicas does not prove that a kill of one replica is
 harmless for every request. Run `scripts/gateway-failover-demo.sh` against a
-stack that has 2 or more webservice replicas. The script sends a steady stream
+stack that has 2 or more gateway replicas. The script sends a steady stream
 of short unauthenticated requests to `/v1/models`. During the run, it kills one
 replica with `docker kill`. The script fails unless every probe returns the
-expected `401` (no API key) of the webservice. These results count as failures:
+expected `401` (no API key) of the gateway. These results count as failures:
 connection errors (`000`), `5xx`, and other statuses (including rate-gateway
 `429`). This check covers new requests only. A killed replica can lose an
 inference stream that it holds. The check does not test client recovery. The
@@ -1063,12 +1024,10 @@ successful new requests after a fixed 5 s allowance for the routing update.
 The report includes all interrupted streams. This recovery check does not prove
 that an active stream survives a replica failure.
 
-On the dev compose, first comment out the fixed `127.0.0.1:18082:8081` host
-publish under `logos-webservice: ports:`. Scaled replicas cannot share a fixed
-host port (see the comment above it):
+Run the check locally with two gateway replicas.
 
 ```bash
-docker compose -f docker-compose.dev.yaml up -d --build --scale logos-webservice=2
+docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2
 scripts/gateway-failover-demo.sh http://localhost:18081 30
 ```
 

@@ -32,7 +32,7 @@ class DeploymentConfigurationTest(unittest.TestCase):
                         text=True,
                         check=True,
                     )
-                    service = json.loads(result.stdout)["services"]["logos-webservice"]
+                    service = json.loads(result.stdout)["services"]["logos-gateway"]
                     self.assertEqual(service["environment"]["LOGOS_GATEWAY_MAX_IN_FLIGHT"], expected)
 
     def stack_configs(self):
@@ -107,18 +107,19 @@ class DeploymentConfigurationTest(unittest.TestCase):
             with self.subTest(compose=compose):
                 services = config["services"]
                 store = services["logos-redis"]
-                webservice = services["logos-webservice"]
                 images.add(store["image"])
                 self.assertRegex(store["image"], r"^valkey/valkey:\d+\.\d+\.\d+-alpine@sha256:[a-f0-9]{64}$")
                 self.assertEqual(store["command"][:5], ["valkey-server", "--save", "", "--appendonly", "no"])
                 self.assertIn("/data", store["tmpfs"])
                 self.assertNotIn("ports", store)
                 self.assertEqual(store["healthcheck"]["test"], ["CMD", "valkey-cli", "-e", "ping"])
-                self.assertEqual(webservice["depends_on"]["logos-redis"]["condition"], "service_healthy")
-                self.assertEqual(webservice["environment"]["REDIS_HOST"], "logos-redis")
+                for service in (services["logos-gateway"], services["logos-webservice"]):
+                    self.assertEqual(service["depends_on"]["logos-redis"]["condition"], "service_healthy")
+                    self.assertEqual(service["environment"]["REDIS_HOST"], "logos-redis")
                 if compose == "docker-compose.yaml":
                     password = "valkey-configuration-test"
                     self.assertEqual(store["command"][5:], ["--requirepass", password])
                     self.assertEqual(store["environment"]["VALKEYCLI_AUTH"], password)
-                    self.assertEqual(webservice["environment"]["REDIS_PASSWORD"], password)
+                    for service in (services["logos-gateway"], services["logos-webservice"]):
+                        self.assertEqual(service["environment"]["REDIS_PASSWORD"], password)
         self.assertEqual(len(images), 1)

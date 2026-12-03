@@ -221,7 +221,7 @@ def test_capability_is_cached_per_provider_with_a_timestamp():
 def test_the_snapshot_statement_the_batch_path_reuses_is_the_shared_one():
     # Guards against the pricing being inlined a second time: both paths format
     # the same statement.
-    assert "logos_price_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
+    assert "logos_price_recorded_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
     assert "{where_clause}" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
 
 
@@ -270,6 +270,26 @@ def test_a_settlement_retry_skips_rows_the_ledger_already_holds():
     assert (usage_params["log_0"], usage_params["count_0"]) == (102, 3)
     assert "log_1" not in usage_params
     assert _params_of(calls[2]) == {"log_ids": [102]}
+
+
+def test_only_new_batch_rows_receive_their_own_numeric_image_usage(monkeypatch):
+    monkeypatch.setattr(dbmanager, "text", lambda query: query)
+    db = _db()
+    db.session.execute.return_value = MagicMock(fetchall=lambda: [(12, "second")])
+    usage = {"completion_image_tokens": 272}
+    db.record_batch_usage(
+        [
+            {"timestamp": _now(), "request_id": "first", "image_tool": ("other-image", {})},
+            {"timestamp": _now(), "request_id": "second", "provider_id": 7, "image_tool": ("image-alias", usage)},
+        ]
+    )
+    inserted = db.session.execute.call_args_list[1]
+    sql, params = inserted.args
+    assert "logos_merge_billing_metadata" in str(sql)
+    assert "'image_tool', jsonb_build_object" in str(sql)
+    assert params == [
+        {"log_id": 12, "provider_id": 7, "image_model": "image-alias", "quantities": '{"completion_image_tokens": 272}'}
+    ]
 
 
 def test_registering_a_file_keeps_the_models_it_names():

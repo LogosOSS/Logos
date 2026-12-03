@@ -5,15 +5,26 @@ function identifier(value: unknown): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
+export function isCloudBillingNotice(type: AppNotification['type']): boolean {
+  return type === 'cloud_billing_unknown' || type === 'cloud_billing_fallback';
+}
+
 /** Resolve captured identifiers to an application route, never to a payload-supplied URL. */
 export function notificationTarget(item: AppNotification) {
+  if (isCloudBillingNotice(item.type)) {
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    const model = identifier(payload['image_model_id']) ?? identifier(payload['model_id']);
+    return model === null
+      ? { commands: ['/billing'], queryParams: {}, label: 'View billing' }
+      : { commands: ['/models', model, 'details'], queryParams: { tab: 'prices' }, label: 'View prices' };
+  }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;
   const model = identifier(payload['model_id']);
   const benchmark = identifier('benchmark_id' in payload
     ? payload['benchmark_id'] : payload['best_benchmark_id'] ?? payload['reference_id']);
   if (model === null || benchmark === null) return null;
-  return { commands: ['/models', model, 'details'], queryParams: { tab: 'performance', benchmark } };
+  return { commands: ['/models', model, 'details'], queryParams: { tab: 'performance', benchmark }, label: `View benchmark #${benchmark}` };
 }
 
 
@@ -37,6 +48,18 @@ export function notificationExternalUrl(item: AppNotification): string | null {
 
 /** Older inbox records retain their original body; translate the technical recovery code when rendering. */
 export function notificationBody(item: AppNotification): string | null {
+  if (isCloudBillingNotice(item.type) && item.payload && typeof item.payload === 'object') {
+    const data = item.payload as Record<string, unknown>;
+    const names = [data['provider'], data['model'], data['image_model']].filter(v => typeof v === 'string').join(' · ');
+    const reasons: Record<string, string> = {
+      fallback_missing_usage: 'The provider usage needed to calculate the charge was missing.',
+      fallback_missing_price: 'The reported usage had no complete price.',
+      unknown_price: 'The available usage and tariffs were insufficient to calculate a charge.',
+    };
+    const window = typeof data['window_start'] === 'string' && typeof data['window_end'] === 'string'
+      ? `${data['window_start']} – ${data['window_end']}` : null;
+    return [item.body, names, reasons[String(data['reason'])], window].filter(Boolean).join('\n');
+  }
   if (item.type !== 'benchmark_result_ready') return item.body;
   return item.body?.replace('Status: interrupted_recovered.', 'Benchmark interrupted; worker configuration recovered.')
     .replace('Status: interrupted_recovery.', 'Benchmark interrupted; worker recovery in progress.') ?? null;

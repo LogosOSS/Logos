@@ -81,7 +81,7 @@ def gateway(tmp_path, request):
             "--network-alias",
             "logos-orchestrator",
             "--network-alias",
-            "logos-webservice",
+            "logos-gateway",
             "-v",
             f"{config}:/etc/nginx/conf.d/default.conf:ro",
             "--entrypoint",
@@ -106,7 +106,7 @@ def gateway(tmp_path, request):
             "-e",
             "LOGOS_AGENT_MODEL_GATEWAY_MODE=" + mode,
             "-e",
-            "LOGOS_GATEWAY_UPSTREAM=logos-webservice:8081",
+            "LOGOS_GATEWAY_UPSTREAM=logos-gateway:8081",
             identity,
         )
         port = docker("port", proxy, "80/tcp").split(":")[-1]

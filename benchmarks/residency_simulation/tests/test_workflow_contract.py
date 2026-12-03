@@ -52,6 +52,25 @@ def test_simulate_checks_out_pr_head_not_default_merge(workflow: dict):
     assert env["LOGOS_SIM_SOURCE_SHA"] == "${{ github.event.pull_request.head.sha }}"
 
 
+def test_policy_matrix_runs_integrated_functional_gates(workflow: dict):
+    simulate = workflow["jobs"]["simulate"]
+    assert set(simulate["strategy"]["matrix"]["residency_policy"]) == {"demand", "lru", "simple"}
+    commands = "\n".join(step.get("run", "") for step in simulate["steps"])
+    assert "tests/node/test_benchmark_topology_stack.py" in commands
+    assert "harness.stack.run_phased_benchmark" in commands
+    assert "--check --policy-file" in commands
+    assert "harness.stack.run_performance_benchmark" in commands
+    assert '--seed "$GITHUB_RUN_ID"' in commands and "--requests-per-pattern 25" in commands
+    assert "attach_performance.py" in commands
+    assert simulate["env"]["LOGOS_SIM_REQUIRE_PERFORMANCE"] == "1"
+    assert "build-aisim-lane" in simulate["needs"]
+    builder = workflow["jobs"]["build-aisim-lane"]
+    assert builder.get("permissions", workflow["permissions"]) == {"contents": "read"}
+    assert any("benchmarks/aisim" in step.get("run", "") for step in builder["steps"])
+    assert any(step.get("with", {}).get("name") == "sim-aisim-lane" for step in simulate["steps"])
+    assert any(step.get("env", {}).get("E2E_AISIM_LANE_BINARY") for step in simulate["steps"])
+
+
 def test_aggregate_also_checks_out_pr_head(workflow: dict):
     agg = workflow["jobs"]["aggregate"]
     assert agg["if"] == "always()"

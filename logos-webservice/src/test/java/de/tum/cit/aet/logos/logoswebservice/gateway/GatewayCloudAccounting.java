@@ -34,8 +34,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * Budget-visible accounting for the direct-cloud path.
  *
  * <p>{@link #admitAndReserve} checks the budget from the short-TTL snapshot,
- * then inserts an in-flight reservation ({@code result_status IS NULL}) and
- * after commit adds it to this instance's snapshot. Cloud RPM/TPM are enforced
+ * then logs the in-flight request ({@code result_status IS NULL}). When a hold
+ * is configured, its amount is added to this instance's snapshot after commit. Cloud RPM/TPM are enforced
  * separately in Valkey ({@link GatewayCloudRateLimiter}) before this method runs.
  * Nothing on this path locks a shared row or touches more than the key's own
  * recent rows: requests on one key run concurrently, across threads and across
@@ -55,7 +55,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  * the {@code log_entry_cost} view on every read, and every budget refresh
  * reads the key's whole month, so admission would slow down with every
  * request the key makes. Only a response that reports no usage at all, or
- * usage that prices to nothing, keeps the flat reservation, and failure
+ * usage without a catalogue price, books the direct-cloud estimate. Failure
  * bills only provider-reported usage.
  *
  * <p>{@link #finalizeUnsettled} finalizes successful rows that still carry no
@@ -70,31 +70,38 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 @Service
 public class GatewayCloudAccounting {
 
-    /**
-     * Freeze the price of settled successes: the token usage priced by
-     * {@code logos_price_usage}, or the reservation when it prices to nothing.
-     * Spelled like the orchestrator's settled-cost snapshot so both paths store
-     * the same figure the {@code log_entry_cost} view would compute live; a
-     * later price change does not rewrite completed budget history.
-     * {@code %s} selects the rows.
-     */
+    /** The standard direct-cloud estimate when admission holds have been disabled. */
+    private static final long DEFAULT_ESTIMATE_MICRO_CENTS = 1_000_000L;
+
+    /** A hold already booked for this request takes precedence over current configuration. */
+    private static final String SUCCESS_ESTIMATE_SQL =
+        "CASE WHEN settled_cost_micro_cents > 0 THEN settled_cost_micro_cents ELSE CAST(:estimate AS bigint) END";
+
+    /** Finalize recorded usage using the same model, provider, tier and response time as the live cost view. */
     private static final String SETTLED_COST_SNAPSHOT_SQL = """
         UPDATE log_entry le
-           SET settled_cost_micro_cents = COALESCE(
-                   logos_price_usage(
-                       le.model_id, le.provider_id,
-                       COALESCE(le.timestamp_response, le.timestamp_request),
-                       le.service_tier,
-                       (SELECT jsonb_object_agg(tt.name, ut.token_count)
-                          FROM usage_tokens ut
-                          JOIN token_types tt ON tt.id = ut.type_id
-                         WHERE ut.log_entry_id = le.id)),
-                   CAST(:reservation AS BIGINT)),
+           SET (settled_cost_micro_cents, classification_statistics) = (
+                   WITH priced AS MATERIALIZED (SELECT logos_price_recorded_usage(
+                       le.id, le.model_id, le.provider_id, COALESCE(le.timestamp_response, le.timestamp_request),
+                       le.service_tier, le.result_status::text) AS amount)
+                   SELECT COALESCE(amount, CASE WHEN le.result_status = 'success' THEN {successEstimate} ELSE 0 END),
+                          logos_merge_billing_metadata(le.classification_statistics, jsonb_build_object('issue',
+                              CASE WHEN le.result_status = 'success' THEN
+                                  CASE WHEN COALESCE(CAST(:usageEstimated AS boolean),
+                                                EXISTS (SELECT 1 FROM usage_tokens ut JOIN token_types tt ON tt.id = ut.type_id
+                                                        WHERE ut.log_entry_id = le.id AND tt.name = 'usage_estimated'))
+                                       THEN 'fallback_missing_usage'
+                                       WHEN amount IS NULL THEN
+                                           CASE WHEN EXISTS (SELECT 1 FROM usage_tokens WHERE log_entry_id = le.id)
+                                                THEN 'fallback_missing_price' ELSE 'fallback_missing_usage' END
+                                  END
+                              END))
+                   FROM priced),
                cost_finalized = TRUE
          WHERE le.result_status = CAST(:resultStatus AS result_status_enum)
            AND le.cost_finalized = FALSE
            AND %s
-        """;
+        """.replace("{successEstimate}", SUCCESS_ESTIMATE_SQL);
 
     private static final Logger log = LoggerFactory.getLogger(GatewayCloudAccounting.class);
 
@@ -163,6 +170,9 @@ public class GatewayCloudAccounting {
      * @return empty when Logos has no catalogue price (or the lookup fails)
      */
     OptionalDouble priceUsageUsd(int modelId, int providerId, Map<String, Long> usage, String serviceTier) {
+        if (usage != null && usage.containsKey("provider_delivered_nothing")) {
+            return OptionalDouble.of(0);
+        }
         Map<String, Long> billable = billableUsage(usage);
         if (billable.isEmpty()) {
             return OptionalDouble.empty();
@@ -206,6 +216,66 @@ public class GatewayCloudAccounting {
         }
     }
 
+    OptionalDouble priceImageUsd(GatewayDeployment deployment, GatewayImageUsage image, String tier) {
+        try {
+            Long microCents = jdbc.queryForObject("""
+                SELECT logos_price_image_request(:model, :provider, now(), :tier, CAST(:main AS jsonb),
+                                                  CAST(:imageModel AS integer), CAST(:tool AS jsonb))
+                """, imageParams(image).addValue("model", deployment.modelId())
+                    .addValue("provider", deployment.providerId()).addValue("tier", tier), Long.class);
+            return microCents == null ? OptionalDouble.empty()
+                : OptionalDouble.of(microCents / (double) MICRO_CENTS_PER_USD);
+        } catch (RuntimeException e) {
+            log.warn("Failed to price image usage (modelId={}, providerId={})",
+                deployment.modelId(), deployment.providerId(), e);
+            return OptionalDouble.empty();
+        }
+    }
+
+    private MapSqlParameterSource imageParams(GatewayImageUsage image) {
+        try {
+            return new MapSqlParameterSource("main", objectMapper.writeValueAsString(image.main()))
+                .addValue("imageModel", image.toolModelId())
+                .addValue("tool", image.tool() == null ? null : objectMapper.writeValueAsString(image.tool()));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Cannot serialize image usage", e);
+        }
+    }
+
+    /** Settle both model components atomically, claiming each in-flight reservation once. */
+    @Transactional
+    public void settleImage(Integer logId, GatewayForwardResult result, String failure) {
+        if (logId == null) return;
+        GatewayImageUsage image = result.imageUsage();
+        Map<String, Long> imageQuantities = image.tool() != null ? image.tool() : image.main();
+        boolean reportedImageUsage = imageQuantities.keySet().stream().anyMatch(key -> !"image_generation_request".equals(key));
+        var params = imageParams(image).addValues(timingParams(result.timings()).getValues())
+            .addValue("estimate", estimateMicroCents())
+            .addValue("fallbackReason", reportedImageUsage ? "fallback_missing_price" : "fallback_missing_usage")
+            .addValue("id", logId).addValue("tier", result.serviceTier())
+            .addValue("status", failure == null ? "success" : "error")
+            .addValue("failure", failure == null ? null : failure.substring(0, Math.min(500, failure.length())));
+        int claimed = jdbc.update("""
+            UPDATE log_entry
+               SET timestamp_response = :responded, %s,
+                   result_status = CAST(:status AS result_status_enum), error_message = :failure,
+                   service_tier = :tier, cost_finalized = TRUE,
+                   (settled_cost_micro_cents, classification_statistics) = (
+                       WITH priced AS MATERIALIZED (SELECT logos_price_image_request(model_id, provider_id, :responded,
+                           :tier, CAST(:main AS jsonb), CAST(:imageModel AS integer), CAST(:tool AS jsonb)) AS amount)
+                       SELECT COALESCE(amount, CASE WHEN :status = 'success' THEN %s END),
+                              logos_merge_billing_metadata(classification_statistics, jsonb_build_object(
+                                  'issue', CASE WHEN amount IS NULL AND :status = 'success' THEN CAST(:fallbackReason AS text) END,
+                                  'image_tool', CASE WHEN CAST(:tool AS jsonb) IS NOT NULL THEN jsonb_build_object(
+                                      'model_id', CAST(:imageModel AS integer), 'quantities', CAST(:tool AS jsonb)) END))
+                       FROM priced)
+             WHERE id = :id AND result_status IS NULL
+            """.formatted(TIMINGS_SET, SUCCESS_ESTIMATE_SQL), params);
+        if (claimed == 0) return;
+        upsertUsageTokens(logId, image.main(), true);
+        storeResponsePayload(logId, result.responseBody());
+    }
+
     /** Token counts logos_price_usage can charge; markers and negatives are dropped. */
     static Map<String, Long> billableUsage(Map<String, Long> usage) {
         if (usage == null || usage.isEmpty()) {
@@ -239,7 +309,7 @@ public class GatewayCloudAccounting {
      * Valkey before this method is called.
      *
      * @param requestBody the forwarded request, stored when the effective level is FULL
-     * @return log_entry id, or {@code null} when reservation amount is 0
+     * @return the request log entry id, including when admission holds are disabled
      */
     @Transactional
     public Integer admitAndReserve(GatewayKey key, GatewayDeployment deployment, byte[] requestBody) {
@@ -251,7 +321,7 @@ public class GatewayCloudAccounting {
      * Check budget then insert an in-flight reservation at a resolved logging level.
      *
      * @param logLevel the effective request logging level ({@code FULL} or {@code BILLING})
-     * @return log_entry id, or {@code null} when reservation amount is 0
+     * @return the request log entry id, including when admission holds are disabled
      */
     @Transactional
     public Integer admitAndReserve(GatewayKey key, GatewayDeployment deployment,
@@ -272,7 +342,7 @@ public class GatewayCloudAccounting {
      *
      * @param logLevel  the effective request logging level ({@code FULL} or {@code BILLING})
      * @param arrivedAt when the request reached the gateway; null dates it at admission
-     * @return log_entry id, or {@code null} when reservation amount is 0
+     * @return the request log entry id, including when admission holds are disabled
      */
     @Transactional
     public Integer admitAndReserve(GatewayKey key, GatewayDeployment deployment,
@@ -292,9 +362,6 @@ public class GatewayCloudAccounting {
                                    String reasoningEffort) {
         budgetService.enforceCloudBudget(key, deployment.providerId());
 
-        if (reservationMicroCents <= 0) {
-            return null;
-        }
         String privacy = privacyLevel(logLevel);
         String requestId = "gw-" + UUID.randomUUID();
         Instant admittedAt = Instant.now();
@@ -308,7 +375,7 @@ public class GatewayCloudAccounting {
             .addValue("environment", key.environment())
             .addValue("model_id", deployment.modelId())
             .addValue("provider_id", deployment.providerId())
-            .addValue("settled", reservationMicroCents)
+            .addValue("settled", reservationMicroCents > 0 ? reservationMicroCents : null)
             .addValue("privacy_level", privacy)
             .addValue("reasoning_effort", reasoningEffort)
             .addValue("input_payload",
@@ -333,7 +400,9 @@ public class GatewayCloudAccounting {
         Number id = keys.getKey();
         // Bump the snapshot only after commit so a concurrent refresh cannot
         // SELECT before the row is visible and then overwrite the bump.
-        noteReservationAfterCommit(key, reservationMicroCents, deployment.providerId());
+        if (reservationMicroCents > 0) {
+            noteReservationAfterCommit(key, reservationMicroCents, deployment.providerId());
+        }
         return id == null ? null : id.intValue();
     }
 
@@ -355,10 +424,9 @@ public class GatewayCloudAccounting {
      *
      * <p>With usage reported, the token counts are stored and priced once by
      * {@code logos_price_usage}, and that price replaces the reservation as
-     * the row's finalized cost. Without usage — a streaming upstream that
-     * ignored {@code include_usage}, a body past the capture cap — or with
-     * usage that prices to nothing, the flat reservation stands, because an
-     * unpriced success must not read as free budget.
+     * the row's finalized cost. A successful response with missing usage or
+     * unavailable pricing books its admission hold, the configured estimate,
+     * or the standard one-cent estimate, in that order.
      *
      * @param usage        canonical token counts, empty when the response reported none
      * @param responseBody the response to store, or {@code null} when the key does
@@ -391,15 +459,20 @@ public class GatewayCloudAccounting {
             return;
         }
         if (usage != null && usage.containsKey("provider_delivered_nothing")) {
-            jdbc.update("""
+            int claimed = jdbc.update("""
                 UPDATE log_entry
                    SET timestamp_response = :responded,
                        %s,
                        result_status = 'success',
+                       service_tier = :serviceTier,
                        settled_cost_micro_cents = 0,
                        cost_finalized = TRUE
                  WHERE id = :id AND result_status IS NULL
-                """.formatted(TIMINGS_SET), timingParams(timings).addValue("id", logEntryId));
+                """.formatted(TIMINGS_SET), timingParams(timings).addValue("id", logEntryId)
+                    .addValue("serviceTier", serviceTier));
+            if (claimed > 0) {
+                storeResponsePayload(logEntryId, responseBody);
+            }
             return;
         }
         boolean priced = usage != null && !usage.isEmpty();
@@ -414,7 +487,6 @@ public class GatewayCloudAccounting {
                    %s,
                    result_status = 'success',
                    service_tier = :serviceTier,
-                   settled_cost_micro_cents = NULL,
                    cost_finalized = FALSE
              WHERE id = :id
                AND result_status IS NULL
@@ -424,11 +496,15 @@ public class GatewayCloudAccounting {
                    %s,
                    result_status = 'success',
                    service_tier = :serviceTier,
+                   settled_cost_micro_cents = %s,
+                   classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                       jsonb_build_object('issue', 'fallback_missing_usage')),
                    cost_finalized = TRUE
              WHERE id = :id
                AND result_status IS NULL
-            """.formatted(TIMINGS_SET),
-            timingParams(timings).addValue("id", logEntryId).addValue("serviceTier", serviceTier));
+            """.formatted(TIMINGS_SET, SUCCESS_ESTIMATE_SQL),
+            timingParams(timings).addValue("id", logEntryId).addValue("serviceTier", serviceTier)
+                .addValue("estimate", estimateMicroCents()));
         if (claimed == 0) {
             return;
         }
@@ -436,7 +512,7 @@ public class GatewayCloudAccounting {
         if (priced) {
             upsertUsageTokens(logEntryId, usage);
             jdbc.update(SETTLED_COST_SNAPSHOT_SQL.formatted("le.id = :id"),
-                snapshotParams().addValue("id", logEntryId));
+                snapshotParams().addValue("id", logEntryId).addValue("usageEstimated", usage.containsKey("usage_estimated")));
         }
     }
 
@@ -457,8 +533,8 @@ public class GatewayCloudAccounting {
      *
      * <p>Reported usage is not the same as billable usage: a deployment with no
      * price rows, or a response that reports only a total, leaves
-     * {@code logos_price_usage} with nothing to charge. Such a row keeps the
-     * reservation — releasing it would make a successful request free.
+     * {@code logos_price_usage} without a measured charge. Such a row receives
+     * the same estimate as a request finalized during forwarding.
      *
      * @return number of rows finalized
      */
@@ -487,10 +563,13 @@ public class GatewayCloudAccounting {
         return total;
     }
 
-    /** The reservation an unpriced success keeps; NULL when reservations are off. */
+    private long estimateMicroCents() {
+        return reservationMicroCents > 0 ? reservationMicroCents : DEFAULT_ESTIMATE_MICRO_CENTS;
+    }
+
     private MapSqlParameterSource snapshotParams() {
-        return new MapSqlParameterSource("reservation",
-            reservationMicroCents > 0 ? reservationMicroCents : null).addValue("resultStatus", "success");
+        return new MapSqlParameterSource("estimate", estimateMicroCents())
+            .addValue("resultStatus", "success").addValue("usageEstimated", null);
     }
 
     /**
@@ -576,11 +655,15 @@ public class GatewayCloudAccounting {
      * duplicates.
      */
     private void upsertUsageTokens(int logEntryId, Map<String, Long> usage) {
+        upsertUsageTokens(logEntryId, usage, false);
+    }
+
+    private void upsertUsageTokens(int logEntryId, Map<String, Long> usage, boolean keepReportedZero) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (Map.Entry<String, Long> e : usage.entrySet()) {
             String name = e.getKey();
             Long value = e.getValue();
-            if (name == null || name.isBlank() || value == null || value <= 0) {
+            if (name == null || name.isBlank() || value == null || value < 0 || (value == 0 && !keepReportedZero)) {
                 continue;
             }
             // token_count is an int column; a count past that range is a
@@ -706,6 +789,10 @@ public class GatewayCloudAccounting {
     /** Bill only provider-reported usage on failure, with no reservation or estimate fallback. */
     @Transactional
     public void settleFailure(Integer logEntryId, String errorMessage, GatewayForwardResult result) {
+        if (result.imageUsage() != null) {
+            settleImage(logEntryId, result, errorMessage == null ? "Provider response interrupted" : errorMessage);
+            return;
+        }
         if (logEntryId == null) {
             return;
         }
@@ -734,7 +821,7 @@ public class GatewayCloudAccounting {
         }
         jdbc.update(SETTLED_COST_SNAPSHOT_SQL.formatted("le.id = :id"),
             new MapSqlParameterSource("id", logEntryId)
-                .addValue("reservation", 0L).addValue("resultStatus", "error"));
+                .addValue("estimate", 0L).addValue("resultStatus", "error").addValue("usageEstimated", false));
     }
 
     /**
@@ -762,8 +849,6 @@ public class GatewayCloudAccounting {
              WHERE result_status IS NULL
                AND request_id LIKE 'gw-%'
                AND cost_finalized = TRUE
-               AND settled_cost_micro_cents IS NOT NULL
-               AND settled_cost_micro_cents > 0
                AND timestamp_response IS NULL
                AND timestamp_request < NOW() - make_interval(mins => :mins)
             """, new MapSqlParameterSource("mins", staleAfterMinutes));

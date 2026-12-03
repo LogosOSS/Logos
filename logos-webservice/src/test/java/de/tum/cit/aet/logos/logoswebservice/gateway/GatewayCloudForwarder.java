@@ -120,6 +120,17 @@ public class GatewayCloudForwarder {
             java.util.function.Consumer<GatewayForwardResult> onSuccess,
             java.util.function.BiConsumer<String, GatewayForwardResult> onFailure) throws IOException {
 
+        return forwardImage(deployment, inferencePath, queryString, method, body, inboundHeaders, upstreamHeaders,
+            null, retainResponseBody, onSuccess, onFailure);
+    }
+
+    ResponseEntity<StreamingResponseBody> forwardImage(
+            GatewayDeployment deployment, String inferencePath, String queryString, String method, byte[] body,
+            Map<String, List<String>> inboundHeaders, Map<String, String> upstreamHeaders,
+            GatewayImageUsage.Request imageRequest, boolean retainResponseBody,
+            java.util.function.Consumer<GatewayForwardResult> onSuccess,
+            java.util.function.BiConsumer<String, GatewayForwardResult> onFailure) throws IOException {
+
         String forwardUrl = CloudForwardUrlBuilder.build(
             deployment.baseUrl(), inferencePath, deployment.endpoint());
 
@@ -214,6 +225,8 @@ public class GatewayCloudForwarder {
         // an executor thread to run the relay shifts the provider's timestamps.
         // It starts here, not in the relay, for the second reason.
         String upstreamContentType = upstream.headers().firstValue("content-type").orElse(null);
+        GatewayImageUsage.Pricer imagePricer = imageRequest == null || cloudAccounting == null ? null
+            : (usage, tier) -> cloudAccounting.priceImageUsd(deployment, usage, tier);
         GatewayInFlightLimit.Owner providerOwner = GatewayRelayCleanup.retainProvider();
         UpstreamPump pump;
         try {
@@ -221,6 +234,7 @@ public class GatewayCloudForwarder {
                 try {
                     GatewayUsageCapture capture = new GatewayUsageCapture(OutputStream.nullOutputStream(),
                         objectMapper, upstreamContentType, retainResponseBody, abandoned::currentChunkAt);
+                    if (upstreamOk) capture.captureImages(imageRequest, imagePricer);
                     drain(abandoned, capture, providerCall, body, status,
                         GatewayUsageCapture.isEventStream(upstreamContentType), onSuccess, onFailure, providerOwner);
                 } catch (RuntimeException | Error failure) {
@@ -253,6 +267,7 @@ public class GatewayCloudForwarder {
                 GatewayUsageCapture capture = new GatewayUsageCapture(
                     outputStream, objectMapper, upstreamContentType, retainResponseBody, pump::currentChunkAt,
                     pricer);
+                if (upstreamOk) capture.captureImages(imageRequest, imagePricer);
                 try {
                     pump.transferAttachedTo(capture);
                     capture.flush();
@@ -279,23 +294,23 @@ public class GatewayCloudForwarder {
                 if (streamError != null) {
                     if (onFailure != null) {
                         notifyFailure(onFailure, streamError.getMessage(), new GatewayForwardResult(
-                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings));
+                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings, capture.imageUsage()));
                     }
                     throw streamError;
                 }
                 if (capture.upstreamError() != null) {
                     if (onFailure != null) {
                         notifyFailure(onFailure, capture.upstreamError(), new GatewayForwardResult(
-                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings));
+                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings, capture.imageUsage()));
                     }
                 } else if (upstreamOk) {
                     if (onSuccess != null) {
                         notifySuccess(onSuccess, new GatewayForwardResult(
-                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings));
+                            capture.usage(), capture.capturedBody(), capture.serviceTier(), timings, capture.imageUsage()));
                     }
                 } else if (onFailure != null) {
                     notifyFailure(onFailure, "Upstream HTTP " + status, new GatewayForwardResult(
-                        capture.usage(), capture.capturedBody(), capture.serviceTier(), timings));
+                        capture.usage(), capture.capturedBody(), capture.serviceTier(), timings, capture.imageUsage()));
                 }
             } finally {
                 if (!draining) {
@@ -377,13 +392,13 @@ public class GatewayCloudForwarder {
                 if (error != null || upstreamError != null) {
                     if (onFailure != null) {
                         notifyFailure(onFailure, error, new GatewayForwardResult(capture.usage(), capture.capturedBody(),
-                            capture.serviceTier(), timings));
+                            capture.serviceTier(), timings, capture.imageUsage()));
                     }
                 } else if (onSuccess != null) {
                     Map<String, Long> usage = eventStream
                         ? capture.disconnectedUsage(request, timedOut) : capture.usage();
                     notifySuccess(onSuccess, new GatewayForwardResult(usage, capture.capturedBody(),
-                        capture.serviceTier(), timings));
+                        capture.serviceTier(), timings, capture.imageUsage()));
                 }
             } finally {
                 providerOwner.close();

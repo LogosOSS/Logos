@@ -180,9 +180,8 @@ class CoreTarget:
             return problem, None
 
         waiting: list[str] = []
-        replicas = self.docker.replicas()
         for service in self.docker.services():
-            wanted = replicas if service == settings.scale_service else 1
+            wanted = self.docker.replicas(service)
             ready = sum(
                 1
                 for container in by_service.get(service, [])

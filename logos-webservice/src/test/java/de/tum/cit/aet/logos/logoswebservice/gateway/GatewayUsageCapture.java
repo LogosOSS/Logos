@@ -57,6 +57,11 @@ final class GatewayUsageCapture extends OutputStream {
         "prompt_tokens", "input_tokens", "inputTokens", "promptTokens", "total_tokens");
 
     private OutputStream delegate;
+    private GatewayImageStream imageStream;
+    private GatewayImageUsage.Request imageRequest;
+    private GatewayImageUsage imageUsage;
+    private GatewayImageUsage.Pricer imagePricer;
+    private ClientDisconnectedException imageDisconnect;
     private boolean finalUsage;
     private boolean terminalEvent;
     private String upstreamError;
@@ -112,6 +117,83 @@ final class GatewayUsageCapture extends OutputStream {
         this.pricer = pricer;
     }
 
+    void captureImages(GatewayImageUsage.Request request, GatewayImageUsage.Pricer price) {
+        if (request == null) return;
+        imageRequest = request;
+        imagePricer = price;
+        imageUsage = request.direct() ? request.observe(objectMapper.createObjectNode())
+            : new GatewayImageUsage(request.toolModelId(), Map.of(), Map.of());
+        if (!sse && !jsonBody) return;
+        imageStream = new GatewayImageStream(new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[]{(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int off, int len) throws IOException {
+                if (retainBody && !sse && !bufferOverflowed) {
+                    if (len <= JSON_CAPTURE_LIMIT_BYTES - buffer.size()) {
+                        buffer.write(bytes, off, len);
+                    } else {
+                        buffer.reset();
+                        bufferOverflowed = true;
+                    }
+                }
+                try {
+                    writeToClient(bytes, off, len);
+                } catch (ClientDisconnectedException e) {
+                    imageDisconnect = e;
+                    delegate = OutputStream.nullOutputStream();
+                }
+            }
+        }, sse, objectMapper, this::observeImage, line -> {
+            if ("data: [DONE]".equals(line.strip())) terminalEvent = true;
+            if (line.startsWith("event:")) {
+                sseEventType = line.substring(6).strip();
+                if (java.util.Set.of("response.error", "response.failed", "error").contains(sseEventType)) {
+                    upstreamError = "Provider stream reported " + sseEventType;
+                }
+            }
+        });
+    }
+
+    GatewayImageUsage imageUsage() {
+        return imageUsage;
+    }
+
+    private OptionalDouble observeImage(JsonNode node) {
+        observeEvent(node);
+        if (sse && firstTokenAt == null && carriesContent(node)) firstTokenAt = chunkArrivedAt;
+        // A Responses SSE envelope was accounted as its nested response closed.
+        if (node.path("response").isObject()) return OptionalDouble.empty();
+        String tier = GatewayUsageExtractor.serviceTier(node);
+        if (tier != null) serviceTier = tier;
+        boolean terminal = node.has("usage") || node.has("data") || node.has("output") || node.has("tool_usage");
+        if (!terminal) return OptionalDouble.empty();
+        GatewayImageUsage found = imageRequest.observe(node);
+        if (found != null) {
+            imageUsage = found;
+            usage = found.main();
+        } else {
+            if (node.path("output").isArray() || node.has("usage")) imageUsage = null;
+            Map<String, Long> counts = GatewayUsageExtractor.fromEnvelope(node);
+            if (!counts.isEmpty()) usage = counts;
+        }
+        // Keep measured work for failure settlement without adding a price to the error response.
+        if (upstreamError != null || node.hasNonNull("error") || "failed".equals(node.path("status").asText())) {
+            return OptionalDouble.empty();
+        }
+        try {
+            if (imageUsage != null) {
+                return imagePricer == null ? OptionalDouble.empty() : imagePricer.price(imageUsage, serviceTier);
+            }
+            return pricer == null || usage.isEmpty() ? OptionalDouble.empty() : priceSafely(usage, serviceTier);
+        } catch (RuntimeException ignored) {
+            return OptionalDouble.empty();
+        }
+    }
+
     static boolean isEventStream(String contentType) {
         return contentType != null
             && contentType.toLowerCase(java.util.Locale.ROOT).contains("text/event-stream");
@@ -164,6 +246,9 @@ final class GatewayUsageCapture extends OutputStream {
      * stream, which has no single body, and whenever retention is off.
      */
     byte[] capturedBody() {
+        if (imageStream != null) {
+            return retainBody && !sse && !bufferOverflowed && buffer.size() > 0 ? buffer.toByteArray() : null;
+        }
         return capturedBody;
     }
 
@@ -180,6 +265,15 @@ final class GatewayUsageCapture extends OutputStream {
         // this chunk is recorded as having arrived from the upstream.
         chunkArrivedAt = clock.get();
         markFirstByte(len);
+        if (imageStream != null) {
+            imageStream.write(b, off, len);
+            if (imageDisconnect != null) {
+                ClientDisconnectedException error = imageDisconnect;
+                imageDisconnect = null;
+                throw error;
+            }
+            return;
+        }
         if (pricer != null && jsonBody) {
             writeJsonEnriching(b, off, len);
             return;
@@ -229,7 +323,7 @@ final class GatewayUsageCapture extends OutputStream {
      */
     void detachClient() {
         try {
-            if (pricer != null && jsonBody) {
+            if (imageStream == null && pricer != null && jsonBody) {
                 finishJson();
             }
         } catch (IOException ignored) {
@@ -239,6 +333,7 @@ final class GatewayUsageCapture extends OutputStream {
     }
 
     private void flushHeldToClient() throws IOException {
+        if (imageStream != null) return;
         if (sse) {
             finishSseLine(false);
             return;

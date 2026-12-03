@@ -41,6 +41,7 @@ def test_only_rows_with_no_outcome_and_no_response_are_touched():
     sql = _executed_sql(db)
     assert "WHERE result_status IS NULL" in sql
     assert "AND timestamp_response IS NULL" in sql
+    assert "request_id IS NULL OR request_id NOT LIKE 'gw-%'" in sql
 
 
 def test_the_row_is_given_a_terminal_state_and_a_response_time():
