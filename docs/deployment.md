@@ -953,6 +953,9 @@ budget snapshots belong to individual gateway instances. All replicas share the 
 
 Gateway settings include the following.
 
+- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
+  The maximum for API keys is 1 s from the start of the lookup. A key rotation or deactivation can take that long to apply.
+  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
