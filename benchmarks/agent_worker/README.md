@@ -92,3 +92,16 @@ Across three alternating pairs, throughput increased from 102 to 933 completed s
 python3 benchmarks/agent_worker/compare_followup.py --candidate "$src/worker-go" \
   --image logos-worker-python:reference --cpus 12,13
 ```
+
+## Dedicated worker release
+
+Both control workloads ran against the source selected for deployment at `79b894fae`. Each used three alternating pairs against the original Python runner, Linux ARM64 CPUs 12–13, with byte-for-byte response validation. The reports include the measured binary SHA-256 and the common runtime image ID.
+
+| Workload | Python p95 | Go p95 |
+| --- | ---: | ---: |
+| Operator messages | 20.05 ms | 4.27 ms |
+| 64 KiB screenshot | 22.08 ms | 5.09 ms |
+| Deliver a new repository reply | 8.26 ms | 2.25 ms |
+| Recognize a previously delivered reply | 7.42 ms | 4.03 ms |
+
+The operator replay delivered 387 replies/s in Python and 2,244 in Go. CPU time fell from 1.84 to 0.06 seconds and peak RSS from 89.2 to 13.6 MiB. The repository replay delivered or reconciled 148 and 980 sessions/s respectively. All latency and throughput gates passed. [Operator report](results/release/worker-comparison.json) · [Operator samples](results/release/worker-samples.jsonl.gz) · [Repository report](results/release/followup-comparison.json) · [Repository samples](results/release/followup-samples.jsonl.gz)
