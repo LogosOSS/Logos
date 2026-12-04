@@ -40,12 +40,19 @@ func chars(value any) int {
 	}
 	return 0
 }
-func requestWindow(p map[string]any) int {
+func promptEstimate(p map[string]any) int {
 	total := 0
 	for _, k := range []string{"messages", "system", "prompt", "input", "instructions", "tools"} {
 		total += chars(p[k])
 	}
 	if total == 0 {
+		return 0
+	}
+	return int(float64(total)/3.5) + 1
+}
+func requestWindow(p map[string]any) int {
+	input := promptEstimate(p)
+	if input == 0 {
 		return 0
 	}
 	reserve := 20000
@@ -62,11 +69,12 @@ func requestWindow(p map[string]any) int {
 			break
 		}
 	}
-	input := int(float64(total)/3.5) + 1 + 3000
+	input += 3000
 	return input + min(reserve, math.MaxInt-input)
 }
 
 type tracking struct {
+	deltas int64
 	observation
 	path        string
 	eventName   string
@@ -164,6 +172,9 @@ func (t *tracking) observeNative(raw []byte) error {
 	return nil
 }
 func (t *tracking) content(text string, generated bool) {
+	if generated {
+		t.deltas++
+	}
 	if generated && t.first == nil {
 		now := time.Now()
 		t.first = &now

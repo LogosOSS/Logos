@@ -19,11 +19,14 @@ import (
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/monitoring"
 	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
 )
 
 type API struct {
+	Live                              *monitoring.Live
+	Traces                            *monitoring.Traces
 	Gateway                           *gatewayclient.Proxy
 	Classifier                        *classification.LiveCatalog
 	DB                                *sql.DB
@@ -110,6 +113,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		identity.PublicError(w, 400, "model must be a string")
 		return
 	}
+	if !job && path == "v1/systemone" && a.answerDecision(w, r, raw, requested) {
+		return
+	}
 	if job && upload == nil {
 		p["stream"] = false
 		delete(p, "stream_options")
@@ -123,7 +129,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if job {
 		requiredKind = "logosnode"
 	}
+	choiceStart := time.Now()
 	choices, bad := a.choices(r.Context(), key, r.Header, strings.TrimSpace(requested), p, requiredKind)
+	choiceTime := time.Since(choiceStart)
 	if bad == nil && choices[0].kind == "cloud" {
 		if a.Gateway == nil || strings.HasPrefix(strings.ToLower(choices[0].name), "logos-v") {
 			identity.PublicError(w, 503, "Cloud routing unavailable")
@@ -148,12 +156,17 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
 	}
+	logStart := time.Now()
 	rec, err := store.begin(r.Context(), key, r, raw, ip, at, clientTimeout)
 	if err != nil {
 		log.Printf("start inference ledger: %v", err)
 		identity.PublicError(w, 503, "Usage database unavailable")
 		return
 	}
+	trace := a.Traces.Begin(rec.request, at)
+	a.Traces.Add(trace, "db.log_entry", time.Since(logStart), 1)
+	a.Traces.Add(trace, "routing.resolve", choiceTime, 1)
+	defer a.Traces.Finish(trace)
 	outcome := tracking{full: rec.level == "FULL", path: path}
 	status, reason := "error", "Request interrupted"
 	defer func() {
@@ -186,6 +199,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		providers = append(providers, d.provider)
 	}
 	model := choices[0].name
+	a.Live.Start(rec.request, model, int64(promptEstimate(p)), at)
+	defer a.Live.Finish(rec.request)
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = 120 * time.Second
@@ -203,7 +218,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	defer track.Finish()
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
 	window := requestWindow(p)
+	queueStart := time.Now()
 	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority)
+	a.Traces.Add(trace, "scheduler.acquire", time.Since(queueStart), 1)
 	stop()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -246,7 +263,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	}
 	w.Header().Set("X-Request-ID", rec.request)
 	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
-	p["model"] = model
+	p["model"] = laneModel(r.Context(), model)
 	protocols.PrepareLocal(path, p)
 	stream, _ := p["stream"].(bool)
 	format := ""
@@ -266,7 +283,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	params := map[string]any{"lane_id": lease.Lane, "request_path": path, "payload": p}
 	if !stream {
 		ctx, stop := context.WithTimeout(r.Context(), timeout)
+		relayStart := time.Now()
 		frame, err := lease.Infer(ctx, params)
+		a.Traces.Add(trace, "rpc.send_command", time.Since(relayStart), 1)
 		stop()
 		if err != nil || !frame.Success {
 			fail(502, "Worker inference failed")
@@ -276,6 +295,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if json.Unmarshal(frame.Result, &result) != nil || result.Status < 100 || result.Status > 599 || len(result.Body) == 0 {
 			fail(502, "Invalid worker response")
 			return
+		}
+		for phase, v := range result.Perf {
+			if len(phase) <= 96 {
+				a.Traces.Add(trace, "rpc.worker."+phase, time.Duration(v.Total), v.Count)
+			}
 		}
 		if result.Status < 400 && (upload != nil || path == "v1/audio/speech") {
 			data, media, e := result.audio(&outcome, format, job)
@@ -371,6 +395,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if err := outcome.feed(chunk); err != nil {
 			return err
 		}
+		a.Live.Progress(rec.request, outcome.counts["prompt_tokens"], max(outcome.deltas, outcome.counts["completion_tokens"]))
 		if !sent {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")

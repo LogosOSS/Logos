@@ -8,14 +8,16 @@ import (
 	"strings"
 
 	"logos.local/gateway/billingcounts"
+	"logos.local/orchestrator/monitoring"
 )
 
 type laneReply struct {
-	Status   int               `json:"status_code"`
-	Headers  map[string]string `json:"headers"`
-	Body     json.RawMessage   `json:"body"`
-	Encoding *string           `json:"body_encoding"`
-	Base64   *string           `json:"body_base64"`
+	Perf     map[string]monitoring.Span `json:"perf"`
+	Status   int                        `json:"status_code"`
+	Headers  map[string]string          `json:"headers"`
+	Body     json.RawMessage            `json:"body"`
+	Encoding *string                    `json:"body_encoding"`
+	Base64   *string                    `json:"body_base64"`
 }
 
 // Preserve the upstream representation on HTTP. Local jobs get a JSON value

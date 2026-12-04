@@ -28,7 +28,9 @@ import (
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/inference"
 	"logos.local/orchestrator/inferencejobs"
+	"logos.local/orchestrator/monitoring"
 	"logos.local/orchestrator/profiles"
+	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
 )
 
@@ -137,6 +139,7 @@ func run(ctx context.Context) error {
 	health.Routes(mux)
 	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
 	scheduler.Routes(mux)
+	(worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret}).Routes(mux)
 	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	diagnostics.Routes(mux)
 	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
@@ -181,7 +184,15 @@ func run(ctx context.Context) error {
 		callTimeout = max(time.Second, global.Truncate(time.Second))
 		idle = callTimeout
 	}
-	infer := inference.API{DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	live := &monitoring.Live{Secret: health.Secret}
+	live.Routes(mux)
+	trace := &monitoring.Traces{Secret: health.Secret}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_PERF_TRACE"))) {
+	case "true", "1", "yes", "on":
+		trace.Enabled = true
+	}
+	trace.Routes(mux)
+	infer := inference.API{Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
 	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
 	if err != nil {
@@ -203,7 +214,7 @@ func run(ctx context.Context) error {
 	}
 	issuer := identity.Issuer{Store: identity.Postgres{DB: db}, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
 	issuer.Routes(mux)
-	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: protocols.CanonicalPublicPaths(live.Tagged(mux)), ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	jobCtx, stopJobs := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
