@@ -2025,3 +2025,85 @@ async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(databas
         await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " xx"), "admin")
     with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
         await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " Again."), "admin")
+
+
+# The fleet configuration repository: the security ingest team's single linked repository with a key.
+
+from app import security_fleet_config  # noqa: E402
+
+CONFIG_SLUG = "example-org/fleet-config"
+CONFIG_URL = "https://github.com/example-org/fleet-config.git"
+
+
+async def link_repository(conn, team=3, slug=CONFIG_SLUG, key="encrypted", revoked=False) -> int:
+    link_id = (
+        await conn.execute(
+            text("""INSERT INTO team_repositories (team_id, repo_url, repo_slug)
+                    VALUES (:team, :url, :slug) RETURNING id"""),
+            {"team": team, "url": f"https://github.com/{slug}.git", "slug": slug},
+        )
+    ).scalar_one()
+    if key is not None:
+        await conn.execute(
+            text("""INSERT INTO team_repository_credentials (team_repository_id, encrypted_private_key, revoked_at)
+                    VALUES (:id, :key, CASE WHEN :revoked THEN now() END)"""),
+            {"id": link_id, "key": key, "revoked": revoked},
+        )
+    return link_id
+
+
+def ingest_team(monkeypatch, team):
+    monkeypatch.setattr(
+        security_fleet_config,
+        "settings",
+        replace(security_fleet_config.settings, security_ingest_team_id=team),
+    )
+
+
+@pytest.mark.parametrize(
+    "links,key,revoked,reason",
+    [
+        (0, "encrypted", False, "no_link"),
+        (2, "encrypted", False, "several_links"),
+        (1, None, False, "no_key"),
+        (1, "", False, "no_key"),
+        (1, "encrypted", True, "no_key"),
+    ],
+)
+async def test_configuration_link_names_why_there_is_none(database, monkeypatch, links, key, revoked, reason):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn, team=4, slug="example-org/other")
+        for number in range(links):
+            await link_repository(conn, slug=f"{CONFIG_SLUG}-{number}", key=key, revoked=revoked)
+        assert await security_fleet_config.configuration_link(conn) == {"link": None, "reason": reason}
+
+
+async def test_configuration_link_is_the_ingest_teams_single_keyed_link(database, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn, team=4, slug="example-org/other")
+        link_id = await link_repository(conn)
+        assert await security_fleet_config.configuration_link(conn) == {
+            "link": {"id": link_id, "repo_slug": CONFIG_SLUG, "repo_url": CONFIG_URL, "branch": "main"},
+            "reason": None,
+        }
+
+
+async def test_configuration_link_without_an_ingest_team(database, monkeypatch):
+    ingest_team(monkeypatch, None)
+    async with database.begin() as conn:
+        await link_repository(conn)
+        assert await security_fleet_config.configuration_link(conn) == {"link": None, "reason": "no_ingest_team"}
+
+
+async def test_fleet_overview_states_the_configuration_repository(database, monkeypatch):
+    ingest_team(monkeypatch, 3)
+    async with database.begin() as conn:
+        await link_repository(conn)
+    view = await security_fleet_views.overview()
+    assert view["configuration_repository"] == {"repo_slug": CONFIG_SLUG, "branch": "main"}
+    assert view["configuration_reason"] is None
+    ingest_team(monkeypatch, None)
+    view = await security_fleet_views.overview()
+    assert (view["configuration_repository"], view["configuration_reason"]) == (None, "no_ingest_team")
