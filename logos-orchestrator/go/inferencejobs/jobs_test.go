@@ -12,6 +12,7 @@ import (
 	"io"
 	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -167,7 +168,7 @@ func TestFencedRecoveryAndKeyScopedResults(t *testing.T) {
 		calls.Add(1)
 		b, err := io.ReadAll(r.Body)
 		p, e := decodeObject(b)
-		if err != nil || e != nil || r.URL.Path != "/v1/chat/completions" || p["model"] != "local" || p["input"] != "A\x00B" || p["stream"] != false || p["stream_options"] != nil || r.Header.Get("X-Logos-Gateway-Local-Deployment") != "4/~3,5" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || caller.ID != 1 {
+		if err != nil || e != nil || r.URL.Path != "/v1/chat/completions" || p["model"] != "local" || protocols.JobModel(r.Context()) != 4 || p["input"] != "A\x00B" || p["stream"] != false || p["stream_options"] != nil || r.Header.Get("X-Logos-Gateway-Local-Deployment") != "4/~3,5" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || caller.ID != 1 {
 			t.Error("wrong resumed execution scope", p, err, e)
 		}
 		publicJSON(w, 200, map[string]string{"answer": "ok\x00!"})
