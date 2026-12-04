@@ -299,7 +299,7 @@ jobs:
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...
               go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
-              CGO_ENABLED=0 go build -cover -mod=readonly -trimpath -o /out/workspace ./cmd/workspace
+              CGO_ENABLED=0 go build -cover -covermode=atomic -mod=readonly -trimpath -o /out/workspace ./cmd/workspace
             '
           workspace_fixture() {
             docker run --rm --network none --add-host api.github.com:127.0.0.1 --read-only --cap-drop=ALL \
