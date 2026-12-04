@@ -307,12 +307,17 @@ func TestTrailingSlashRedirects(t *testing.T) {
 	})
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for path, location := range map[string]string{"/healthz/?test=1": "/healthz?test=1", "/v1": "/v1/"} {
-		res, err := client.Get(session.URL + path)
+		req, err := http.NewRequest(http.MethodGet, session.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "other.invalid"
+		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		if res.StatusCode != 307 || res.Header.Get("Location") != session.URL+location {
+		if res.StatusCode != 307 || res.Header.Get("Location") != location {
 			t.Errorf("unexpected redirect from %s: %s %s", path, res.Status, res.Header.Get("Location"))
 		}
 	}

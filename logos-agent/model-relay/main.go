@@ -223,8 +223,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/v1" {
 			path = "/v1/"
 		}
-		target := url.URL{Scheme: "http", Host: req.Host, Path: path, RawQuery: req.URL.RawQuery}
-		w.Header().Set("Location", target.String())
+		target := url.URL{Path: path, RawQuery: req.URL.RawQuery}
+		w.Header().Set("Location", target.RequestURI())
 		w.WriteHeader(http.StatusTemporaryRedirect)
 		return
 	}
