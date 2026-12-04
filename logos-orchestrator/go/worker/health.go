@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/netip"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"logos.local/orchestrator/identity"
@@ -53,9 +50,7 @@ type Health struct {
 	TrustedProxies []netip.Prefix
 	Secret         string
 	RPM            int
-	mu             sync.Mutex
-	windows        map[string][]time.Time
-	lastSweep      time.Time
+	ipWindow
 }
 
 func (h *Health) Routes(m *http.ServeMux) {
@@ -63,60 +58,8 @@ func (h *Health) Routes(m *http.ServeMux) {
 	m.HandleFunc("GET /internal/model_health", h.models)
 }
 
-func (h *Health) clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil {
-		return host
-	}
-	hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	if len(hops) == 1 && hops[0] == "" {
-		return host
-	}
-	current := peer
-	for i := len(hops) - 1; i >= 0; i-- {
-		if !slices.ContainsFunc(h.TrustedProxies, func(prefix netip.Prefix) bool { return prefix.Contains(current) }) {
-			break
-		}
-		current, err = netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
-			return host
-		}
-	}
-	return current.String()
-}
-func (h *Health) allow(ip string, now time.Time) bool {
-	if h.RPM <= 0 || ip == "" {
-		return true
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.windows == nil {
-		h.windows = make(map[string][]time.Time)
-	}
-	if now.Sub(h.lastSweep) >= 5*time.Minute {
-		stale := now.Add(-2 * time.Minute)
-		for key, window := range h.windows {
-			if len(window) == 0 || window[len(window)-1].Before(stale) {
-				delete(h.windows, key)
-			}
-		}
-		h.lastSweep = now
-	}
-	window := h.windows[ip]
-	cutoff := now.Add(-time.Minute)
-	first := sort.Search(len(window), func(i int) bool { return !window[i].Before(cutoff) })
-	window = window[first:]
-	if len(window) >= h.RPM {
-		h.windows[ip] = window
-		return false
-	}
-	h.windows[ip] = append(window, now)
-	return true
-}
+func (h *Health) clientIP(r *http.Request) string     { return clientIP(r, h.TrustedProxies) }
+func (h *Health) allow(ip string, now time.Time) bool { return h.ipWindow.allow(ip, h.RPM, now) }
 
 const (
 	down = iota

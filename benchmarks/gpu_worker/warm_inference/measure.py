@@ -139,7 +139,8 @@ def run(args, scratch):
                 "-v",
                 str(scratch) + ":/out",
                 "-v",
-                str(HERE / ("inventory_client.py" if args.inventory else "client.py")) + ":/client.py:ro",
+                str(HERE / ("inventory_client.py" if (args.inventory or args.catalog) else "client.py"))
+                + ":/client.py:ro",
                 "--entrypoint",
                 "python",
                 args.orchestrator_image,
@@ -150,13 +151,14 @@ def run(args, scratch):
                 worker,
                 "--output",
                 "/out/" + output.name,
+                *(["--catalog"] if args.catalog else []),
                 *(["--samples", "4", "--warmup", "2", "--blocks", "1"] if args.smoke else []),
             )
             data = json.loads(output.read_text())
             print(
                 (
-                    f"{arm}: checked {data['checked_requests']} worker inventory reads"
-                    if args.inventory
+                    f"{arm}: checked {data['checked_requests']} catalog/inventory reads"
+                    if (args.inventory or args.catalog)
                     else f"{arm}: checked and settled {data['settled_requests']} requests"
                 ),
                 flush=True,
@@ -173,7 +175,7 @@ def quantile(values, q):
 
 
 def report(args, runs):
-    if args.inventory:
+    if args.inventory or args.catalog:
         return inventory_report(args, runs)
     rounds = []
     for run in runs:
@@ -288,6 +290,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--inventory", action="store_true", help="Compare the authenticated worker startup and live inventory"
     )
+    parser.add_argument("--catalog", action="store_true", help="Compare the public model catalog after worker startup")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:

@@ -3,10 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"logos.local/gateway/modelnames"
 	"net/http"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -68,18 +67,7 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 	return out, rows.Err()
 }
 func (m catalogEntry) openAI(id string) map[string]any {
-	out := map[string]any{"id": id, "object": "model", "created": catalogStart.Unix(), "owned_by": "logos"}
-	if m.minimum > 0 {
-		out["max_model_len"] = m.minimum
-		out["max_model_len_current_min"] = m.minimum
-	}
-	if m.current > 0 {
-		out["max_model_len_current_max"] = m.current
-	}
-	if m.overall > 0 {
-		out["max_model_len_overall"] = m.overall
-	}
-	return out
+	return modelnames.OpenAI(id, m.minimum, m.current, m.overall, catalogStart)
 }
 func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gatewayKey) bool {
 	path := normalizedPath(r.URL.Path)
@@ -170,30 +158,7 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 				id = prefixed
 			}
 		}
-		display := m.description
-		if display == "" {
-			display = m.name
-		}
-		var window any
-		if m.minimum > 0 {
-			window = m.minimum
-		} else if m.overall > 0 {
-			window = m.overall
-		}
-		data = append(data, map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil})
+		data = append(data, modelnames.Anthropic(id, m.name, m.description, m.minimum, m.overall, catalogStart))
 	}
-	if after := query.Get("after_id"); after != "" {
-		if i := slices.IndexFunc(data, func(m map[string]any) bool { return m["id"] == after }); i >= 0 {
-			data = data[i+1:]
-		}
-	}
-	total := len(data)
-	if n, err := strconv.Atoi(query.Get("limit")); err == nil {
-		data = data[:min(len(data), max(1, min(n, 1000)))]
-	}
-	var first, last any
-	if len(data) > 0 {
-		first, last = data[0]["id"], data[len(data)-1]["id"]
-	}
-	return map[string]any{"data": data, "first_id": first, "last_id": last, "has_more": len(data) < total}
+	return modelnames.Page(data, query)
 }

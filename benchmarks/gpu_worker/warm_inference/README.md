@@ -56,3 +56,16 @@ With `--inventory --native-orchestrator "$GO_ORCHESTRATOR_IMAGE"` the Python arm
 | Reads/s | 875 | 1,634 |
 
 [Matched native stack comparison](results/native-inventory/results.json) · [Individual reads](results/native-inventory/samples.json.gz)
+
+## Public model catalog
+
+With `--catalog --native-orchestrator "$GO_ORCHESTRATOR_IMAGE"`, both stacks start and authenticate a worker with five measured models. An ordinary developer lists each canonical model and a stored alias. The replay verifies alias and replica-lane retrieval, OpenAI metadata, Anthropic cursors, hidden model name collisions for administrators, unknown-model errors and unauthenticated requests. Each process has its own disposable clone of the same PostgreSQL fixture. The Go arm runs the deployed GPU worker binary.
+
+| GET /v1/models, eight clients | Python | Go |
+| --- | ---: | ---: |
+| p50 | 10.74 ms | 4.04 ms |
+| p95 | 20.30 ms | 5.37 ms |
+| p99 | 22.61 ms | 12.60 ms |
+| Reads/s | 379 | 1,394 |
+
+Three alternating pairs each issued 400 timed requests and 50 warm-ups per arm. [Per-round results](results/public-catalog/results.json) · [Individual reads](results/public-catalog/samples.json.gz)

@@ -3,14 +3,81 @@
 import argparse
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
 import httpx
+import psycopg2
 
 ADMIN = {"logos_key": "lg-e2e-admin-key", "provider_id": 344503}
 MODEL = "google/gemma-3-4b-it"
 PREFIX = "/logosdb/providers/logosnode/"
+
+
+async def check_public_catalog(client, models):
+    headers = {"Authorization": "Bearer lg-e2e-developer-key"}
+    alias = "catalog-replay-alias"
+    hidden = "claude-" + MODEL
+    with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT current_database()")
+        if not cursor.fetchone()[0].startswith("logos_migration_inference_"):
+            raise ValueError("use a disposable per-run database")
+        cursor.execute(
+            "INSERT INTO model_aliases(model_id,alias) SELECT id,%s FROM models WHERE name=%s",
+            (alias, MODEL),
+        )
+        cursor.execute(
+            "INSERT INTO models(name,weight_latency,weight_accuracy,weight_cost,weight_quality) VALUES(%s,0,0,0,0)",
+            (hidden,),
+        )
+    for key in ("", "invalid-catalog-key"):
+        res = await client.get("/v1/models", headers={"Authorization": key})
+        if res.status_code != 401:
+            raise ValueError("public model catalog accepted a missing or invalid credential")
+    for path in ("/v1/models/", "/openai/models/"):
+        for name in (alias, MODEL, "planner-" + MODEL.replace("/", "_") + "-2"):
+            res = await client.get(path + name, headers=headers)
+            res.raise_for_status()
+            if res.json()["id"] != MODEL:
+                raise ValueError("catalog alias resolved to another model")
+    anthropic = headers | {"anthropic-version": "2023-06-01"}
+    page = await client.get("/v1/models", headers=anthropic, params={"limit": 1})
+    page.raise_for_status()
+    first = page.json()
+    next_page = await client.get("/openai/models", headers=anthropic, params={"after_id": first["last_id"]})
+    next_page.raise_for_status()
+    records = first["data"] + next_page.json()["data"]
+    if (
+        not first["has_more"]
+        or first["first_id"] != first["last_id"]
+        or hidden not in [m["id"] for m in records]
+        or len(records) != len(models)
+    ):
+        raise ValueError("Anthropic pagination lost a visible model or exposed a hidden assignment")
+    admin = await client.get("/v1/models", headers=anthropic | {"Authorization": "Bearer lg-e2e-admin-key"})
+    admin.raise_for_status()
+    if hidden in [m["id"] for m in admin.json()["data"]]:
+        raise ValueError("prefixed name from an inaccessible model was advertised to an admin")
+    missing = await client.get("/v1/models/unassigned-catalog-replay", headers=headers)
+    if missing.status_code != 404:
+        raise ValueError("unknown model was discoverable")
+    expected = set(models) | {alias}
+
+    async def read():
+        start = time.monotonic_ns()
+        response = await client.get("/v1/models", headers=headers)
+        elapsed = time.monotonic_ns() - start
+        response.raise_for_status()
+        value = response.json()
+        if value["object"] != "list" or {m["id"] for m in value["data"]} != expected:
+            raise ValueError("caller saw unexpected canonical models or aliases")
+        for model in value["data"]:
+            if model["object"] != "model" or model["owned_by"] != "logos" or model["created"] <= 0:
+                raise ValueError("invalid OpenAI model metadata")
+        return elapsed
+
+    return read
 
 
 async def run(args):
@@ -38,7 +105,7 @@ async def run(args):
         ).status_code != 403:
             raise ValueError("ordinary developer read operator inventory")
 
-        async def read():
+        async def read_inventory():
             start = time.monotonic_ns()
             response = await client.post(PREFIX + "status", json=ADMIN)
             response.raise_for_status()
@@ -53,6 +120,7 @@ async def run(args):
                 raise ValueError("live inventory changed worker identity or lost its model")
             return elapsed
 
+        read = await check_public_catalog(client, data["capabilities_models"]) if args.catalog else read_inventory
         for _ in range(args.warmup):
             await read()
         durations = []
@@ -74,6 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("--orchestrator", required=True)
     parser.add_argument("--worker-host", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--warmup", type=int, default=50)

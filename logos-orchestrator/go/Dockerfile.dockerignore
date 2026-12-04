@@ -3,5 +3,6 @@
 !logos-gateway/go.sum
 !logos-gateway/minilm/
 !logos-gateway/credentials/
+!logos-gateway/modelnames/
 !logos-orchestrator/go/
 logos-orchestrator/go/coverage/

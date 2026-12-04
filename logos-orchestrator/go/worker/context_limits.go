@@ -181,7 +181,17 @@ func (c *ContextWindows) get(w http.ResponseWriter, r *http.Request) {
 	if !identity.AuthorizeInternal(w, r, c.Secret, "Internal endpoint disabled") {
 		return
 	}
-	ctx := r.Context()
+	stats := c.Stats(r.Context())
+	windows := map[string]int{}
+	for name, value := range stats {
+		if value.Min > 0 {
+			windows[name] = value.Min
+		}
+	}
+	writeJSON(w, 200, map[string]any{"windows": windows, "stats": stats})
+}
+
+func (c *ContextWindows) Stats(ctx context.Context) map[string]ContextWindow {
 	stats := map[string]ContextWindow{}
 	for _, rt := range c.Registry.runtimes() {
 		runtimeWindows(rt, stats)
@@ -197,11 +207,5 @@ func (c *ContextWindows) get(w http.ResponseWriter, r *http.Request) {
 			stats[name] = catalog
 		}
 	}
-	windows := map[string]int{}
-	for name, value := range stats {
-		if value.Min > 0 {
-			windows[name] = value.Min
-		}
-	}
-	writeJSON(w, 200, map[string]any{"windows": windows, "stats": stats})
+	return stats
 }

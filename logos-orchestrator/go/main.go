@@ -19,6 +19,7 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/profiles"
 	"logos.local/orchestrator/worker"
@@ -130,6 +131,13 @@ func run(ctx context.Context) error {
 	diagnostics.Routes(mux)
 	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	contexts.Routes(mux)
+	failureRPM, err := number("LOGOS_AUTH_FAILURE_RPM", 20, 0)
+	if err != nil {
+		return err
+	}
+	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
+	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
+	publicModels.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {
 		return err
