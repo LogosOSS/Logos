@@ -131,6 +131,8 @@ jobs:
             logos-workernode/requirements.txt \
             logos-workernode/requirements.lock \
             logos-workernode/logos_worker_node \
+            logos-workernode/control \
+            ':(exclude,glob)logos-workernode/control/**/*_test.go' \
             logos-workernode/tools \
             ':(exclude,glob)logos-workernode/tools/**/*.md' \
             .github/workflows/logos_build-and-push-docker.yml \

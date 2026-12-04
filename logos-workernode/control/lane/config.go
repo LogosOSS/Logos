@@ -195,7 +195,7 @@ func (c Config) GPUCount(global []string) (int, error) {
 }
 
 // WithOverrides applies the worker's per-model settings to the effective launch.
-func (c Config) WithOverrides(capability, explicit map[string]any, disableSleep bool) (Config, error) {
+func (c Config) WithOverrides(explicit map[string]any, disableSleep bool) (Config, error) {
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return Config{}, err
@@ -206,11 +206,10 @@ func (c Config) WithOverrides(capability, explicit map[string]any, disableSleep 
 	}
 	vc := row["vllm_config"].(map[string]any)
 	for k := range vc {
-		if v, ok := capability[k]; ok && v != nil {
+		if v, ok := explicit[k]; ok && v != nil {
 			vc[k] = v
 		}
 	}
-	maps.Copy(vc, explicit)
 	if disableSleep {
 		vc["enable_sleep_mode"] = false
 	}

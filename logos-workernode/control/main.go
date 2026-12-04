@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
+
 	"regexp"
 	"strconv"
 	"strings"
@@ -70,30 +71,6 @@ func checksum(path string) string {
 	return "unknown"
 }
 
-func vllmVersion() string {
-	for _, root := range []string{os.Getenv("VIRTUAL_ENV"), "/opt/venv", "/usr/local", "/usr"} {
-		if root == "" {
-			continue
-		}
-		files, _ := filepath.Glob(filepath.Join(root, "lib", "python*", "site-packages", "vllm-*.dist-info", "METADATA"))
-		for _, path := range files {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				continue
-			}
-			for line := range strings.SplitSeq(string(b), "\n") {
-				if line == "" {
-					break
-				}
-				if v, ok := strings.CutPrefix(line, "Version: "); ok {
-					return strings.TrimSpace(v)
-				}
-			}
-		}
-	}
-	return "unknown"
-}
-
 func (e *laneEngine) initialLanes(ctx context.Context) error {
 	static := map[string]bool{}
 	for _, raw := range e.cfg.StaticLanes {
@@ -133,7 +110,8 @@ func run(parent context.Context, c settings.Config) error {
 	var wg sync.WaitGroup
 	e := newLaneEngine(c)
 	defer func() { cancel(); wg.Wait(); e.Close() }()
-	e.version = vllmVersion()
+	e.cacheVersions = cacheVersions()
+	e.version = cmp.Or(e.cacheVersions["vllm"], "unknown")
 	e.checksum = checksum("/app/BUILD_COMMIT")
 	e.gpu.Poll(ctx)
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
@@ -141,8 +119,13 @@ func run(parent context.Context, c settings.Config) error {
 	if err := e.syncBootstrap(ctx, bcfg); err != nil {
 		return err
 	}
+	e.warmupKernels(ctx)
+	e.initRAMCache()
+	wg.Go(func() { e.ramLoop(ctx) })
 	poll := sec(e.cfg.Worker.Poll)
 	wg.Go(func() { e.gpu.Run(ctx, poll) })
+	wg.Go(func() { e.watchdog(ctx) })
+	wg.Go(func() { e.recoveryLoop(ctx) })
 	e.mu.Lock()
 	e.enqueueModelsLocked(e.cfg.Logos.Configured)
 	e.mu.Unlock()
@@ -166,7 +149,7 @@ func run(parent context.Context, c settings.Config) error {
 	case err := <-serverDone:
 		return err
 	case <-ctx.Done():
-		shutdown, done := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdown, done := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer done()
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()
@@ -178,11 +161,11 @@ func run(parent context.Context, c settings.Config) error {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	c, err := settings.Load()
 	if err == nil {
 		err = run(ctx, c)
 	}
+	stop()
 	if err != nil && !errors.Is(err, context.Canceled) {
 		log.Print(err)
 		os.Exit(1)

@@ -14,9 +14,12 @@ import (
 	"time"
 )
 
+// The simulator build points this at its virtual Linux memory sensor.
+var memInfoPath = "/proc/meminfo"
+
 func HostMemory() map[string]any {
 	m := map[string]any{"timestamp": time.Now().UTC(), "source": "unavailable", "total_mb": 0, "available_mb": 0, "used_mb": 0, "swap_total_mb": 0, "swap_used_mb": 0}
-	raw, err := os.ReadFile("/proc/meminfo")
+	raw, err := os.ReadFile(memInfoPath)
 	if err != nil {
 		return m
 	}
@@ -68,7 +71,7 @@ func Disk(path string) map[string]any {
 	return out
 }
 func GPUHealth(ctx context.Context) (string, string) {
-	b, err := exec.LookPath("nvidia-smi")
+	b, err := exec.LookPath(NvidiaPath())
 	if err != nil {
 		return "ok", "nvidia-smi absent"
 	}
@@ -81,6 +84,9 @@ func GPUHealth(ctx context.Context) (string, string) {
 		}
 		return "gpu-query-failed", err.Error()
 	}
+	return healthCSV(string(raw))
+}
+func healthCSV(raw string) (string, string) {
 	fields := []string{"total", "used", "free", "power", "fan", "temp"}
 	degraded := "gpu-na"
 	var messages []string
@@ -129,7 +135,9 @@ func healthStorage() (string, string) {
 	return "ok", "no HF cache path configured"
 }
 func Health(ctx context.Context) map[string]any {
-	gs, gd := GPUHealth(ctx)
+	return hostHealth(GPUHealth(ctx))
+}
+func hostHealth(gs, gd string) map[string]any {
 	ss, sd := healthStorage()
 	out := map[string]any{"healthy": gs == "ok" && ss == "ok", "checked_at": time.Now().UTC(), "sensors": map[string]any{"gpu": map[string]string{"state": gs, "detail": gd}, "storage": map[string]string{"state": ss, "detail": sd}}, "reason_code": nil, "reason_detail": nil}
 	if gs != "ok" {
@@ -138,4 +146,34 @@ func Health(ctx context.Context) map[string]any {
 		out["reason_code"], out["reason_detail"] = ss, sd
 	}
 	return out
+}
+
+// A live health query also supplies the periodic placement inventory. Older
+// drivers that cannot return all fields still use the narrower health query.
+func (s *Sampler) LiveHealth() LiveHealth {
+	return LiveHealth{probe: func(ctx context.Context) map[string]any {
+		if s.binary == "" || s.query == nil {
+			return hostHealth("ok", "nvidia-smi absent")
+		}
+		started := time.Now()
+		const fields = "index,uuid,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,compute_cap,memory.free,fan.speed"
+		out, err := exec.CommandContext(ctx, s.binary, "--query-gpu="+fields, "--format=csv,noheader,nounits").Output()
+		if err != nil {
+			return Health(ctx)
+		}
+		var health strings.Builder
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			v := strings.Split(line, ",")
+			if len(v) != 11 {
+				return Health(ctx)
+			}
+			health.WriteString(strings.Join([]string{v[0], v[4], v[3], v[9], v[7], v[10], v[6]}, ","))
+			health.WriteByte('\n')
+		}
+		s.applySample(started, ParseNvidia(string(out)))
+		return hostHealth(healthCSV(health.String()))
+	}}
 }

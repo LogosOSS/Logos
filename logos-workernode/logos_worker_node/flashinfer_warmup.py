@@ -316,8 +316,9 @@ def main() -> None:
         default=os.environ.get("FLASHINFER_WORKSPACE_BASE", ""),
         help="Path used as FLASHINFER_WORKSPACE_BASE (parent of .cache/flashinfer).",
     )
+    parser.add_argument("--model", action="append", default=[], help="Model whose kernel shapes should be compiled.")
     args = parser.parse_args()
-    ok = warmup(args.workspace_base or None)
+    ok = warmup(args.workspace_base or None, model_names=args.model)
     sys.exit(0 if ok else 1)
 
 

@@ -34,12 +34,15 @@ func modelHubPath(name string) (string, error) {
 }
 
 func hubJSON(ctx context.Context, endpoint, path string) (map[string]any, int, string, error) {
+	return hubJSONToken(ctx, endpoint, path, os.Getenv("HF_TOKEN"))
+}
+func hubJSONToken(ctx context.Context, endpoint, path, token string) (map[string]any, int, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+path, nil)
 	if err != nil {
 		return nil, 0, "", err
 	}
-	if tok := os.Getenv("HF_TOKEN"); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := http.Client{Timeout: 15 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 6 {

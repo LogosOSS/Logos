@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"logos.local/worker/device"
 	"logos.local/worker/lane"
@@ -66,6 +67,9 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 	var trans any
 	if l.transition != "" {
 		trans = l.transition
+		if l.transition == "recovering" {
+			trans = "stopping"
+		}
 	}
 	config := l.config
 	selector := cmp.Or(config.GPUs, e.cfg.Worker.GPUs)
@@ -116,7 +120,62 @@ func (e *laneEngine) laneStatusLocked(l *managedLane) map[string]any {
 	if !l.observation.at.IsZero() && len(models) == 0 && state == "loaded" {
 		state = "cold"
 	}
-	return map[string]any{"lane_id": config.LaneID(), "lane_uid": "vllm:" + config.LaneID(), "model": config.Model, "port": l.port, "vllm": true, "is_static": l.static, "process": map[string]any{"state": ps, "pid": pid, "return_code": l.exitCode}, "runtime_state": state, "routing_url": fmt.Sprintf("http://127.0.0.1:%d", l.port), "inference_endpoint": "/v1/chat/completions", "num_parallel": config.Parallel, "context_length": config.Context, "flash_attention": config.Flash, "gpu_devices": config.GPUs, "effective_gpu_devices": effective, "occupied_gpu_devices": occupied, "sleep_mode_enabled": config.Engine.Sleep, "sleep_state": l.sleeping, "transition": trans, "active_requests": l.active, "loaded_models": models, "lane_config": config, "nightly_engine_fingerprint": nil, "nightly_vllm_version": e.version, "nightly_prefix_caching_checked": false, "nightly_blocked_vllm_fields": []string{}, "launch_settings": nil, "backend_metrics": metrics, "reported_vram_mb": 0, "pid_vram_mb": vram, "device_vram_mb": 0, "effective_vram_mb": vram, "vram_source": vramSource, "host_ram_mb": usage.Host, "host_ram_source": ramSource, "last_cold_load_s": l.coldSeconds, "last_wake_from_sleep_s": l.wakeSeconds}
+	var fingerprint, version any
+	if ps == "running" && l.engineSignature == engineSignature(e.cfg.Engines.VLLM) {
+		fingerprint = l.engineSignature
+	}
+	if e.version != "" && e.version != "unknown" {
+		version = e.version
+	}
+	parallel := config.Parallel
+	if l.logs != nil {
+		if announced := l.logs.parallel.Load(); announced > 0 {
+			parallel = int(announced)
+		}
+	}
+	base, _ := json.Marshal(config.Engine)
+	allMetrics := map[string]any{}
+	_ = json.Unmarshal(base, &allMetrics)
+	maps.Copy(allMetrics, metrics)
+	return map[string]any{
+		"lane_id":                        config.LaneID(),
+		"lane_uid":                       "vllm:" + config.LaneID(),
+		"model":                          config.Model,
+		"port":                           l.port,
+		"vllm":                           true,
+		"is_static":                      l.static,
+		"process":                        map[string]any{"state": ps, "pid": pid, "return_code": l.exitCode},
+		"runtime_state":                  state,
+		"routing_url":                    fmt.Sprintf("http://127.0.0.1:%d", l.port),
+		"inference_endpoint":             "/v1/chat/completions",
+		"num_parallel":                   parallel,
+		"context_length":                 config.Context,
+		"flash_attention":                config.Flash,
+		"gpu_devices":                    config.GPUs,
+		"effective_gpu_devices":          effective,
+		"occupied_gpu_devices":           occupied,
+		"sleep_mode_enabled":             config.Engine.Sleep,
+		"sleep_state":                    l.sleeping,
+		"transition":                     trans,
+		"active_requests":                l.active,
+		"loaded_models":                  models,
+		"lane_config":                    config,
+		"nightly_engine_fingerprint":     fingerprint,
+		"nightly_vllm_version":           version,
+		"nightly_prefix_caching_checked": version != nil,
+		"nightly_blocked_vllm_fields":    l.blockedFields,
+		"launch_settings":                l.launchControls,
+		"backend_metrics":                allMetrics,
+		"reported_vram_mb":               0,
+		"pid_vram_mb":                    vram,
+		"device_vram_mb":                 0,
+		"effective_vram_mb":              vram,
+		"vram_source":                    vramSource,
+		"host_ram_mb":                    usage.Host,
+		"host_ram_source":                ramSource,
+		"last_cold_load_s":               l.coldSeconds,
+		"last_wake_from_sleep_s":         l.wakeSeconds,
+	}
 }
 func (e *laneEngine) lanesLocked() []map[string]any {
 	out := make([]map[string]any, 0, len(e.order))
@@ -193,5 +252,31 @@ func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
 	if sha == "" {
 		sha = "unknown"
 	}
-	return map[string]any{"worker_name": e.cfg.Worker.Name, "worker_id": "", "service_version": "3.0", "timestamp": now, "process_started_at": e.started, "version_checksum": sha, "lifecycle_revision": e.revision, "transport": map[string]any{"connected": false, "worker_id": "", "consecutive_failures": 0}, "devices": snap, "gpu_devices": e.cfg.Worker.GPUs, "host_memory": mem, "disk": device.Disk(cmp.Or(os.Getenv("HF_HOME"), e.cfg.Worker.Models)), "capacity": map[string]any{"lane_count": len(lanes), "active_requests": active, "loaded_lane_count": counts["loaded"], "sleeping_lane_count": counts["sleeping"], "cold_lane_count": counts["cold"], "total_effective_vram_mb": vram, "free_memory_mb": snap.Free}, "lanes": lanes, "lane_transfers": transfers, "model_profiles": e.runtimeProfilesLocked(), "max_lanes": e.cfg.Worker.MaxLanes, "gpu_performance_score": e.cfg.Worker.Performance, "sleep_mode_disabled": e.cfg.Engines.VLLM.DisableSleep, "node_health": health, "restore_gpu_pool_by_model": pools, "configured_vllm_by_model": configured, "startup_gmu_by_model": gmus, "supports_benchmark_restart": true, "supports_nightly_gpu_budget": true}, nil
+	return map[string]any{
+		"worker_name":                 e.cfg.Worker.Name,
+		"worker_id":                   "",
+		"service_version":             "3.0",
+		"timestamp":                   now,
+		"process_started_at":          e.started,
+		"version_checksum":            sha,
+		"lifecycle_revision":          e.revision,
+		"transport":                   map[string]any{"connected": false, "worker_id": "", "consecutive_failures": 0},
+		"devices":                     snap,
+		"gpu_devices":                 e.cfg.Worker.GPUs,
+		"host_memory":                 mem,
+		"disk":                        device.Disk(cmp.Or(os.Getenv("HF_HOME"), e.cfg.Worker.Models)),
+		"capacity":                    map[string]any{"lane_count": len(lanes), "active_requests": active, "loaded_lane_count": counts["loaded"], "sleeping_lane_count": counts["sleeping"], "cold_lane_count": counts["cold"], "total_effective_vram_mb": vram, "free_memory_mb": snap.Free},
+		"lanes":                       lanes,
+		"lane_transfers":              transfers,
+		"model_profiles":              e.runtimeProfilesLocked(),
+		"max_lanes":                   e.cfg.Worker.MaxLanes,
+		"gpu_performance_score":       e.cfg.Worker.Performance,
+		"sleep_mode_disabled":         e.cfg.Engines.VLLM.DisableSleep,
+		"node_health":                 health,
+		"restore_gpu_pool_by_model":   pools,
+		"configured_vllm_by_model":    configured,
+		"startup_gmu_by_model":        gmus,
+		"supports_benchmark_restart":  true,
+		"supports_nightly_gpu_budget": true,
+	}, nil
 }

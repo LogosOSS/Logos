@@ -8,6 +8,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 
+from logos_worker_node.models import LaneStatus, WorkerRuntimeStatus
+
 app = FastAPI()
 PREFIX = "/logosdb/providers/logosnode"
 MODEL = "fixture/benchmark"
@@ -43,6 +45,7 @@ async def session(ws: WebSocket):
     samples = []
     windows = []
     call_id = 0
+    validated = set()
 
     async def batch(action, args, concurrency, repetitions, warmup=False, loaded=False):
         nonlocal call_id
@@ -64,6 +67,13 @@ async def session(ws: WebSocket):
                 if msg.get("type") != "command_result" or msg.get("success") is not True:
                     raise ValueError(f"{action} failed: {msg}")
                 result = msg["result"]
+                if warmup and (case, action) not in validated:
+                    if action == "get_runtime":
+                        WorkerRuntimeStatus.model_validate(result)
+                    elif action == "get_lanes":
+                        for row in result["lanes"]:
+                            LaneStatus.model_validate(row)
+                    validated.add((case, action))
                 if action == "get_runtime" and result["worker_id"] != "benchmark-worker":
                     raise ValueError("wrong runtime identity")
                 if action == "get_lanes":
@@ -92,7 +102,10 @@ async def session(ws: WebSocket):
         for action in ("get_runtime", "get_lanes"):
             for concurrency in (1, 8):
                 await batch(action, {}, concurrency, 3, warmup=True)
-                await batch(action, {}, concurrency, 80 // concurrency)
+                # At n=80 nearest-rank p99 is the single slowest measurement.
+                # A longer serial live-driver run resolves p99 independently of the maximum.
+                count = 800 if action == "get_runtime" and concurrency == 1 else 80
+                await batch(action, {}, concurrency, count // concurrency)
         await batch(
             "add_lane",
             {"lane_id": LANE, "model": MODEL, "gpu_devices": "0", "vllm_config": {"kv_cache_memory_bytes": "1G"}},

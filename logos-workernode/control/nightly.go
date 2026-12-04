@@ -71,6 +71,16 @@ func launchGPUs(c lane.Config) string {
 
 func (e *laneEngine) blockedLocked(id string, nightly bool) []int {
 	out := slices.Clone(e.reserved)
+	for _, l := range e.lanes {
+		if l.stuckVRAM {
+			all := []int{}
+			for _, d := range e.gpu.Snapshot().Devices {
+				all = append(all, d.Extra.Index)
+			}
+			out = append(out, lane.Indices(l.config.GPUs, all)...)
+		}
+	}
+
 	for k, sel := range e.nightly {
 		if k != id || !nightly {
 			out = append(out, sel...)

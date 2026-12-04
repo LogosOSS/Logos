@@ -33,12 +33,12 @@ func TestNvidiaHealthAndMemory(t *testing.T) {
 func TestOldDriversAndFailedSamples(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("PATH", root)
-	s := NewNvidia()
+	s := NewNvidiaAt(filepath.Join(root, "nvidia-smi"))
 	if s.Poll(t.Context()) || s.Snapshot().Degraded != "nvidia-smi not found" {
 		t.Fatal(s.Snapshot())
 	}
 	os.WriteFile(filepath.Join(root, "nvidia-smi"), []byte("#!/bin/sh\ncase \"$1\" in *compute_cap*) exit 1 ;; esac\necho '0, GTX, RTX, 1, 2, 0, 2, [N/A]'"), 0755)
-	s = NewNvidia()
+	s = NewNvidiaAt(filepath.Join(root, "nvidia-smi"))
 	if !s.Poll(t.Context()) || s.Snapshot().Free != 1 {
 		t.Fatal(s.Snapshot())
 	}
@@ -77,5 +77,26 @@ func BenchmarkGPUSnapshot(b *testing.B) {
 		if _, err := json.Marshal(s.Snapshot()); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+func TestFreshHealthUpdatesInventoryFromSameDriverReading(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "nvidia-smi")
+	script := "#!/bin/sh\necho '0, GPU-a, A100, 12, 20, 6, 40, 100, 8.0, 8, 41'\n"
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := NewNvidiaAt(bin)
+	h := s.LiveHealth()
+	health, err := h.Read(t.Context())
+	if err != nil || health["healthy"] != true || s.Snapshot().Free != 8 || s.Snapshot().Devices[0].ID != "GPU-a" {
+		t.Fatal(health, s.Snapshot(), err)
+	}
+	if err := os.WriteFile(bin, []byte(strings.Replace(script, ", 8, 41", ", [Error], 41", 1)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	health, err = h.Read(t.Context())
+	if err != nil || health["reason_code"] != "gpu-error" {
+		t.Fatal(health, err)
 	}
 }

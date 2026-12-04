@@ -100,3 +100,20 @@ func TestSavedQuotedLaneOverrides(t *testing.T) {
 		t.Fatal("fractional integer was accepted")
 	}
 }
+
+func TestAutoTPPrefersCalibratedGeometryBeforeSizingHeuristic(t *testing.T) {
+	s := device.ParseNvidia("0,G0,A,0,10000,0,35,2,8.0\n1,G1,A,0,10000,0,35,2,8.0")
+	c, _ := Decode(map[string]any{"model": "m"})
+	for _, tc := range []struct {
+		p    map[string]any
+		want int
+	}{{map[string]any{"base_residency_mb": 12000}, 2}, {map[string]any{"base_residency_mb": 12000, "residency_source": "calibrated", "tensor_parallel_size": 1}, 1}, {map[string]any{"tensor_parallel_size": 4}, 2}} {
+		if x := c.WithAutoTP(s, tc.p); x.Engine.TP != tc.want {
+			t.Fatal(tc, x.Engine.TP)
+		}
+	}
+	c.AutoTP = false
+	if x := c.WithAutoTP(s, map[string]any{"tensor_parallel_size": 2}); x.Engine.TP != 1 {
+		t.Fatal(x)
+	}
+}

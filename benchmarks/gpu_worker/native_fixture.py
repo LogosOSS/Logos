@@ -7,6 +7,11 @@ from harness.gpusim import state
 from harness.gpusim.scenario import VllmScript
 from harness.nodesim.entrypoint import build_scenario, write_config
 
+# Present the simulated driver at the same mount point as the NVIDIA runtime.
+driver = Path("/usr/bin/nvidia-smi")
+if not driver.exists():
+    driver.symlink_to("/app/harness/gpusim/bin/nvidia-smi")
+
 state_file = Path(os.environ[state.STATE_ENV_VAR])
 state_file.parent.mkdir(parents=True, exist_ok=True)
 state.save(build_scenario().to_state(), state_file)

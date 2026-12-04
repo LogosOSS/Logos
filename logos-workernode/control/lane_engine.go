@@ -13,6 +13,21 @@ import (
 )
 
 type managedLane struct {
+	calibrationID    int
+	profileState     string
+	logs             *recentOutput
+	pids             map[int]bool
+	stuckVRAM        bool
+	launchControls   map[string]string
+	engineSignature  string
+	blockedFields    []string
+	ramHome          string
+	recoveryAttempts int
+	retryAfter       time.Time
+	fatal            bool
+	stuckSince       time.Time
+	livenessFailures int
+
 	config                   lane.Config
 	observation              laneObservation
 	sleepGeneration          uint64
@@ -30,6 +45,11 @@ type managedLane struct {
 }
 
 type laneEngine struct {
+	served                                 map[string]int
+	rejected                               map[sharedCalibration]bool
+	rebootRequested                        bool
+	cacheVersions                          map[string]string
+	ram                                    *workerRAMCache
 	modelWake                              chan struct{}
 	modelQueue                             []string
 	fetchingModel                          string
@@ -59,7 +79,8 @@ type laneEngine struct {
 }
 
 func newLaneEngine(c settings.Config) *laneEngine {
-	return &laneEngine{modelWake: make(chan struct{}, 1), cfg: c, profiles: map[string]map[string]any{}, settingsBaseline: map[string]any{}, gpu: device.NewNvidia(), started: time.Now().UTC(), lanes: map[string]*managedLane{}, changed: make(chan struct{}), events: []map[string]any{}}
+	gpu := device.NewNvidia()
+	return &laneEngine{served: map[string]int{}, rejected: map[sharedCalibration]bool{}, health: gpu.LiveHealth(), modelWake: make(chan struct{}, 1), cfg: c, profiles: map[string]map[string]any{}, settingsBaseline: map[string]any{}, gpu: gpu, started: time.Now().UTC(), lanes: map[string]*managedLane{}, changed: make(chan struct{}), events: []map[string]any{}}
 }
 func (e *laneEngine) broadcastLocked() {
 	if e.changed != nil {

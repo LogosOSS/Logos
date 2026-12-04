@@ -104,7 +104,11 @@ func (s *workerSession) infer(ctx context.Context, id string, stream bool, p map
 	}
 	release := sync.OnceFunc(func() {
 		start := trace.begin()
-		s.b.engine.Release(laneID)
+		if lane.release != nil {
+			lane.release()
+		} else {
+			s.b.engine.Release(laneID)
+		}
 		trace.end("lane.decrement", start)
 	})
 	end, result, err := s.relay(ctx, id, stream, lane, p, payload, release, trace)

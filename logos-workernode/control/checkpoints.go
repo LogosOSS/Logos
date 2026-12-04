@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -170,9 +172,12 @@ func (e *laneEngine) prepareShards(ctx context.Context, c lane.Config, afterCali
 	return target, nil
 }
 
+var reportedConcurrency = regexp.MustCompile(`Maximum concurrency for [0-9,]+ tokens per request:\s*([0-9.]+)x`)
+
 type recentOutput struct {
-	mu    sync.Mutex
-	bytes []byte
+	parallel atomic.Int64
+	mu       sync.Mutex
+	bytes    []byte
 }
 
 func (r *recentOutput) Write(b []byte) (int, error) {
@@ -183,8 +188,27 @@ func (r *recentOutput) Write(b []byte) (int, error) {
 	if len(r.bytes) > size {
 		r.bytes = slices.Clone(r.bytes[len(r.bytes)-size:])
 	}
+	if r.parallel.Load() == 0 {
+		if m := reportedConcurrency.FindSubmatch(r.bytes); len(m) == 2 {
+			if n, err := strconv.ParseFloat(string(m[1]), 64); err == nil && n >= 0 {
+				r.parallel.Store(max(1, int64(n)))
+			}
+		}
+	}
 	return len(b), nil
 }
+func (r *recentOutput) fatalCUDA() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := bytes.ToLower(r.bytes)
+	for _, s := range []string{"cuda-capable device(s) is/are busy or unavailable", "all cuda-capable devices are busy or unavailable", "nccl warn cuda failure", "cuda error: out of memory"} {
+		if bytes.Contains(b, []byte(s)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *recentOutput) shardFailure() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

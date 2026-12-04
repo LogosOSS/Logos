@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"logos.local/worker/device"
 	"logos.local/worker/lane"
 	"logos.local/worker/settings"
 )
@@ -57,6 +58,12 @@ func newTestLaneEngine(t *testing.T) (*laneEngine, lane.Config) {
 	if err = os.WriteFile(bin, []byte("#!/bin/sh\nexec \"$WORKER_ENGINE_TEST_BINARY\" -test.run=^TestVLLMChild$ -- \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, prog := range []string{"nvidia-smi", "nvcc", "cc"} {
+		if err := os.WriteFile(filepath.Join(dir, prog), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("WORKER_ENGINE_TEST_BINARY", os.Args[0])
 	t.Setenv("LOGOS_ENGINE_TEST_CHILD", "yes")
 	config, err := lane.Decode(map[string]any{"lane_id": "lane", "model": "loaded-model", "vllm_config": map[string]any{"vllm_binary": bin, "enable_sleep_mode": true}})
@@ -64,6 +71,7 @@ func newTestLaneEngine(t *testing.T) (*laneEngine, lane.Config) {
 		t.Fatal(err)
 	}
 	e := newLaneEngine(c)
+	e.gpu = device.NewNvidiaAt(filepath.Join(dir, "nvidia-smi"))
 	t.Cleanup(e.Close)
 	return e, config
 }
@@ -133,4 +141,43 @@ func TestLiveLaneDrainsTelemetryAndFailureRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln.Close()
+}
+
+func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := e.add(ctx, c, false); err != nil {
+		t.Fatal(err)
+	}
+	id := c.LaneID()
+	old, err := e.Acquire(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	prior := e.lanes[id]
+	e.mu.Unlock()
+	if err := prior.process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-prior.done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	e.recoverLanes(ctx, time.Now())
+	current, err := e.Acquire(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.release()
+	_, _, counts, _ := e.BridgeStatus()
+	if counts[id] != 1 {
+		t.Fatalf("old request modified replacement count: %v", counts)
+	}
+	current.release()
+	if e.lanes[id] == prior {
+		t.Fatal("crashed handle retained")
+	}
 }

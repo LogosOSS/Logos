@@ -15,11 +15,14 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"syscall"
 	"time"
 
+	"logos.local/worker/device"
 	"logos.local/worker/lane"
 )
 
@@ -97,23 +100,33 @@ func (e *laneEngine) reservePortLocked() (int, error) {
 	}
 	return 0, errors.New("no available lane port")
 }
-func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObservation) (*managedLane, lane.Launch, error) {
+func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObservation, replacing *managedLane) (*managedLane, lane.Launch, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	id := original.LaneID()
-	if _, ok := e.lanes[id]; ok {
+	if e.lanes[id] != replacing {
 		return nil, lane.Launch{}, fmt.Errorf("lane %q already exists", id)
 	}
-	if limit := e.cfg.Worker.MaxLanes; limit > 0 && len(e.lanes) >= limit {
+	if limit := e.cfg.Worker.MaxLanes; replacing == nil && limit > 0 && len(e.lanes) >= limit {
 		return nil, lane.Launch{}, fmt.Errorf("MAX_LANES limit reached (%d)", limit)
 	}
-	c, err := original.WithOverrides(e.cfg.Logos.Overrides[original.Model], e.cfg.Engines.VLLM.Overrides[original.Model], e.cfg.Engines.VLLM.DisableSleep)
+	c, err := original.WithOverrides(e.cfg.Engines.VLLM.Overrides[original.Model], e.cfg.Engines.VLLM.DisableSleep)
 	if err != nil {
 		return nil, lane.Launch{}, err
 	}
 	snap := e.gpu.Snapshot()
+	if !snap.NvidiaAvailable {
+		return nil, lane.Launch{}, errors.New("vLLM lanes require nvidia-smi for GPU accounting")
+	}
+	if err := compilerSetup(c, e.cfg.Worker.GPUs); err != nil {
+		return nil, lane.Launch{}, err
+	}
+	c = c.WithAutoTP(snap, e.profiles[c.Model])
 	var residents []lane.Resident
 	for _, other := range e.lanes {
+		if other == replacing {
+			continue
+		}
 		devices := lane.Indices(other.config.GPUs, nil)
 		share := lane.Estimate(other.config, e.profiles[other.config.Model]) / float64(max(1, len(devices)))
 		residents = append(residents, lane.Resident{Devices: devices, Share: share, Awake: other.state == "loaded" && other.sleeping != "sleeping", Starting: other.state == "starting"})
@@ -131,7 +144,12 @@ func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObse
 	if err != nil {
 		return nil, lane.Launch{}, err
 	}
-	port, err := e.reservePortLocked()
+	var port int
+	if replacing != nil {
+		port = replacing.port
+	} else {
+		port, err = e.reservePortLocked()
+	}
 	if err != nil {
 		return nil, lane.Launch{}, err
 	}
@@ -148,11 +166,23 @@ func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObse
 		}
 	}
 	l := &managedLane{config: c, port: port, static: static, state: "starting", sleeping: "unsupported", done: make(chan struct{}), launch: time.Now()}
+	l.calibrationID, _ = nodeInt(e.profiles[c.Model]["calibration_id"])
+	l.engineSignature = engineSignature(e.cfg.Engines.VLLM)
+	_, l.blockedFields = launchControls(append(slices.Clone(e.cfg.Engines.VLLM.Args), c.Engine.Args...))
+	if e.ram != nil {
+		if _, ok := e.ram.entries[c.Model]; ok {
+			l.ramHome = e.ram.home
+			launch.Env["HF_HOME"] = l.ramHome
+			launch.Env["HF_HUB_CACHE"] = filepath.Join(l.ramHome, "hub")
+		}
+	}
 	if c.Engine.Sleep {
 		l.sleeping = "awake"
 	}
 	e.lanes[id] = l
-	e.order = append(e.order, id)
+	if replacing == nil {
+		e.order = append(e.order, id)
+	}
 	e.changedLocked()
 	return l, launch, nil
 }
@@ -160,13 +190,26 @@ func (e *laneEngine) add(ctx context.Context, c lane.Config, static bool) (map[s
 	return e.start(ctx, c, static, nil)
 }
 func (e *laneEngine) start(ctx context.Context, c lane.Config, static bool, budget *budgetObservation) (map[string]any, error) {
-	return e.spawn(ctx, c, static, budget, true)
+	return e.spawn(ctx, c, static, budget, true, true, nil)
 }
-func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budget *budgetObservation, tryShards bool) (map[string]any, error) {
-	l, launch, err := e.claim(c, static, budget)
+func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budget *budgetObservation, tryShards, tryCache bool, replacing *managedLane) (map[string]any, error) {
+	l, launch, err := e.claim(c, static, budget, replacing)
 	if err != nil {
 		return nil, err
 	}
+	abandon := func() {
+		if replacing != nil && e.lanes[c.LaneID()] == l {
+			e.lanes[c.LaneID()] = replacing
+			e.changedLocked()
+		} else {
+			e.removeLocked(l)
+		}
+	}
+	if budget == nil {
+		_ = e.waitHeadroom(ctx, l.config)
+	}
+	cacheDir, meta := e.laneCache(l.config)
+	_ = purgeArtifacts(staleLaneArtifacts(cacheDir, meta))
 	var sharded string
 	if tryShards {
 		sharded, err = e.prepareShards(ctx, l.config, false)
@@ -177,6 +220,13 @@ func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budg
 			launch.Args[2] = sharded
 			launch.Args = slices.Insert(launch.Args, 3, "--load-format", "sharded_state", "--served-model-name", c.Model)
 		}
+	}
+	if err := expandModelPath(ctx, l.config, &launch); err != nil {
+		e.mu.Lock()
+		abandon()
+		close(l.done)
+		e.mu.Unlock()
+		return nil, err
 	}
 	var recent recentOutput
 	cmd := exec.Command(launch.Args[0], launch.Args[1:]...)
@@ -191,19 +241,20 @@ func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budg
 	cmd.Env = env
 	e.mu.Lock()
 	if ctx.Err() != nil {
-		e.removeLocked(l)
+		abandon()
 		close(l.done)
 		e.mu.Unlock()
 		return nil, ctx.Err()
 	}
 	err = cmd.Start()
 	if err != nil {
-		e.removeLocked(l)
+		abandon()
 		close(l.done)
 		e.mu.Unlock()
 		return nil, err
 	}
 	l.process = cmd
+	l.logs = &recent
 	e.mu.Unlock()
 	go func() {
 		waitErr := cmd.Wait()
@@ -215,6 +266,8 @@ func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budg
 		l.exitCode = &code
 		if l.transition != "stopping" && e.lanes[l.config.LaneID()] == l {
 			l.state = "error"
+			l.fatal = recent.fatalCUDA()
+			e.rejectUnservedLocked(l, &recent)
 			msg := "vLLM exited"
 			if waitErr != nil {
 				msg = waitErr.Error()
@@ -232,11 +285,14 @@ func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budg
 			e.mu.Lock()
 			if l.exitCode == nil && l.transition != "stopping" {
 				l.state = "loaded"
+				l.pids = device.ProcessTree(cmd.Process.Pid)
+				l.launchControls, _ = launchControls(launch.Args)
 				elapsed := time.Since(l.launch).Seconds()
 				l.coldSeconds = &elapsed
 				e.addEventLocked(l, "started", "")
 				status := e.laneStatusLocked(l)
 				e.mu.Unlock()
+				writeCacheMeta(cacheDir, meta)
 				e.gpu.Poll(ctx)
 				return status, nil
 			}
@@ -245,42 +301,65 @@ func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budg
 		select {
 		case <-l.done:
 			e.mu.Lock()
-			e.removeLocked(l)
+			abandon()
 			e.mu.Unlock()
 			if sharded != "" && recent.shardFailure() && ctx.Err() == nil {
 				e.rejectShards(sharded)
-				return e.spawn(ctx, c, static, budget, false)
+				return e.spawn(ctx, c, static, budget, false, tryCache, replacing)
+			}
+			if tryCache && recent.compileFailure() && purgeArtifacts(cacheArtifacts(cacheDir)) && ctx.Err() == nil {
+				return e.spawn(ctx, c, static, budget, tryShards, false, replacing)
 			}
 			return nil, fmt.Errorf("vLLM for %s exited before becoming ready", c.Model)
 		case <-readiness.Done():
 			e.stop(l)
 			e.mu.Lock()
-			e.removeLocked(l)
+			abandon()
 			e.mu.Unlock()
 			return nil, readiness.Err()
 		case <-ticker.C:
 		}
 	}
 }
-func (e *laneEngine) stop(l *managedLane) {
+func (e *laneEngine) stop(l *managedLane) error {
 	e.mu.Lock()
 	p := l.process
 	done := l.done
 	dead := l.exitCode != nil
+	owned := maps.Clone(l.pids)
 	e.mu.Unlock()
-	if p == nil || dead {
-		return
+	if p == nil {
+		return nil
 	}
-	_ = syscall.Kill(-p.Process.Pid, syscall.SIGTERM)
-	timer := time.NewTimer(15 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-done:
-		return
-	case <-timer.C:
-		_ = syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
-		<-done
+	if owned == nil {
+		owned = map[int]bool{}
 	}
+	maps.Copy(owned, device.ProcessTree(p.Process.Pid))
+	if !dead {
+		_ = syscall.Kill(-p.Process.Pid, syscall.SIGTERM)
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			_ = syscall.Kill(-p.Process.Pid, syscall.SIGKILL)
+			<-done
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	released := device.WaitReleased(ctx, owned, time.Second, device.ComputeProcesses)
+	e.mu.Lock()
+	l.stuckVRAM = !released
+	if !released {
+		l.state = "error"
+		e.addEventLocked(l, "crash_restart_skipped_stuck_vram", "VRAM remains allocated after the vLLM process exited")
+	}
+	e.mu.Unlock()
+	if !released {
+		return errors.New("GPU memory remains allocated after stopping vLLM")
+	}
+	return nil
 }
 func (e *laneEngine) waitIdle(ctx context.Context, l *managedLane, limit time.Duration) error {
 	until, cancel := context.WithTimeout(ctx, limit)
@@ -351,7 +430,9 @@ func (e *laneEngine) remove(ctx context.Context, id, expected string) error {
 	if err = e.waitIdle(ctx, l, 2*time.Minute); err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	e.stop(l)
+	if err := e.stop(l); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	e.addEventLocked(l, "removed", "")
 	e.removeLocked(l)
@@ -428,16 +509,25 @@ func (e *laneEngine) Acquire(ctx context.Context, id string) (inferenceLane, err
 	l.active++
 	e.countRevision++
 	e.broadcastLocked()
-	return inferenceLane{Port: l.port, InferenceEndpoint: "/v1/chat/completions", AllowedMediaDomains: slices.Clone(e.cfg.Engines.VLLM.Domains)}, nil
+	return inferenceLane{release: func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.lanes[id] == l {
+			e.releaseLocked(l)
+		}
+	}, Port: l.port, InferenceEndpoint: "/v1/chat/completions", AllowedMediaDomains: slices.Clone(e.cfg.Engines.VLLM.Domains)}, nil
 }
 func (e *laneEngine) Release(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if l := e.lanes[id]; l != nil {
-		l.active = max(0, l.active-1)
-		e.countRevision++
-		e.broadcastLocked()
+		e.releaseLocked(l)
 	}
+}
+func (e *laneEngine) releaseLocked(l *managedLane) {
+	l.active = max(0, l.active-1)
+	e.countRevision++
+	e.broadcastLocked()
 }
 func (e *laneEngine) Close() {
 	e.closeCalibration()
@@ -475,9 +565,12 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	_ = json.Unmarshal(b, &raw)
 	if opts := object(updates["vllm_config"]); opts != nil {
 		maps.Copy(object(raw["vllm_config"]), opts)
+		if _, ok := opts["tensor_parallel_size"]; ok {
+			raw["auto_tensor_parallel"] = false
+		}
 	}
 	for k, v := range updates {
-		if k != "vllm_config" {
+		if _, known := raw[k]; known && k != "vllm_config" && v != nil {
 			raw[k] = v
 		}
 	}
@@ -487,6 +580,9 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	}
 	if desired.LaneID() != id {
 		return nil, errors.New("reconfiguration changed lane identity")
+	}
+	if p["force_restart"] != true && !needsRestart(old, desired) && (p["require_idle"] != true || reflect.DeepEqual(old.Engine, desired.Engine)) {
+		return st, nil
 	}
 	var minimum map[int]float64
 	nightly, _ := p["nightly_gpu_budget"].(bool)

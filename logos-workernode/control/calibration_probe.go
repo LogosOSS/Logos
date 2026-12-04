@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math/bits"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +29,7 @@ func runVLLMProbe(ctx context.Context, plan map[string]any, level int, p2p bool,
 	if err != nil {
 		return result, err
 	}
-	cmd := exec.CommandContext(ctx, "python3", "-m", "logos_worker_node.vllm_probe")
+	cmd := vllmPython(ctx, "-m", "logos_worker_node.vllm_probe")
 	cmd.Env = make([]string, 0, len(os.Environ()))
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(v, "LOGOS_API_KEY=") && !strings.HasPrefix(v, "LOGOS_ADMIN_KEY=") {

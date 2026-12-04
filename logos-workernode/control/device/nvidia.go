@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,15 +141,28 @@ func ParseNvidia(raw string) Summary {
 }
 
 type Sampler struct {
+	binary      string
 	mutex       sync.RWMutex
 	lastStarted time.Time
 	summary     Summary
 	query       func(context.Context) (string, error)
 }
 
-func NewNvidia() *Sampler {
-	binary, err := exec.LookPath("nvidia-smi")
-	s := &Sampler{summary: empty(err == nil)}
+// NvidiaPath identifies the driver utility mounted by the NVIDIA container runtime.
+func NvidiaPath() string {
+	if st, err := os.Stat("/usr/bin/nvidia-smi"); err == nil && st.Mode().IsRegular() && st.Mode().Perm()&0111 != 0 {
+		return "/usr/bin/nvidia-smi"
+	}
+	return "/usr/local/nvidia/bin/nvidia-smi"
+}
+
+func NewNvidia() *Sampler { return NewNvidiaAt(NvidiaPath()) }
+func NewNvidiaAt(binary string) *Sampler {
+	if !filepath.IsAbs(binary) {
+		binary = ""
+	}
+	_, err := exec.LookPath(binary)
+	s := &Sampler{binary: binary, summary: empty(err == nil)}
 	if err != nil {
 		s.summary.Degraded = "nvidia-smi not found"
 		return s
@@ -183,7 +198,9 @@ func (s *Sampler) Poll(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	next := ParseNvidia(raw)
+	return s.applySample(started, ParseNvidia(raw))
+}
+func (s *Sampler) applySample(started time.Time, next Summary) bool {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	// A forced post-wake refresh can overtake a scheduled poll.
@@ -214,7 +231,12 @@ func (s *Sampler) Run(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.Poll(ctx)
+			s.mutex.RLock()
+			due := time.Since(s.lastStarted) >= interval
+			s.mutex.RUnlock()
+			if due {
+				s.Poll(ctx)
+			}
 		}
 	}
 }

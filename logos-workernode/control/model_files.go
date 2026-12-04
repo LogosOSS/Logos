@@ -38,12 +38,19 @@ type modelSnapshot struct {
 }
 
 func hubInventory(ctx context.Context, endpoint, model string) (modelSnapshot, error) {
+	return hubRevision(ctx, endpoint, model, "main", os.Getenv("HF_TOKEN"))
+}
+func hubRevision(ctx context.Context, endpoint, model, revision, token string) (modelSnapshot, error) {
 	var out modelSnapshot
 	path, err := modelHubPath(model)
 	if err != nil {
 		return out, err
 	}
-	body, _, _, err := hubJSON(ctx, endpoint, "/api/models/"+path+"?blobs=true")
+	route := "/api/models/" + path
+	if revision != "main" {
+		route += "/revision/" + url.PathEscape(revision)
+	}
+	body, _, _, err := hubJSONToken(ctx, endpoint, route+"?blobs=true", token)
 	if err != nil {
 		return out, err
 	}
@@ -110,7 +117,7 @@ func existingSnapshot(hub, model string) string {
 	return ""
 }
 
-func downloadBlob(ctx context.Context, dir, remote string, file modelFile) error {
+func downloadBlob(ctx context.Context, dir, remote, token string, file modelFile) error {
 	target := filepath.Join(dir, file.hash)
 	if st, err := os.Stat(target); err == nil && st.Mode().IsRegular() && st.Size() == file.bytes {
 		return nil
@@ -125,8 +132,8 @@ func downloadBlob(ctx context.Context, dir, remote string, file modelFile) error
 	if err != nil {
 		return err
 	}
-	if tok := os.Getenv("HF_TOKEN"); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 8 {
@@ -142,7 +149,7 @@ func downloadBlob(ctx context.Context, dir, remote string, file modelFile) error
 	}}
 	res, err := client.Do(req)
 	if err != nil {
-		return err
+		return errors.New("model download connection failed")
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -171,6 +178,12 @@ func downloadBlob(ctx context.Context, dir, remote string, file modelFile) error
 }
 
 func persistModel(ctx context.Context, endpoint, hub, model string, inventory modelSnapshot) error {
+	return persistRevision(ctx, endpoint, hub, model, "main", os.Getenv("HF_TOKEN"), inventory)
+}
+func persistRevision(ctx context.Context, endpoint, hub, model, revision, token string, inventory modelSnapshot) error {
+	if !filepath.IsLocal(revision) || filepath.Clean(revision) != revision || revision == "." {
+		return errors.New("invalid model revision")
+	}
 	if _, err := modelHubPath(model); err != nil {
 		return err
 	}
@@ -188,7 +201,7 @@ func persistModel(ctx context.Context, endpoint, hub, model string, inventory mo
 			components[i] = url.PathEscape(part)
 		}
 		remote := strings.TrimRight(endpoint, "/") + "/" + model + "/resolve/" + inventory.hash + "/" + strings.Join(components, "/")
-		if err := downloadBlob(ctx, blobs, remote, f); err != nil {
+		if err := downloadBlob(ctx, blobs, remote, token, f); err != nil {
 			return err
 		}
 		link := filepath.Join(snap, f.name)
@@ -221,7 +234,11 @@ func persistModel(ctx context.Context, endpoint, hub, model string, inventory mo
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, "refs", "main"))
+	ref := filepath.Join(dir, "refs", revision)
+	if err := os.MkdirAll(filepath.Dir(ref), 0755); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), ref)
 }
 
 func (e *laneEngine) enqueueModelsLocked(models []string) {

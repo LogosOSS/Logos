@@ -246,9 +246,7 @@ def main() -> None:
 
     _install_host_ram_simulation()
 
-    from logos_worker_node.main import main as worker_main  # noqa: PLC0415
-
-    worker_main()
+    os.execv("/usr/local/bin/logos-worker", ["/usr/local/bin/logos-worker"])
 
 
 def _install_sleep_residual_map(*, state_dir: Path) -> None:
@@ -280,38 +278,18 @@ def _install_sleep_residual_map(*, state_dir: Path) -> None:
 
 
 def _install_host_ram_simulation() -> None:
-    """Report production-sized host RAM to the planner (Docker Desktop is ~8 GB).
-
-    Without this, every ``sleep_l1`` escalates to ``stop`` because the planner
-    requires ≥8192 MB free host headroom. Simulated VRAM stays honest; only the
-    host-RAM telemetry layer below the worker is faked.
-    """
+    """Expose the configured host capacity at the simulator's Linux meminfo path."""
+    file = Path("/app/data/sim-meminfo")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.unlink(missing_ok=True)
     raw = os.environ.get("LOGOS_SIM_HOST_RAM_AVAILABLE_MB", "").strip()
     if not raw:
+        file.symlink_to("/proc/meminfo")
         return
-    available_mb = float(raw)
-    total_mb = float(os.environ.get("LOGOS_SIM_HOST_RAM_TOTAL_MB", str(available_mb * 2)))
-    from datetime import datetime, timezone  # noqa: PLC0415
-
-    import logos_worker_node.runtime as runtime  # noqa: PLC0415
-    from logos_worker_node.models import HostMemorySummary  # noqa: PLC0415
-
-    def _fake_summary() -> HostMemorySummary:
-        return HostMemorySummary(
-            timestamp=datetime.now(timezone.utc),
-            source="proc-meminfo",
-            total_mb=total_mb,
-            available_mb=available_mb,
-            used_mb=max(total_mb - available_mb, 0.0),
-            swap_total_mb=0.0,
-            swap_used_mb=0.0,
-        )
-
-    runtime._build_host_memory_summary = _fake_summary  # type: ignore[assignment]
-    print(
-        f"[nodesim] simulating host RAM available={available_mb:.0f} MB total={total_mb:.0f} MB",
-        flush=True,
-    )
+    available = int(float(raw) * 1024)
+    total = int(float(os.environ.get("LOGOS_SIM_HOST_RAM_TOTAL_MB", str(float(raw) * 2))) * 1024)
+    file.write_text(f"MemTotal: {total} kB\nMemAvailable: {available} kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+    print(f"[nodesim] simulating host RAM available={available // 1024} MB total={total // 1024} MB", flush=True)
 
 
 if __name__ == "__main__":

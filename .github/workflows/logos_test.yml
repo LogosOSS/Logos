@@ -130,15 +130,27 @@ jobs:
 
       - name: Test the native GPU worker control plane
         run: |
-          mkdir -p "$RUNNER_TEMP/worker-control-coverage"
+          out="$RUNNER_TEMP/worker-control-coverage"
+          toolchain=golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
+          mkdir -p "$out/counters"
           docker run --rm -e GOTOOLCHAIN=local -v "$PWD/logos-workernode:/worker:ro" -w /worker/control \
-            -v "$RUNNER_TEMP/worker-control-coverage:/out" \
-            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+            -v "$out:/out" "$toolchain" sh -ec '
               go vet -mod=readonly ./...
               go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
             '
+          docker build --build-arg WORKER_COVERAGE=true -f e2e/harness/nodesim/Dockerfile -t worker-control:integration .
+          docker buildx build --load --target go-worker --build-context python-worker=docker-image://worker-control:integration \
+            -t worker-control:release-stage -f logos-workernode/Dockerfile logos-workernode
+          python3 benchmarks/gpu_worker/release_smoke.py --image worker-control:release-stage
+          for suite in runtime calibration; do
+            args=()
+            if [ "$suite" = calibration ]; then args+=(--calibration); fi
+            python3 benchmarks/gpu_worker/measure.py --image worker-control:integration "${args[@]}" \
+              --worker-cpus 0 --fixture-cpus 1 --coverage-dir "$out/counters" --output "$out/$suite.json"
+          done
+          docker run --rm -v "$out:/out" "$toolchain" go tool covdata textfmt -i=/out/counters -o=/out/integration.out
           python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/worker --directory logos-workernode/control \
-            --out logos-workernode/control/coverage/unit.out "$RUNNER_TEMP/worker-control-coverage/unit.out"
+            --out logos-workernode/control/coverage/unit.out "$out/unit.out" "$out/integration.out"
 
       - name: Generate Coverage Report
         run: |

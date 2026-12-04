@@ -20,9 +20,15 @@ type ComputeProcess struct {
 
 // ComputeProcesses never treats a failed driver query as an idle device.
 func ComputeProcesses(ctx context.Context) ([]ComputeProcess, error) {
+	return computeProcessesAt(ctx, NvidiaPath())
+}
+func computeProcessesAt(ctx context.Context, binary string) ([]ComputeProcess, error) {
+	if !filepath.IsAbs(binary) {
+		return nil, errors.New("GPU driver executable needs an absolute path")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits").Output()
+	b, err := exec.CommandContext(ctx, binary, "--query-compute-apps=gpu_uuid,pid,used_memory", "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -49,6 +55,12 @@ func ComputeProcesses(ctx context.Context) ([]ComputeProcess, error) {
 	return result, nil
 }
 
+// ProcessTree captures tensor-parallel worker PIDs before their engine leader exits.
+func ProcessTree(root int) map[int]bool {
+	owned := tree("/proc", root)
+	owned[root] = true
+	return owned
+}
 func tree(dir string, root int) map[int]bool {
 	seen := map[int]bool{}
 	if _, err := os.Stat(filepath.Join(dir, strconv.Itoa(root))); err != nil {
@@ -124,4 +136,30 @@ func processMemory(dir string, root int, processes []ComputeProcess) ProcessUsag
 		out.Host, out.Source = rss/1024, "rss"
 	}
 	return out
+}
+
+// WaitReleased checks both the engine and its TP workers. Driver errors have the
+// same meaning as on older workers: only a confirmed lingering allocation is stuck.
+func WaitReleased(ctx context.Context, owned map[int]bool, interval time.Duration, query func(context.Context) ([]ComputeProcess, error)) bool {
+	for {
+		rows, err := query(ctx)
+		if err != nil {
+			return ctx.Err() == nil
+		}
+		found := false
+		for _, row := range rows {
+			if owned[row.PID] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+	}
 }

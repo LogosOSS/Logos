@@ -121,7 +121,7 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 		name = strings.TrimPrefix(name, "vllm:")
 		if name == "cache_config_info" {
 			dtype := labels["cache_dtype"]
-			if dtype != "" && dtype != "auto" {
+			if value == 1 && dtype != "auto" && slices.Contains(cacheTypes, dtype) {
 				result["resolved_kv_cache_dtype"] = dtype
 			}
 			continue
@@ -191,11 +191,12 @@ func (e *laneEngine) refreshLanes(ctx context.Context) {
 			}
 			raw, _ = localGet(ctx, ep.port, http.MethodGet, "/metrics", 5*time.Second)
 			obs.metrics, obs.counters = vllmMetrics(string(raw))
+			var sleepProbe error
 			var sleep struct {
 				Sleeping *bool `json:"is_sleeping"`
 			}
 			if ep.sleep {
-				raw, _ = localGet(ctx, ep.port, http.MethodGet, "/is_sleeping", 5*time.Second)
+				raw, sleepProbe = localGet(ctx, ep.port, http.MethodGet, "/is_sleeping", 5*time.Second)
 				_ = json.Unmarshal(raw, &sleep)
 			}
 			<-procDone
@@ -217,6 +218,7 @@ func (e *laneEngine) refreshLanes(ctx context.Context) {
 					obs.metrics["last_prefill_tokens"] = tokens
 				}
 			}
+			e.recordLivenessLocked(l, obs, sleepProbe, sleep.Sleeping != nil)
 			l.observation = obs
 			if sleep.Sleeping != nil && l.transition == "" && ep.generation == l.sleepGeneration {
 				l.sleeping = "awake"
@@ -224,6 +226,7 @@ func (e *laneEngine) refreshLanes(ctx context.Context) {
 					l.sleeping = "sleeping"
 				}
 			}
+			e.recordProfileLocked(l)
 		})
 	}
 	wg.Wait()

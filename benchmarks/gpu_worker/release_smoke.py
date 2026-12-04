@@ -1,0 +1,64 @@
+"""Start the published worker stage with its default command and a simulated engine installation."""
+
+import argparse
+import json
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+from measure import HERE, container, docker
+
+
+def smoke(image):
+    if json.loads(docker("image", "inspect", "-f", "{{json .Config.Cmd}}", image)) != ["/usr/local/bin/logos-worker"]:
+        raise ValueError(f"{image} does not start the native worker by default")
+    with tempfile.TemporaryDirectory() as temp:
+        config = Path(temp, "config.yml")
+        config.write_text("worker:\n  port: 8080\nlogos:\n  enabled: false\n")
+        name = "logos-gpu-release-" + uuid.uuid4().hex[:12]
+        with container(
+            name,
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp",
+            "--tmpfs",
+            "/app/data",
+            "-v",
+            str(config) + ":/app/config.yml:ro",
+            "-v",
+            str(HERE) + ":/bench:ro",
+            image,
+        ):
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    output = subprocess.check_output(
+                        ["docker", "exec", name, "python3", "/bench/resources.py", "8080"],
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                    result = json.loads(output)
+                    break
+                except subprocess.CalledProcessError as error:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(error.output) from error
+                    time.sleep(0.25)
+            if result["executable_pid1"] != "/usr/local/bin/logos-worker":
+                raise ValueError(result)
+            docker("stop", "--time", "10", name)
+            if docker("inspect", "-f", "{{.State.ExitCode}}", name) != "0":
+                raise ValueError("the worker did not shut down cleanly")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", required=True)
+    smoke(parser.parse_args().image)

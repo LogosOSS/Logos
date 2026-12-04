@@ -326,6 +326,12 @@ func (c Config) environment(w settings.Config, root, arch string) map[string]str
 			env["NCCL_DEBUG_SUBSYS"] = w.Engines.VLLM.NCCLSubsystem
 		}
 	}
+	if w.Engines.VLLM.FlashinferLogLevel > 0 {
+		env["FLASHINFER_LOGLEVEL"] = strconv.Itoa(w.Engines.VLLM.FlashinferLogLevel)
+	}
+	if dest := strings.TrimSpace(w.Engines.VLLM.FlashinferLogDest); dest != "" {
+		env["FLASHINFER_LOGDEST"] = dest
+	}
 	if c.Engine.Sleep || c.Engine.DevMode {
 		env["VLLM_SERVER_DEV_MODE"] = "1"
 	}

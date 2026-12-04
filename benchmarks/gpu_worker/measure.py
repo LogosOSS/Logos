@@ -27,7 +27,7 @@ def container(name, *args):
         docker("rm", "-f", name)
 
 
-def measure(image, candidate, output, worker_cpus, fixture_cpus, calibration=False):
+def measure(image, candidate, output, worker_cpus, fixture_cpus, calibration=False, coverage_dir=None):
     name = "logos-gpu-replay-" + uuid.uuid4().hex[:12]
     fixture = str(HERE) + ":/bench:ro"
     with tempfile.TemporaryDirectory() as output_dir:
@@ -70,9 +70,15 @@ def measure(image, candidate, output, worker_cpus, fixture_cpus, calibration=Fal
                     "/bench/native_fixture.py",
                 ]
             )
+            if candidate is not None:
+                warmup = HERE.parents[1] / "logos-workernode/logos_worker_node/flashinfer_warmup.py"
+                command = ["-v", str(warmup.resolve()) + ":/app/logos_worker_node/flashinfer_warmup.py:ro", *command]
             if calibration and candidate is not None:
                 probe = HERE.parents[1] / "logos-workernode/logos_worker_node/vllm_probe.py"
                 command = ["-v", str(probe.resolve()) + ":/app/logos_worker_node/vllm_probe.py:ro", *command]
+            if coverage_dir is not None:
+                coverage_dir.mkdir(parents=True, exist_ok=True)
+                command = ["-e", "GOCOVERDIR=/coverage", "-v", str(coverage_dir.resolve()) + ":/coverage", *command]
             with container(
                 name + "-worker",
                 "--network",
@@ -119,6 +125,12 @@ def measure(image, candidate, output, worker_cpus, fixture_cpus, calibration=Fal
                     worker_cpus=worker_cpus,
                     fixture_cpus=fixture_cpus,
                 )
+                if coverage_dir is not None:
+                    expected = "/usr/local/bin/logos-worker" if candidate is None else "/bench-worker"
+                    if result["executable_pid1"] != expected:
+                        raise ValueError(f"expected native worker as PID 1, got {result['executable_pid1']}")
+                    # Go writes coverage counters on a normal return from main.
+                    docker("stop", "--time", "30", name + "-worker")
                 output.write_text(json.dumps(result) + "\n")
 
 
@@ -127,8 +139,17 @@ if __name__ == "__main__":
     parser.add_argument("--image", required=True)
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--calibration", action="store_true")
+    parser.add_argument("--coverage-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--worker-cpus", default="4,5")
     parser.add_argument("--fixture-cpus", default="2,3")
     args = parser.parse_args()
-    measure(args.image, args.candidate, args.output, args.worker_cpus, args.fixture_cpus, args.calibration)
+    measure(
+        args.image,
+        args.candidate,
+        args.output,
+        args.worker_cpus,
+        args.fixture_cpus,
+        args.calibration,
+        args.coverage_dir,
+    )

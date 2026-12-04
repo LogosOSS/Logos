@@ -99,7 +99,11 @@ func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int
 	e.changedLocked()
 	e.mu.Unlock()
 	for _, l := range affected {
-		if err := e.waitIdle(ctx, l, 2*time.Minute); err != nil {
+		err := e.waitIdle(ctx, l, 2*time.Minute)
+		if err == nil {
+			err = e.stop(l)
+		}
+		if err != nil {
 			e.mu.Lock()
 			for _, pending := range affected {
 				if e.lanes[pending.config.LaneID()] == pending {
@@ -111,7 +115,6 @@ func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int
 			e.mu.Unlock()
 			return nil, err
 		}
-		e.stop(l)
 		e.mu.Lock()
 		e.addEventLocked(l, "removed", "released GPUs for calibration")
 		e.removeLocked(l)

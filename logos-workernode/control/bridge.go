@@ -32,6 +32,7 @@ type bridgeConfig struct {
 }
 
 type inferenceLane struct {
+	release             func()
 	Port                int
 	InferenceEndpoint   string
 	AllowedMediaDomains []string
