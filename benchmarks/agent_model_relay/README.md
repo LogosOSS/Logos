@@ -41,6 +41,19 @@ A diagnostic run found 239,742 outgoing TCP segments in the isolated namespace d
 
 Both transfer workloads missed the throughput gate in all three pairs. Denied CONNECT throughput rose from 670 to 6,638 requests/s, and allowed CONNECT throughput from 404 to 4,203 requests/s. The dedicated worker continues to start the Python egress proxy. [Complete topology comparison](results/egress-topology-comparison.json) · [Request samples](results/egress-topology-samples.jsonl.gz)
 
+### Socket and event-loop comparison
+
+A separate instrumented 1 GiB run per topology recorded matching send buffer sizes (2,626,560 bytes), TCP maximum segment sizes and enabled `TCP_NODELAY` in both services. The snapshots reported zero retransmissions. On origin connections the median receive buffer was 769,765 bytes with Python and 1,064,777 bytes with Go's IPv4 listener. A Go implementation forced through the portable 32 KiB copy loop delivered 1,111 and 1,563 MiB/s on the shared and independent tunnels, respectively, against 1,485 and 1,840 MiB/s in the reference. [Socket snapshots and run measurements](results/egress-socket-options.json)
+
+A second Linux candidate used one epoll loop to receive up to 256 KiB from each ready socket, then wrote in 64 KiB units on the next loop iteration. It applied high- and low-water thresholds to limit pending writes and recycled input buffers when a tunnel became idle. The same Linux TCP contract verified grant revocation, idle timeout and completion of a 1.75 MiB response after the client's write half closed.
+
+| Transfer per arm and round | Throughput, Python → Go | p95, Python → Go | p99, Python → Go |
+| --- | ---: | ---: | ---: |
+| Four simultaneous HTTP/2 requests on one CONNECT | 1,483.97 → 986.51 MiB/s (−33.5%) | 2.163 → 3.372 ms | 2.716 → 4.032 ms |
+| Four independent CONNECT tunnels | 1,945.34 → 1,241.93 MiB/s (−36.2%) | 3.634 → 4.222 ms | 4.229 → 5.978 ms |
+
+Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and used 12.6 MiB RSS after the independent transfer against Python's 81.7 MiB. Both throughput gates and three tail-latency gates failed. The reference service continues to run on dedicated workers. [All six rounds](results/egress-event-loop-comparison.json) · [Per-request measurements](results/egress-event-loop-samples.jsonl.gz) · [Candidate patch](testdata/event_loop.patch.gz)
+
 ## Reproduction
 
 Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.
@@ -72,3 +85,5 @@ git archive 200295030ead61e9e556829d89e80839fac44e3e logos-agent/model-relay | t
 cp "$bench/testdata/pipe_batch_linux.go" "$scratch/pipe-batch/copy_linux.go"
 docker build -t logos-egress-go:pipe-batch "$scratch/pipe-batch"
 ```
+
+To reproduce the event-loop candidate, create a disposable checkout at `877a97c27`, apply the archived patch there with `gzip -dc /path/to/this/branch/benchmarks/agent_model_relay/testdata/event_loop.patch.gz | git apply`, then build `logos-agent/model-relay/Dockerfile` and run the same three egress pairs.
