@@ -1,0 +1,24 @@
+# Agent Core worker API comparison
+
+The comparison drives an enrolled worker against the Python Agent Core and its native Go candidate. Both use a real PostgreSQL server. The two model sockets serve deterministic responses and verify the peer tag, worker proof, cloud grant, request body, and duplicate query arguments. The client verifies the response bytes and headers. Grant reads use the session's actual owner and repository link.
+
+Each API container has one CPU and 768 MiB RAM. Docker provides a shared network namespace containing only loopback, disposable Unix sockets, synthetic credentials, and a temporary PostgreSQL 17 database. The Python server runs with its background repository pollers disabled. Three rounds alternate the order of the implementations. Eight clients send 16 warm-up requests, followed by 512 measured requests per route in each round. The report stores per-round percentiles and throughput. A median p95 or p99 increase above both 10% and 1 ms, or a throughput loss above 10%, fails the comparison.
+
+| Route | Python p95 | Go p95 | Python requests/s | Go requests/s |
+|---|---:|---:|---:|---:|
+| Session egress grant | 14.184 ms | 3.003 ms | 798 | 6,361 |
+| Local model socket | 56.222 ms | 2.031 ms | 194 | 7,345 |
+| Cloud model socket | 52.387 ms | 2.164 ms | 197 | 6,050 |
+
+These are local transport and authorization measurements on ARM64. The fixture returns two SSE records without generating model tokens. The Go model client reuses connections to its gateway socket. The native candidate is exercised separately while other Agent Core routes continue to run on Python. [All rounds](result.json)
+
+To reproduce from the repository root, build the original runner from `cfd5f149ea230b58c5611e14ed18e03e98bdb9b6` and the candidate on the same architecture.
+
+```sh
+scratch=$(mktemp -d)
+git worktree add --detach "$scratch/reference" cfd5f149ea230b58c5611e14ed18e03e98bdb9b6
+docker build -t logos-relay-python:reference -f "$scratch/reference/logos-agent/Dockerfile" "$scratch/reference"
+docker build -t logos-agent-api:comparison logos-agent/go
+python3 benchmarks/agent_worker_api/compare.py --baseline logos-relay-python:reference \
+  --candidate logos-agent-api:comparison --output "$scratch/core-comparison.json"
+```

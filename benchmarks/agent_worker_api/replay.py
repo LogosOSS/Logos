@@ -1,0 +1,160 @@
+"""Replay authenticated worker operations against the real API, Postgres and Unix socket hops."""
+
+import concurrent.futures
+import hashlib
+import http.client
+import ipaddress
+import json
+import math
+import os
+import socketserver
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+WORKER_KEY = "test-worker-key-with-32-characters"
+SESSION_GRANT = "Bearer " + "_" * 43
+BODY = b'{"stream":true}'
+REPLY = b"data: first\n\ndata: [DONE]\n\n"
+ADDRESS = "172.20.0.3"
+EXPECTED_TAG = str(
+    ipaddress.IPv6Address(hashlib.sha256(b"worker\0" + ipaddress.ip_address(ADDRESS).packed).digest()[:16])
+)
+HEADERS = {
+    "Authorization": "Bearer " + WORKER_KEY,
+    "X-Logos-Environment": "test",
+    "X-Logos-Worker": "worker",
+    "X-Logos-Installation": "11111111-2222-4333-8444-555555555555",
+    "X-Logos-Worker-Address": ADDRESS,
+    "X-Logos-Session-Grant": SESSION_GRANT,
+    "Content-Type": "application/json",
+}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self):
+        body = self.read_body()
+        cloud = "cloud" in self.server.server_address
+        if (
+            self.path != "/v1/messages?param=1&param=2"
+            or self.headers.get("X-Logos-Worker-Address") != EXPECTED_TAG
+            or self.headers.get("X-Logos-Worker-Proof") != "Bearer fixture-core-secret"
+            or self.headers.get("Authorization") != (SESSION_GRANT if cloud else None)
+            or self.headers.get("X-Logos-Session-Grant") is not None
+            or body != BODY
+        ):
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(REPLY)))
+        self.send_header("Request-Id", "fixture")
+        self.send_header("Authorization", "private")
+        self.end_headers()
+        self.wfile.write(REPLY)
+
+    def read_body(self):
+        if self.headers.get("Transfer-Encoding") != "chunked":
+            return self.rfile.read(int(self.headers["Content-Length"]))
+        data = bytearray()
+        while True:
+            length = int(self.rfile.readline().strip(), 16)
+            if not length:
+                self.rfile.readline()
+                return bytes(data)
+            data.extend(self.rfile.read(length))
+            self.rfile.readline()
+
+    def log_message(self, *_):
+        pass
+
+
+class ModelSocket(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+
+def fixture():
+    Path("/identity/agent_worker_keys").write_text(
+        json.dumps({"worker": hashlib.sha256(WORKER_KEY.encode()).hexdigest()})
+    )
+    for mode in ("local", "cloud"):
+        path = Path(f"/run/logos-agent-{mode}/gateway.sock")
+        path.unlink(missing_ok=True)
+        server = ModelSocket(str(path), Fixture)
+        os.chmod(path, 0o666)
+        threading.Thread(target=server.serve_forever).start()
+
+
+def replay(scenario, count):
+    timings = []
+    connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
+    try:
+        for _ in range(count):
+            start = time.perf_counter_ns()
+            if scenario == "grant":
+                route, body = "/worker/v1/store/egress_grant", b'{"session_id":1}'
+            else:
+                route, body = f"/worker/v1/model/{scenario}/v1/messages?param=1&param=2", BODY
+            connection.request("POST", route, body, HEADERS)
+            response = connection.getresponse()
+            payload = response.read()
+            elapsed = (time.perf_counter_ns() - start) / 1e6
+            if response.status != 200:
+                raise RuntimeError(f"{scenario}: HTTP {response.status}: {payload[:300]}")
+            if scenario == "grant":
+                assert json.loads(payload) == {
+                    "status": "running",
+                    "token_hash": "a" * 64,
+                    "hosts": ["example.invalid"],
+                    "unrestricted": False,
+                }
+            else:
+                assert payload == REPLY and response.getheader("Request-Id") == "fixture"
+                assert response.getheader("Authorization") is None
+            timings.append(elapsed)
+    finally:
+        connection.close()
+    return timings
+
+
+def measure():
+    for _ in range(120):
+        try:
+            connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=1)
+            connection.request("GET", "/health")
+            health = json.loads(connection.getresponse().read())
+            connection.close()
+            if health["database"]:
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("API did not become ready")
+    for scenario in ("grant", "local", "cloud"):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda _: replay(scenario, 2), range(8)))
+            start = time.monotonic()
+            samples = sorted(t for batch in pool.map(lambda _: replay(scenario, 64), range(8)) for t in batch)
+            elapsed = time.monotonic() - start
+        print(
+            json.dumps(
+                {
+                    "scenario": scenario,
+                    "requests": len(samples),
+                    "concurrency": 8,
+                    "rps": round(len(samples) / elapsed, 2),
+                    **{f"p{q}_ms": round(samples[math.ceil(q * len(samples) / 100) - 1], 3) for q in (50, 95, 99)},
+                }
+            ),
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    {"fixture": fixture, "measure": measure}[sys.argv[1]]()

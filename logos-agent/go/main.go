@@ -1,0 +1,242 @@
+// The native Agent Core serves worker requests for model traffic and session egress.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+type store interface {
+	PingContext(context.Context) error
+	registered(context.Context, string, string, string) (bool, error)
+	grant(context.Context, string, int64) (egressGrant, error)
+	pendingVolumes(context.Context) ([]volumeCleanup, error)
+	removeVolume(context.Context, int64) error
+}
+
+type agentAPI struct {
+	store  store
+	models map[string]*http.Transport
+}
+
+func setting(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func serve(ctx context.Context, listener net.Listener) error {
+	address := net.JoinHostPort(setting("DB_HOST", "logos-db"), setting("DB_PORT", "5432"))
+	dsn := url.URL{Scheme: "postgres", Host: address, Path: "/" + setting("DB_NAME", "logosdb"),
+		User:     url.UserPassword(setting("DB_USER", "postgres"), os.Getenv("DB_PASSWORD")),
+		RawQuery: url.Values{"sslmode": {setting("PGSSLMODE", "prefer")}}.Encode()}
+	db, err := sql.Open("postgres", dsn.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	api := newAPI(database{db}, "/run")
+	defer api.close()
+	server := http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Second}
+	serving := make(chan error, 1)
+	go func() { serving <- server.Serve(listener) }()
+	select {
+	case err := <-serving:
+		return err
+	case <-ctx.Done():
+		return server.Shutdown(context.Background())
+	}
+}
+
+func newAPI(s store, sockets string) *agentAPI {
+	models := make(map[string]*http.Transport)
+	for _, mode := range []string{"local", "cloud"} {
+		socket := fmt.Sprintf("%s/logos-agent-%s/gateway.sock", sockets, mode)
+		models[mode] = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 5 * time.Second}
+				conn, err := d.DialContext(ctx, "unix", socket)
+				if err != nil {
+					return nil, err
+				}
+				return gatewayConn{conn}, nil
+			},
+			DisableCompression: true, ResponseHeaderTimeout: 30 * time.Minute,
+			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
+		}
+	}
+	return &agentAPI{store: s, models: models}
+}
+
+func (a *agentAPI) close() {
+	for _, pool := range a.models {
+		pool.CloseIdleConnections()
+	}
+}
+
+func respond(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(value)
+}
+
+func reject(w http.ResponseWriter, status int, detail string) {
+	respond(w, status, map[string]string{"detail": detail})
+}
+
+func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/health" && r.Method == http.MethodGet {
+		ok := a.store.PingContext(r.Context()) == nil
+		status := "degraded"
+		if ok {
+			status = "ok"
+		}
+		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	route, ok := strings.CutPrefix(r.URL.Path, "/worker/v1/")
+	if !ok {
+		reject(w, 404, "Not Found")
+		return
+	}
+	model, modelRoute := strings.CutPrefix(route, "model/")
+	mode, path, hasVersion := strings.Cut(model, "/v1/")
+	modelRoute = modelRoute && hasVersion && mode != "" && !strings.Contains(mode, "/")
+	volumeKey, volumeRemoved := removedVolumeRoute(route)
+	if !modelRoute && route != "store/egress_grant" && route != "volumes/pending" && !volumeRemoved {
+		reject(w, 404, "Not Found")
+		return
+	}
+	if (!modelRoute && r.Method != http.MethodPost) || (modelRoute && !modelMethods[r.Method]) {
+		if !modelRoute {
+			w.Header().Set("Allow", "POST")
+		} else {
+			w.Header().Set("Allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+		}
+		reject(w, 405, "Method Not Allowed")
+		return
+	}
+	worker, err := credential(r)
+	if err != nil {
+		reject(w, 401, err.Error())
+		return
+	}
+	bound, err := a.store.registered(r.Context(), worker.name, worker.environment, worker.installation)
+	if err != nil {
+		http.Error(w, "Internal Server Error", 500)
+		return
+	}
+	if !bound {
+		reject(w, 409, "Register this worker installation first")
+		return
+	}
+	switch {
+	case modelRoute:
+		a.model(w, r, worker.name, mode, path)
+	case route == "store/egress_grant":
+		a.egress(w, r, worker.name)
+	case route == "volumes/pending":
+		rows, err := a.store.pendingVolumes(r.Context())
+		if err != nil {
+			http.Error(w, "Internal Server Error", 500)
+			return
+		}
+		respond(w, 200, rows)
+	case volumeRemoved:
+		id, err := sessionID(json.RawMessage(strconv.Quote(volumeKey)))
+		if err != nil {
+			reject(w, 422, "Invalid volume ID")
+			return
+		}
+		if err := a.store.removeVolume(r.Context(), id); err != nil {
+			http.Error(w, "Internal Server Error", 500)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+	}
+}
+
+type database struct{ *sql.DB }
+
+func (d database) registered(ctx context.Context, worker, env, installation string) (bool, error) {
+	var exists bool
+	err := d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM agent_worker_registry WHERE worker_id=$1 AND environment=$2 AND installation_id=$3)`, worker, env, installation).Scan(&exists)
+	return exists, err
+}
+
+type egressGrant struct {
+	Status       string   `json:"status"`
+	TokenHash    *string  `json:"token_hash"`
+	Hosts        []string `json:"hosts"`
+	Unrestricted bool     `json:"unrestricted"`
+}
+
+func (d database) grant(ctx context.Context, worker string, id int64) (egressGrant, error) {
+	var result egressGrant
+	var hosts []byte
+	// Worker ownership and the live repository grant are read in one snapshot.
+	err := d.QueryRowContext(ctx, `SELECT s.status,s.egress_token_hash,coalesce(tr.agent_egress_hosts,'[]'::jsonb),
+		coalesce(tr.agent_egress_unrestricted,false)
+		FROM agent_sessions s LEFT JOIN team_repositories tr ON tr.id=s.team_repository_id
+		AND tr.agent_enabled AND lower(tr.repo_slug)=lower(s.repo_slug)
+		WHERE s.id=$1 AND s.worker_id=$2`, id, worker).Scan(&result.Status, &result.TokenHash, &hosts, &result.Unrestricted)
+	if err == nil {
+		err = json.Unmarshal(hosts, &result.Hosts)
+	}
+	return result, err
+}
+
+func (a *agentAPI) egress(w http.ResponseWriter, r *http.Request, worker string) {
+	var args map[string]json.RawMessage
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&args); err != nil || len(args) != 1 || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		reject(w, 422, "Invalid worker operation arguments")
+		return
+	}
+	id, err := sessionID(args["session_id"])
+	if err != nil {
+		reject(w, 422, "Invalid worker operation arguments")
+		return
+	}
+	grant, err := a.store.grant(r.Context(), worker, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "Session is not assigned to this worker")
+		return
+	}
+	if err != nil {
+		http.Error(w, "Internal Server Error", 500)
+		return
+	}
+	respond(w, 200, grant)
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	listener, err := net.Listen("tcp", ":8082")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := serve(ctx, listener); err != nil {
+		log.Fatal(err)
+	}
+}

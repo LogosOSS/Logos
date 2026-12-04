@@ -277,6 +277,20 @@ jobs:
           sed 's|^logos\.local/agent-model-relay/|logos-agent/model-relay/|' "$RUNNER_TEMP/model-relay-coverage/model-relay.out" \
             > logos-agent/model-relay/coverage/unit.out
 
+      - name: Verify native Agent Core HTTP, authorization and database contracts
+        env:
+          LOGOS_AGENT_TEST_DSN: postgres://postgres:test-password@localhost:5432/security_tests?sslmode=disable
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-api-coverage"
+          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_TEST_DSN \
+            -v "$PWD/logos-agent/go:/src:ro" -w /src -v "$RUNNER_TEMP/agent-api-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
+            '
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/agent --directory logos-agent/go \
+            --out logos-agent/go/coverage/unit.out "$RUNNER_TEMP/agent-api-coverage/unit.out"
+
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -284,6 +298,7 @@ jobs:
           path: |
             logos-agent/coverage.xml
             logos-agent/model-relay/coverage/unit.out
+            logos-agent/go/coverage/unit.out
           retention-days: 1
 
   test-webservice:

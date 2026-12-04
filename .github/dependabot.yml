@@ -126,6 +126,11 @@ updates:
     patterns: ["*"]
     multi-ecosystem-group: weekly-dependencies
 
+  - package-ecosystem: "gomod"
+    directory: "/logos-agent/go"
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-dependencies
+
   - package-ecosystem: "docker"
     directories:
       - "/agent-gateway"
@@ -133,6 +138,7 @@ updates:
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"
+      - "/logos-agent/go"
       - "/logos-agent/model-relay"
       - "/logos-agent/workspace"
       - "/logos-node-manager"
