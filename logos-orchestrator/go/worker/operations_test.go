@@ -1,0 +1,104 @@
+package worker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type operatorFixture struct {
+	Postgres
+	rev      int64
+	settings map[string]json.RawMessage
+}
+
+func (s *operatorFixture) Config(_ context.Context, id int64) (NodeConfig, error) {
+	if id != 7 {
+		return NodeConfig{}, sql.ErrNoRows
+	}
+	return NodeConfig{Revision: 2, Entries: json.RawMessage(`[]`)}, nil
+}
+func (s *operatorFixture) Settings(context.Context, int64) (NodeSettings, error) {
+	return NodeSettings{Settings: s.settings, Revision: s.rev}, nil
+}
+func (s *operatorFixture) ReplaceConfig(context.Context, int64, int64, *int64, []ConfigEntry) (int64, bool, error) {
+	return 3, true, nil
+}
+func (s *operatorFixture) ReplaceSettings(_ context.Context, id, expected int64, u *int64, v map[string]json.RawMessage) (int64, bool, error) {
+	if expected != s.rev {
+		return s.rev, false, nil
+	}
+	s.rev++
+	s.settings = v
+	return s.rev, true, nil
+}
+func TestOperatorConfigRevisionAndLegacyImport(t *testing.T) {
+	m := http.NewServeMux()
+	o := Operations{Registry: NewRegistry(time.Minute), Store: &operatorFixture{settings: map[string]json.RawMessage{"gpu_devices": json.RawMessage(`"old-format"`)}}, Secret: "ops"}
+	o.Routes(m)
+	cases := []struct {
+		path, body, secret string
+		code               int
+		field              string
+	}{{"node_settings/get", `{"provider_id":7}`, "", 401, "internal secret"}, {"node_config/get", `{"provider_id":3}`, "ops", 404, "Provider 3"}, {"node_config/get", `{"provider_id":7}`, "ops", 200, "revision"}, {"node_config/replace", `{"provider_id":7,"entries":[],"expected_revision":0}`, "ops", 200, "config_revision"}, {"node_config/replace", `{"provider_id":7,"entries":[{"model_name":"a","overrides":{"gpu_devices":"0"}}],"expected_revision":0}`, "ops", 400, "belongs in capability"}, {"node_config/replace", `{"provider_id":7,"entries":[{"model_name":"a"}],"expected_revision":0}`, "ops", 503, "Worker not connected"}, {"node_settings/replace", `{"provider_id":7,"settings":{"gpu_devices":"old-format","gpu_poll_interval":20},"expected_revision":0}`, "ops", 200, "\"applied\":false"}, {"node_settings/replace", `{"provider_id":7,"settings":{},"expected_revision":0}`, "ops", 409, "revision 1"}, {"node_settings/replace", `{"provider_id":7,"settings":{"gpu_devices":"-1","gpu_poll_interval":0},"expected_revision":1}`, "ops", 400, "whole seconds"}}
+	for _, c := range cases {
+		w := httptest.NewRecorder()
+		q := httptest.NewRequest("POST", "/internal/logosnode/"+c.path, strings.NewReader(c.body))
+		q.Header.Set("Authorization", "Bearer "+c.secret)
+		m.ServeHTTP(w, q)
+		if w.Code != c.code || !strings.Contains(w.Body.String(), c.field) {
+			t.Errorf("%s: %d %s", c.path, w.Code, w.Body.String())
+		}
+	}
+}
+func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
+	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires PostgreSQL fixture")
+	}
+	db, e := sql.Open("postgres", dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	ctx := t.Context()
+	var id int64
+	if e = db.QueryRowContext(ctx, `INSERT INTO providers(name,auth_name,auth_format) VALUES($1,'','{}') RETURNING id`, "operator-"+randomID()).Scan(&id); e != nil {
+		t.Fatal(e)
+	}
+	defer db.Exec("DELETE FROM providers WHERE id=$1", id)
+	store := Postgres{db}
+	unknown := int64(-38473)
+	wins := make(chan bool, 2)
+	var wg sync.WaitGroup
+	for _, model := range []string{"a", "b"} {
+		wg.Go(func() {
+			rev, saved, e := store.ReplaceConfig(ctx, id, 0, &unknown, []ConfigEntry{{Model: model, Capability: map[string]any{}, Overrides: map[string]any{}}})
+			if e != nil || rev != 1 {
+				t.Errorf("config: %d %v", rev, e)
+			}
+			wins <- saved
+		})
+	}
+	wg.Wait()
+	if <-wins == <-wins {
+		t.Fatal("expected exactly one write")
+	}
+	cfg, e := store.Config(ctx, id)
+	if e != nil || cfg.Revision != 1 || !cfg.Imported {
+		t.Fatal(cfg, e)
+	}
+	if rev, ok, e := store.ReplaceSettings(ctx, id, 0, nil, map[string]json.RawMessage{"gpu_devices": json.RawMessage(`"0"`)}); e != nil || rev != 1 || !ok {
+		t.Fatal(rev, ok, e)
+	}
+	if rev, ok, e := store.ReplaceSettings(ctx, id, 0, nil, map[string]json.RawMessage{}); e != nil || rev != 1 || ok {
+		t.Fatal(rev, ok, e)
+	}
+}
