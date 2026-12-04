@@ -103,3 +103,16 @@ Add `--cold --clients 3` and the native orchestrator image to the replay command
 | Stream complete after wake, p95 | 60.152 s | 0.288 s |
 
 All 36 streams passed. Three AB/BA/AB pairs used the same AISim binary, simulated GPU timing and disjoint CPU sets for the client, controller and worker. The simulator reports 256 GiB of available host RAM so the placement checks can admit the measured model. The replay measures the controller, worker and simulated engine together. The original Python-only run also repeated three cycles inside a single process, with a different AISim binary. The table uses only the alternating fresh-process pairs. [Paired image digests and quantiles](results/cold-native/results.json) · [Individual streams and lane IDs](results/cold-native/samples.json.gz) · [Original Python run](results/cold-before/results.json)
+
+### Switching models on an occupied GPU
+
+With `--switch --clients 3`, three callers first load Gemma 3 4B, switch to Gemma 3 12B, then request the 4B model again on one simulated L40S. The client checks the returned model and stream completion for each caller, waits for the requested model to be the only one serving and checks the corresponding PostgreSQL usage entries. Three AB/BA/AB pairs produced 54 successful requests. The candidate runs Go for both the orchestrator and GPU control. The historical arm uses both Python services at `cfd5f149e`. Both sides use the same AISim binary and GPU timing.
+
+| Elapsed time in seconds | Python p50 / p95 | Go p50 / p95 |
+| --- | ---: | ---: |
+| 4B to 12B, first content | 29.958 / 29.958 | 24.042 / 24.043 |
+| 4B to 12B, stream complete | 29.982 / 29.983 | 24.060 / 24.060 |
+| 12B to 4B, first content | 14.617 / 14.617 | 5.574 / 5.574 |
+| 12B to 4B, stream complete | 14.634 / 14.638 | 5.581 / 5.581 |
+
+The table shows medians of the three per-arm quantiles. The p50, p95 and p99 checks for first content and completion passed in both directions. [Paired image digests, quantiles and gate](results/switch-native/results.json) · [Per-request measurements and lane states](results/switch-native/samples.json.gz) · [Original Python run](results/switch-before/results.json)
