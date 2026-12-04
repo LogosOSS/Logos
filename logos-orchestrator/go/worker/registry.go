@@ -43,23 +43,32 @@ type Snapshot struct {
 }
 
 type Registry struct {
-	mu       sync.Mutex
-	tickets  map[string]ticket
-	sessions map[int64]*session
-	stale    time.Duration
+	Capabilities CapabilityStore
+	StreamLimits StreamLimits
+	syncLocks    [32]sync.Mutex
+	mu           sync.Mutex
+	tickets      map[string]ticket
+	sessions     map[int64]*session
+	stale        time.Duration
 }
 
 type session struct {
+	catalogSynced bool
 	Snapshot
 	canCancel bool
 	conn      *websocket.Conn
 	life      context.Context
 	stop      context.CancelCauseFunc
 	pending   map[string]chan Frame
+	streams   map[string]*commandStream
+	buffered  int
 	statuses  int
 }
 
 type Frame struct {
+	Chunk        string                     `json:"chunk_b64"`
+	StatusCode   int                        `json:"status_code"`
+	Body         json.RawMessage            `json:"body"`
 	Actions      []string                   `json:"actions"`
 	Type         string                     `json:"type"`
 	ID           string                     `json:"cmd_id"`
@@ -76,7 +85,7 @@ type Frame struct {
 }
 
 func NewRegistry(stale time.Duration) *Registry {
-	return &Registry{tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+	return &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 }
 
 func randomID() string {
@@ -139,7 +148,7 @@ func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
 	s := &session{Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
-		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}}
+		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
 		r.mu.Unlock()
@@ -200,6 +209,7 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		return err
 	}
 	defer r.detach(s)
+	r.persistCapabilities(s)
 	conn.SetReadLimit(256 << 20)
 	for {
 		_, data, err := conn.Read(s.life)
@@ -210,15 +220,21 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		if err = json.Unmarshal(data, &frame); err != nil {
 			return err
 		}
-		r.receive(s, frame)
+		if err := r.receive(s, frame); err != nil {
+			s.stop(err)
+			return err
+		}
+		if frame.Type == "hello" || frame.Type == "status" {
+			r.persistCapabilities(s)
+		}
 	}
 }
 
-func (r *Registry) receive(s *session, f Frame) {
+func (r *Registry) receive(s *session, f Frame) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.sessions[s.Provider] != s {
-		return
+		return nil
 	}
 	switch f.Type {
 	case "hello", "status":
@@ -229,7 +245,11 @@ func (r *Registry) receive(s *session, f Frame) {
 			s.canCancel = slices.Contains(f.Actions, "cancel_command")
 		}
 		if f.Capabilities != nil {
-			s.Capabilities = modelNames(f.Capabilities)
+			names := modelNames(f.Capabilities)
+			if !slices.Equal(s.Capabilities, names) {
+				s.catalogSynced = false
+				s.Capabilities = names
+			}
 		}
 		if f.Configured != nil {
 			s.Configured = modelNames(f.Configured)
@@ -251,15 +271,22 @@ func (r *Registry) receive(s *session, f Frame) {
 			}
 			s.Events = append(s.Events, f.Event)
 		}
+	case "stream_chunk", "stream_end":
+		if stream := s.streams[f.ID]; stream != nil && !stream.ended {
+			if err := r.enqueue(s, stream, f); err != nil {
+				return err
+			}
+		}
 	case "command_result":
 		if result := s.pending[f.ID]; result != nil {
 			delete(s.pending, f.ID)
 			result <- f
 		}
 	default:
-		return
+		return nil
 	}
 	s.Heartbeat = time.Now().UTC()
+	return nil
 }
 
 // Command waits for the response associated with this command on this session.

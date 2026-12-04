@@ -10,7 +10,7 @@ Both service containers have two pinned CPUs and 2 GiB. The client runs on a sep
 | devices | 4.651 ms | 3.257 ms | 4.812 ms | 3.534 ms | 1,596 / 2,200 |
 | lanes | 4.709 ms | 3.260 ms | 5.186 ms | 3.595 ms | 1,579 / 2,192 |
 
-The gate passed for all three endpoint comparisons. [Recorded rounds](results/results.json) · [Per-request samples](results/samples.json.gz)
+The gate passed for all three endpoint comparisons. After wiring the catalog writer, health views and scoped credentials into the real Go process, a second three-pair comparison measured status p95 5.840 → 3.360 ms, devices 5.273 → 3.320 ms and lanes 4.969 → 3.283 ms. The Python credential verifier authenticated tokens issued by both services, checked their key identities against the database, and rejected each token in the other scope. [Second comparison](results/with-catalog/results.json) · [Second samples](results/with-catalog/samples.json.gz) [Recorded rounds](results/results.json) · [Per-request samples](results/samples.json.gz)
 
 To reproduce, build the Python orchestrator using its `e2e` target from the reference revision and the candidate with `docker build -f logos-orchestrator/go/Dockerfile .`. Start an isolated instance of the E2E database, `migrate` and `seed` services using `e2e/harness/stack/docker-compose.e2e.yaml`. Set `networks.e2e.internal: true` in the Compose override and omit host port bindings. Run the following against that disposable database:
 

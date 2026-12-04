@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -36,13 +35,15 @@ type miniLayer struct {
 	first, second                                  miniNorm
 }
 
+// Tokenizer maps normalized text to WordPiece IDs.
+type Tokenizer struct{ vocab map[string]int }
+
 // Model contains the WordPiece vocabulary and immutable FP32 model weights.
 type Model struct {
-	vocab                   map[string]int
+	*Tokenizer
 	word, position, segment []float32
 	norm                    miniNorm
 	layers                  [6]miniLayer
-	scratch                 sync.Pool
 }
 type miniTensor struct {
 	Dtype   string
@@ -50,8 +51,8 @@ type miniTensor struct {
 	Offsets [2]int64 `json:"data_offsets"`
 }
 
-// Load reads model.safetensors and vocab.txt from the same model revision.
-func Load(dir string) (*Model, error) {
+// LoadTokenizer reads the WordPiece vocabulary without allocating encoder weights.
+func LoadTokenizer(dir string) (*Tokenizer, error) {
 	vocab, err := os.ReadFile(filepath.Join(dir, "vocab.txt"))
 	if err != nil {
 		return nil, err
@@ -60,10 +61,20 @@ func Load(dir string) (*Model, error) {
 	if len(words) != 30522 {
 		return nil, errors.New("invalid MiniLM vocabulary")
 	}
-	m := &Model{vocab: make(map[string]int, len(words))}
+	m := &Tokenizer{vocab: make(map[string]int, len(words))}
 	for i, s := range words {
 		m.vocab[s] = i
 	}
+	return m, nil
+}
+
+// Load reads model.safetensors and vocab.txt from the same model revision.
+func Load(dir string) (*Model, error) {
+	vocab, err := LoadTokenizer(dir)
+	if err != nil {
+		return nil, err
+	}
+	m := &Model{Tokenizer: vocab}
 	file, err := os.Open(filepath.Join(dir, "model.safetensors"))
 	if err != nil {
 		return nil, err
@@ -135,7 +146,7 @@ func Load(dir string) (*Model, error) {
 
 // WordPiece uses the pinned uncased BERT vocabulary. Input has already
 // undergone canonical decomposition so that accent stripping covers Unicode.
-func (m *Model) Tokenize(text string) []int {
+func (m *Tokenizer) Tokenize(text string) []int {
 	ids := []int{101}
 	var word []rune
 	flush := func() {
@@ -220,6 +231,19 @@ func Dot(a, b []float32) float32 {
 	}
 	return (s0 + s1) + (s2 + s3)
 }
+func (l miniLinear) apply(input []float32, n int) []float32 {
+	in := len(input) / n
+	out := len(l.bias)
+	result := make([]float32, n*out)
+	for row, bias := range l.bias {
+		w := l.weight[row*in : (row+1)*in]
+		for t := 0; t < n; t++ {
+			result[t*out+row] = bias + Dot(w, input[t*in:(t+1)*in])
+		}
+	}
+	return result
+}
+
 func (l miniNorm) apply(x, residual []float32) {
 	for i := 0; i < len(x); i += Width {
 		row := x[i : i+Width]
@@ -244,8 +268,9 @@ func (l miniNorm) apply(x, residual []float32) {
 	}
 }
 
-func scalarAttention(q, k, v, out []float32, scores []float64, n int) {
-	clear(out)
+func miniAttention(q, k, v []float32, n int) []float32 {
+	out := make([]float32, len(q))
+	scores := make([]float64, n)
 	const width = Width / miniHeads
 	scale := 1 / math.Sqrt(width)
 	for t := 0; t < n; t++ {
@@ -271,32 +296,13 @@ func scalarAttention(q, k, v, out []float32, scores []float64, n int) {
 			}
 		}
 	}
+	return out
 }
 
-type workspace struct {
-	activations   []float32
-	scores        []float64
-	probabilities []float32
-}
-
-// Encode takes canonically decomposed text with its query or passage prefix.
 func (m *Model) Encode(ctx context.Context, textNFD string) ([]float32, error) {
 	ids := m.Tokenize(textNFD)
 	n := len(ids)
-	// One set of activations suffices for all six layers. A concurrent call
-	// owns its own workspace until it has copied the pooled output.
-	scratch, _ := m.scratch.Get().(*workspace)
-	if scratch == nil {
-		scratch = new(workspace)
-	}
-	defer m.scratch.Put(scratch)
-	width := n * Width
-	size := 6*width + n*miniFF
-	scratch.activations = slices.Grow(scratch.activations[:0], size)[:size]
-	scratch.scores = slices.Grow(scratch.scores[:0], n)[:n]
-	a := scratch.activations
-	x, q, k, v := a[:width], a[width:2*width], a[2*width:3*width], a[3*width:4*width]
-	att, h, wide := a[4*width:5*width], a[5*width:6*width], a[6*width:]
+	x := make([]float32, n*Width)
 	for t, id := range ids {
 		for j := 0; j < Width; j++ {
 			x[t*Width+j] = m.word[id*Width+j] + m.segment[j] + m.position[t*Width+j]
@@ -307,17 +313,14 @@ func (m *Model) Encode(ctx context.Context, textNFD string) ([]float32, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		l.query.apply(x, q, n)
-		l.key.apply(x, k, n)
-		l.value.apply(x, v, n)
-		attend(q, k, v, att, scratch, n)
-		l.attention.apply(att, h, n)
+		att := miniAttention(l.query.apply(x, n), l.key.apply(x, n), l.value.apply(x, n), n)
+		h := l.attention.apply(att, n)
 		l.first.apply(h, x)
-		l.expand.apply(h, wide, n)
+		wide := l.expand.apply(h, n)
 		for i, a := range wide {
-			wide[i] = gelu(a)
+			wide[i] = 0.5 * a * float32(1+math.Erf(float64(a)/math.Sqrt2))
 		}
-		l.contract.apply(wide, x, n)
+		x = l.contract.apply(wide, n)
 		l.second.apply(x, h)
 	}
 	pool := make([]float32, Width)

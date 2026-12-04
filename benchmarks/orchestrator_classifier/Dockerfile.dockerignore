@@ -4,3 +4,8 @@
 !logos-gateway/minilm/
 !logos-gateway/minilm/*.go
 !benchmarks/orchestrator_classifier/encoder.go
+!logos-gateway/licenses/Apache-2.0.txt
+!logos-orchestrator/go/go.mod
+!logos-orchestrator/go/go.sum
+!logos-orchestrator/go/embeddings/
+!benchmarks/orchestrator_classifier/fetch_runtime.py

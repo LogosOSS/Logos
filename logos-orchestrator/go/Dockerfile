@@ -4,6 +4,7 @@ COPY logos-gateway/go.mod logos-gateway/go.sum /src/logos-gateway/
 COPY logos-orchestrator/go/go.mod logos-orchestrator/go/go.sum ./
 RUN go mod download
 COPY logos-gateway/minilm /src/logos-gateway/minilm
+COPY logos-gateway/credentials /src/logos-gateway/credentials
 COPY logos-orchestrator/go ./
 RUN go test -mod=readonly ./... && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /orchestrator .
 

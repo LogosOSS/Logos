@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"logos.local/gateway/credentials"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -371,7 +372,7 @@ func TestProviderBatchPostgres(t *testing.T) {
 	if _, _, err := g.batchCredentialAuth(ctx, token); err != sql.ErrNoRows {
 		t.Fatalf("revoked scoped key: %v", err)
 	}
-	if _, ok := verifyBatchToken(token+"x", "fixture-signing-secret", time.Now()); ok {
+	if _, ok := credentials.VerifyBatch(token+"x", "fixture-signing-secret", time.Now()); ok {
 		t.Fatal("tampered token accepted")
 	}
 }

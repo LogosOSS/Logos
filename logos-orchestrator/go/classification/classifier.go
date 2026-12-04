@@ -36,13 +36,17 @@ type Candidate struct {
 
 // Catalog is a single immutable model snapshot. Readers may rank requests
 // concurrently while a replacement catalog prepares its description vectors.
+type Encoder interface {
+	Encode(context.Context, string) ([]float32, error)
+}
+
 type Catalog struct {
 	models  []Model
-	encoder *minilm.Model
+	encoder Encoder
 	vectors map[int64][]float32
 }
 
-func NewCatalog(ctx context.Context, models []Model, encoder *minilm.Model) (*Catalog, error) {
+func NewCatalog(ctx context.Context, models []Model, encoder Encoder) (*Catalog, error) {
 	if encoder == nil {
 		return nil, fmt.Errorf("a model encoder is required")
 	}

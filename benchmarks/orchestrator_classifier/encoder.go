@@ -6,9 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
-	"logos.local/gateway/minilm"
+	"logos.local/orchestrator/embeddings"
 )
 
 type question struct {
@@ -17,10 +18,12 @@ type question struct {
 }
 
 func run() error {
-	model, err := minilm.Load(os.Getenv("MODEL_DIR"))
+	dir := os.Getenv("LOGOS_ENCODER_DIR")
+	model, err := embeddings.Open(dir, filepath.Join(dir, "encoder.onnx"), filepath.Join(dir, "libonnxruntime.so"), 2)
 	if err != nil {
 		return err
 	}
+	defer model.Close()
 	data, err := os.ReadFile(os.Getenv("CORPUS"))
 	if err != nil {
 		return err

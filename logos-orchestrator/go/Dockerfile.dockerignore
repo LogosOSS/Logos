@@ -2,5 +2,6 @@
 !logos-gateway/go.mod
 !logos-gateway/go.sum
 !logos-gateway/minilm/
+!logos-gateway/credentials/
 !logos-orchestrator/go/
 logos-orchestrator/go/coverage/

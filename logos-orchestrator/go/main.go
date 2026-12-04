@@ -19,6 +19,7 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/worker"
 )
 
@@ -38,11 +39,18 @@ func number(key string, fallback, min int) (int, error) {
 
 func dataSource() string {
 	if v := os.Getenv("LOGOS_DB_URL"); v != "" {
+		u, err := url.Parse(v)
+		if err == nil && u.Scheme != "" && !u.Query().Has("sslmode") {
+			q := u.Query()
+			q.Set("sslmode", configured("PGSSLMODE", "prefer"))
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
 		return v
 	}
 	dsn := url.URL{Scheme: "postgresql", Host: net.JoinHostPort(configured("DB_HOST", "logos-db"), configured("DB_PORT", "5432")),
 		User: url.UserPassword(configured("DB_USER", "postgres"), os.Getenv("DB_PASSWORD")), Path: "/" + configured("DB_NAME", "logosdb"),
-		RawQuery: url.Values{"sslmode": {configured("PGSSLMODE", "disable")}}.Encode()}
+		RawQuery: url.Values{"sslmode": {configured("PGSSLMODE", "prefer")}}.Encode()}
 	return dsn.String()
 }
 
@@ -77,12 +85,40 @@ func run(ctx context.Context) error {
 	db.SetConnMaxLifetime(time.Duration(recycle) * time.Second)
 	api := &worker.API{Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: worker.Postgres{DB: db},
 		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
+	api.Registry.Capabilities = worker.Postgres{DB: db}
+	for _, conf := range []struct {
+		key   string
+		limit *int
+	}{
+		{"LOGOSNODE_STREAM_MAX_CHUNKS", &api.Registry.StreamLimits.Chunks},
+		{"LOGOSNODE_STREAM_MAX_CHUNK_BYTES", &api.Registry.StreamLimits.ChunkBytes},
+		{"LOGOSNODE_STREAM_MAX_BYTES", &api.Registry.StreamLimits.StreamBytes},
+		{"LOGOSNODE_SESSION_MAX_STREAM_BYTES", &api.Registry.StreamLimits.SessionBytes},
+	} {
+		value, err := number(conf.key, *conf.limit, 1)
+		if err != nil {
+			return err
+		}
+		*conf.limit = value
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP"))) {
 	case "1", "true", "yes", "on":
 		api.AllowInsecure = true
 	}
 	mux := http.NewServeMux()
 	api.Routes(mux)
+	rpm, err := number("LOGOS_PUBLIC_ENDPOINT_RPM", 60, 0)
+	if err != nil {
+		return err
+	}
+	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
+	health.Routes(mux)
+	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
+	if err != nil {
+		return err
+	}
+	issuer := identity.Issuer{Store: identity.Postgres{DB: db}, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
+	issuer.Routes(mux)
 	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	result := make(chan error, 1)

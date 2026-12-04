@@ -386,6 +386,8 @@ jobs:
             -f benchmarks/gateway_concurrency/seed.sql -f benchmarks/gateway_concurrency/seed_budget.sql
           psql -X -v ON_ERROR_STOP=1 postgresql://postgres@127.0.0.1:15432/postgres \
             -c 'CREATE DATABASE logos_gateway_contract_test TEMPLATE logos_gateway_test'
+          psql -X -v ON_ERROR_STOP=1 postgresql://postgres@127.0.0.1:15432/postgres \
+            -c 'CREATE DATABASE logos_orchestrator_test TEMPLATE logos_gateway_test'
           psql "$LOGOS_GATEWAY_CONTRACT_DSN" -X -v ON_ERROR_STOP=1 \
             -f benchmarks/gateway_replay/fixture.sql -f benchmarks/gateway_replay/contract_fixture.sql
 
@@ -412,8 +414,10 @@ jobs:
             '
 
       - name: Test native orchestrator worker sessions and Python ranking fixtures
+        env:
+          LOGOS_ORCHESTRATOR_TEST_DSN: postgresql://postgres@127.0.0.1:15432/logos_orchestrator_test?sslmode=disable
         run: |
-          docker run --rm -e GOTOOLCHAIN=local -e LOGOS_ANSWER_ENCODER_DIR=/model \
+          docker run --rm --network host -e LOGOS_ORCHESTRATOR_TEST_DSN -e GOTOOLCHAIN=local -e LOGOS_ANSWER_ENCODER_DIR=/model \
             -v "$RUNNER_TEMP/gateway-encoder/model:/model:ro" -v "$PWD:/repo:ro" \
             -v "$RUNNER_TEMP/gateway-coverage:/coverage" -w /repo/logos-orchestrator/go \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
@@ -421,7 +425,7 @@ jobs:
               go test -mod=readonly -race -count=1 -coverprofile=/coverage/orchestrator.out ./...
             '
 
-      - name: Check strided attention against scalar FP32 at full context length
+      - name: Test the native CPU encoder with the pinned FP32 graph
         run: docker build -f benchmarks/orchestrator_classifier/Dockerfile .
 
       - name: Verify gateway process, upstream HTTP and persisted billing contracts
