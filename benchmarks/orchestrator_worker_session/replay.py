@@ -95,6 +95,36 @@ async def check_service_credentials(client):
         raise ValueError("internal model health view failed")
 
 
+async def check_context_windows(client, socket):
+    headers = {"Authorization": "Bearer " + os.environ["LOGOS_INTERNAL_SECRET"]}
+    model = "fixture/window"
+    reported = RUNTIME | {
+        "model_profiles": {model: {"max_context_length": 32768, "calibration_max_model_len": 8192}},
+        "lanes": [
+            {"lane_id": "default", "model": model, "context_length": 4096},
+            {"lane_id": "small", "model": model, "backend_metrics": {"max_model_len": 2048}},
+        ],
+    }
+    await socket.send(json.dumps({"type": "status", "runtime": reported}))
+    for _ in range(100):
+        window = await client.get("/internal/model_context_windows", headers=headers)
+        window.raise_for_status()
+        value = window.json()
+        if value["stats"].get(model) == {"current_min": 2048, "current_max": 8192, "overall": 32768}:
+            if value["windows"].get(model) != 2048:
+                raise ValueError("the legacy catalog lost the smallest active model window")
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise ValueError("served context limits missing from GPU inventory")
+    await socket.send(json.dumps({"type": "status", "runtime": RUNTIME}))
+    for _ in range(100):
+        if (await client.post(PREFIX + "status", json=ADMIN)).json().get("runtime") == RUNTIME:
+            return
+        await asyncio.sleep(0.02)
+    raise ValueError("worker runtime did not return to its initial state")
+
+
 async def check_diagnostics(client, socket):
     headers = {"Authorization": "Bearer " + os.environ["LOGOS_INTERNAL_SECRET"]}
     provider_status = await client.get("/internal/provider_status", headers=headers)
@@ -179,6 +209,7 @@ async def run():
             await check_registration(client)
             await check_service_credentials(client)
             await check_diagnostics(client, socket)
+            await check_context_windows(client, socket)
             measures = {}
 
             async def request(path):

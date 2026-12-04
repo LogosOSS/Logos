@@ -117,6 +117,8 @@ func run(ctx context.Context) error {
 	health.Routes(mux)
 	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	diagnostics.Routes(mux)
+	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
+	contexts.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {
 		return err
