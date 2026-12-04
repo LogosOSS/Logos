@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"logos.local/gateway/credentials"
+	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
 )
 
@@ -51,7 +52,8 @@ func TestBatchGatewayOwnsOnlyBatchRoutesAndPreservesBody(t *testing.T) {
 	defer server.Close()
 	keys := &keyStore{true}
 	auth := &identity.Public{Store: keys, Secret: "test"}
-	api, err := New(server.URL, auth, keys)
+	proxy, err := gatewayclient.New(server.URL)
+	api := &API{Gateway: proxy, Auth: auth, Keys: keys}
 	if err != nil {
 		t.Fatal(err)
 	}

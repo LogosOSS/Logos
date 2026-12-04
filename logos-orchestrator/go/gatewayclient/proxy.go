@@ -1,0 +1,45 @@
+// Package gatewayclient connects orchestrator HTTP operations to the internally
+// configured inference gateway.
+package gatewayclient
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"time"
+
+	"logos.local/orchestrator/identity"
+)
+
+type Proxy struct{ http.Handler }
+
+func New(raw string) (*Proxy, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	target, err := url.Parse(raw)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" || strings.Trim(target.Path, "/") != "" {
+		return nil, errors.New("LOGOS_INFERENCE_GATEWAY_URL must be an HTTP service origin")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.ResponseHeaderTimeout = 10 * time.Minute
+	proxy := &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {
+		p.SetURL(target)
+		received := p.Out.Header
+		p.Out.Header = make(http.Header)
+		// Grant and maintenance headers belong to the trusted gateway-to-worker
+		// protocols. The public operations carry only their own request fields.
+		for _, name := range []string{"Authorization", "Logos_Key", "Logos-Key", "Policy", "Logos-Logging", "Logos_Logging", "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding", "User-Agent", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key"} {
+			for _, value := range received.Values(name) {
+				p.Out.Header.Add(name, value)
+			}
+		}
+		p.Out.Trailer = nil
+	}, ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		identity.PublicError(w, http.StatusBadGateway, "Inference gateway unavailable")
+	}}
+	return &Proxy{proxy}, nil
+}
