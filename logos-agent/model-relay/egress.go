@@ -400,6 +400,18 @@ func egressPort() string {
 	return "3128"
 }
 
+func listenEgress(host, port string) (net.Listener, error) {
+	network := "tcp"
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4() {
+			network = "tcp4"
+		} else {
+			network = "tcp6"
+		}
+	}
+	return net.Listen(network, net.JoinHostPort(host, port))
+}
+
 func serveEgress() error {
 	proxy, err := newEgressProxy()
 	if err != nil {
@@ -409,7 +421,7 @@ func serveEgress() error {
 	if host == "" {
 		host = "0.0.0.0"
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(host, egressPort()))
+	listener, err := listenEgress(host, egressPort())
 	if err != nil {
 		return err
 	}

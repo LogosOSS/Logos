@@ -67,7 +67,8 @@ For a machine with fewer than six logical CPUs, choose two disjoint native CPU s
 To reproduce the kernel-pipe experiment with the same transfer profiles, copy the candidate source into a disposable build directory. Use the resulting image for the Go egress arm in the paired commands above.
 
 ```sh
-cp -R logos-agent/model-relay "$scratch/pipe-batch"
+mkdir -p "$scratch/pipe-batch"
+git archive 200295030ead61e9e556829d89e80839fac44e3e logos-agent/model-relay | tar -x -C "$scratch/pipe-batch" --strip-components=2
 cp "$bench/testdata/pipe_batch_linux.go" "$scratch/pipe-batch/copy_linux.go"
 docker build -t logos-egress-go:pipe-batch "$scratch/pipe-batch"
 ```

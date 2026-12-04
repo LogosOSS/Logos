@@ -186,3 +186,31 @@ func TestEgressSlotLimit(t *testing.T) {
 		t.Fatal("closed slot was unavailable")
 	}
 }
+
+func TestEgressWildcardRespectsRequestedAddressFamily(t *testing.T) {
+	for _, host := range []string{"0.0.0.0", "::"} {
+		t.Run(host, func(t *testing.T) {
+			listener, err := listenEgress(host, "0")
+			if err != nil && host == "::" {
+				t.Skipf("IPv6 unavailable: %v", err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			address := listener.Addr().(*net.TCPAddr)
+			if (address.IP.To4() != nil) != (host == "0.0.0.0") {
+				t.Fatalf("%s listener bound %s", host, address)
+			}
+			other := "::1"
+			if host == "::" {
+				other = "127.0.0.1"
+			}
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(other, fmt.Sprint(address.Port)), time.Second)
+			if err == nil {
+				conn.Close()
+				t.Fatalf("%s listener accepted the other address family", host)
+			}
+		})
+	}
+}
