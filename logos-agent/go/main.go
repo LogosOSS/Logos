@@ -23,6 +23,8 @@ import (
 )
 
 type store interface {
+	runner(context.Context) (*runnerStatus, error)
+	saveControls(context.Context, controlsUpdate, string) error
 	loadInstructions(context.Context) (instructionView, error)
 	storeInstructions(context.Context, instructionUpdate, string) error
 	localModels(context.Context) localPolicy
@@ -50,6 +52,7 @@ type store interface {
 }
 
 type agentAPI struct {
+	controlsCache    operatorControls
 	instructionCache instructionCache
 	orchestrator     *http.Client
 	auth             operatorAuth
@@ -112,7 +115,7 @@ func newAPI(s store, sockets string) *agentAPI {
 			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
 		}
 	}
-	return &agentAPI{instructionCache: instructionCache{state: defaultInstructions()}, orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
+	return &agentAPI{controlsCache: operatorControls{state: persistedControls{Mode: "paused", Reason: "the runner has not read its controls yet"}}, instructionCache: instructionCache{state: defaultInstructions()}, orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
 }
 
 func (a *agentAPI) close() {
@@ -140,6 +143,14 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "ok"
 		}
 		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	if r.URL.Path == "/workspace-storage" {
+		a.workspaceStorage(w, r)
+		return
+	}
+	if r.URL.Path == "/controls" {
+		a.controls(w, r)
 		return
 	}
 	if r.URL.Path == "/instructions" {
