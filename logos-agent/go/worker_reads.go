@@ -43,6 +43,9 @@ var workerReads = map[string]readOperation{
 var errWorkspaceOwner = errors.New("Workspace is not assigned to this worker")
 
 func (d database) workerRead(ctx context.Context, worker, op string, args map[string]any) (json.RawMessage, error) {
+	if recoveryReads[op] {
+		return d.recoveryRead(ctx, worker, op, args)
+	}
 	if op == "next_queued_session" {
 		return d.peek(ctx, args)
 	}

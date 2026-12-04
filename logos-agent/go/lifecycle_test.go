@@ -12,7 +12,7 @@ import (
 func testLifecycleSQL(t *testing.T, d database) {
 	t.Helper()
 	ctx := t.Context()
-	if _, err := d.Exec(`ALTER TABLE agent_sessions ADD COLUMN push_repo_slug text,ADD COLUMN checks_sha text,ADD COLUMN checks_watch bool,
+	if _, err := d.Exec(`ALTER TABLE agent_sessions ADD COLUMN push_repo_slug text,ADD COLUMN checks_sha text,ADD COLUMN checks_watch text,
 		ADD COLUMN container_id text;
 		INSERT INTO agent_sessions(id,status,model,worker_id) VALUES(9,'starting','worker-model','worker')`); err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func testLifecycleSQL(t *testing.T, d database) {
 	}{
 		{"other", "transition_session", `"session_id":9,"target":"running"`, "", 0, errNotAssigned},
 		{"worker", "update_session", `"session_id":9,"inference_provider_id":12`, "", 0, errPatchFields},
-		{"worker", "update_session", `"session_id":9,"checks_sha":"sha","checks_watch":true`, "null", 0, nil},
+		{"worker", "update_session", `"session_id":9,"checks_sha":"sha","checks_watch":"pending"`, "null", 0, nil},
 		{"worker", "transition_session", `"session_id":9,"target":"queued","expected_status":"running"`, "false", 0, nil},
 		{"worker", "transition_session", `"session_id":9,"target":"succeeded"`, "false", 0, nil},
 		{"worker", "transition_session", `"session_id":9,"target":"running","worker_id":"another"`, "", 0, errTransitionFields},
@@ -61,9 +61,9 @@ func testLifecycleSQL(t *testing.T, d database) {
 		}
 	}
 	var status, model, sha string
-	var watch bool
+	var watch string
 	var peak int
-	if err := d.QueryRow("SELECT status,model,checks_sha,checks_watch,memory_peak_bytes FROM agent_sessions WHERE id=9").Scan(&status, &model, &sha, &watch, &peak); err != nil || status != "failed" || model != "worker-model" || sha != "sha" || !watch || peak != 1200 {
+	if err := d.QueryRow("SELECT status,model,checks_sha,checks_watch,memory_peak_bytes FROM agent_sessions WHERE id=9").Scan(&status, &model, &sha, &watch, &peak); err != nil || status != "failed" || model != "worker-model" || sha != "sha" || watch != "pending" || peak != 1200 {
 		t.Fatal(status, model, sha, watch, peak, err)
 	}
 	if err := d.QueryRow("SELECT coalesce(memory_peak_bytes,0) FROM agent_sessions WHERE id=3").Scan(&peak); err != nil || peak != 0 {

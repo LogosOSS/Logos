@@ -157,6 +157,9 @@ func lifecycleWrite(ctx context.Context, tx *sql.Tx, worker string, call workerW
 }
 
 func executeWrite(ctx context.Context, tx *sql.Tx, worker string, call workerWrite) (json.RawMessage, int64, error) {
+	if call.operation == "archive_workspace" || call.operation == "set_workspace_base_branch" {
+		return managedWorkspace(ctx, tx, worker, call)
+	}
 	if call.operation == "claim_session" {
 		return claim(ctx, tx, worker, call.arguments)
 	}

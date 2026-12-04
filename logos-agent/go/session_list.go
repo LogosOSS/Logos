@@ -9,6 +9,19 @@ import (
 	"strconv"
 )
 
+const pauseBoundaries = `, boundaries AS (
+ SELECT e.session_id,e.ts,e.payload->>'decision' AS decision,
+   lead(e.ts) OVER shifts AS next_ts,lead(e.payload->>'decision') OVER shifts AS next_decision
+ FROM agent_events e WHERE e.session_id=ANY(ARRAY(SELECT id FROM selected))
+ AND e.kind='capacity' AND e.payload->>'decision' IN ('pause','resume','pause_end')
+ WINDOW shifts AS (PARTITION BY e.session_id ORDER BY e.id)
+), timing AS (
+ SELECT session_id,sum(greatest(0,extract(epoch FROM next_ts-ts)))
+   FILTER (WHERE decision='pause' AND next_decision IN ('resume','pause_end')) AS paused_seconds,
+   max(ts) FILTER (WHERE decision='pause' AND next_decision IS NULL) AS paused_since
+ FROM boundaries GROUP BY session_id
+)`
+
 // Select the limited page before reading pause boundaries. Only fields in the
 // operator's SessionSummary belong in this projection.
 const sessionSummaries = `
@@ -25,18 +38,7 @@ WITH selected AS MATERIALIZED (
  LEFT JOIN team_repositories tr ON tr.id=s.team_repository_id LEFT JOIN teams t ON t.id=tr.team_id
  WHERE ($1::bigint IS NULL OR s.id=$1) AND ($2::text='' OR s.status=$2) AND ($3::bigint IS NULL OR s.workspace_id=$3)
  ORDER BY s.created_at DESC LIMIT $4
-), boundaries AS (
- SELECT e.session_id,e.ts,e.payload->>'decision' AS decision,
-   lead(e.ts) OVER shifts AS next_ts,lead(e.payload->>'decision') OVER shifts AS next_decision
- FROM agent_events e WHERE e.session_id=ANY(ARRAY(SELECT id FROM selected))
- AND e.kind='capacity' AND e.payload->>'decision' IN ('pause','resume','pause_end')
- WINDOW shifts AS (PARTITION BY e.session_id ORDER BY e.id)
-), timing AS (
- SELECT session_id,sum(greatest(0,extract(epoch FROM next_ts-ts)))
-   FILTER (WHERE decision='pause' AND next_decision IN ('resume','pause_end')) AS paused_seconds,
-   max(ts) FILTER (WHERE decision='pause' AND next_decision IS NULL) AS paused_since
- FROM boundaries GROUP BY session_id
-)
+)` + pauseBoundaries + `
 SELECT to_jsonb(s) || jsonb_build_object(
    'paused_seconds',coalesce(timing.paused_seconds,0)::double precision,
    'paused_since',CASE WHEN s.status='paused' THEN timing.paused_since END,

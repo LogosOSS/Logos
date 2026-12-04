@@ -26,6 +26,14 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) workspaces(context.Context) ([]workspace, error) { return []workspace{}, s.check }
+func (s fixtureStore) createWorkspace(_ context.Context, name, branch, by string) (workspace, error) {
+	return workspace{Name: name, BaseBranch: branch, CreatedBy: by}, s.check
+}
+func (s fixtureStore) repositories(context.Context) (json.RawMessage, error) {
+	return json.RawMessage("[]"), s.check
+}
+func (s fixtureStore) deleteWorkspace(context.Context, int64) error { return s.check }
 func (s fixtureStore) summaries(context.Context, *int64, string, *int64, int64) ([]json.RawMessage, error) {
 	return []json.RawMessage{}, s.check
 }

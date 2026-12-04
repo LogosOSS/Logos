@@ -170,7 +170,7 @@ func decodeWrite(body io.Reader, op string) (workerWrite, error) {
 }
 
 var receiptOperations = map[string]bool{"add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
-	"claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
+	"archive_workspace": true, "set_workspace_base_branch": true, "claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
 var eventKinds = map[string]bool{"log": true, "status": true, "pull_request": true, "deploy": true, "screenshot": true, "capacity": true, "error": true}
 
 func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrite) (int64, error) {
@@ -300,7 +300,7 @@ func (a *agentAPI) workerWrite(w http.ResponseWriter, r *http.Request, worker, o
 			reject(w, 409, err.Error())
 		case errStaleWorker:
 			reject(w, 503, err.Error())
-		case errNotAssigned:
+		case errNotAssigned, errWorkspaceOwner:
 			reject(w, 404, err.Error())
 		case errArguments, errPatchFields, errTransitionFields:
 			reject(w, 422, err.Error())

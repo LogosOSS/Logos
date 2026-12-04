@@ -23,6 +23,10 @@ import (
 )
 
 type store interface {
+	workspaces(context.Context) ([]workspace, error)
+	createWorkspace(context.Context, string, string, string) (workspace, error)
+	deleteWorkspace(context.Context, int64) error
+	repositories(context.Context) (json.RawMessage, error)
 	summaries(context.Context, *int64, string, *int64, int64) ([]json.RawMessage, error)
 	cancelQueued(context.Context, int64) (bool, error)
 	workerRead(context.Context, string, string, map[string]any) (json.RawMessage, error)
@@ -129,6 +133,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"database": ok, "status": status})
 		return
 	}
+	if r.URL.Path == "/workspaces" || strings.HasPrefix(r.URL.Path, "/workspaces/") || r.URL.Path == "/repositories" {
+		a.workspaceRoutes(w, r)
+		return
+	}
 	if r.URL.Path == "/sessions" {
 		a.sessionList(w, r, nil)
 		return
@@ -188,7 +196,7 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.egress(w, r, worker.name)
 		case receiptOperations[op]:
 			a.workerWrite(w, r, worker.name, op)
-		case workerReads[op].query != "" || op == "next_queued_session":
+		case workerReads[op].query != "" || recoveryReads[op] || op == "next_queued_session":
 			a.readRPC(w, r, worker.name, op)
 		default:
 			reject(w, 404, "Unknown worker operation")
