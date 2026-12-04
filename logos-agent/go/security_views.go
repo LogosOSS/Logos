@@ -114,14 +114,16 @@ type secFleet struct {
 	pairs                      map[secPair]secMap
 }
 
+const fleetSnapshotSQL = `SELECT
+ COALESCE((SELECT json_agg(q) FROM (` + sqlFleetPairs + `) q),'[]') AS pairs,
+ COALESCE((SELECT json_agg(q) FROM (` + sqlFleetContainers + `) q),'[]') AS containers,
+ COALESCE((SELECT json_agg(q) FROM (` + sqlFleetHosts + `) q),'[]') AS hosts,
+ COALESCE((SELECT json_agg(q) FROM (` + sqlRemovedHosts + `) q),'[]') AS removed`
+
 func (s *secTransaction) loadFleet() secFleet {
 	f := secFleet{hosts: []secMap{}, pairs: map[secPair]secMap{}}
 	// The four row sets describe one inventory snapshot.
-	row := s.one(`SELECT
- COALESCE((SELECT json_agg(q) FROM (`+sqlFleetPairs+`) q),'[]') AS pairs,
- COALESCE((SELECT json_agg(q) FROM (`+sqlFleetContainers+`) q),'[]') AS containers,
- COALESCE((SELECT json_agg(q) FROM (`+sqlFleetHosts+`) q),'[]') AS hosts,
- COALESCE((SELECT json_agg(q) FROM (`+sqlRemovedHosts+`) q),'[]') AS removed`, secMap{"assess_ranks": secRanks()})
+	row := s.one(fleetSnapshotSQL, secMap{"assess_ranks": secRanks()})
 	tracked := secDocs(row["pairs"])
 	f.containers = secDocs(row["containers"])
 	f.removed = secDocs(row["removed"])

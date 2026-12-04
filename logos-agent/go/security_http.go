@@ -140,6 +140,16 @@ func (a *agentAPI) securityRoutes(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if req.action == "fleet" || req.action == "summary" {
+			if d, ok := a.store.(database); ok {
+				var err error
+				req.fleetPlan, err = a.fleetPlans.get(r.Context(), d.DB)
+				if err != nil {
+					reject(w, 500, "Security data store unavailable")
+					return
+				}
+			}
+		}
 		answer, err := a.store.securityRequest(r.Context(), req)
 		if err != nil {
 			var domain secError
@@ -176,7 +186,7 @@ func (a *agentAPI) securityRoutes(w http.ResponseWriter, r *http.Request) {
 func (d database) securityRequest(ctx context.Context, r securityInput) (any, error) {
 	// Overview pages use one read-only statement apiece.
 	if r.action == "overview" || r.action == "fleet" || r.action == "summary" {
-		s := &secTransaction{ctx: ctx, tx: d.DB}
+		s := &secTransaction{ctx: ctx, tx: d.DB, fleetPlan: r.fleetPlan}
 		var v any
 		if r.action == "overview" {
 			v = s.incidentOverview()

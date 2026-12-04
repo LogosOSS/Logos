@@ -226,6 +226,40 @@ def arm(args, tag):
             )
 
 
+def write_results(destination, rounds, baseline, candidate, fixture_cpus, api_cpus, image_ids):
+    medians = {}
+    regressions = []
+    for path in rounds[0]["results"]:
+        arms = {}
+        for tag in dict.fromkeys(row["image"] for row in rounds):
+            runs = [r["results"][path] for r in rounds if r["image"] == tag]
+            arms[tag] = {k: statistics.median(v[k] for v in runs) for k in ("p50_ms", "p95_ms", "p99_ms", "rps")}
+        medians[path] = arms
+        if candidate:
+            ref, now = arms[baseline], arms[candidate]
+            for metric in ("p95_ms", "p99_ms"):
+                if now[metric] > ref[metric] * 1.10 and now[metric] - ref[metric] > 1:
+                    regressions.append(f"{path} {metric}")
+            if now["rps"] < ref["rps"] * 0.9:
+                regressions.append(f"{path} throughput")
+    destination.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "baseline": baseline,
+        "candidate": candidate,
+        "image_ids": image_ids,
+        "fixture_cpus": fixture_cpus,
+        "api_cpus": api_cpus,
+        "medians": medians,
+        "regressions": regressions,
+    }
+    (destination / "results.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    import gzip
+
+    with gzip.open(destination / "samples.json.gz", "wt") as file:
+        json.dump(rounds, file)
+    return regressions
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--write-schema":
         Path(sys.argv[2]).write_text(schema())
@@ -246,4 +280,7 @@ if __name__ == "__main__":
             else [args.baseline, args.candidate, args.candidate, args.baseline, args.baseline, args.candidate]
         )
         rounds = [{"image": t, "results": arm(args, t)} for t in tags]
-        args.out.write_text(json.dumps(rounds) + "\n")
+        ids = {tag: docker("image", "inspect", "-f", "{{.Id}}", tag) for tag in set(tags)}
+        failures = write_results(args.out, rounds, args.baseline, args.candidate, args.fixture_cpus, args.api_cpus, ids)
+        if failures:
+            raise SystemExit("Regressions: " + ", ".join(failures))

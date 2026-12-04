@@ -92,3 +92,24 @@ func TestIntakeKeyScope(t *testing.T) {
 		t.Fatal("store failure")
 	}
 }
+
+func TestSecurityReportRejectsUnprovenClaims(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	rationale := "The synthetic package is present only in an archived manifest."
+	item := secMap{"assessment_id": "7", "rating": "unconfirmed", "rationale": rationale, "recommended_action": rationale, "affected_hosts": []any{"node-a"}, "questions": []any{secMap{"question": "Does this node use the archived configuration?", "hosts": []any{"node-a"}}}, "commit_sha": sha}
+	members := []secMap{{"id": int64(7), "claimed_hosts": []any{"node-a"}}}
+	for _, candidate := range []secMap{
+		secMerge(item, secMap{"assessment_id": "8"}), secMerge(item, secMap{"commit_sha": strings.Repeat("b", 40)}),
+		secMerge(item, secMap{"rating": "low"}), secMerge(item, secMap{"questions": []any{}}), secMerge(item, secMap{"affected_hosts": []any{"node-b"}}),
+	} {
+		if _, e := validateFleetReport(secMap{"document": secMap{"items": []any{candidate}}, "checkout_sha": sha}, members, true); e == nil {
+			t.Fatalf("unproven result accepted: %v", candidate)
+		}
+	}
+	valid := secMap{"outcome": "not_affected", "commit_sha": sha, "rationale": rationale, "evidence": []any{secMap{"path": "go.mod", "finding": rationale}}, "recommended_action": rationale, "action": "none"}
+	for _, candidate := range []secMap{secMerge(valid, secMap{"commit_sha": strings.Repeat("c", 40)}), secMerge(valid, secMap{"outcome": "fix_available"}), secMerge(valid, secMap{"action": "disable_component"}), secMerge(valid, secMap{"evidence": []any{secMap{"path": "../outside", "finding": rationale}}})} {
+		if _, e := validateIncidentReport(secMap{"document": candidate, "checkout_sha": sha}); e == nil {
+			t.Fatalf("unproven result accepted: %v", candidate)
+		}
+	}
+}

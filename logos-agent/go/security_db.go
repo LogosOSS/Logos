@@ -20,6 +20,7 @@ type secStore interface {
 	securityRequest(context.Context, securityInput) (any, error)
 }
 type securityInput struct {
+	fleetPlan       *sql.Stmt
 	action, by, key string
 	id              int64
 	body            secMap
@@ -43,8 +44,9 @@ func (d database) securityKey(ctx context.Context, key string) (int64, *int64, e
 
 // Keep each intake, its watermark and its audit entries in the same transaction.
 type secTransaction struct {
-	ctx context.Context
-	tx  interface {
+	fleetPlan *sql.Stmt
+	ctx       context.Context
+	tx        interface {
 		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	}
@@ -120,7 +122,13 @@ func (s *secTransaction) rows(q string, m secMap) []secMap {
 	if s.err != nil {
 		return result
 	}
-	rows, err := s.tx.QueryContext(s.ctx, q, args...)
+	var rows *sql.Rows
+	var err error
+	if s.fleetPlan != nil {
+		rows, err = s.fleetPlan.QueryContext(s.ctx, args...)
+	} else {
+		rows, err = s.tx.QueryContext(s.ctx, q, args...)
+	}
 	if err != nil {
 		s.err = err
 		return result
@@ -251,7 +259,7 @@ func (s *secTransaction) incident(body secMap, by string, data secMap, manual bo
 
 // Read all four collections at one PostgreSQL snapshot and in one round trip.
 func (s *secTransaction) incidentOverview() secMap {
-	return s.one(`SELECT 
+	return s.one(`SELECT
  COALESCE((SELECT json_agg(r ORDER BY r.repo_slug) FROM security_repositories r),'[]') AS repositories,
  COALESCE((SELECT json_agg(i) FROM (SELECT * FROM security_incidents ORDER BY updated_at DESC,id DESC LIMIT 500)i),'[]') AS incidents,
  COALESCE((SELECT json_agg(a) FROM (SELECT a.*,r.repo_slug,r.branch,ss.status AS session_status FROM security_assessments a JOIN security_repositories r ON r.id=a.repository_id LEFT JOIN agent_sessions ss ON ss.id=a.session_id WHERE a.incident_id IN (SELECT id FROM security_incidents ORDER BY updated_at DESC,id DESC LIMIT 500) ORDER BY a.id)a),'[]') AS assessments,
@@ -287,4 +295,32 @@ func (s *secTransaction) event(fleet bool, id any, status, by string, details se
 		q = sqlRecordFleetEvent
 	}
 	s.exec(q, secMap{"id": id, "status": status, "by": by, "detail": secJSON(details), "at": nil})
+}
+
+// The fleet dashboard and alerting summary share an expensive join tree. Cache only the
+// PostgreSQL query plan, so both calls still see every committed inventory change.
+type fleetReadPlan struct {
+	mu   sync.Mutex
+	stmt *sql.Stmt
+}
+
+func (p *fleetReadPlan) get(ctx context.Context, db *sql.DB) (*sql.Stmt, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stmt != nil {
+		return p.stmt, nil
+	}
+	s, e := db.PrepareContext(ctx, securityStatement(fleetSnapshotSQL).sql)
+	if e == nil {
+		p.stmt = s
+	}
+	return s, e
+}
+func (p *fleetReadPlan) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stmt != nil {
+		p.stmt.Close()
+		p.stmt = nil
+	}
 }

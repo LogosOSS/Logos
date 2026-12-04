@@ -58,6 +58,7 @@ type store interface {
 }
 
 type agentAPI struct {
+	fleetPlans       fleetReadPlan
 	securityState    pollState
 	triggers         pollState
 	github           gitHubClient
@@ -139,6 +140,7 @@ func newAPI(s store, sockets string) *agentAPI {
 }
 
 func (a *agentAPI) close() {
+	a.fleetPlans.close()
 	a.orchestrator.CloseIdleConnections()
 	for _, pool := range a.models {
 		pool.CloseIdleConnections()
