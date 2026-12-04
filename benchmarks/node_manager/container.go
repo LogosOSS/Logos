@@ -70,7 +70,7 @@ func round(root, exe string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	env := []string{"PATH=" + root + ":" + os.Getenv("PATH"), "HOME=" + dir, "NODE_MANAGER_KIND=core", "NODE_MANAGER_LOG_LEVEL=ERROR", "NODE_MANAGER_PROJECT_DIR=" + dir, "NODE_MANAGER_STATE_DIR=" + filepath.Join(dir, "state")}
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "NODE_MANAGER_KIND=core", "NODE_MANAGER_LOG_LEVEL=ERROR", "NODE_MANAGER_PROJECT_DIR=" + dir, "NODE_MANAGER_STATE_DIR=" + filepath.Join(dir, "state")}
 	start, rss, err := daemonMetrics(env, dir, exe)
 	if err != nil {
 		return nil, err
@@ -115,10 +115,6 @@ func replay(rounds int, label string) error {
 		return err
 	}
 	defer os.RemoveAll(root)
-	err = os.WriteFile(filepath.Join(root, "docker"), []byte("#!/bin/sh\ncase \"$1\" in version|compose) echo fixture ;; *) exit 2 ;; esac\n"), 0755)
-	if err != nil {
-		return err
-	}
 	metrics := map[string]result{}
 	for i := -2; i < rounds; i++ {
 		values, err := round(root, exe)

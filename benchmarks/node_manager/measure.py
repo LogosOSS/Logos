@@ -44,6 +44,9 @@ def main():
             env={**os.environ, "GOOS": "linux", "GOARCH": platform, "CGO_ENABLED": "0"},
             check=True,
         )
+        docker_cli = binary.with_name("docker")
+        docker_cli.write_text("#!/bin/sh\ncase \"$1\" in version|compose) echo fixture ;; *) exit 2 ;; esac\n")
+        docker_cli.chmod(0o755)
         for name in ("python", "go", "go", "python"):
             raw = docker(
                 "run",
@@ -63,6 +66,8 @@ def main():
                 "/tmp:exec,size=16m",
                 "--mount",
                 f"type=bind,src={binary},dst=/measure,readonly",
+                "--mount",
+                f"type=bind,src={docker_cli},dst=/usr/local/bin/docker,readonly",
                 "--entrypoint",
                 "/measure",
                 images[name],

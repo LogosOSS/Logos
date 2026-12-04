@@ -87,6 +87,11 @@ func configuredEngine(self bool) engine {
 	return e
 }
 
+// The runtime image installs the Docker CLI at this path.
+var dockerCommand = func(args ...string) *exec.Cmd {
+	return exec.Command("/usr/local/bin/docker", args...)
+}
+
 // Docker's Compose plugin starts child processes. Cancel the group so a timed out
 // command cannot outlive its caller and race its retry.
 func docker(ctx context.Context, timeout time.Duration, env map[string]string, args ...string) (string, error) {
@@ -95,7 +100,7 @@ func docker(ctx context.Context, timeout time.Duration, env map[string]string, a
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	cmd := exec.Command("docker", args...)
+	cmd := dockerCommand(args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Env = os.Environ()

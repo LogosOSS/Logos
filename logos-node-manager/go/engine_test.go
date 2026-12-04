@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,10 +14,19 @@ import (
 	"time"
 )
 
+func TestDockerBinaryUsesTheInstalledImageCLI(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if got := dockerCommand("version").Path; got != "/usr/local/bin/docker" {
+		t.Fatalf("Docker resolved to %q", got)
+	}
+}
+
 func fakeDocker(t *testing.T, body string) string {
 	t.Helper()
 	root := t.TempDir()
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	previous := dockerCommand
+	dockerCommand = func(args ...string) *exec.Cmd { return exec.Command(filepath.Join(root, "docker"), args...) }
+	t.Cleanup(func() { dockerCommand = previous })
 	t.Setenv("NODE_MANAGER_PROJECT_DIR", root)
 	t.Setenv("NODE_MANAGER_STATE_DIR", filepath.Join(root, "state"))
 	t.Setenv("NODE_MANAGER_STABILITY_WINDOW_S", "0")
