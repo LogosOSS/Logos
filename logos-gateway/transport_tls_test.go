@@ -10,8 +10,20 @@ import (
 )
 
 func TestCloudTransportNegotiatesHTTP11WithHTTP2Provider(t *testing.T) {
+	t.Run("default", checkCloudTransportHTTP11)
+	t.Run("http2client=0", func(t *testing.T) {
+		t.Setenv("GODEBUG", "http2client=0")
+		// Clone initializes the default transport once. Start this case with a fresh one.
+		previous := http.DefaultTransport
+		http.DefaultTransport = &http.Transport{ForceAttemptHTTP2: true}
+		t.Cleanup(func() { http.DefaultTransport = previous })
+		checkCloudTransportHTTP11(t)
+	})
+}
+
+func checkCloudTransportHTTP11(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ProtoMajor != 1 || r.TLS.NegotiatedProtocol == "h2" {
+		if r.Proto != "HTTP/1.1" || r.TLS.NegotiatedProtocol != "http/1.1" {
 			t.Errorf("unexpected protocol: %s (%s)", r.Proto, r.TLS.NegotiatedProtocol)
 		}
 		io.WriteString(w, "ok")
@@ -24,7 +36,7 @@ func TestCloudTransportNegotiatesHTTP11WithHTTP2Provider(t *testing.T) {
 	pool.AddCert(srv.Certificate())
 	tr := newTransport()
 	if tr.TLSClientConfig == nil {
-		tr.TLSClientConfig = &tls.Config{}
+		t.Fatal("gateway transport did not initialize its TLS configuration")
 	}
 	tr.TLSClientConfig.RootCAs = pool
 	defer tr.CloseIdleConnections()
