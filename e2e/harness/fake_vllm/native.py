@@ -1,7 +1,11 @@
 """Small deterministic Messages and Responses wire fixtures for a local model lane."""
 
 import json
+import socket
+import threading
 import uuid
+
+_attempt_lock = threading.Lock()
 
 
 def serve(handler, lane, path, body):
@@ -20,6 +24,15 @@ def serve(handler, lane, path, body):
         handler._send(400, {"error": {"message": "expected a local model and structured text input"}})
         return
 
+    recovery_attempt = 0
+    if not messages and body.get("stream") and body.get("metadata") == {"logos_sim_probe": "fail_before_headers"}:
+        with _attempt_lock:
+            recovery_attempt = getattr(lane, "native_recovery_attempt", 0) + 1
+            lane.native_recovery_attempt = recovery_attempt
+        if recovery_attempt == 1:
+            handler.close_connection = True
+            handler.connection.shutdown(socket.SHUT_RDWR)
+            return
     pieces = ["Received ", prompt]
     text = "".join(pieces)
     usage = {"input_tokens": 9, "output_tokens": 4}
@@ -63,6 +76,8 @@ def serve(handler, lane, path, body):
             "output": [item],
             "usage": {**usage, "total_tokens": 13},
         }
+        if recovery_attempt:
+            final["metadata"] = {"logos_sim_attempt": str(recovery_attempt)}
         index = {"output_index": 0, "content_index": 0, "item_id": item["id"]}
         events = [
             ("response.created", {"response": {**final, "status": "in_progress", "output": [], "usage": None}}),

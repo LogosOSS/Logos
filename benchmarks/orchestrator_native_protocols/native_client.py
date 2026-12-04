@@ -26,7 +26,7 @@ def check_final(api, result, expected):
     assert result["usage"]["input_tokens"] == 9 and result["usage"]["output_tokens"] == 4
 
 
-def probe(client, base, api, stream, index):
+def probe(client, base, api, stream, index, *, recovery=False):
     root = "/v1/" if index % 2 == 0 else "/openai/"
     prompt = f"probe-{api}-{index}"
     content = [{"type": "text" if api == "messages" else "input_text", "text": prompt}]
@@ -35,6 +35,8 @@ def probe(client, base, api, stream, index):
         payload.update(max_tokens=4, messages=[{"role": "user", "content": content}])
     else:
         payload.update(max_output_tokens=4, input=[{"role": "user", "content": content}])
+    if recovery:
+        payload["metadata"] = {"logos_sim_probe": "fail_before_headers"}
     url = base + root + api
     started = time.monotonic_ns()
     if not stream:
@@ -65,6 +67,8 @@ def probe(client, base, api, stream, index):
                     got.append(text)
                 if name == "response.completed":
                     check_final(api, event["response"], "Received " + prompt)
+                    if recovery:
+                        assert event["response"]["metadata"]["logos_sim_attempt"] == "2"
                 if name == "message_start":
                     assert event["message"]["usage"] == {"input_tokens": 9, "output_tokens": 0}
                 if name == "message_delta":
@@ -85,6 +89,7 @@ def run(args):
         if not database.startswith("logos_migration_inference_"):
             raise ValueError("use a disposable per-run database")
         wait_for_lane(client, args.orchestrator)
+        probe(client, args.orchestrator, "responses", True, 0, recovery=True)
         samples, elapsed = {}, {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.clients) as pool:
             for api, stream in SCENARIOS:
@@ -100,7 +105,7 @@ def run(args):
                     ]
                     samples[label].extend(f.result() for f in futures)
                     elapsed[label] += time.monotonic_ns() - started
-        expected = len(SCENARIOS) * (args.warmup + args.blocks * args.samples)
+        expected = 1 + len(SCENARIOS) * (args.warmup + args.blocks * args.samples)
         settled = check_accounting(cur, start_id, expected)
         cur.execute(
             """SELECT count(*) FROM log_entry l WHERE l.id>%s
@@ -110,7 +115,7 @@ def run(args):
         )
         if cur.fetchone()[0] != expected:
             raise ValueError("provider input tokens missing from the final ledger")
-    return {"settled_requests": settled, "samples_ns": samples, "elapsed_ns": elapsed}
+    return {"verified_recovery_attempts": 2, "settled_requests": settled, "samples_ns": samples, "elapsed_ns": elapsed}
 
 
 if __name__ == "__main__":
