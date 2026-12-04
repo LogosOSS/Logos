@@ -45,7 +45,7 @@ func TestWarmAvoidsUnhealthyAndTransitioningLanes(t *testing.T) {
 		var runtime map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(state), &runtime)
 		s.warm.observe(runtime)
-		if got := r.acquireWarmLocked([]int64{1}, "m", 0); got != nil {
+		if got := r.acquireWarmLocked([]int64{1}, "m", 0, 0); got != nil {
 			t.Fatalf("booked unhealthy capacity for %s", state)
 		}
 	}

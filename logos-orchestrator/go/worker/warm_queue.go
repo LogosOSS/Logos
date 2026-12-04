@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 )
 
 // QueuePriority preserves the pipeline's three buckets, raw priority and
@@ -23,6 +24,7 @@ func (p QueuePriority) before(other QueuePriority) bool {
 }
 
 type warmWaiter struct {
+	preferred int64
 	ctx       context.Context
 	providers []int64
 	tokens    int
@@ -50,7 +52,7 @@ func (r *Registry) dispatchWarm(model string) {
 		if w.ctx.Err() != nil {
 			return true
 		}
-		w.lease = r.acquireWarmLocked(w.providers, model, w.tokens)
+		w.lease = r.acquireWarmLocked(w.providers, model, w.tokens, w.preferred)
 		if w.lease == nil {
 			return false
 		}
@@ -78,14 +80,17 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	keys, _ := ctx.Value(prefixContextKey{}).([]prefixBlock)
 	r.mu.Lock()
+	preferred := r.prefix.lookup(keys, time.Now())
 	if len(r.warmQueue[model]) == 0 {
-		if lease := r.acquireWarmLocked(providers, model, tokens); lease != nil {
+		if lease := r.acquireWarmLocked(providers, model, tokens, preferred); lease != nil {
+			r.prefix.record(keys, lease.Provider, time.Now())
 			r.mu.Unlock()
 			return lease, nil
 		}
 	}
-	w := &warmWaiter{ctx: ctx, providers: providers, tokens: tokens, priority: priority}
+	w := &warmWaiter{ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
 	r.enqueueWarm(model, w)
 	for {
 		r.dispatchWarm(model)
@@ -98,6 +103,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 			return nil, err
 		}
 		if w.lease != nil {
+			r.prefix.record(keys, w.lease.Provider, time.Now())
 			r.mu.Unlock()
 			return w.lease, nil
 		}

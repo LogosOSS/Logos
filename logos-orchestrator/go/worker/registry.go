@@ -45,6 +45,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	prefix                       prefixCache
 	ColdGuards                   ColdGuardStore
 	coldDisabled, coldApply      bool
 	coldLoadDelay, coldWakeDelay time.Duration
@@ -118,6 +119,7 @@ type Frame struct {
 func NewRegistry(stale time.Duration) *Registry {
 	r := &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 	r.configureCold()
+	r.prefix.disabled = prefixDisabled()
 	return r
 }
 

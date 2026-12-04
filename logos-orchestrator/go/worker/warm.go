@@ -106,6 +106,7 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 }
 
 type laneRank struct {
+	otherPrefix        int
 	shortfall          int
 	waiting, occupancy float64
 	turn               int
@@ -114,7 +115,7 @@ type laneRank struct {
 }
 
 func (a laneRank) compare(b laneRank) int {
-	return cmp.Or(cmp.Compare(a.shortfall, b.shortfall), cmp.Compare(a.waiting, b.waiting), cmp.Compare(a.occupancy, b.occupancy), cmp.Compare(a.turn, b.turn), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lane, b.lane))
+	return cmp.Or(cmp.Compare(a.shortfall, b.shortfall), cmp.Compare(a.waiting, b.waiting), cmp.Compare(a.occupancy, b.occupancy), cmp.Compare(a.otherPrefix, b.otherPrefix), cmp.Compare(a.turn, b.turn), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lane, b.lane))
 }
 
 type WarmLease struct {
@@ -132,7 +133,7 @@ func (r *Registry) wakeScheduler() {
 		r.warmChanged = nil
 	}
 }
-func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int) *WarmLease {
+func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64) *WarmLease {
 	var chosen *session
 	var best laneRank
 	for _, id := range providers {
@@ -150,6 +151,9 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 			fresh := s.warm.fresh[l.id]
 			rank := laneRank{waiting: l.waiting, occupancy: (max(l.running, float64(s.warm.active[l.id]-fresh)) + float64(fresh)) / l.parallel,
 				turn: max(r.warmRound[model]-1, s.warm.turns[l.id]), provider: id, lane: l.id}
+			if preferred != 0 && id != preferred {
+				rank.otherPrefix = 1
+			}
 			if l.window > 0 {
 				rank.shortfall = max(0, tokens-l.window)
 			}
