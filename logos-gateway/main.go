@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -186,6 +187,11 @@ func newTransport() *http.Transport {
 	// Providers and the orchestrator both receive HTTP/1.1, including over TLS.
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)
+	// Clone may inherit the default transport's initialized HTTP/2 ALPN list.
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	tr.MaxIdleConnsPerHost = 32
 	tr.DisableCompression = true
 	return tr
