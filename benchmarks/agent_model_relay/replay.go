@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,7 @@ type sample struct {
 	ID      int   `json:"id"`
 	FirstUS int64 `json:"first_us"`
 	TotalUS int64 `json:"total_us"`
+	tunnel  string
 }
 
 func request(client *http.Client, mode string, id int) (sample, error) {
@@ -146,7 +148,7 @@ func request(client *http.Client, mode string, id int) (sample, error) {
 func replay(mode, scenario string, requests, concurrency int, probe bool) error {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: concurrency}}
 	if scenario == "transfer" {
-		client = transferClient(concurrency)
+		client = transferClient()
 	}
 	defer client.CloseIdleConnections()
 	if probe {
@@ -160,14 +162,19 @@ func replay(mode, scenario string, requests, concurrency int, probe bool) error 
 	for worker := 0; worker < concurrency; worker++ {
 		group.Go(func() {
 			var data []byte
-			if scenario == "transfer" {
+			sender := client
+			if scenario == "transfer" || scenario == "transfer-independent" {
 				data = make([]byte, len(block))
+			}
+			if scenario == "transfer-independent" {
+				sender = transferClient()
+				defer sender.CloseIdleConnections()
 			}
 			for id := worker; id < requests; id += concurrency {
 				var err error
 				switch scenario {
-				case "transfer":
-					results[id], err = transfer(client, id, data)
+				case "transfer", "transfer-independent":
+					results[id], err = transfer(sender, id, data)
 				case "denied", "connect":
 					results[id], err = connectRequest(scenario, id)
 				default:
@@ -186,10 +193,33 @@ func replay(mode, scenario string, requests, concurrency int, probe bool) error 
 	for err := range errors {
 		return err
 	}
+	var counts []int
+	if scenario == "transfer" || scenario == "transfer-independent" {
+		byTunnel := make(map[string]int)
+		for _, result := range results {
+			byTunnel[result.tunnel]++
+		}
+		for _, count := range byTunnel {
+			counts = append(counts, count)
+		}
+		slices.Sort(counts)
+		expected := []int{requests}
+		if scenario == "transfer-independent" {
+			expected = make([]int, min(requests, concurrency))
+			for worker := range expected {
+				expected[worker] = (requests + concurrency - 1 - worker) / concurrency
+			}
+			slices.Sort(expected)
+		}
+		if !slices.Equal(counts, expected) {
+			return fmt.Errorf("%s served %v objects per tunnel, wanted %v", scenario, counts, expected)
+		}
+	}
 	return json.NewEncoder(os.Stdout).Encode(struct {
-		ElapsedUS int64    `json:"elapsed_us"`
-		Samples   []sample `json:"samples"`
-	}{duration.Microseconds(), results})
+		ElapsedUS        int64    `json:"elapsed_us"`
+		Samples          []sample `json:"samples"`
+		ObjectsPerTunnel []int    `json:"objects_per_tunnel,omitempty"`
+	}{duration.Microseconds(), results, counts})
 }
 
 func main() {

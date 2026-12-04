@@ -33,6 +33,10 @@ def main():
     throughput_regressions = []
     for mode in args.modes:
         scenarios = ("denied", "connect", "transfer") if mode == "egress" else ("serial", "concurrent")
+        if mode == "egress" and any(
+            row["scenario"] == "transfer-independent" for record in records for row in record["measurements"]
+        ):
+            scenarios += ("transfer-independent",)
         time_fields = ("elapsed_ms",) if mode == "egress" else ("elapsed_ms", "sse_first_event_ms")
         for scenario in scenarios:
             metrics = {}
@@ -51,7 +55,7 @@ def main():
                     },
                     **(
                         {"mib_per_second": statistics.median(r["mib_per_second"] for r in rows)}
-                        if scenario == "transfer"
+                        if scenario.startswith("transfer")
                         else {}
                     ),
                     **{

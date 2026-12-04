@@ -42,6 +42,7 @@ func serveTransfer() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /object/{id}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Request-ID", r.PathValue("id"))
+		w.Header().Set("Tunnel-ID", r.RemoteAddr)
 		w.Write(block)
 	})
 	return http.ListenAndServeTLS(fixtureAddress+":443", "/data/cert.pem", "/data/key.pem", mux)
@@ -94,12 +95,12 @@ func connectRequest(scenario string, id int) (sample, error) {
 	return sample{ID: id, FirstUS: elapsed, TotalUS: elapsed}, nil
 }
 
-func transferClient(concurrency int) *http.Client {
+func transferClient() *http.Client {
 	proxy, err := url.Parse("http://session-999:" + sessionToken + "@127.0.0.1:3128")
 	if err != nil {
 		panic(err)
 	}
-	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: concurrency}}
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), MaxConnsPerHost: 1}}
 }
 
 func transfer(client *http.Client, id int, data []byte) (sample, error) {
@@ -116,5 +117,9 @@ func transfer(client *http.Client, id int, data []byte) (sample, error) {
 		return sample{}, fmt.Errorf("incorrect object %d, status %d, bytes %d", id, res.StatusCode, len(data))
 	}
 	elapsed := time.Since(start).Microseconds()
-	return sample{ID: id, FirstUS: elapsed, TotalUS: elapsed}, nil
+	tunnel := res.Header.Get("Tunnel-ID")
+	if tunnel == "" || res.ProtoMajor != 2 {
+		return sample{}, fmt.Errorf("object %d used HTTP/%d on tunnel %q", id, res.ProtoMajor, tunnel)
+	}
+	return sample{ID: id, FirstUS: elapsed, TotalUS: elapsed, tunnel: tunnel}, nil
 }

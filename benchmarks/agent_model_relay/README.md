@@ -5,7 +5,7 @@ The two model listeners carry sandbox inference requests to the core over HTTPS.
 ## Workloads
 
 - For each local and cloud relay, the client alternates JSON and server-sent events on POST requests. The local path uses Chat Completions, the cloud path uses Messages and a session grant. The core checks the route, worker identity, authorization, query and request body. The client verifies the complete response, request ID and content type. A separate probe makes the upstream withhold its final event until the client has received the first event through the relay. The serial workload uses 160 requests. The concurrent workload uses 640 requests with eight clients. Each service starts fresh and receives 64 additional warm-up requests. Each measured stream has a fixed 3 ms inter-event pause.
-- The egress proxy receives 160 denied CONNECTs across four clients, evenly split between missing authentication and authenticated sessions requesting an unlisted host. Next, 160 distinct sessions open allowed CONNECTs, each requiring a fresh grant from the synthetic HTTPS core. The transfer workload fetches and byte-checks 2,048 objects of 512 KiB using four clients over reusable CONNECT/TLS sessions, for 1 GiB per round. The 16 warm-up object transfers are excluded.
+- The egress proxy receives 160 denied CONNECTs across four clients, evenly split between missing authentication and authenticated sessions requesting an unlisted host. Next, 160 distinct sessions open allowed CONNECTs, each requiring a fresh grant from the synthetic HTTPS core. Each of two transfer workloads fetches and byte-checks 2,048 objects of 512 KiB with four simultaneous requests, for 1 GiB per workload and round. The shared HTTP/2 transport multiplexes four streams on one CONNECT tunnel. The independent case uses four transports with one CONNECT tunnel each. The TLS origin returns the identity of the accepted socket, and the replay fails if the observed tunnel count or negotiated protocol differs from the requested topology. The 16 warm-up object transfers are excluded.
 - To exercise the proxy's public-address requirement, its client, proxy, grant service and TLS object server share a Docker `--network none` namespace. A short-lived setup process with `NET_ADMIN` adds the fixture address to that namespace's loopback interface. The harness verifies that there is no external IPv4 route. The proxy runs read-only as UID 65534 with all capabilities dropped. Model replay uses an internal Docker bridge so it can also exercise the worker's named listener.
 
 The original Python reference was built from commit `cfd5f149ea230b58c5611e14ed18e03e98bdb9b6`. Round zero captured its behavior before the first Go timing. Later paired comparisons alternate Python/Go, Go/Python and Python/Go. The JSON reports the median of three per-round values alongside each individual round, image IDs and limits. Latency uses nearest-rank percentiles. RSS is a post-workload process snapshot. CPU seconds per 1,000 requests are derived from Linux process user and system ticks, excluding the fixture. The transfer CPU cost is per 1,000 objects.
@@ -26,9 +26,20 @@ The initial integrated build regressed bulk egress p99 from 13.471 to 26.305 ms 
 | Fresh allowed CONNECT | 11.939 → 1.626 ms | 18.414 → 2.735 ms | 415 → 3,994 |
 | 512 KiB object on existing tunnel | 2.096 → 2.538 ms | 2.759 → 3.605 ms | 3,010 → 2,605 |
 
-**The throughput gate fails for sustained TLS transfers.** Python achieved 1,542, 1,505 and 1,500 MiB/s across the three rounds. Go achieved 1,230, 1,325 and 1,303 MiB/s, a 13.5% drop in the median. Go used 0.278 CPU seconds per 1,000 objects versus 0.298 for Python, and 14.54 MiB RSS versus 81.80 MiB. The result applies to this local four-tunnel workload. Every model response, tunnel admission and transferred object passed the contract checks. [Per-round and median results](results/comparison.json) · [Individual request timings](results/samples.jsonl.gz)
+**The throughput gate fails for sustained TLS transfers.** Python achieved 1,542, 1,505 and 1,500 MiB/s across the three rounds. Go achieved 1,230, 1,325 and 1,303 MiB/s, a 13.5% drop in the median. Go used 0.278 CPU seconds per 1,000 objects versus 0.298 for Python, and 14.54 MiB RSS versus 81.80 MiB. A subsequent run instrumented the TLS origin and confirmed that the shared HTTP/2 transport multiplexed four streams on one CONNECT tunnel. Every model response, tunnel admission and transferred object passed the contract checks. [Per-round and median results](results/comparison.json) · [Individual request timings](results/samples.jsonl.gz)
 
 A final trial substituted a reusable 256 KiB userspace copy buffer for Linux splice on the same isolated CPU pairs. Python achieved 1,439, 1,321 and 1,393 MiB/s. Go achieved 1,314, 1,198 and 1,266 MiB/s. The buffered variant reduced median throughput by 9.1% and raised p99 from 2.986 to 4.124 ms, triggering the latency gate. Both copy implementations reduced throughput across all three fixed-CPU pairs. [Buffered comparison](results/buffered-comparison.json) · [Buffered samples](results/buffered-samples.jsonl.gz)
+
+### Verified HTTP/2 tunnel counts
+
+A diagnostic run found 239,742 outgoing TCP segments in the isolated namespace during the reference transfer and 317,886 with Go's standard TCP splice. The follow-up candidate accumulated immediately available data in a kernel pipe of up to 256 KiB and marked intermediate 64 KiB writes with `SPLICE_F_MORE`. The client verified HTTP/2 and the origin-side socket for every object. The three pairs ran serially on exclusive cores in Python/Go, Go/Python and Python/Go order.
+
+| Transfer per arm and round | Objects per tunnel | Throughput, Python → Go | p95, Python → Go | p99, Python → Go |
+| --- | ---: | ---: | ---: | ---: |
+| Four concurrent streams on one CONNECT | 2,048 | 1,522.26 → 1,235.59 MiB/s (−18.8%) | 2.170 → 2.676 ms | 2.666 → 3.575 ms |
+| Four independent CONNECT tunnels | 512 each | 1,880.93 → 1,542.50 MiB/s (−18.0%) | 3.667 → 3.888 ms | 4.739 → 4.703 ms |
+
+Both transfer workloads missed the throughput gate in all three pairs. Denied CONNECT throughput rose from 670 to 6,638 requests/s, and allowed CONNECT throughput from 404 to 4,203 requests/s. The dedicated worker continues to start the Python egress proxy. [Complete topology comparison](results/egress-topology-comparison.json) · [Request samples](results/egress-topology-samples.jsonl.gz)
 
 ## Reproduction
 
@@ -52,3 +63,11 @@ python3 "$bench/summarize.py" "$scratch/rounds" "$scratch/report"
 ```
 
 For a machine with fewer than six logical CPUs, choose two disjoint native CPU sets. The stored initial Python baseline used the shorter workload and no affinity. The benchmark uses Docker permissions to create and remove uniquely named disposable containers and networks. Each run removes its fixtures on exit.
+
+To reproduce the kernel-pipe experiment with the same transfer profiles, copy the candidate source into a disposable build directory. Use the resulting image for the Go egress arm in the paired commands above.
+
+```sh
+cp -R logos-agent/model-relay "$scratch/pipe-batch"
+cp "$bench/testdata/pipe_batch_linux.go" "$scratch/pipe-batch/copy_linux.go"
+docker build -t logos-egress-go:pipe-batch "$scratch/pipe-batch"
+```

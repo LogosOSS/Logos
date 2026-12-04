@@ -168,7 +168,11 @@ def run_mode(args, directory, name, mode, image_id, metadata):
             rounds = []
             evidence = args.out / f"{args.arm}-{args.round}-{mode}"
             with gzip.open(str(evidence) + ".jsonl.gz", "wt", encoding="utf-8") as file:
-                scenarios = (("denied", 160, 4), ("connect", 160, 4), ("transfer", 2048, 4)) if egress else SCENARIOS
+                scenarios = (
+                    (("denied", 160, 4), ("connect", 160, 4), ("transfer", 2048, 4), ("transfer-independent", 2048, 4))
+                    if egress
+                    else SCENARIOS
+                )
                 for scenario, count, concurrent in scenarios:
                     before, _ = proc_snapshot(observer)
                     params = ["-requests", str(count), "-concurrency", str(concurrent)]
@@ -201,8 +205,11 @@ def run_mode(args, directory, name, mode, image_id, metadata):
                                 }
                             ),
                             **(
-                                {"mib_per_second": round(count * 0.5 * 1_000_000 / result["elapsed_us"], 2)}
-                                if scenario == "transfer"
+                                {
+                                    "mib_per_second": round(count * 0.5 * 1_000_000 / result["elapsed_us"], 2),
+                                    "objects_per_tunnel": result["objects_per_tunnel"],
+                                }
+                                if scenario.startswith("transfer")
                                 else {}
                             ),
                         }
