@@ -34,10 +34,8 @@ func (p Postgres) Provider(ctx context.Context, key string) (Admission, error) {
 	return a, err
 }
 func (p Postgres) IsAdmin(ctx context.Context, key string) (bool, error) {
-	var admin bool
-	err := p.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM api_keys k JOIN users u ON u.id=k.user_id
- WHERE k.key_value=$1 AND k.is_active AND k.internal_service IS NULL AND u.role='logos_admin')`, key).Scan(&admin)
-	return admin, err
+	user, err := p.AdminUser(ctx, key)
+	return user != nil, err
 }
 
 type API struct {

@@ -98,16 +98,21 @@ func calibrationParams(skip, models []string) map[string]any {
 	}
 	return p
 }
+
+type calibrationInput struct {
+	Provider *int64 `json:"provider_id"`
+	Model    string `json:"model"`
+}
+
 func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, path string) {
+	var in calibrationInput
+	if o.read(w, q, &in) {
+		o.runCalibration(w, q, path, in)
+	}
+}
+func (o Operations) runCalibration(w http.ResponseWriter, q *http.Request, path string, in calibrationInput) {
 	start := path != "stop_calibration"
 	retry := path == "retry_calibration"
-	var in struct {
-		Provider *int64 `json:"provider_id"`
-		Model    string `json:"model"`
-	}
-	if !o.read(w, q, &in) {
-		return
-	}
 	if in.Provider == nil || retry && strings.TrimSpace(in.Model) == "" {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid provider ID"})
 		return
@@ -230,14 +235,8 @@ func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, path strin
 
 // A revision rejects obsolete worker echoes even when an earlier delivery failed.
 func (p Postgres) ClearUnsupported(ctx context.Context, id int64, model string) (bool, error) {
-	result, err := p.DB.ExecContext(ctx, `UPDATE model_profiles SET profile=profile-'calibration_unsupported'-'calibration_unsupported_reason',
-        sync_revision=sync_revision+1,updated_at=CURRENT_TIMESTAMP
-        WHERE provider_id=$1 AND model_name=$2 AND profile->>'calibration_unsupported' IS NOT NULL`, id, model)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
-	return n > 0, err
+	revision, err := p.ClearUnsupportedRevision(ctx, id, model)
+	return revision != nil, err
 }
 func (o Operations) deliverRetryProfile(ctx context.Context, s *session, model string) error {
 	r := o.Registry

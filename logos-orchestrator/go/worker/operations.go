@@ -17,6 +17,7 @@ import (
 )
 
 type operatorStore interface {
+	rootNodeStore
 	ClearUnsupported(context.Context, int64, string) (bool, error)
 	insights(context.Context, int64, []string) (insightData, error)
 	MarkUnload(context.Context, int64, string, float64, bool) error
@@ -36,6 +37,7 @@ type Operations struct {
 const operatorNode = "POST /internal/logosnode/"
 
 func (o Operations) Routes(m *http.ServeMux) {
+	o.rootNodeRoutes(m)
 	m.HandleFunc(operatorNode+"node_config/insights", o.nodeInsights)
 	for path, check := range map[string]bool{"add": false, "load_status": true} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })
@@ -87,18 +89,22 @@ func (o Operations) workerCommand(ctx context.Context, s *session, action string
 	defer cancel()
 	return o.Registry.command(ctx, s.Provider, action, params, s)
 }
+
+type configurationInput struct {
+	Provider *int64                     `json:"provider_id"`
+	Revision *int64                     `json:"expected_revision"`
+	User     *int64                     `json:"user_id"`
+	Entries  []ConfigEntry              `json:"entries"`
+	Settings map[string]json.RawMessage `json:"settings"`
+}
+
 func (o Operations) configuration(w http.ResponseWriter, r *http.Request, kind string, replace bool) {
-	var in struct {
-		Provider *int64                     `json:"provider_id"`
-		Revision *int64                     `json:"expected_revision"`
-		User     *int64                     `json:"user_id"`
-		Entries  []ConfigEntry              `json:"entries"`
-		Settings map[string]json.RawMessage `json:"settings"`
+	in := configurationInput{Settings: map[string]json.RawMessage{}}
+	if o.read(w, r, &in) {
+		o.applyConfiguration(w, r, kind, replace, in)
 	}
-	in.Settings = map[string]json.RawMessage{}
-	if !o.read(w, r, &in) {
-		return
-	}
+}
+func (o Operations) applyConfiguration(w http.ResponseWriter, r *http.Request, kind string, replace bool, in configurationInput) {
 	if in.Provider == nil || replace && (in.Revision == nil || *in.Revision < 0 || (kind == "node_config" && (in.Entries == nil || len(in.Entries) > 1000)) || kind == "node_settings" && (in.Settings == nil || len(in.Settings) > 32)) {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid node configuration request"})
 		return
