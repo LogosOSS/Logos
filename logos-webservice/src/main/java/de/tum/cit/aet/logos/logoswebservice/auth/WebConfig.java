@@ -41,6 +41,8 @@ public class WebConfig implements WebMvcConfigurer {
                 "/internal/gateway_relay_stats", "/internal/gateway_relay_stats/**",
                 // The deployers of the hosts authenticate with their own key in the controller.
                 "/deployments/deployer/**",
+                // Another Logos reads the deployments with its own token, checked in the controller.
+                "/admin/audit-feed/**",
                 "/v1", "/v1/**", "/openai", "/openai/**", "/jobs", "/jobs/**");
         // Registered after the auth interceptor, so it marks where authentication
         // ends and the controller begins for the request timing log.

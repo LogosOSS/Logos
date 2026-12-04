@@ -121,4 +121,6 @@
     <include file="liquibase/changelog/126_agent_workers.xml"/>
     <include file="liquibase/changelog/127_agent_worker_sessions.xml"/>
     <include file="liquibase/changelog/128_agent_worker_deployer.xml"/>
+    <include file="liquibase/changelog/130_deployment_audit_log.xml"/>
+    <include file="liquibase/changelog/131_audit_peer_deployments.xml"/>
 </databaseChangeLog>

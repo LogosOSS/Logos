@@ -296,6 +296,6 @@ describe('Team permission history navigation', () => {
     ] });
     const component = TestBed.runInInjectionContext(() => new TeamManagement());
     component.viewPermissionHistory(42);
-    expect(navigate).toHaveBeenCalledWith(['/permission-audit-log'], { queryParams: { team_id: 42 } });
+    expect(navigate).toHaveBeenCalledWith(['/audit-log'], { queryParams: { team_id: 42 } });
   });
 });

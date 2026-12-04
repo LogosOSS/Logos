@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- The Audit Log of one Logos can list the deployments of other Logos, such as Dev and Test on Prod. This Logos
+         asks each of them for its new deployments and keeps a copy here, so that the history outlives a rebuild of the
+         other Logos.
+
+         A copy has its own table and no foreign key. It is not a plan: nothing in Logos acts on it, and the check for a
+         running deployment of this Logos does not see it. `peer` is the label that this Logos gives the other one
+         (its host name), never a value that the other one sent. `remote_id` is the id of the plan there.
+
+         What a deployment records at its start (number, tag, initiator, time) is written once. Its outcome follows the
+         other Logos, because it can change there after the plan was closed: a deployer that reports late turns a plan
+         that timed out into one that succeeded. -->
+    <changeSet id="131-peer-deployments" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE IF NOT EXISTS peer_deployments (
+                id BIGSERIAL PRIMARY KEY,
+                peer VARCHAR(255) NOT NULL,
+                remote_id UUID NOT NULL,
+                number BIGINT NOT NULL,
+                tag VARCHAR(128) NOT NULL,
+                status VARCHAR(16) NOT NULL
+                    CHECK (status IN ('running', 'succeeded', 'failed', 'rolled_back')),
+                initiator VARCHAR(200) NOT NULL,
+                abandoned_by VARCHAR(200) NULL,
+                failure VARCHAR(40) NULL,
+                failed_deployer VARCHAR(100) NULL,
+                failure_message VARCHAR(300) NULL,
+                created_at TIMESTAMPTZ NOT NULL,
+                finished_at TIMESTAMPTZ NULL,
+                first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                CONSTRAINT uq_peer_deployments_remote UNIQUE (peer, remote_id)
+            );
+
+            -- The Audit Log lists newest first.
+            CREATE INDEX IF NOT EXISTS idx_peer_deployments_created
+                ON peer_deployments (created_at DESC, id DESC);
+        ]]></sql>
+        <rollback>
+            <sql>DROP TABLE IF EXISTS peer_deployments;</sql>
+        </rollback>
+    </changeSet>
+
+    <!-- How far each other Logos was read, and how the last try went. A peer stays here when it leaves the settings, so
+         that its copies keep a name in the Audit Log. `watermark` is the newest activity of the other Logos that was
+         read; the next read starts a few minutes before it. -->
+    <changeSet id="131-peer-sync-state" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE IF NOT EXISTS peer_sync_state (
+                peer VARCHAR(255) PRIMARY KEY,
+                watermark TIMESTAMPTZ NULL,
+                last_attempt_at TIMESTAMPTZ NULL,
+                last_success_at TIMESTAMPTZ NULL,
+                last_error VARCHAR(200) NULL
+            );
+        ]]></sql>
+        <rollback>
+            <sql>DROP TABLE IF EXISTS peer_sync_state;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

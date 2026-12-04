@@ -399,6 +399,18 @@ services:
       LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
       LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
+      # The address of this Logos. Each deployment records it, so that the Audit Log says where it ran.
+      LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
+      # Audit Log of other Logos: empty means off. See the prod docker-compose.yaml for what each value does.
+      LOGOS_AUDIT_PEER_TOKEN: "${LOGOS_AUDIT_PEER_TOKEN:-}"
+      LOGOS_AUDIT_PEER_1_URL: "${LOGOS_AUDIT_PEER_1_URL:-}"
+      LOGOS_AUDIT_PEER_1_TOKEN: "${LOGOS_AUDIT_PEER_1_TOKEN:-}"
+      LOGOS_AUDIT_PEER_2_URL: "${LOGOS_AUDIT_PEER_2_URL:-}"
+      LOGOS_AUDIT_PEER_2_TOKEN: "${LOGOS_AUDIT_PEER_2_TOKEN:-}"
+      LOGOS_AUDIT_PEER_3_URL: "${LOGOS_AUDIT_PEER_3_URL:-}"
+      LOGOS_AUDIT_PEER_3_TOKEN: "${LOGOS_AUDIT_PEER_3_TOKEN:-}"
+      LOGOS_AUDIT_PEER_4_URL: "${LOGOS_AUDIT_PEER_4_URL:-}"
+      LOGOS_AUDIT_PEER_4_TOKEN: "${LOGOS_AUDIT_PEER_4_TOKEN:-}"
       # See prod docker-compose.yaml for why this must be set: browsers send an
       # Origin on POST/WebSocket even same-origin, so an empty allowlist makes the
       # CorsFilter reject every POST/WS. Default to the dev UI origin (Traefik UI

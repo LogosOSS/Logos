@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- The Audit Log lists deployments next to permission changes. It reads `deployment_plans`.
+
+         `environment` is the host name of the Logos that started the plan (LOGOS_DOMAIN). A Logos deploys only itself,
+         so the plans of one Logos carry one value; it lets a copy of the history say where it comes from. Plans from
+         before this changelog have none. -->
+    <changeSet id="130-deployment-plan-environment" author="logos">
+        <sql>ALTER TABLE deployment_plans ADD COLUMN IF NOT EXISTS environment VARCHAR(255) NULL;</sql>
+        <rollback>
+            <sql>ALTER TABLE deployment_plans DROP COLUMN IF EXISTS environment;</sql>
+        </rollback>
+    </changeSet>
+
+    <!-- The history has to outlive a configuration import. The import truncates `users` and `providers` with CASCADE,
+         and TRUNCATE ... CASCADE ignores ON DELETE SET NULL: it empties every table that references them, even through
+         a nullable column, and a plan went with the users. A plan keeps the id and the name of its initiator and a step
+         keeps the id and the name of its deployer, the way the permission audit log keeps its snapshots, so no foreign
+         key is needed to show them. A deployer that is deleted leaves a step whose `deployer_id` points at no row. Every
+         read of that column compares it with the id of a deployer that exists.
+
+         The constraints are found by what they connect, not by name. -->
+    <changeSet id="130-deployment-history-keeps-its-rows" author="logos">
+        <sql splitStatements="false"><![CDATA[
+            DO $$
+            DECLARE
+                fk RECORD;
+            BEGIN
+                FOR fk IN
+                    SELECT conrelid::regclass::text AS table_name, conname
+                    FROM pg_constraint
+                    WHERE contype = 'f'
+                      AND ((conrelid = 'deployment_plans'::regclass AND confrelid = 'users'::regclass)
+                        OR (conrelid = 'deployment_steps'::regclass AND confrelid = 'deployers'::regclass))
+                LOOP
+                    EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', fk.table_name, fk.conname);
+                END LOOP;
+            END
+            $$;
+        ]]></sql>
+        <rollback>
+            <sql><![CDATA[
+                ALTER TABLE deployment_plans ADD CONSTRAINT deployment_plans_initiator_user_id_fkey
+                    FOREIGN KEY (initiator_user_id) REFERENCES users(id) ON DELETE SET NULL NOT VALID;
+                ALTER TABLE deployment_steps ADD CONSTRAINT deployment_steps_deployer_id_fkey
+                    FOREIGN KEY (deployer_id) REFERENCES deployers(id) ON DELETE SET NULL NOT VALID;
+            ]]></sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
