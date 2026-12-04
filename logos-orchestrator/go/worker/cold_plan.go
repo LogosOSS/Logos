@@ -267,13 +267,7 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, model st
 	if !ok {
 		return nil
 	}
-	kv["enable_sleep_mode"] = true
-	if tp > 1 {
-		kv["tensor_parallel_size"] = tp
-		if profile.Eager == nil || *profile.Eager {
-			kv["enforce_eager"] = true
-		}
-	}
+	servingOptions(kv, profile, tp, model)
 	slices.Sort(ids)
 	devices := make([]string, tp)
 	for i, id := range ids {
