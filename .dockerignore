@@ -22,6 +22,7 @@
 !logos-agent/pyproject.toml
 !logos-agent/uv.lock
 !logos-agent/app
+!logos-agent/go/prompts
 !logos-agent/model-relay/go.mod
 !logos-agent/model-relay/*.go
 !logos-agent/model-relay/cmd/agent-health/*.go

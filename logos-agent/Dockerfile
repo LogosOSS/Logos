@@ -61,6 +61,7 @@ COPY --from=builder /opt/venv /opt/venv
 
 WORKDIR /srv
 COPY logos-agent/app ./app
+COPY logos-agent/go/prompts ./go/prompts
 
 # The service needs the Docker socket to create session containers, which is a
 # privileged capability: it runs as root inside its own container for that

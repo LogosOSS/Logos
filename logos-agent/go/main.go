@@ -23,6 +23,8 @@ import (
 )
 
 type store interface {
+	loadInstructions(context.Context) (instructionView, error)
+	storeInstructions(context.Context, instructionUpdate, string) error
 	localModels(context.Context) localPolicy
 	cloudChoices(context.Context) ([]cloudChoice, error)
 	inferenceSelection(context.Context) (selection, error)
@@ -48,13 +50,14 @@ type store interface {
 }
 
 type agentAPI struct {
-	orchestrator *http.Client
-	auth         operatorAuth
-	store        store
-	models       map[string]*http.Transport
-	commands     workerCommands
-	contact      contactLog
-	watchers     eventWatchers
+	instructionCache instructionCache
+	orchestrator     *http.Client
+	auth             operatorAuth
+	store            store
+	models           map[string]*http.Transport
+	commands         workerCommands
+	contact          contactLog
+	watchers         eventWatchers
 }
 
 func setting(name, fallback string) string {
@@ -109,7 +112,7 @@ func newAPI(s store, sockets string) *agentAPI {
 			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
 		}
 	}
-	return &agentAPI{orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
+	return &agentAPI{instructionCache: instructionCache{state: defaultInstructions()}, orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
 }
 
 func (a *agentAPI) close() {
@@ -137,6 +140,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "ok"
 		}
 		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	if r.URL.Path == "/instructions" {
+		a.instructions(w, r)
 		return
 	}
 	if r.URL.Path == "/models" || r.URL.Path == "/inference-settings" {
