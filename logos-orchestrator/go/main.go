@@ -20,6 +20,7 @@ import (
 
 	_ "github.com/lib/pq"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/profiles"
 	"logos.local/orchestrator/worker"
 )
 
@@ -86,6 +87,12 @@ func run(ctx context.Context) error {
 	pg := worker.Postgres{DB: db}
 	api := &worker.API{Registrar: pg, NodeSettings: pg, NodeConfig: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
 		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
+	api.Profiles = profiles.Store{DB: db}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_SHARED_PROFILES"))) {
+	case "0", "false", "no", "off":
+	default:
+		api.ShareProfiles = true
+	}
 	api.Registry.Capabilities = pg
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {

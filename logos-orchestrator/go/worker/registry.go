@@ -44,6 +44,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	profileLocks [32]sync.Mutex
 	Capabilities CapabilityStore
 	ProbeLogs    ProbeWriter
 	StreamLimits StreamLimits
@@ -55,6 +56,7 @@ type Registry struct {
 }
 
 type session struct {
+	calibration   calibrationProgress
 	catalogSynced bool
 	connected     time.Time
 	calibrating   bool
@@ -70,23 +72,26 @@ type session struct {
 }
 
 type Frame struct {
-	Calibrating  *bool                      `json:"calibrating"`
-	Chunk        string                     `json:"chunk_b64"`
-	StatusCode   int                        `json:"status_code"`
-	Body         json.RawMessage            `json:"body"`
-	Actions      []string                   `json:"actions"`
-	Type         string                     `json:"type"`
-	ID           string                     `json:"cmd_id"`
-	Worker       string                     `json:"worker_id"`
-	Capabilities []string                   `json:"capabilities_models"`
-	Configured   []string                   `json:"configured_models"`
-	Runtime      map[string]json.RawMessage `json:"runtime"`
-	Event        json.RawMessage            `json:"event"`
-	Result       json.RawMessage            `json:"result"`
-	Success      bool                       `json:"success"`
-	Error        string                     `json:"error"`
-	Reason       string                     `json:"reason_code"`
-	Errors       []string                   `json:"errors"`
+	Replay           bool                       `json:"replay"`
+	CalibratingModel string                     `json:"calibrating_model"`
+	PendingSnapshots []string                   `json:"pending_snapshots"`
+	Calibrating      *bool                      `json:"calibrating"`
+	Chunk            string                     `json:"chunk_b64"`
+	StatusCode       int                        `json:"status_code"`
+	Body             json.RawMessage            `json:"body"`
+	Actions          []string                   `json:"actions"`
+	Type             string                     `json:"type"`
+	ID               string                     `json:"cmd_id"`
+	Worker           string                     `json:"worker_id"`
+	Capabilities     []string                   `json:"capabilities_models"`
+	Configured       []string                   `json:"configured_models"`
+	Runtime          map[string]json.RawMessage `json:"runtime"`
+	Event            json.RawMessage            `json:"event"`
+	Result           json.RawMessage            `json:"result"`
+	Success          bool                       `json:"success"`
+	Error            string                     `json:"error"`
+	Reason           string                     `json:"reason_code"`
+	Errors           []string                   `json:"errors"`
 }
 
 func NewRegistry(stale time.Duration) *Registry {
@@ -256,6 +261,15 @@ func (r *Registry) receive(s *session, f Frame) error {
 		}
 		if f.Type == "hello" {
 			s.canCancel = slices.Contains(f.Actions, "cancel_command")
+			s.calibration.model = f.CalibratingModel
+			for _, name := range f.PendingSnapshots {
+				if name != "" {
+					if s.calibration.pending == nil {
+						s.calibration.pending = map[string]time.Time{}
+					}
+					s.calibration.pending[name] = time.Now().Add(time.Minute)
+				}
+			}
 		}
 		if f.Capabilities != nil {
 			names := modelNames(f.Capabilities)
@@ -278,6 +292,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 	case "heartbeat", "stream_start":
 	case "event":
 		if len(f.Event) > 0 && f.Event[0] == '{' {
+			if !f.Replay {
+				s.noteCalibration(f.Event)
+			}
 			const maxEvents = 500
 			if len(s.Events) == maxEvents {
 				s.Events = append(s.Events[:0], s.Events[1:]...)

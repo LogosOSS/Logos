@@ -40,6 +40,8 @@ func (p Postgres) IsAdmin(ctx context.Context, key string) (bool, error) {
 }
 
 type API struct {
+	Profiles       ModelProfileStore
+	ShareProfiles  bool
 	NodeConfig     NodeConfigStore
 	NodeSettings   NodeSettingsStore
 	Registrar      Registrar
@@ -51,6 +53,9 @@ type API struct {
 }
 
 func (a *API) Routes(m *http.ServeMux) {
+	m.HandleFunc("POST "+nodePath+"model-profiles", func(w http.ResponseWriter, r *http.Request) { a.modelProfiles(w, r, false) })
+	m.HandleFunc("POST "+nodePath+"calibration-reservation", func(w http.ResponseWriter, r *http.Request) { a.modelProfiles(w, r, true) })
+
 	m.HandleFunc("POST "+nodePath+"node-config/get", a.adminNodeConfig)
 	m.HandleFunc("POST "+nodePath+"node-config", func(w http.ResponseWriter, r *http.Request) { a.nodeConfig(w, r, false) })
 	m.HandleFunc("POST "+nodePath+"node-config/import", func(w http.ResponseWriter, r *http.Request) { a.nodeConfig(w, r, true) })

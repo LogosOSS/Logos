@@ -52,6 +52,11 @@ def run(args, scratch):
         name = "warm-stack-" + random
         with database(args, "logos_migration_inference_" + random) as dsn, contextlib.ExitStack() as stack:
             common = ["--network", args.network, "--cpus", "2", "-e", "HF_HUB_OFFLINE=1"]
+            controller = args.orchestrator_image
+            server_code = ["-v", str(reference) + ":/app/src:ro"]
+            if arm == "go" and args.native_orchestrator:
+                controller = args.native_orchestrator
+                server_code = []
             stack.enter_context(
                 container(
                     name,
@@ -61,8 +66,7 @@ def run(args, scratch):
                         "2g",
                         "--cpuset-cpus",
                         args.controller_cpus,
-                        "-v",
-                        str(reference) + ":/app/src:ro",
+                        *server_code,
                         "-e",
                         "LOGOS_DB_URL=" + dsn,
                         "-e",
@@ -77,7 +81,7 @@ def run(args, scratch):
                         "LOGOS_RESIDENCY_POLICY=simple",
                         "-e",
                         "LOGOS_CAPACITY_PLANNER_ENABLED=true",
-                        args.orchestrator_image,
+                        controller,
                     ],
                 )
             )
@@ -135,7 +139,7 @@ def run(args, scratch):
                 "-v",
                 str(scratch) + ":/out",
                 "-v",
-                str(HERE / "client.py") + ":/client.py:ro",
+                str(HERE / ("inventory_client.py" if args.inventory else "client.py")) + ":/client.py:ro",
                 "--entrypoint",
                 "python",
                 args.orchestrator_image,
@@ -149,7 +153,14 @@ def run(args, scratch):
                 *(["--samples", "4", "--warmup", "2", "--blocks", "1"] if args.smoke else []),
             )
             data = json.loads(output.read_text())
-            print(f"{arm}: checked and settled {data['settled_requests']} requests", flush=True)
+            print(
+                (
+                    f"{arm}: checked {data['checked_requests']} worker inventory reads"
+                    if args.inventory
+                    else f"{arm}: checked and settled {data['settled_requests']} requests"
+                ),
+                flush=True,
+            )
             runs.append({"arm": arm, **data})
     return runs
 
@@ -162,6 +173,8 @@ def quantile(values, q):
 
 
 def report(args, runs):
+    if args.inventory:
+        return inventory_report(args, runs)
     rounds = []
     for run in runs:
         result = {"arm": run["arm"], "settled_requests": run["settled_requests"]}
@@ -209,6 +222,59 @@ def report(args, runs):
     return bool(regressions)
 
 
+def inventory_report(args, runs):
+    rounds = []
+    for run in runs:
+        timings = run["latency_ns"]
+        rounds.append(
+            {
+                "arm": run["arm"],
+                "p50_ms": quantile(timings, 0.5),
+                "p95_ms": quantile(timings, 0.95),
+                "p99_ms": quantile(timings, 0.99),
+                "reads_per_second": len(timings) * 1e9 / run["elapsed_ns"],
+                "checked_requests": run["checked_requests"],
+            }
+        )
+    median = {
+        arm: {
+            key: statistics.median(r[key] for r in rounds if r["arm"] == arm)
+            for key in ("p50_ms", "p95_ms", "p99_ms", "reads_per_second")
+        }
+        for arm in {r["arm"] for r in rounds}
+    }
+    regressions = []
+    if not args.smoke:
+        for metric in ("p95_ms", "p99_ms"):
+            py, go = median["python"][metric], median["go"][metric]
+            if go > max(py + 1, py * 1.1):
+                regressions.append(metric)
+        if median["go"]["reads_per_second"] < 0.9 * median["python"]["reads_per_second"]:
+            regressions.append("reads_per_second")
+    args.output.mkdir(parents=True, exist_ok=True)
+    with gzip.open(args.output / "samples.json.gz", "wt") as f:
+        json.dump(runs, f)
+    full = {
+        "base": subprocess.check_output(["git", "-C", REPO, "rev-parse", args.base], text=True).strip(),
+        "median": median,
+        "runs": rounds,
+        "regressions": regressions,
+        "cpu_sets": {k: getattr(args, k + "_cpus") for k in ("controller", "worker", "client")},
+        "images": {
+            k: docker("image", "inspect", "-f", "{{.Id}}", v)
+            for k, v in (
+                ("python_controller", args.orchestrator_image),
+                ("go_controller", args.native_orchestrator or args.orchestrator_image),
+                ("worker_fixture", args.worker_image),
+            )
+        },
+        "native_worker_sha256": hashlib.sha256(args.candidate.read_bytes()).hexdigest(),
+    }
+    (args.output / "results.json").write_text(json.dumps(full, indent=2) + "\n")
+    print(json.dumps(median))
+    return bool(regressions)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("base", "network", "db-container", "worker-image", "orchestrator-image"):
@@ -218,6 +284,10 @@ if __name__ == "__main__":
     parser.add_argument("--controller-cpus", default="12,13")
     parser.add_argument("--worker-cpus", default="6,7")
     parser.add_argument("--client-cpus", default="8,9")
+    parser.add_argument("--native-orchestrator", help="Run this Go orchestrator image on the native arm")
+    parser.add_argument(
+        "--inventory", action="store_true", help="Compare the authenticated worker startup and live inventory"
+    )
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:

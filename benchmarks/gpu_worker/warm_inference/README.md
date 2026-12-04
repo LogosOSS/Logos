@@ -41,3 +41,16 @@ python3 benchmarks/gpu_worker/warm_inference/measure.py \
 ```
 
 Choose three disjoint CPU pairs available in your Docker engine. Worker and simulator share the worker pair. Add `--smoke` to validate the native arm using six routed requests before the full run. Each run removes its own transient containers and database. These results cover a warmed, simulated lane and serial streaming requests.
+
+## Fully native worker inventory
+
+With `--inventory --native-orchestrator "$GO_ORCHESTRATOR_IMAGE"` the Python arm runs the reference orchestrator and worker. The Go arm runs both native services. They authenticate, import their configuration, fetch the five seeded model profiles and establish a live WebSocket. The client checks model identity and profile presence on every authorized request and verifies that a developer key cannot read the operator inventory. Three pairs each use 400 checked requests per arm, at up to eight in flight, plus 50 excluded warm-ups. For this comparison the controller used CPUs 12–13, the worker 0–1 and the client 10–11.
+
+| Live operator inventory | Python | Go |
+| --- | ---: | ---: |
+| p50 | 6.27 ms | 2.82 ms |
+| p95 | 9.14 ms | 4.47 ms |
+| p99 | 10.52 ms | 9.49 ms |
+| Reads/s | 875 | 1,634 |
+
+[Matched native stack comparison](results/native-inventory/results.json) · [Individual reads](results/native-inventory/samples.json.gz)

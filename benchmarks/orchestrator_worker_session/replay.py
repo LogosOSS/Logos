@@ -34,6 +34,55 @@ async def serve_worker(socket):
             )
 
 
+async def check_profiles(client, node):
+    shared = {"shared_key": node["shared_key"]}
+    model = "fixture/probe"
+    key = f"synthetic-worker-profile-{node['provider_id']}"
+    expected = {
+        "tensor_parallel_size": 2,
+        "residency_source": "calibrated",
+        "calibrated_footprint_mb": 90,
+        "calibration_max_model_len": 8192,
+        "min_kv_cache_mb": 1024,
+        "max_kv_cache_mb": 2048,
+    }
+    with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO model_calibrations(model_name,calibration_key_hash,source_provider_id,profile,calibrated_at)
+            VALUES(%s,%s,%s,%s::jsonb,CURRENT_TIMESTAMP) RETURNING id""",
+            (model, key, ADMIN["provider_id"], json.dumps(expected)),
+        )
+        snapshot = cursor.fetchone()[0]
+        connection.commit()
+        try:
+            request = shared | {"calibration_key_hashes": {model: key}, "slice_gpu_counts": {model: 2}}
+            response = await client.post(PREFIX + "model-profiles", json=request)
+            response.raise_for_status()
+            actual = response.json()["profiles"][model]
+            if actual != expected | {
+                "calibration_id": snapshot,
+                "sync_revision": 1,
+                "calibration_origin": "shared",
+                "calibration_stale": False,
+                "base_residency_mb": 90,
+            }:
+                raise ValueError(f"shared calibration mismatch: {actual}")
+            reserved = await client.post(
+                PREFIX + "calibration-reservation",
+                json=shared | {"model_name": model, "calibration_key_hash": key, "slice_gpu_count": 2},
+            )
+            reserved.raise_for_status()
+            if reserved.json()["profiles"] != {model: actual}:
+                raise ValueError("reservation lost current model profile")
+            smaller = await client.post(PREFIX + "model-profiles", json=request | {"slice_gpu_counts": {model: 1}})
+            smaller.raise_for_status()
+            if smaller.json()["profiles"][model] != {"sync_revision": 2}:
+                raise ValueError("node kept a shared profile too large for its GPU count")
+        finally:
+            cursor.execute("DELETE FROM model_calibrations WHERE id=%s AND calibration_key_hash=%s", (snapshot, key))
+            connection.commit()
+
+
 async def check_registration(client):
     payload = {
         "logos_key": ADMIN["logos_key"],
@@ -109,6 +158,7 @@ async def check_registration(client):
             stored = await client.post(PREFIX + "node-settings", json=worker_key)
             if stored.json() != {"revision": 1, "yaml_imported": True, "settings": settings}:
                 raise ValueError("settings import altered worker configuration or revision")
+            await check_profiles(client, provider)
             if authenticated.json()["worker_id"] != "migration-registration-fixture":
                 raise ValueError("registration issued an unusable shared key")
         finally:
