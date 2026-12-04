@@ -120,22 +120,26 @@ func (a *agentAPI) instructions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	cache := &a.instructionCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	ctx := r.Context()
 	if r.Method == "PUT" {
-		if err := a.store.storeInstructions(ctx, update, p.name); err != nil {
+		if err := a.store.storeInstructions(r.Context(), update, p.name); err != nil {
 			http.Error(w, "Internal Server Error", 500)
 			return
 		}
-		cache.expires = time.Time{}
 	}
-	if !time.Now().Before(cache.expires) {
+	respond(w, 200, a.currentInstructions(r.Context(), r.Method == "PUT"))
+}
+
+func (a *agentAPI) currentInstructions(ctx context.Context, refresh bool) instructionView {
+	cache := &a.instructionCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if refresh || !time.Now().Before(cache.expires) {
 		if fresh, err := a.store.loadInstructions(ctx); err == nil {
 			cache.state = fresh
 			cache.expires = time.Now().Add(5 * time.Second)
+		} else if refresh {
+			cache.expires = time.Time{}
 		}
 	}
-	respond(w, 200, cache.state)
+	return cache.state
 }

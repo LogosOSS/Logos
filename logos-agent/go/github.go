@@ -46,7 +46,7 @@ func (g *gitHubClient) read(ctx context.Context, path, token string, dest any) e
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return fmt.Errorf("GitHub returned HTTP %d", response.StatusCode)
+		return gitStatus(response.StatusCode)
 	}
 	return json.NewDecoder(response.Body).Decode(dest)
 }

@@ -1,0 +1,7 @@
+You have been assigned issue #{{.Number}}. Work on it; the harness opens a pull request with your result.
+
+Issue #{{.Number}}: {{.Title}}
+
+{{.Body}}
+
+{{.Conversation}}That is the whole issue as it stands — you cannot fetch more of it. Scope your change to what the issue asks for: the smallest change that answers it, with tests for what you changed. If the issue is unclear or turns out to be larger than it looks, do the part you are confident about and say plainly in your final message what you left out and why.

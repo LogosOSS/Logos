@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +59,11 @@ func (a *agentAPI) background(ctx context.Context, d database) func() {
 	live, stop := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	if triggersEnabled() {
+		if os.Getenv("LOGOS_AGENT_GITHUB_TOKEN") != "" {
+			workers.Go(func() {
+				a.triggers.loop(live, 2*time.Minute, func(ctx context.Context) (int, error) { return a.pollRepositories(ctx, d, time.Now().UTC()) })
+			})
+		}
 		var analysis analysisSchedule
 		var state pollState
 		workers.Go(func() {
@@ -94,13 +98,7 @@ func (a *agentAPI) triggerStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", 500)
 		return
 	}
-	parallel, err := strconv.ParseInt(setting("LOGOS_AGENT_MAX_PARALLEL_SESSIONS", "10"), 10, 64)
-	if err != nil {
-		parallel = 10
-	}
-	if control.Parallel != nil {
-		parallel = min(parallel, *control.Parallel)
-	}
+	parallel := triggerCeiling(control)
 	a.triggers.mu.Lock()
 	view := map[string]any{"enabled": triggersEnabled(), "polling": a.triggers.polling, "account": setting("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent"), "poll_interval_s": 120, "max_active_sessions": max(0, parallel), "last_pass": a.triggers.lastPass, "queued_total": a.triggers.queued, "last_error": a.triggers.lastError, "active_sessions": count}
 	a.triggers.mu.Unlock()
