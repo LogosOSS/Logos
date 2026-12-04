@@ -26,11 +26,10 @@
 !logos-agent/model-relay/go.mod
 !logos-agent/model-relay/*.go
 !logos-agent/model-relay/cmd/agent-health/*.go
-!logos-agent/workspace/run_session.py
-!logos-agent/workspace/session_activity.py
+!logos-agent/worker/go.mod
+!logos-agent/worker/cmd/workspace
 !logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
-!logos-agent/workspace/logos_github.py
 !logos-agent/workspace/package.json
 !logos-agent/workspace/package-lock.json
 # Compile caches are resolved at image build time for offline session checks.
@@ -50,6 +49,7 @@
 # The E2E node simulator image: the real worker package plus the harness.
 !logos-workernode/requirements-standalone.lock
 !logos-workernode/logos_worker_node
+!logos-workernode/control
 !e2e/harness
 # The node manager image: the package, and the compose files that it carries for the hosts to take out of it (the
 # stack of the core and the worker). No tests, no virtual environment.

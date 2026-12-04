@@ -122,6 +122,24 @@ def sample(command, env):
         started = time.monotonic_ns()
         process = subprocess.Popen(command, env=env, stdout=logs, stderr=subprocess.STDOUT)
 
+        finished = threading.Event()
+        high_water = [0]
+        status_path = PATH(f"/proc/{process.pid}/status")
+
+        def sample_rss():
+            while not finished.is_set():
+                try:
+                    for line in status_path.read_text().splitlines():
+                        if line.startswith("VmHWM:"):
+                            high_water[0] = max(high_water[0], int(line.split()[1]))
+                            break
+                except (FileNotFoundError, ProcessLookupError):
+                    break
+                finished.wait(0.001)
+
+        observer = threading.Thread(target=sample_rss)
+        observer.start()
+
         def timed_out(*_):
             process.kill()
 
@@ -130,9 +148,11 @@ def sample(command, env):
         try:
             _, status, usage = os.wait4(process.pid, 0)
         finally:
+            elapsed = (time.monotonic_ns() - started) / 1e6
+            finished.set()
+            observer.join()
             signal.alarm(0)
         process.returncode = os.waitstatus_to_exitcode(status)
-        elapsed = (time.monotonic_ns() - started) / 1e6
         if process.returncode:
             logs.seek(0)
             raise RuntimeError(logs.read().decode(errors="replace")[-6000:])
@@ -142,6 +162,7 @@ def sample(command, env):
         "wall_ms": elapsed,
         "cpu_ms": 1000 * (usage.ru_utime + usage.ru_stime),
         "max_rss_kib": usage.ru_maxrss,
+        "process_hwm_kib": high_water[0],
     }
 
 
