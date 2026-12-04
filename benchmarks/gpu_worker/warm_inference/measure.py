@@ -98,8 +98,35 @@ def run(args, scratch, *, workload=None, native_protocols=False):
             if arm == "go" and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
+            trust = []
             if getattr(args, "cloud_peer", None):
                 peer = name + "-cloud"
+                cert, key = scratch / "provider.pem", scratch / "provider.key"
+                subprocess.run(
+                    [
+                        "openssl",
+                        "req",
+                        "-x509",
+                        "-newkey",
+                        "rsa:2048",
+                        "-nodes",
+                        "-days",
+                        "1",
+                        "-subj",
+                        "/CN=" + peer,
+                        "-addext",
+                        "subjectAltName=DNS:" + peer,
+                        "-keyout",
+                        str(key),
+                        "-out",
+                        str(cert),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                key.chmod(0o644)
+                trust = ["-e", "SSL_CERT_FILE=/fixture-ca.pem", "-v", str(cert) + ":/fixture-ca.pem:ro"]
                 stack.enter_context(
                     container(
                         peer,
@@ -111,11 +138,19 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                             args.worker_cpus,
                             "-v",
                             str(args.cloud_peer.resolve()) + ":/peer:ro",
+                            "-v",
+                            str(cert) + ":/fixture-server.pem:ro",
+                            "-v",
+                            str(key) + ":/fixture-server.key:ro",
                             "--entrypoint",
                             "/peer",
                             args.orchestrator_image,
                             "-listen",
                             ":29100",
+                            "-tls-cert",
+                            "/fixture-server.pem",
+                            "-tls-key",
+                            "/fixture-server.key",
                         ],
                     )
                 )
@@ -130,7 +165,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                         "-v",
                         "ON_ERROR_STOP=1",
                         "-v",
-                        "origin=http://" + peer + ":29100",
+                        "origin=https://" + peer + ":29100",
                         "-U",
                         "postgres",
                         "-d",
@@ -156,6 +191,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                             "LOGOS_INTERNAL_SECRET=warm-lane-replay",
                             "-e",
                             "LOGOS_ORCHESTRATOR_URL=http://" + name + ":8080",
+                            *trust,
                             args.batch_gateway,
                         ],
                     )
@@ -171,6 +207,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                         "--cpuset-cpus",
                         args.controller_cpus,
                         *server_code,
+                        *trust,
                         "-e",
                         "LOGOS_DB_URL=" + dsn,
                         "-e",
@@ -421,6 +458,11 @@ def inventory_report(args, runs):
                 "p99_ms": quantile(timings, 0.99),
                 rate: len(timings) * 1e9 / run["elapsed_ns"],
                 "checked_requests": run["checked_requests"],
+                **(
+                    {"unselected_model_succeeded": run["unselected_model_succeeded"]}
+                    if getattr(args, "cloud_peer", None)
+                    else {}
+                ),
             }
         )
     median = {
@@ -438,6 +480,10 @@ def inventory_report(args, runs):
                 regressions.append(metric)
         if median["go"][rate] < 0.9 * median["python"][rate]:
             regressions.append(rate)
+    if getattr(args, "cloud_peer", None) and any(
+        r["arm"] == "go" and not r["unselected_model_succeeded"] for r in runs
+    ):
+        regressions.append("unselected_model_succeeded")
     args.output.mkdir(parents=True, exist_ok=True)
     with gzip.open(args.output / "samples.json.gz", "wt") as f:
         json.dump(runs, f)

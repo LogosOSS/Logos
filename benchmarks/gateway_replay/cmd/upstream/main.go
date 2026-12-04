@@ -49,6 +49,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
+	if req.Model == "" && r.Header.Get("Authorization") == "Bearer bench-upstream-key" {
+		http.Error(w, "provider request missing the selected model", 422)
+		return
+	}
 	if req.Model == "bench-cloud-model" {
 		if r.Header.Get("Authorization") != "Bearer bench-upstream-key" || (api == "chat/completions" && req.Stream && !req.Options.Include) {
 			http.Error(w, "cloud credential or stream options mismatch", 403)
@@ -141,7 +145,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 }
 func main() {
 	addr := flag.String("listen", "127.0.0.1:29100", "listen address of the synthetic provider")
+	cert := flag.String("tls-cert", "", "PEM certificate for the synthetic provider")
+	key := flag.String("tls-key", "", "matching TLS private key")
 	flag.Parse()
 	s := http.Server{Addr: *addr, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second}
+	if *cert != "" || *key != "" {
+		log.Fatal(s.ListenAndServeTLS(*cert, *key))
+	}
 	log.Fatal(s.ListenAndServe())
 }

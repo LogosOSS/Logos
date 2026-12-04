@@ -116,3 +116,18 @@ With `--switch --clients 3`, three callers first load Gemma 3 4B, switch to Gemm
 | 12B to 4B, stream complete | 14.634 / 14.638 | 5.581 / 5.581 |
 
 The table shows medians of the three per-arm quantiles. The p50, p95 and p99 checks for first content and completion passed in both directions. [Paired image digests, quantiles and gate](results/switch-native/results.json) · [Per-request measurements and lane states](results/switch-native/samples.json.gz) · [Original Python run](results/switch-before/results.json)
+
+## HTTPS cloud inference
+
+Eight concurrent clients submitted named chat requests to a deterministic local HTTPS provider that validates its credential, selected model and prompt. The Python and Go services each used a fresh database and the same provider binary. Both arms trusted the fixture certificate. The Go controller used the production gateway image. A separate Python run preceded three alternating pairs. Each arm checked all 400 timed requests and 50 warm-ups against the caller, model, provider, eight input tokens, four output tokens and billing-only log policy.
+
+| End-to-end measurement | Python | Go |
+| --- | ---: | ---: |
+| Median p50 | 60.95 ms | 9.45 ms |
+| Median p95 | 78.38 ms | 17.43 ms |
+| Median p99 | 93.12 ms | 29.95 ms |
+| Median throughput | 118.57 req/s | 629.34 req/s |
+
+Each arm also sent one request without a client-selected model. Go supplied the selected model to the provider in all three runs. Python omitted it in all three, and the fixture returned HTTP 422. These six probes were outside the timed sample. The database contained 2,703 successes and three expected errors across the six arms. The timings cover the service path with a local TLS peer. [Python reference](results/cloud/before/results.json) · [Paired runs and image identities](results/cloud/paired/results.json) · [Per-request samples](results/cloud/paired/samples.json.gz)
+
+For this workload, pass `--cloud-peer` with the Linux binary built from `benchmarks/gateway_replay/cmd/upstream`, `--batch-gateway` with the production gateway image, and `--reference-model` with the reference classifier directory to `measure.py`. Start with `--reference-only`, then run all six arms against the same network and database template.
