@@ -46,13 +46,14 @@ One warm-up request runs before measurement. Its result is not part of the measu
 Open **Dataset preview** to show up to 5 example rows.
 **View on Hugging Face** opens the selected dataset variant and split.
 Private datasets, gated datasets and structured conversation columns are not supported by this editor.
-The orchestrator downloads the dataset when the job starts.
+The orchestrator starts GuideLLM for each public dataset benchmark. GuideLLM downloads the dataset when the job starts.
 A small sample size does not necessarily limit the dataset download size.
 
 ### Saved Request Datasets
 
 For a Logos worker, **Customize → Input dataset** also lists saved request datasets for that model.
 Select a dataset to replay all its saved requests. The sample size becomes fixed at the saved request count.
+The Go orchestrator replays these requests directly on the selected worker.
 Each run preserves the source prompts, inference controls and output limits.
 The Hugging Face dataset, prompt column, seed and output-limit controls do not apply to these runs.
 Select **Concurrent** and set **Concurrent requests** to use the same load for each configuration.
