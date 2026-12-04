@@ -467,6 +467,7 @@
       },
       "FleetContainer": {
         "additionalProperties": false,
+        "description": "A running container. `published_ports` and `networks` are None when the source did not report them.",
         "properties": {
           "compose_project": {
             "anyOf": [
@@ -515,6 +516,36 @@
             "title": "Name",
             "type": "string"
           },
+          "networks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Networks"
+          },
+          "published_ports": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FleetPort"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Ports"
+          },
           "repo_digests": {
             "items": {
               "type": "string"
@@ -562,6 +593,111 @@
         "title": "FleetDocker",
         "type": "object"
       },
+      "FleetFirewall": {
+        "additionalProperties": false,
+        "description": "The host's inbound firewall as it is live, in rule order.\n\n`filters_published_ports` says whether these rules also filter ports that containers publish\n(with Docker: rules in its DOCKER-USER chain); None when the source cannot tell. `rules` is None\nwhen the source did not report them, and an empty list when the host has none.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "default_incoming": {
+            "anyOf": [
+              {
+                "enum": [
+                  "allow",
+                  "deny",
+                  "reject"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Incoming"
+          },
+          "filters_published_ports": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filters Published Ports"
+          },
+          "rules": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FleetFirewallRule"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules"
+          }
+        },
+        "required": [
+          "active"
+        ],
+        "title": "FleetFirewall",
+        "type": "object"
+      },
+      "FleetFirewallRule": {
+        "additionalProperties": false,
+        "description": "One inbound rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR.",
+        "properties": {
+          "action": {
+            "enum": [
+              "allow",
+              "deny",
+              "reject",
+              "limit"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{1,5}(:[0-9]{1,5})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "protocol": {
+            "default": "any",
+            "enum": [
+              "tcp",
+              "udp",
+              "any"
+            ],
+            "title": "Protocol",
+            "type": "string"
+          },
+          "source": {
+            "default": "any",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "FleetFirewallRule",
+        "type": "object"
+      },
       "FleetHost": {
         "additionalProperties": false,
         "properties": {
@@ -606,6 +742,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/FleetDocker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "firewall": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FleetFirewall"
               },
               {
                 "type": "null"
@@ -790,6 +936,51 @@
           }
         },
         "title": "FleetOs",
+        "type": "object"
+      },
+      "FleetPort": {
+        "additionalProperties": false,
+        "description": "One published port binding: `host_ip` None means every host interface.",
+        "properties": {
+          "container_port": {
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Container Port",
+            "type": "integer"
+          },
+          "host_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Ip"
+          },
+          "host_port": {
+            "maximum": 65535.0,
+            "minimum": 1.0,
+            "title": "Host Port",
+            "type": "integer"
+          },
+          "protocol": {
+            "default": "tcp",
+            "enum": [
+              "tcp",
+              "udp",
+              "sctp"
+            ],
+            "title": "Protocol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "container_port",
+          "host_port"
+        ],
+        "title": "FleetPort",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1138,6 +1329,95 @@
           "hosts"
         ],
         "title": "InventoryInput",
+        "type": "object"
+      },
+      "NoteInput": {
+        "additionalProperties": false,
+        "description": "A standing fact about part of the fleet. It applies where every scope field it sets matches.\n\nHost and group scope a host; compose project, compose service and image scope its containers.",
+        "properties": {
+          "compose_project": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Project"
+          },
+          "compose_service": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compose Service"
+          },
+          "fact": {
+            "maxLength": 2000,
+            "minLength": 20,
+            "title": "Fact",
+            "type": "string"
+          },
+          "group_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Name"
+          },
+          "group_value": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Value"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          }
+        },
+        "required": [
+          "fact"
+        ],
+        "title": "NoteInput",
         "type": "object"
       },
       "OverrideInput": {
@@ -2742,6 +3022,169 @@
           }
         },
         "summary": "Get Fleet Host",
+        "tags": [
+          "security"
+        ]
+      }
+    },
+    "/security/fleet/notes": {
+      "get": {
+        "operationId": "list_fleet_notes_security_fleet_notes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Fleet Notes Security Fleet Notes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Fleet Notes",
+        "tags": [
+          "security"
+        ]
+      },
+      "post": {
+        "operationId": "create_fleet_note_security_fleet_notes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Fleet Note Security Fleet Notes Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Fleet Note",
+        "tags": [
+          "security"
+        ]
+      }
+    },
+    "/security/fleet/notes/{note_id}": {
+      "delete": {
+        "operationId": "delete_fleet_note_security_fleet_notes__note_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "title": "Note Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Fleet Note Security Fleet Notes  Note Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Fleet Note",
+        "tags": [
+          "security"
+        ]
+      },
+      "put": {
+        "operationId": "update_fleet_note_security_fleet_notes__note_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "note_id",
+            "required": true,
+            "schema": {
+              "title": "Note Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoteInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Update Fleet Note Security Fleet Notes  Note Id  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Fleet Note",
         "tags": [
           "security"
         ]
