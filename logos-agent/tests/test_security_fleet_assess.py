@@ -145,6 +145,19 @@ def test_prompt_states_rules_and_untrusted_data():
         "Do not modify the checkout",
         '"assessment_id"',
         '"questions"',
+        "Attack preconditions",
+        "a matching version alone is never enough",
+        "rate unconfirmed and ask for exactly that",
+        "an absent key means unknown, never none",
+        '"published_ports"',
+        '"networks"',
+        '"peers"',
+        '"filters_published_ports"',
+        "Ports Docker publishes bypass ordinary host firewall rules",
+        '"notes" are standing facts',
+        '"scope" it was written for',
+        "the reported facts win",
+        "never guess what they say",
     ):
         assert phrase in prompt
     for rating in security_fleet.RATINGS:
