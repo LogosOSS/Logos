@@ -3,7 +3,7 @@
   <header class="page-header">
     <div><p class="eyebrow">LOGOS ADMIN · SECURITY OPERATIONS</p><h1>Fleet security</h1>
       <p class="subtitle">Which hosts are critically vulnerable right now, and which facts would disarm a finding.</p></div>
-    <button class="btn" (click)="refresh(true)" [disabled]="loading()">Refresh</button>
+    <button class="btn" (click)="reload()" [disabled]="loading()">Refresh</button>
   </header>
   @if (error()) { <p role="alert" class="notice danger">{{ error() }}</p> }
   @if (loading()) { <p role="status">Loading fleet security…</p> }
@@ -52,6 +52,41 @@
         <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.clean }" /></details>
       <details class="class-unknown"><summary>Unknown: stale / failed / not fully scanned <span>({{ groups.sizes.unknown }})</span></summary>
         <ng-container *ngTemplateOutlet="hostList; context: { $implicit: groups.unknown }" /></details>
+      <details class="class-notes"><summary>Standing facts <span>({{ notes() ? notes()!.length : '…' }})</span></summary>
+        <p class="muted notes-help">Facts that hold for part of the fleet, for example "Only the application connects to this database".
+          The model reads a fact for every finding on the hosts and containers it matches. Adding, changing or deleting a fact rates those findings again and clears their overrides.</p>
+        @if (notesError()) { <p role="alert" class="error-text">{{ notesError() }}</p> }
+        <ul class="plain notes">
+          @for (n of notes() ?? []; track n.id) {
+            <li class="note" [class.editing]="editingNote() === n.id">
+              <p class="note-scope">@for (p of scopeParts(n); track $index) { <span class="scope-chip">{{ p }}</span> }</p>
+              <p class="prose">{{ n.fact }}</p>
+              <small class="muted" [class.no-match]="!n.hosts.length">{{ matchText(n) }} · {{ n.updated_by }} · {{ n.updated_at | date:'MMM d, HH:mm' }}</small>
+              <div class="actions">
+                <button type="button" class="text-btn note-edit" (click)="editNote(n)" [disabled]="busy()" [attr.aria-label]="'Edit the standing fact for ' + scopeLabel(n)">Edit</button>
+                <button type="button" class="text-btn note-delete" (click)="deleteNote(n)" [disabled]="busy()" [attr.aria-label]="'Delete the standing fact for ' + scopeLabel(n)">Delete</button>
+              </div>
+            </li>
+          } @empty { @if (notes()) { <li class="muted">No standing facts yet.</li> } }
+        </ul>
+        <form class="action-form note-form" (ngSubmit)="saveNote()">
+          <h5>{{ editingNote() === null ? 'Add a standing fact' : 'Edit the standing fact' }}</h5>
+          <p>Set a host, a group, a compose project or an image. The fact applies where every field that you set matches.</p>
+          <div class="note-fields">
+            <label>Host<input #noteHost name="host" [(ngModel)]="noteDraft.host" placeholder="app01.example.org" autocomplete="off"></label>
+            <label>Group name<input name="group_name" [(ngModel)]="noteDraft.group_name" list="note-group-keys" placeholder="cluster" autocomplete="off"></label>
+            <label>Group value<input name="group_value" [(ngModel)]="noteDraft.group_value" autocomplete="off"></label>
+            <label>Compose project<input name="compose_project" [(ngModel)]="noteDraft.compose_project" autocomplete="off"></label>
+            <label>Compose service<input name="compose_service" [(ngModel)]="noteDraft.compose_service" autocomplete="off"></label>
+            <label>Image<input name="image" [(ngModel)]="noteDraft.image" placeholder="docker.io/library/postgres" autocomplete="off"></label>
+          </div>
+          <datalist id="note-group-keys">@for (k of groupKeys(); track k) { <option [value]="k"></option> }</datalist>
+          <label>Fact<textarea class="note-fact" name="fact" [(ngModel)]="noteDraft.fact" required minlength="20" maxlength="2000"></textarea></label>
+          @if (noteError()) { <p role="alert" class="notice danger">{{ noteError() }}</p> }
+          <div class="actions"><button class="btn note-save" [disabled]="busy() || !canSaveNote()">{{ editingNote() === null ? 'Add fact' : 'Save fact' }}</button>
+            @if (editingNote() !== null) { <button type="button" class="text-btn note-cancel" (click)="cancelNote()">Cancel</button> }
+            <small>At least {{ minText }} characters and one scope field</small></div>
+        </form></details>
       <details class="class-gaps"><summary>Image coverage gaps <span>({{ overview.gaps.length }})</span></summary>
         <ul class="plain">
           @for (g of overview.gaps; track g.image_id) {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -15,6 +17,9 @@ MAX_CONTAINERS = 300
 MAX_PACKAGES = 300
 MAX_IMAGES = 5000
 MAX_GROUPS = 8
+MAX_PORTS = 100
+MAX_NETWORKS = 20
+MAX_FIREWALL_RULES = 200
 
 
 class Strict(BaseModel):
@@ -33,13 +38,37 @@ class FleetDocker(Strict):
     state: str | None = Field(default=None, max_length=64)
 
 
+class FleetPort(Strict):
+    """One published port binding: `host_ip` None means every host interface."""
+
+    container_port: int = Field(ge=1, le=65535)
+    protocol: Literal["tcp", "udp", "sctp"] = "tcp"
+    host_ip: str | None = None
+    host_port: int = Field(ge=1, le=65535)
+
+    @field_validator("host_ip")
+    @classmethod
+    def address(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        return str(ipaddress.ip_address(value))
+
+
+def _port_order(port: FleetPort) -> tuple:
+    return (port.host_port, port.protocol, port.container_port, port.host_ip or "")
+
+
 class FleetContainer(Strict):
+    """A running container. `published_ports` and `networks` are None when the source did not report them."""
+
     name: str = Field(min_length=1, max_length=200)
     image_ref: str | None = Field(default=None, max_length=500)
     image_id: str = Field(pattern=IMAGE_ID)
     repo_digests: list[str] = Field(default_factory=list, max_length=20)
     compose_project: str | None = Field(default=None, max_length=200)
     compose_service: str | None = Field(default=None, max_length=200)
+    published_ports: list[FleetPort] | None = Field(default=None, max_length=MAX_PORTS)
+    networks: list[str] | None = Field(default=None, max_length=MAX_NETWORKS)
 
     @field_validator("repo_digests")
     @classmethod
@@ -47,6 +76,62 @@ class FleetContainer(Strict):
         if any(len(item) > 500 for item in value):
             raise ValueError("repo_digests entries are limited to 500 characters")
         return value
+
+    @field_validator("published_ports")
+    @classmethod
+    def sorted_ports(cls, value: list[FleetPort] | None) -> list[FleetPort] | None:
+        if value is None:
+            return None
+        return sorted({_port_order(p): p for p in value}.values(), key=_port_order)
+
+    @field_validator("networks")
+    @classmethod
+    def sorted_networks(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if any(not item or len(item) > 200 for item in value):
+            raise ValueError("Network names must be 1 to 200 characters")
+        return sorted(set(value))
+
+
+class FleetFirewallRule(Strict):
+    """One inbound rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR."""
+
+    action: Literal["allow", "deny", "reject", "limit"]
+    protocol: Literal["tcp", "udp", "any"] = "any"
+    port: str | None = Field(default=None, pattern=r"^[0-9]{1,5}(:[0-9]{1,5})?$")
+    source: str = "any"
+
+    @field_validator("port")
+    @classmethod
+    def port_range(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        bounds = [int(part) for part in value.split(":")]
+        if not all(1 <= bound <= 65535 for bound in bounds) or bounds != sorted(bounds):
+            raise ValueError("Ports must be 1 to 65535, a range low:high")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def network(cls, value: str) -> str:
+        if value == "any":
+            return value
+        return str(ipaddress.ip_network(value, strict=False))
+
+
+class FleetFirewall(Strict):
+    """The host's inbound firewall as it is live, in rule order.
+
+    `filters_published_ports` says whether these rules also filter ports that containers publish
+    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell. `rules` is None
+    when the source did not report them, and an empty list when the host has none.
+    """
+
+    active: bool
+    default_incoming: Literal["allow", "deny", "reject"] | None = None
+    filters_published_ports: bool | None = None
+    rules: list[FleetFirewallRule] | None = Field(default=None, max_length=MAX_FIREWALL_RULES)
 
 
 def normalise_host_key(value: str) -> str:
@@ -69,6 +154,7 @@ class FleetHost(Strict):
     kernel: str | None = Field(default=None, max_length=200)
     packages: dict[str, str] = Field(default_factory=dict)
     docker: FleetDocker | None = None
+    firewall: FleetFirewall | None = None
     containers: list[FleetContainer] = Field(default_factory=list, max_length=MAX_CONTAINERS)
 
     @field_validator("key")
@@ -195,3 +281,75 @@ class OverrideInput(Strict):
 
     rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+
+
+@functools.lru_cache(maxsize=4096)
+def image_repository(ref: str | None) -> str | None:
+    """The repository of an image reference, without tag or digest, with Docker Hub's implicit parts.
+
+    `postgres:17`, `library/postgres` and `docker.io/library/postgres@sha256:…` all give
+    `docker.io/library/postgres`.
+    """
+    if not ref:
+        return None
+    name = ref.strip().lower().split("@", 1)[0]
+    head, _, last = name.rpartition("/")
+    if ":" in last:
+        last = last.split(":", 1)[0]
+    parts = [*head.split("/"), last] if head else [last]
+    if len(parts) == 1:
+        parts = ["docker.io", "library", *parts]
+    elif not ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        parts = ["docker.io", *parts]
+    if parts[0] in ("index.docker.io", "registry-1.docker.io"):
+        parts[0] = "docker.io"
+    if parts[0] == "docker.io" and len(parts) == 2:
+        parts.insert(1, "library")
+    return "/".join(parts) or None
+
+
+# A registry host (with an optional port) and at least one path component, as `image_repository` gives it.
+REPOSITORY = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$")
+
+
+Scope = Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class NoteInput(Strict):
+    """A standing fact about part of the fleet. It applies where every scope field it sets matches.
+
+    Host and group scope a host; compose project, compose service and image scope its containers.
+    """
+
+    host: Scope = None
+    group_name: Scope = None
+    group_value: Scope = None
+    compose_project: Scope = None
+    compose_service: Scope = None
+    image: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=500)] = None
+    fact: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+
+    @model_validator(mode="before")
+    @classmethod
+    def blank_is_unset(cls, value):
+        if isinstance(value, dict):
+            return {k: (None if isinstance(v, str) and not v.strip() and k != "fact" else v) for k, v in value.items()}
+        return value
+
+    @model_validator(mode="after")
+    def coherent_scope(self) -> "NoteInput":
+        if self.host is not None:
+            self.host = normalise_host_key(self.host)
+        if self.image is not None:
+            if self.image.lower().startswith("sha256:"):
+                raise ValueError("Image must be a repository such as docker.io/library/postgres, not an image ID")
+            self.image = image_repository(self.image)
+            if not self.image or not REPOSITORY.match(self.image):
+                raise ValueError("Image must be a repository such as docker.io/library/postgres")
+        if not any((self.host, self.group_name, self.compose_project, self.image)):
+            raise ValueError("Set a host, a group, a compose project or an image")
+        if (self.group_name is None) != (self.group_value is None):
+            raise ValueError("A group needs both its name and its value")
+        if self.compose_service is not None and self.compose_project is None:
+            raise ValueError("A compose service needs its compose project")
+        return self

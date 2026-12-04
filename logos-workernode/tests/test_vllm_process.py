@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -1539,6 +1540,7 @@ async def test_kill_process_targets_process_group(monkeypatch) -> None:
 
     handle._process = DummyProcess()
     handle._process_group_id = 4242
+    monkeypatch.setattr(handle, "_kill_descendant_processes", AsyncMock())
     monkeypatch.setattr("logos_worker_node.vllm_process.os.killpg", _fake_killpg)
 
     await handle._kill_process()
@@ -1579,6 +1581,7 @@ async def test_kill_process_does_not_wait_forever_after_sigkill(monkeypatch) -> 
 
     handle._process = DummyProcess()
     handle._process_group_id = 4242
+    monkeypatch.setattr(handle, "_kill_descendant_processes", AsyncMock())
     monkeypatch.setattr("logos_worker_node.vllm_process.os.killpg", _fake_killpg)
     monkeypatch.setattr("logos_worker_node.vllm_process.asyncio.wait_for", _fake_wait_for)
 

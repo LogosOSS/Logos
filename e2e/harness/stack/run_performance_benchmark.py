@@ -19,11 +19,11 @@ from typing import Any
 
 import httpx
 from harness.benchmark_topology import (
+    BENCHMARK_ENGINE_SPECS,
     BENCHMARK_MODEL_PROFILES,
     BENCHMARK_MODELS_5,
     BENCHMARK_REQUEST_TEMPLATES,
     BENCHMARK_TRAFFIC_PATTERNS,
-    engine_vllm_overrides,
 )
 from harness.clients.admin import AdminClient
 from harness.gpusim.performance import DEFAULT_PROFILE, load_timing_profile
@@ -33,6 +33,12 @@ from harness.stack.bootstrap_benchmark import bootstrap
 from harness.workload import stable_pattern_seed
 
 POLICIES = ("demand", "lru", "simple")
+
+
+def served_context(model: str) -> int:
+    """Context window a benchmark lane serves: its engine pin, else its calibrated profile."""
+    spec = (BENCHMARK_ENGINE_SPECS.get(model) or {}).get("spec") or {}
+    return int(spec.get("max_model_len") or BENCHMARK_MODEL_PROFILES[model]["max_context_length"])
 
 
 def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) -> list[dict]:
@@ -60,23 +66,11 @@ def build_schedule(pattern: str, n: int, seed: int, rate: float, profile: dict) 
             at += rng.expovariate(rate)
         values = profile["models"][model]
         prompt_tokens = rng.choice(values["prompt_token_samples"])
-        output_tokens = rng.choice(values["output_token_samples"])
-        context = engine_vllm_overrides(model).get(
-            "max_model_len", BENCHMARK_MODEL_PROFILES[model]["max_context_length"]
-        )
-        if prompt_tokens + output_tokens > context:
-            # Empirical prompt and output lengths were sampled independently.
-            # Keep the longest measured completion feasible with a sampled prompt.
-            shortest_prompt = min(values["prompt_token_samples"])
-            outputs = [
-                n for n in values["output_token_samples"] if n <= output_tokens and shortest_prompt + n <= context
-            ]
-            if not outputs:
-                raise ValueError(f"{model} has no sampled request that fits its {context}-token context")
-            output_tokens = max(outputs)
-            prompt_tokens = max(
-                n for n in values["prompt_token_samples"] if n <= prompt_tokens and n + output_tokens <= context
-            )
+        # Prompt and output lengths are drawn independently, but an observed
+        # output that ran to the end of the context only fit next to its own
+        # prompt. The lane refuses a request beyond its context, as vLLM does,
+        # so the output is capped at what remains next to the drawn prompt.
+        output_tokens = min(rng.choice(values["output_token_samples"]), served_context(model) - prompt_tokens)
         body = {
             "model": model,
             "messages": [{"role": "user", "content": " ".join(["synthetic"] * prompt_tokens)}],

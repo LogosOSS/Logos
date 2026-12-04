@@ -65,6 +65,16 @@ describe('ProviderManagementService node configuration', () => {
     expect(await result).toEqual({ message: 'started', count: 1 });
   });
 
+  it('calibrates an unsupported model again in one request', async () => {
+    const result = service.retryCalibration(4, 'org/a');
+    const request = http.expectOne('/api/logosdb/node_config/retry_calibration');
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual({ provider_id: 4, model: 'org/a' });
+    request.flush({ message: 'started', count: 1, models: ['org/a'] });
+
+    expect(await result).toEqual({ message: 'started', count: 1, models: ['org/a'] });
+  });
+
   it('reads the node-wide settings of a node', async () => {
     const result = service.getNodeSettings(4);
     const request = http.expectOne('/api/logosdb/node_settings/get');
