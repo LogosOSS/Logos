@@ -4,6 +4,8 @@ A second awake replica can fetch a pinned model's weights from the first replica
 
 ## Deploy the optional worker
 
+ModelExpress selects how vLLM loads weights. Its workers use the regular Logos serving configuration, including the operator's media-domain policy. To select the Rust HTTP server for a dedicated text-generation lane, use the [Snapshot deployment](deploy/snapshot/README.md).
+
 Use two Linux NVIDIA workers on a trusted RDMA fabric, with the same GPU model, driver-compatible CUDA environment and exact worker image. Preload the same Hugging Face checkpoint and tokenizer into the usual model cache on both. Provide a ModelExpress 0.8.0 gRPC server configured with supported persistent metadata storage, reachable from both workers. The server and peer gRPC/NIXL listeners expose model metadata and registered memory. Restrict connectivity to participating workers on the private network. [Upstream server deployment](https://github.com/ai-dynamo/modelexpress/tree/v0.8.0/helm) · [Peer publication and advertised endpoints](https://github.com/ai-dynamo/modelexpress/blob/v0.8.0/modelexpress_client/python/modelexpress/metadata/publish.py)
 
 Builds use Docker target `worker-modelexpress`. Its version- and hash-locked overlay installs ModelExpress 0.8.0 and NIXL CUDA 13 1.5.2 in the serving interpreter. Select the published `ghcr.io/logososs/logos-workernode-modelexpress` digest. Use the same architecture and digest on each participating worker. To inspect the digest of a published release tag, run `docker buildx imagetools inspect ghcr.io/logososs/logos-workernode-modelexpress:<release-tag>`. [Optional inputs](requirements-modelexpress.txt) · [Resolved overlay](requirements-modelexpress.lock)

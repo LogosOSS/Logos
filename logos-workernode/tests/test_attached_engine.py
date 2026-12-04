@@ -43,6 +43,7 @@ class EngineAPI:
     def __init__(self):
         self.model = MODEL
         self.version = "0.34.0"
+        self.version_metadata = {}
         self.awake = True
         self.live = True
         self.tokens = 1
@@ -60,7 +61,7 @@ class EngineAPI:
             self.awake = True
         endpoints = {
             "/health": {},
-            "/version": {"version": self.version},
+            "/version": {"version": self.version, **self.version_metadata},
             "/v1/models": {"data": [{"id": self.model, "max_model_len": 4096}]},
             "/v1/completions": {
                 "model": self.model,
@@ -139,7 +140,9 @@ async def test_attach_routes_drains_sleeps_and_wakes(engine_api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("field", "value"), [("version", "0.35"), ("model", "wrong"), ("tokens", 0)])
+@pytest.mark.parametrize(
+    ("field", "value"), [("version", "0.35"), ("model", "wrong"), ("tokens", 0), ("awake", False), ("live", False)]
+)
 async def test_mismatched_engine_never_enters_service(engine_api, field, value):
     setattr(engine_api, field, value)
     manager = lane_manager()
@@ -149,6 +152,57 @@ async def test_mismatched_engine_never_enters_service(engine_api, field, value):
         assert not manager.engine.available
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_python_profile_rejects_an_image_running_the_rust_server(engine_api):
+    engine_api.version_metadata = {"rust_frontend_version": "0.34.0"}
+    manager = lane_manager()
+    try:
+        with pytest.raises(ValueError, match="Python API server"):
+            await manager.attach()
+        assert not manager.engine.available
+        assert engine_api.paths == ["/health", "/version"]
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("versions", "accepted"),
+    [
+        ({}, False),
+        ({"version": "0.34.1", "rust_frontend_version": "0.34.0"}, False),
+        ({"rust_frontend_version": "0.34.1"}, False),
+        ({"rust_frontend_version": "0.34.0"}, True),
+    ],
+)
+async def test_rust_attach_checks_version_of_both_engine_and_http_server(engine_api, versions, accepted):
+    cfg = config(
+        static_lanes=[
+            {
+                "lane_id": "engine",
+                "model": MODEL,
+                "vllm_config": {
+                    "enable_sleep_mode": True,
+                    "extra_args": ["--language-model-only"],
+                    "env_overrides": {"VLLM_USE_RUST_FRONTEND": "1"},
+                },
+            }
+        ]
+    )
+    engine_api.version_metadata = versions
+    engine = AttachedEngine(cfg)
+    await engine.init()
+    try:
+        if accepted:
+            await engine.attach()
+        else:
+            with pytest.raises(ValueError, match="Rust API server"):
+                await engine.attach()
+        assert engine.available is accepted
+    finally:
+        await engine.close()
 
 
 @pytest.mark.asyncio

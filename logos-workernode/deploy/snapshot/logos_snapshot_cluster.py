@@ -13,15 +13,16 @@ SNAPSHOTS = "podsnapshots.nvidia.com"
 
 # Run through kubectl exec in the engine container so the checkpoint/dev endpoints
 # stay private and the request has the content type required by vLLM.
-_ENGINE_POST = """import os
+_ENGINE_REQUEST = """import os
 import sys
 import urllib.error
 import urllib.request
 import time
 if sys.argv[4] and os.environ.get("LOGOS_SNAPSHOT_POD_UID") != sys.argv[4]:
     sys.exit("pod changed before engine request")
+body = sys.stdin.buffer.read() if sys.argv[5] == "POST" else None
 request = urllib.request.Request(
-    sys.argv[1], data=sys.stdin.buffer.read(), headers={"Content-Type": "application/json"}, method="POST"
+    sys.argv[1], data=body, headers={"Content-Type": "application/json"}, method=sys.argv[5]
 )
 attempts = 4 if sys.argv[3] == 'recovering' else 1
 for attempt in range(attempts):
@@ -100,6 +101,19 @@ class Cluster:
         raise SnapshotError(f"timed out waiting for {kind}/{name} conditions {conditions}")
 
     def post(self, name, path, payload=None, *, recovering=False, expected_uid="", container="engine"):
+        return self.engine_request(
+            "POST",
+            name,
+            path,
+            {} if payload is None else payload,
+            recovering=recovering,
+            expected_uid=expected_uid,
+            container=container,
+        )
+
+    def engine_request(
+        self, method, name, path, payload=None, *, recovering=False, expected_uid="", container="engine"
+    ):
         url = f"http://127.0.0.1:{ENGINE_PORT}{path}"
         response = self.command(
             "exec",
@@ -110,11 +124,18 @@ class Cluster:
             "--",
             "python3",
             "-c",
-            _ENGINE_POST,
+            _ENGINE_REQUEST,
             url,
             str(self.timeout),
             "recovering" if recovering else "ready",
             expected_uid,
-            data=payload if payload is not None else {},
+            method,
+            data=payload,
         )
-        return json.loads(response) if response.strip() else {}
+        try:
+            result = json.loads(response) if response.strip() else {}
+        except ValueError as exc:
+            raise SnapshotError(f"engine {path} returned invalid JSON") from exc
+        if not isinstance(result, dict):
+            raise SnapshotError(f"engine {path} returned an invalid object")
+        return result

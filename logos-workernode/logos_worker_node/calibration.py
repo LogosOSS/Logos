@@ -1930,11 +1930,25 @@ def wait_sleep_state(base_url: str, target: bool, timeout_s: float) -> None:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         status, payload = _get(f"{base_url}/is_sleeping", timeout_s=5.0)
-        if status == 200 and isinstance(payload, dict):
-            if bool(payload.get("is_sleeping")) is target:
-                return
+        if status == 200 and isinstance(payload, dict) and payload.get("is_sleeping") is target:
+            return
         time.sleep(0.5)
     raise TimeoutError(f"/is_sleeping did not reach {target} within {timeout_s:.0f}s")
+
+
+def _calibration_server_matches(plan: dict[str, Any], base_url: str, vllm_binary: str) -> bool:
+    if (plan.get("env_overrides") or {}).get("VLLM_USE_RUST_FRONTEND") != "1":
+        return True
+    from logos_worker_node.profile_fingerprint import cached_vllm_version
+
+    version = cached_vllm_version(vllm_binary)
+    status, metadata = _get(f"{base_url}/version", timeout_s=5.0)
+    return (
+        bool(version)
+        and status == 200
+        and isinstance(metadata, dict)
+        and metadata.get("version") == metadata.get("rust_frontend_version") == version
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3610,6 +3624,10 @@ def _calibrate_model_probe(
     model_kind = _resolve_probed_model_kind(base_url, model, model_kind)
 
     try:
+        if not _calibration_server_matches(plan, base_url, vllm_binary):
+            partial.error = "Live engine and Rust API server must match the vLLM version used for calibration"
+            return partial
+
         # Phase 2.5 — Warmup with a 1-token completion. Forces:
         #   • CUDA graph capture (when enforce_eager=False)
         #   • FlashInfer kernel JIT + workspace allocation

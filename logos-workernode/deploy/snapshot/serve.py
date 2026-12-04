@@ -9,7 +9,7 @@ import time
 
 from logos_snapshot_cluster import RUN_LABEL, SNAPSHOTS, Cluster, SnapshotError
 from logos_snapshot_resources import ENGINE_PORT, EngineConfig, pod_snapshot, restore_pod, source_pod
-from serving_profile import calibration_config, engine_arguments
+from serving_profile import RUST_SERVER_ENV, calibration_config, engine_arguments
 from snapshot_journal import SCOPE_ANNOTATION, DeploymentJournal, new_receipt, read_receipt, state_name
 
 POD = "logos-snapshot-lane"
@@ -117,6 +117,11 @@ class ServingCluster(Cluster):
         ):
             raise SnapshotError("engine did not complete the one-token request with the configured model")
 
+    def check_rust_server(self, uid, *, container):
+        metadata = self.engine_request("GET", POD, "/version", expected_uid=uid, container=container)
+        if metadata.get("version") != "0.34.0" or metadata.get("rust_frontend_version") != "0.34.0":
+            raise SnapshotError("engine /version must identify vLLM 0.34.0 and Rust API server 0.34.0")
+
     def activated(self, uid):
         output = self.command(
             "exec",
@@ -221,6 +226,8 @@ def engine_pod(cfg, fingerprint, snapshot=None):
     pod["metadata"]["name"] = POD
     pod["metadata"]["labels"]["app.kubernetes.io/name"] = "logos-snapshot-lane"
     pod["spec"]["containers"][0]["env"].append(POD_UID_ENV)
+    if cfg.api_server == "rust":
+        pod["spec"]["containers"][0]["env"].append({"name": RUST_SERVER_ENV, "value": "1"})
     annotations = pod["metadata"].setdefault("annotations", {})
     annotations[FINGERPRINT] = fingerprint
     if snapshot:
@@ -325,6 +332,8 @@ def capture(cluster, cfg, fingerprint):
     source_uid = cluster.create(engine_pod(cfg, fingerprint))
     try:
         cluster.wait("pods", POD, ["Ready"])
+        if cfg.api_server == "rust":
+            cluster.check_rust_server(source_uid, container="engine")
         cluster.check_engine(cfg.model, source_uid)
         cluster.post(POD, "/checkpoint/prepare?mode=wait", expected_uid=source_uid)
         snapshot = pod_snapshot(cfg, source_uid)
@@ -341,6 +350,8 @@ def capture(cluster, cfg, fingerprint):
                 content=status.get("boundSnapshotContentName"),
                 fingerprint=fingerprint,
             )
+            if cfg.api_server == "rust":
+                receipt["api_server"] = cfg.api_server
             verify_snapshot(cluster, receipt, fingerprint)
         except (SnapshotError, KeyboardInterrupt):
             cluster.delete(SNAPSHOTS, name)
@@ -364,7 +375,7 @@ def serve(
     pending_uid=None,
     start_mode="restore",
 ):
-    if receipt.get("fingerprint") != fingerprint:
+    if receipt.get("fingerprint") != fingerprint or receipt.get("api_server", "python") != cfg.api_server:
         raise SnapshotError("hardware or engine configuration changed; recalibrate and capture this deployment")
     if not pending_uid and cluster.get("pods", POD):
         raise SnapshotError("lane pod already exists; drain the dedicated worker before replacing it")
@@ -386,6 +397,8 @@ def serve(
             if journal:
                 journal.write("verifying", cluster.run_id, mode, uid)
             cluster.wait_engine(uid, restored=restored)
+            if cfg.api_server == "rust":
+                cluster.check_rust_server(uid, container="worker")
             cluster.check_engine(cfg.model, uid, restored=restored, container="worker")
             if restored:
                 verify_snapshot(cluster, receipt, fingerprint)
@@ -476,6 +489,7 @@ def arguments(argv=None):
     parser.add_argument("operation", choices=("calibration-config", "capture", "serve", "reconcile"))
     for name in ("context", "namespace", "node", "image", "model", "revision", "cache-claim"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--api-server", choices=("python", "rust"), default="python")
     parser.add_argument(
         "--engine-arg", action="append", default=[], help="Additional vLLM argument, one token per flag"
     )
@@ -507,7 +521,14 @@ def main(argv=None):
     args = arguments(argv)
     try:
         cfg = EngineConfig(
-            args.namespace, args.node, args.image, args.model, args.revision, args.cache_claim, tuple(args.engine_arg)
+            args.namespace,
+            args.node,
+            args.image,
+            args.model,
+            args.revision,
+            args.cache_claim,
+            tuple(args.engine_arg),
+            args.api_server,
         )
         if args.operation == "calibration-config":
             print(json.dumps(calibration_config(cfg), indent=2))

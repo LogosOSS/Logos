@@ -20,7 +20,11 @@ from logos_worker_node.models import (
     ProcessState,
     ProcessStatus,
 )
+from logos_worker_node.node_config import plans_from_app_config
+from logos_worker_node.profile_fingerprint import config_fingerprint
 from logos_worker_node.vllm_process import VllmProcessHandle
+
+ATTACHED_VLLM_VERSION = "0.34.0"
 
 
 class AttachedDevices:
@@ -37,6 +41,7 @@ class AttachedEngine(VllmProcessHandle):
         lane = cfg.static_lanes[0]
         super().__init__(lane.lane_id, cfg.attached_engine_port, cfg.worker, cfg.engines.vllm)
         self._lane_config = lane
+        self._rust_server = cfg.attached_rust_text
         self.available = False
         self.context_length = 0
 
@@ -69,15 +74,27 @@ class AttachedEngine(VllmProcessHandle):
                 except httpx.RequestError:
                     pass
                 await asyncio.sleep(2)
-        version = await self.get_version()
-        if version != "0.34.0":
-            raise ValueError(f"Expected attached vLLM 0.34.0, received {version!r}")
+        response = await self._http.get("/version")
+        response.raise_for_status()
+        versions = response.json()
+        if not isinstance(versions, dict):
+            raise ValueError("Attached engine returned invalid version metadata")
+        if self._rust_server:
+            if any(versions.get(key) != ATTACHED_VLLM_VERSION for key in ("version", "rust_frontend_version")):
+                raise ValueError(f"Expected attached vLLM and Rust API server {ATTACHED_VLLM_VERSION}")
+        elif versions.get("version") != ATTACHED_VLLM_VERSION or "rust_frontend_version" in versions:
+            raise ValueError(f"Expected attached vLLM {ATTACHED_VLLM_VERSION} with the Python API server")
         model = await self.show_model(self._lane_config.model)
         self.context_length = int((model or {}).get("max_model_len") or 0)
         if self.context_length <= 0:
             raise ValueError("Attached engine did not report the configured model and its context length")
-        await self.verify_generation()
+        await self.verify_ready()
         self.available = True
+
+    async def verify_ready(self) -> None:
+        if await self.is_sleeping() is not False:
+            raise ValueError("Attached engine did not confirm it is awake")
+        await self.verify_generation()
 
     async def verify_generation(self) -> None:
         model = self._lane_config.model
@@ -109,6 +126,20 @@ class AttachedLaneManager(LaneManager):
         )
         self.engine = AttachedEngine(cfg)
         self.calibration_id = cfg.attached_calibration_id
+        self._required_calibration_runtime = None
+        if cfg.attached_rust_text:
+            lane = self.engine.lane_config
+            plan = next((p for p in plans_from_app_config(cfg) if p["model"] == lane.model), None)
+            if (
+                not plan
+                or plan.get("env_overrides") != lane.vllm_config.env_overrides
+                or plan.get("extra_args") != lane.vllm_config.extra_args
+            ):
+                raise ValueError("Rust lane requires the matching central calibration plan")
+            self._required_calibration_runtime = {
+                "config_fingerprint": config_fingerprint(plan),
+                "vllm_version": ATTACHED_VLLM_VERSION,
+            }
         self.register_static_lanes({self.engine.lane_id})
         self._handles[self.engine.lane_id] = self.engine
         self.metrics = {}
@@ -120,6 +151,10 @@ class AttachedLaneManager(LaneManager):
 
     def calibrated(self) -> bool:
         profile = self._model_profiles.get_profile(self.engine.lane_config.model)
+        if self._required_calibration_runtime is not None and (
+            not profile or profile.calibration_runtime != self._required_calibration_runtime
+        ):
+            return False
         options = self.engine.lane_config.vllm_config
         # A fixed KV budget is measured by the ordinary calibrator on one actual
         # start. Compare its resulting parameters even when the calibration ID matches.
@@ -226,7 +261,7 @@ class AttachedLaneManager(LaneManager):
                 raise KeyError(lane_id)
             self.engine.available = False
             await self.engine.wake_up()
-            await self.engine.verify_generation()
+            await self.engine.verify_ready()
             self.engine.available = True
             self._remember_sleep_state(lane_id, "awake")
             self._clear_transition(lane_id)

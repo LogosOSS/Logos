@@ -19,9 +19,13 @@ kubectl --context "$SNAPSHOT_CONTEXT" --namespace "$SNAPSHOT_NAMESPACE" \
 
 engine=(--context "$SNAPSHOT_CONTEXT" --namespace "$SNAPSHOT_NAMESPACE" \
   --node "$GPU_NODE" --image "$ENGINE_IMAGE_DIGEST" --model "$MODEL_REPO" \
-  --revision "$MODEL_COMMIT" --cache-claim "$MODEL_CACHE_PVC")
+  --revision "$MODEL_COMMIT" --cache-claim "$MODEL_CACHE_PVC" --api-server rust)
 operator=logos-workernode/deploy/snapshot/serve.py
 ```
+
+This example selects vLLM's Rust API server for a dedicated text-generation lane. Use a digest-pinned engine image containing both vLLM and its matching `vllm-rs` binary, and use that build for calibration, capture and cold startup. The operator sets `VLLM_USE_RUST_FRONTEND=1` and passes `--language-model-only`. Both model and tokenizer use the supplied commit. The profile handles OpenAI text completions and chat completions. Route workloads requiring native Anthropic Messages, embeddings or audio APIs to a provider that implements them. [vLLM model and tokenizer revisions](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/src/cmd/src/cli/model.rs#L54-L95) · [Rust HTTP routes](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/src/server/src/routes.rs#L142-L172)
+
+`--api-server python` is the default and works with existing Python capture receipts. Changing API servers requires a fresh calibration, capture receipt and serving state file. Calibrate the Rust profile with vLLM **0.34.0** and its **0.34.0** Rust API server. The attached worker checks the central measurement's configuration fingerprint and vLLM version before it advertises capacity. Capture, restore, cold startup and worker attachment require the live engine's `/version` to report `0.34.0` for both components. A failed restore can fall back to a cold start using the same Rust build. [vLLM version response](https://github.com/vllm-project/vllm/blob/v0.34.0/rust/src/server/src/routes/version.rs#L11-L26)
 
 ## Calibrate the exact engine configuration
 
@@ -33,6 +37,8 @@ python3 "$operator" calibration-config "${engine[@]}" > "$CALIBRATION_CONFIG"
 ```
 
 The exported JSON is a complete normal-worker `config.yml`. It can be generated offline. Use this file on the dedicated normal calibration worker, providing its ordinary `LOGOS_URL` and `LOGOS_API_KEY` separately. Use the same `engine` array for capture, restore and recovery. If Logos already holds this provider's model configuration, update its model entry and overrides to the generated values in Logos before calibrating. A change to an already-imported local file alone does not update the central entry. Keep node-wide extra arguments empty.
+
+Deploy the orchestrator and worker with calibration identity support before activating a Rust lane. The orchestrator reads the fingerprint and vLLM version from the immutable calibration linked to the selected ID. If this evidence is missing, calibrate the exported Rust configuration again and use the new ID.
 
 The supported profile fixes TP=1, max-num-seqs=1, one advertised concurrent request, prefix caching on and level-1 sleep enabled. Select sleep level 1 for the calibration run. The defaults are dtype `auto`, GPU memory utilization `0.9`, a fixed `1G` KV cache, auto-sized context, `TRITON_ATTN` attention and CUDA graphs enabled. The worker's calibration plan carries the model and tokenizer revision in `model_overrides.extra_args`. Capture and cold fallback pass those same revisions and memory settings to vLLM.
 

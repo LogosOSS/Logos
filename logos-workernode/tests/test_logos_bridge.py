@@ -5539,3 +5539,165 @@ async def test_a_refused_node_settings_request_raises(tmp_path, monkeypatch, met
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
         await getattr(_central_client(tmp_path), method)(*args)
+
+
+def _text_snapshot_config(*, rust=True, language_only=True, attached=True):
+    model = "example/generative"
+    return AppConfig(
+        worker={"max_lanes": 1},
+        logos={"capabilities_models": [model]},
+        engines={"vllm": {"allowed_media_domains": ["media.example"]}},
+        attached_engine_port=8000 if attached else None,
+        attached_calibration_id=1 if attached else None,
+        static_lanes=[
+            {
+                "lane_id": "lane-a",
+                "model": model,
+                "vllm": True,
+                "vllm_config": {
+                    "enable_sleep_mode": True,
+                    "extra_args": ["--language-model-only"] if language_only else [],
+                    "env_overrides": {"VLLM_USE_RUST_FRONTEND": "1"} if rust else {},
+                },
+            }
+        ],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("v1/responses", {"input": "hello"}),
+        ("v1/embeddings", {"input": "hello"}),
+        ("v1/completions", {"_logos_multipart": {"fields": [], "files": []}}),
+        ("v1/completions", {"prompt": {"type": "image_url", "url": "https://media.example/image"}}),
+        (
+            "v1/chat/completions",
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [{"type": "image_url", "image_url": {"url": "https://media.example/image"}}],
+                    }
+                ]
+            },
+        ),
+        (
+            "v1/chat/completions",
+            {"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": "aGVsbG8="}}]}]},
+        ),
+        ("v1/chat/completions", {"messages": [], "modalities": ["audio"]}),
+        ("v1/chat/completions", {"messages": [], "prompt_embeds": ["embedded"]}),
+        ("v1/chat/completions", {"messages": [], "tools": [{"type": "image_generation"}]}),
+    ],
+)
+async def test_rust_text_snapshot_rejects_unsupported_input_before_acquiring_lane(stream, path, payload):
+    app = _DummyApp()
+    app.state.config = _text_snapshot_config()
+    acquire = AsyncMock()
+    app.state.lane_manager = SimpleNamespace(acquire_lane_for_infer=acquire)
+    client = LogosBridgeClient(app, app.state.config.logos)
+    client._send_json = AsyncMock()
+    params = {"lane_id": "lane-a", "request_path": path, "payload": payload}
+    try:
+        if stream:
+            await client._execute_stream_command(object(), "cmd-text", params)
+            client._send_json.assert_awaited_once()
+            result = client._send_json.call_args.args[1]
+            assert result["type"] == "stream_end" and result["success"] is False
+        else:
+            result = await client._execute_infer_command(params)
+        assert result["status_code"] == 400
+        assert result["body"]["error"]["type"] == "invalid_request_error"
+        assert result["body"]["error"]["message"]
+        acquire.assert_not_awaited()
+    finally:
+        await client._relay_client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("endpoint", ["v1/completions", None])
+async def test_rust_text_snapshot_relays_text_and_tool_schemas(stream, endpoint):
+    app = _DummyApp()
+    app.state.config = _text_snapshot_config()
+    app.state.lane_manager = SimpleNamespace(
+        acquire_lane_for_infer=AsyncMock(return_value=_make_lane_status()), decrement_active_requests=AsyncMock()
+    )
+    client = LogosBridgeClient(app, app.state.config.logos)
+    await client._relay_client.aclose()
+    schema = {"type": "object", "properties": {"image_url": {"type": "string", "default": "https://example.test/x"}}}
+    payload = (
+        {"prompt": [[1, 2]]}
+        if endpoint
+        else {
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Describe https://example.test."}]},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "id": "call",
+                            "function": {
+                                "name": "describe",
+                                "arguments": '{"image_url":"https://example.test/x"}',
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "call", "content": "text"},
+            ],
+            "tools": [{"type": "function", "function": {"name": "describe", "parameters": schema}}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "schema": schema}},
+        }
+    )
+    requests = []
+
+    def relay(request):
+        requests.append(request)
+        return httpx.Response(200, json={"choices": []})
+
+    client._relay_client = httpx.AsyncClient(transport=httpx.MockTransport(relay))
+    client._send_json = AsyncMock()
+    params = {"lane_id": "lane-a", "request_path": endpoint, "payload": payload}
+    try:
+        if stream:
+            await client._execute_stream_command(object(), "cmd-text", params)
+            assert client._send_json.call_args.args[1]["success"] is True
+        else:
+            assert (await client._execute_infer_command(params))["status_code"] == 200
+        assert len(requests) == 1
+        assert requests[0].url.path == "/" + (endpoint or "v1/chat/completions")
+        assert json.loads(requests[0].content) == payload
+    finally:
+        await client._relay_client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["rust", "attached"])
+async def test_non_rust_or_nonattached_profiles_keep_worker_media_policy(missing):
+    app = _DummyApp()
+    app.state.config = _text_snapshot_config(**{missing: False})
+    client = LogosBridgeClient(app, app.state.config.logos)
+    payload = {"input": [{"type": "input_image", "image_url": "https://media.example/image"}]}
+    try:
+        assert client._validate_inference_request(payload, "v1/responses") == "v1/responses"
+    finally:
+        await client._relay_client.aclose()
+
+
+def test_invalid_rust_snapshots_fail_before_accepting_inference():
+    with pytest.raises(ValueError, match="requires --language-model-only"):
+        _text_snapshot_config(language_only=False)
+    raw = _text_snapshot_config().model_dump()
+    options = raw["static_lanes"][0]["vllm_config"]
+    options["extra_args"].append("--no_language_model_only")
+    with pytest.raises(ValueError, match="requires --language-model-only"):
+        AppConfig.model_validate(raw)
+    options["env_overrides"]["VLLM_USE_RUST_FRONTEND"] = "01"
+    with pytest.raises(ValueError, match="with 0 or 1"):
+        AppConfig.model_validate(raw)

@@ -753,6 +753,14 @@ class AppConfig(BaseModel):
         "dicts with fields like base_residency_mb, kv_per_token_bytes, etc.",
     )
 
+    @property
+    def attached_rust_text(self) -> bool:
+        """Whether the dedicated static engine uses the Rust text-only request profile."""
+        if self.attached_engine_port is None or not self.static_lanes:
+            return False
+        options = self.static_lanes[0].vllm_config
+        return options is not None and options.env_overrides.get("VLLM_USE_RUST_FRONTEND") == "1"
+
     @model_validator(mode="after")
     def validate_attached_engine(self):
         if self.attached_engine_port is None:
@@ -768,6 +776,17 @@ class AppConfig(BaseModel):
         lane = self.static_lanes[0]
         if not lane.lane_id or not lane.vllm_config or not lane.vllm_config.enable_sleep_mode:
             raise ValueError("The attached static lane requires a lane_id and vLLM sleep mode")
+        rust = lane.vllm_config.env_overrides.get("VLLM_USE_RUST_FRONTEND", "0")
+        if rust not in {"0", "1"}:
+            raise ValueError("An attached engine must select VLLM_USE_RUST_FRONTEND with 0 or 1")
+        if self.attached_rust_text:
+            language_flags = [
+                arg
+                for arg in lane.vllm_config.extra_args
+                if arg.partition("=")[0].replace("_", "-") in {"--language-model-only", "--no-language-model-only"}
+            ]
+            if language_flags != ["--language-model-only"]:
+                raise ValueError("The attached Rust engine requires --language-model-only")
         if self.logos.capabilities_models != [lane.model]:
             raise ValueError("Logos capabilities_models must match the one attached model")
         return self

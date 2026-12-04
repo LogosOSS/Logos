@@ -86,6 +86,28 @@ def test_effective_profile_without_calibration_is_the_stored_record():
     assert profile == {"base_residency_mb": 15000.0, "residency_source": "calibrated", "sync_revision": 3}
 
 
+def test_runtime_identity_comes_from_the_bound_measurement_and_is_never_written_from_an_echo():
+    measured = {"vllm_version": "0.34.0", "config_fingerprint": "rust-text-plan"}
+    row = _row(
+        cal_id=9,
+        cal_key_hash="H1",
+        cal_config_fingerprint="rust-text-plan",
+        cal_vllm_version="0.34.0",
+        profile={"config_fingerprint": "current-plan", "calibration_runtime": {"vllm_version": "from-echo"}},
+    )
+    effective = effective_profile(1, row)
+    assert effective["calibration_runtime"] == measured
+    assert "calibration_runtime" not in persistable_profile(effective)
+    assert "calibration_runtime" not in calibration_snapshot(effective)
+    for changed in (
+        {"cal_id": None},
+        {"cal_invalidated_at": "yesterday"},
+        {"cal_vllm_version": ""},
+        {"cal_config_fingerprint": None},
+    ):
+        assert "calibration_runtime" not in effective_profile(1, {**row, **changed})
+
+
 def test_own_calibration_with_matching_key_is_local_and_fresh():
     profile = effective_profile(1, _row(cal_id=9, cal_key_hash="H1", cal_source_provider_id=1))
     assert profile["calibration_id"] == 9

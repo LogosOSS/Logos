@@ -184,6 +184,72 @@ class ServingTests(unittest.TestCase):
         self.cluster.delete_pod.assert_called_once()
         self.cluster.delete.assert_not_called()
 
+    def test_rust_capture_checks_running_server_before_prepare_and_records_choice(self):
+        cfg = replace(self.cfg, api_server="rust")
+        self.cluster.create.side_effect = ["source-1", "snapshot-1"]
+        receipt = serve.capture(self.cluster, cfg, self.fingerprint)
+        self.assertEqual(receipt, {**self.receipt, "api_server": "rust"})
+        calls = self.cluster.method_calls
+        self.assertLess(
+            calls.index(call.check_rust_server("source-1", container="engine")),
+            calls.index(call.post(serve.POD, "/checkpoint/prepare?mode=wait", expected_uid="source-1")),
+        )
+        self.cluster.reset_mock()
+        self.cluster.create.side_effect = ["source-2"]
+        self.cluster.check_rust_server.side_effect = SnapshotError("wrong server")
+        with self.assertRaisesRegex(SnapshotError, "wrong server"):
+            serve.capture(self.cluster, cfg, self.fingerprint)
+        self.cluster.post.assert_not_called()
+        self.cluster.delete_pod.assert_called_once()
+
+    def test_receipt_server_mismatch_refuses_gpu_allocation_in_both_directions(self):
+        for requested, captured in (("rust", {}), ("python", {"api_server": "rust"})):
+            self.cfg = replace(self.cfg, api_server=requested)
+            self.receipt.update(captured)
+            with self.assertRaisesRegex(SnapshotError, "configuration changed"):
+                self.deploy()
+            self.cluster.create.assert_not_called()
+
+    def test_rust_restore_fallback_checks_fresh_server_before_activation(self):
+        self.cfg = replace(self.cfg, api_server="rust")
+        self.receipt["api_server"] = "rust"
+        self.cluster.check_rust_server.side_effect = [SnapshotError("wrong server"), None]
+        self.assertEqual(self.deploy()["mode"], "cold")
+        calls = self.cluster.method_calls
+        self.assertLess(
+            calls.index(call.check_rust_server("pod-1", container="worker")), calls.index(call.delete_pod())
+        )
+        self.assertLess(
+            calls.index(call.check_rust_server("pod-2", container="worker")), calls.index(call.activate("pod-2"))
+        )
+        for creation in self.cluster.create.call_args_list:
+            pod = creation.args[0]
+            engine, worker = pod["spec"]["containers"]
+            env = {"VLLM_USE_RUST_FRONTEND": "1"}
+            self.assertIn({"name": "VLLM_USE_RUST_FRONTEND", "value": "1"}, engine["env"])
+            config = json.loads(worker["args"][0])["static_lanes"][0]["vllm_config"]
+            self.assertEqual(config["env_overrides"], env)
+            self.assertIn("--language-model-only", config["extra_args"])
+        self.assertIn("--language-model-only", engine["args"])
+
+    def test_rust_choice_rejects_an_engine_reporting_only_the_python_version(self):
+        live = serve.ServingCluster("context", "namespace", 3)
+        for body in (
+            '{"version":"0.34.0"}',
+            '{"version":"0.34.0","rust_frontend_version":"0.34.1"}',
+            '{"version":"0.34.1","rust_frontend_version":"0.34.0"}',
+            "[]",
+            "invalid",
+        ):
+            with patch.object(live, "command", return_value=body), self.assertRaises(SnapshotError):
+                live.check_rust_server("source-1", container="engine")
+        with patch.object(
+            live, "command", return_value='{"version":"0.34.0","rust_frontend_version":"0.34.0"}'
+        ) as kube:
+            live.check_rust_server("pod-1", container="worker")
+        self.assertEqual(kube.call_args.args[-5:], ("http://127.0.0.1:8000/version", "3", "ready", "pod-1", "GET"))
+        self.assertIsNone(kube.call_args.kwargs["data"])
+
     def test_failed_capture_removes_only_its_own_resources(self):
         self.cluster.wait.side_effect = [None, SnapshotError("capture failed")]
         with self.assertRaisesRegex(SnapshotError, "capture failed"):
@@ -224,6 +290,7 @@ class ServingTests(unittest.TestCase):
             replace(self.cfg, revision="b" * 40),
             replace(self.cfg, image=self.worker_image),
             replace(self.cfg, engine_args=("--enforce-eager",)),
+            replace(self.cfg, api_server="rust"),
         ]:
             self.assertNotEqual(original, serve.engine_identity(self.cluster, cfg))
         labels = node["metadata"]["labels"]

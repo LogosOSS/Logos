@@ -5,6 +5,8 @@ import re
 
 from logos_snapshot_resources import ENGINE_PORT
 
+RUST_SERVER_ENV = "VLLM_USE_RUST_FRONTEND"
+
 
 def calibration_config(cfg):
     """Produce ordinary worker YAML data. Typed fields must also reach the calibration plan."""
@@ -53,6 +55,9 @@ def calibration_config(cfg):
         "enable_prompt_tokens_details": False,
         "reasoning_parser": "none",
     }
+    if cfg.api_server == "rust":
+        extra.append("--language-model-only")
+        overrides["env_overrides"] = {RUST_SERVER_ENV: "1"}
     return {
         "worker": {"port": 8080, "max_lanes": 1, "prefetch_missing_models": False, "models_path": "/cache"},
         "logos": {

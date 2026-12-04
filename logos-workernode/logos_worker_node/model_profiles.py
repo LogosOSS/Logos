@@ -260,6 +260,8 @@ class ModelProfileRecord:
     calibration_id: int | None = None
     calibration_origin: str | None = None
     calibration_stale: bool | None = None
+    # Read-only identity of the linked immutable central measurement.
+    calibration_runtime: dict[str, str] | None = None
     calibration_key: dict[str, Any] | None = None
     # Hash of the whole configuration the calibration was measured under, the
     # KV cache and context choice included; used to prefer a matching snapshot.
@@ -1022,6 +1024,7 @@ class ModelProfileRegistry:
             result = {}
             for name, profile in self._profiles.items():
                 entry = profile.to_dict()
+                entry.pop("calibration_runtime", None)
                 # A calibration not yet snapshotted reports the key it was
                 # measured under, even if config.yml changed since.
                 if profile.calibration_key is not None:
@@ -1132,10 +1135,21 @@ class ModelProfileRegistry:
                         _optional_int(data.get("calibration_id")),
                         data.get("calibration_origin"),
                         data.get("calibration_stale"),
+                        data.get("calibration_runtime"),
                     )
-                    if flags == (current.calibration_id, current.calibration_origin, current.calibration_stale):
+                    if flags == (
+                        current.calibration_id,
+                        current.calibration_origin,
+                        current.calibration_stale,
+                        current.calibration_runtime,
+                    ):
                         continue
-                    current.calibration_id, current.calibration_origin, current.calibration_stale = flags
+                    (
+                        current.calibration_id,
+                        current.calibration_origin,
+                        current.calibration_stale,
+                        current.calibration_runtime,
+                    ) = flags
                 else:
                     self._profiles[name] = _record_from_dict(data)
                     self._apply_manual_overrides(name, self._profiles[name])
@@ -1157,6 +1171,7 @@ class ModelProfileRegistry:
             record.calibration_id = None
             record.calibration_origin = ORIGIN_LOCAL
             record.calibration_stale = False
+            record.calibration_runtime = None
             key = self._calibration_keys.get(model_name)
             record.calibration_key = dict(key[0]) if key is not None else None
             record.config_fingerprint = self._config_fingerprints.get(model_name)

@@ -67,9 +67,10 @@ from logos_worker_node.node_settings import (
 )
 from logos_worker_node.request_content import (
     MULTIPART_PAYLOAD_KEY,
-    MediaReferenceError,
+    InferenceRequestError,
     httpx_request_parts,
     validate_media_references,
+    validate_text_generation_input,
 )
 from logos_worker_node.runtime import build_runtime_status
 from logos_worker_node.vllm_compat import DEFAULT_VLLM
@@ -2896,10 +2897,15 @@ class LogosBridgeClient:
             raise ValueError(f"Request path '/{endpoint}' is not allowed through the inference proxy")
         return f"http://127.0.0.1:{lane_status['port']}/{endpoint}"
 
-    def _validate_media(self, payload: dict[str, Any]) -> None:
+    def _validate_inference_request(self, payload: dict[str, Any], request_path: str | None) -> str | None:
         config = getattr(self._app.state, "config", None)
+        if getattr(config, "attached_rust_text", False) is True:
+            endpoint = validate_text_generation_input(payload, request_path)
+            validate_media_references(payload, text_only=True)
+            return endpoint
         domains = config.engines.vllm.allowed_media_domains if config is not None else ()
         validate_media_references(payload, domains)
+        return request_path
 
     async def _execute_infer_command(self, params: dict[str, Any]) -> dict[str, Any]:
         lane_manager = self._app.state.lane_manager
@@ -2909,8 +2915,8 @@ class LogosBridgeClient:
             raise ValueError("payload must be an object")
 
         try:
-            self._validate_media(payload)
-        except MediaReferenceError as exc:
+            request_path = self._validate_inference_request(payload, params.get("request_path"))
+        except InferenceRequestError as exc:
             return {"status_code": 400, "body": exc.error_body(), "headers": {"content-type": "application/json"}}
 
         tracer = worker_perf.begin()
@@ -2923,7 +2929,6 @@ class LogosBridgeClient:
             lane_status = (await lane_manager.acquire_lane_for_infer(lane_id)).model_dump(mode="json")
         try:
             with _perf_phase(tracer, "relay.prepare"):
-                request_path = params.get("request_path")
                 target_url = self._lane_target_url(lane_status, payload, request_path=request_path)
                 request_kwargs, request_headers = httpx_request_parts(payload)
             with _perf_phase(tracer, "relay.post"):
@@ -2997,8 +3002,8 @@ class LogosBridgeClient:
             return
 
         try:
-            self._validate_media(payload)
-        except MediaReferenceError as exc:
+            request_path = self._validate_inference_request(payload, params.get("request_path"))
+        except InferenceRequestError as exc:
             await self._send_json(
                 ws,
                 {
@@ -3037,7 +3042,6 @@ class LogosBridgeClient:
         upstream = None
         terminal_frame = None
         try:
-            request_path = params.get("request_path")
             target_url = self._lane_target_url(lane_status, payload, request_path=request_path)
             request_kwargs, request_headers = httpx_request_parts(payload)
             request = client.build_request(

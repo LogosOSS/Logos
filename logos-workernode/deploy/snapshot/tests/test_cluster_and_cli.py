@@ -6,7 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 
 import serve
@@ -27,6 +29,54 @@ class ServingClusterTests(unittest.TestCase):
             self.assertEqual(kube.call_args.kwargs["data"]["metadata"]["labels"][RUN_LABEL], self.cluster.run_id)
             self.assertEqual(self.cluster.get("pods", serve.POD), self.pod)
             self.assertEqual(self.cluster.get("pods", serve.POD), {})
+
+    def test_uid_guarded_local_version_check_sends_get_and_preserves_checkpoint_post(self):
+        requests = []
+
+        class Engine(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.command, self.path, self.headers.get("Content-Length")))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"version":"0.34.0","rust_frontend_version":"0.34.0"}')
+
+            def do_POST(self):
+                requests.append((self.command, self.path, self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        def in_pod(*args, data):
+            result = subprocess.run(
+                [sys.executable, *args[args.index("--") + 2 :]],
+                input=json.dumps(data) if data is not None else None,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if result.returncode:
+                raise SnapshotError(result.stderr)
+            return result.stdout
+
+        with HTTPServer(("127.0.0.1", 0), Engine) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with (
+                    patch("logos_snapshot_cluster.ENGINE_PORT", server.server_port),
+                    patch.dict(os.environ, {"LOGOS_SNAPSHOT_POD_UID": "pod-uid"}),
+                    patch.object(self.cluster, "command", side_effect=in_pod),
+                ):
+                    self.cluster.check_rust_server("pod-uid", container="worker")
+                    self.cluster.post(serve.POD, "/checkpoint/prepare?mode=wait", expected_uid="pod-uid")
+                    with self.assertRaisesRegex(SnapshotError, "pod changed"):
+                        self.cluster.check_rust_server("old-pod", container="worker")
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(requests, [("GET", "/version", None), ("POST", "/checkpoint/prepare?mode=wait", b"{}")])
 
     def test_restored_engine_waits_for_both_controller_success_and_its_own_container(self):
         waiting = {**self.pod, "status": {"containerStatuses": [{"name": "worker", "ready": True}]}}
@@ -145,6 +195,18 @@ class OperatorCommandTests(unittest.TestCase):
         config = json.loads(output.getvalue())
         self.assertNotIn("attached_engine_port", config)
         self.assertEqual(config["logos"]["capabilities_models"][0]["model"], "example/model")
+        defaults = config["engines"]["vllm"]["model_overrides"]["example/model"]
+        self.assertNotIn("env_overrides", defaults)
+        for server in ("python", "rust"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(serve.main(["calibration-config", *self.engine, "--api-server", server]), 0)
+            plan = json.loads(output.getvalue())["engines"]["vllm"]["model_overrides"]["example/model"]
+            if server == "python":
+                self.assertEqual(plan, defaults)
+            else:
+                self.assertEqual(plan["env_overrides"], {"VLLM_USE_RUST_FRONTEND": "1"})
+                self.assertEqual(plan["extra_args"], [*defaults["extra_args"], "--language-model-only"])
 
     def test_capture_receipt_is_read_by_both_serving_entry_points(self):
         receipt = {"uid": "example-uid", "fingerprint": "example"}

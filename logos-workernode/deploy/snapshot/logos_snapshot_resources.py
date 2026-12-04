@@ -24,8 +24,11 @@ class EngineConfig:
     revision: str
     cache_claim: str
     engine_args: tuple[str, ...] = ()
+    api_server: str = "python"
 
     def __post_init__(self):
+        if self.api_server not in ("python", "rust"):
+            raise ValueError("choose a python or rust API server")
         if (
             not _DNS_LABEL.fullmatch(self.namespace)
             or self.namespace == "default"

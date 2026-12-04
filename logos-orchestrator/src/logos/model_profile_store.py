@@ -59,6 +59,7 @@ SYNC_METADATA_FIELDS = frozenset(
         "calibration_id",
         "calibration_origin",
         "calibration_stale",
+        "calibration_runtime",
         "calibration_key",
         "calibration_key_hash",
         "calibration_duration_s",
@@ -213,6 +214,7 @@ def effective_profile(provider_id: int, row: Mapping[str, Any]) -> dict[str, Any
     """
     stored = row.get("profile")
     profile = dict(stored) if isinstance(stored, dict) else {}
+    profile.pop("calibration_runtime", None)
     # The stored base may predate the last calibration or be absent (an
     # overridden base is not stored); the footprint is the measured one.
     if profile.get("calibrated_footprint_mb") is not None:
@@ -237,6 +239,11 @@ def effective_profile(provider_id: int, row: Mapping[str, Any]) -> dict[str, Any
     profile["calibration_id"] = int(cal_id)
     profile["calibration_origin"] = origin
     profile["calibration_stale"] = stale
+    if row.get("cal_config_fingerprint") and row.get("cal_vllm_version"):
+        profile["calibration_runtime"] = {
+            "config_fingerprint": row["cal_config_fingerprint"],
+            "vllm_version": row["cal_vllm_version"],
+        }
     return profile
 
 
