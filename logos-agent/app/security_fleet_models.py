@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -15,6 +16,9 @@ MAX_CONTAINERS = 300
 MAX_PACKAGES = 300
 MAX_IMAGES = 5000
 MAX_GROUPS = 8
+MAX_PORTS = 100
+MAX_NETWORKS = 20
+MAX_FIREWALL_RULES = 200
 
 
 class Strict(BaseModel):
@@ -33,13 +37,37 @@ class FleetDocker(Strict):
     state: str | None = Field(default=None, max_length=64)
 
 
+class FleetPort(Strict):
+    """One published port binding: `host_ip` None means every host interface."""
+
+    container_port: int = Field(ge=1, le=65535)
+    protocol: Literal["tcp", "udp", "sctp"] = "tcp"
+    host_ip: str | None = None
+    host_port: int = Field(ge=1, le=65535)
+
+    @field_validator("host_ip")
+    @classmethod
+    def address(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        return str(ipaddress.ip_address(value))
+
+
+def _port_order(port: FleetPort) -> tuple:
+    return (port.host_port, port.protocol, port.container_port, port.host_ip or "")
+
+
 class FleetContainer(Strict):
+    """A running container. `published_ports` and `networks` are None when the source did not report them."""
+
     name: str = Field(min_length=1, max_length=200)
     image_ref: str | None = Field(default=None, max_length=500)
     image_id: str = Field(pattern=IMAGE_ID)
     repo_digests: list[str] = Field(default_factory=list, max_length=20)
     compose_project: str | None = Field(default=None, max_length=200)
     compose_service: str | None = Field(default=None, max_length=200)
+    published_ports: list[FleetPort] | None = Field(default=None, max_length=MAX_PORTS)
+    networks: list[str] | None = Field(default=None, max_length=MAX_NETWORKS)
 
     @field_validator("repo_digests")
     @classmethod
@@ -47,6 +75,61 @@ class FleetContainer(Strict):
         if any(len(item) > 500 for item in value):
             raise ValueError("repo_digests entries are limited to 500 characters")
         return value
+
+    @field_validator("published_ports")
+    @classmethod
+    def sorted_ports(cls, value: list[FleetPort] | None) -> list[FleetPort] | None:
+        if value is None:
+            return None
+        return sorted({_port_order(p): p for p in value}.values(), key=_port_order)
+
+    @field_validator("networks")
+    @classmethod
+    def sorted_networks(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if any(not item or len(item) > 200 for item in value):
+            raise ValueError("Network names must be 1 to 200 characters")
+        return sorted(set(value))
+
+
+class FleetFirewallRule(Strict):
+    """One inbound rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR."""
+
+    action: Literal["allow", "deny", "reject", "limit"]
+    protocol: Literal["tcp", "udp", "any"] = "any"
+    port: str | None = Field(default=None, pattern=r"^[0-9]{1,5}(:[0-9]{1,5})?$")
+    source: str = "any"
+
+    @field_validator("port")
+    @classmethod
+    def port_range(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        bounds = [int(part) for part in value.split(":")]
+        if not all(1 <= bound <= 65535 for bound in bounds) or bounds != sorted(bounds):
+            raise ValueError("Ports must be 1 to 65535, a range low:high")
+        return value
+
+    @field_validator("source")
+    @classmethod
+    def network(cls, value: str) -> str:
+        if value == "any":
+            return value
+        return str(ipaddress.ip_network(value, strict=False))
+
+
+class FleetFirewall(Strict):
+    """The host's inbound firewall as it is live, in rule order.
+
+    `filters_published_ports` says whether these rules also filter ports that containers publish
+    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell.
+    """
+
+    active: bool
+    default_incoming: Literal["allow", "deny", "reject"] | None = None
+    filters_published_ports: bool | None = None
+    rules: list[FleetFirewallRule] = Field(default_factory=list, max_length=MAX_FIREWALL_RULES)
 
 
 def normalise_host_key(value: str) -> str:
@@ -69,6 +152,7 @@ class FleetHost(Strict):
     kernel: str | None = Field(default=None, max_length=200)
     packages: dict[str, str] = Field(default_factory=dict)
     docker: FleetDocker | None = None
+    firewall: FleetFirewall | None = None
     containers: list[FleetContainer] = Field(default_factory=list, max_length=MAX_CONTAINERS)
 
     @field_validator("key")

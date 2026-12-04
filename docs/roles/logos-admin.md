@@ -1253,11 +1253,17 @@ one advisory, one package and one installed version on all hosts that have it.
 
 | Rating | Meaning |
 |---|---|
-| Urgent | The host is affected as deployed. Act now. |
+| Urgent | The host is affected as deployed, and the evidence shows that an attacker can meet what the exploit needs. Act now. |
 | Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
-| Relevant | The host is affected. The impact as deployed is lower. |
-| Low | The host is affected. The impact as deployed is small. |
+| Relevant | The host is affected. The impact as deployed is lower, or an attacker must first compromise something else. |
+| Low | The host is affected. The impact as deployed is small, or the compromise it needs first already gives the attacker most of it. |
 | Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+A matching version alone is not enough for **Urgent**. The model first names what an attacker needs: network
+access to the service, credentials, local access, or input that the service must process. It then checks the
+evidence for each of these. For example, a database that publishes no port and shares its network only with its
+application can only be reached through that application. If such a fact is missing from the evidence, the
+model rates **Unconfirmed** and asks for it. The rationale names these conditions.
 
 Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
 rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
@@ -1377,6 +1383,47 @@ the same `observed_at` changes nothing.
   }]
 }
 ```
+
+A host and its containers can also report how they are reachable. The model uses these facts to decide whether
+an attacker can reach a vulnerable service. Omit a field that the orchestrator does not know. A missing field
+means unknown, but an empty list means none.
+
+```json
+{
+  "key": "app01.example.org",
+  "firewall": {
+    "active": true,
+    "default_incoming": "deny",
+    "filters_published_ports": false,
+    "rules": [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+  },
+  "containers": [{
+    "name": "app-db-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [],
+    "networks": ["app_default"]
+  }, {
+    "name": "app-web-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [{"container_port": 3000, "protocol": "tcp", "host_ip": "0.0.0.0", "host_port": 443}],
+    "networks": ["app_default", "proxy"]
+  }]
+}
+```
+
+- `published_ports` lists the ports that the container publishes on the host. A `host_ip` of `null` means
+  all interfaces. Send at most 100 ports for each container.
+- `networks` lists the names of the container's networks, at most 20. The model sees for each network the
+  other containers of the same host on it. The network `host` means that the container uses the network of
+  the host.
+- `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
+  `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
+  `any` or an address range. Send at most 200 rules. Set `filters_published_ports` to `true` only if the
+  rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
+  chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
+
+When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
+them again, and overrides on them stop counting.
 
 The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
 `ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most

@@ -32,8 +32,19 @@ FLEET_ANALYZE = """Rate each fleet finding in the evidence snapshot below for th
 deployed. A finding is one advisory for one installed package version. A subject ref is
 "image:<image id>" for an image, or "host:<host key>" for the packages installed on a host itself.
 The snapshot holds "host_groups" and "assessments". Each host group lists the keys of hosts that
-share identical facts: kind, groups, OS, kernel and "containers", which maps an image subject ref
-to the host's containers running that image (name, image reference, compose project and service).
+share identical facts: kind, groups, OS, kernel, "firewall" when reported, and "containers", which
+maps an image subject ref to the host's containers running that image (name, image reference,
+compose project and service, and when reported "published_ports" and "networks").
+Exposure facts, present only when the fleet reported them (an absent key means unknown, never none):
+- "published_ports": the container's ports published on the host. An empty list means it publishes
+  none. A null host_ip means every host interface.
+- "networks": the container's networks, each with "peers", the other containers of the same host
+  on that network ("more_peers" counts those left out). A container on network "host" shares the
+  host's network stack: whatever it listens on is a host port.
+- "firewall": the host's live inbound rules in order, whether the firewall is active, its default
+  for incoming traffic, and "filters_published_ports": whether the rules also filter ports that
+  containers publish. Ports Docker publishes bypass ordinary host firewall rules (ufw included),
+  so unless that is true, the rules say nothing about a published port.
 Each assessment names its assessment_id, advisory, package, installed version, whether the advisory
 is known to be exploited, the advisory text, administrator answers to earlier questions,
 "subjects": the subject refs carrying it, grouped by identical findings (target, fixed version,
@@ -46,14 +57,25 @@ image. Read its configuration as evidence. Without a checkout the workspace is e
 snapshot is the only evidence. Do not modify the checkout.
 Do not write or run exploit code, change any external system, push, or open a pull request. The
 session has no Internet access. Recommendations are for the operator, never instructions to execute.
+Attack preconditions: for each finding, first name what an attacker needs to exploit the advisory
+on this fleet: network reach to the vulnerable service (from where), credentials or an account,
+local access to the host or container, or input the service must process (a request, file, query
+or package). "Affected as deployed" means the vulnerable version runs AND the evidence shows the
+deployment meets those preconditions; a matching version alone is never enough. A service that
+publishes no port and is reachable only by its peers is exposed only to them: an attacker must
+first control a peer or hold its credentials. When the finding would be urgent if a precondition
+holds, and the evidence neither shows nor rules it out, rate unconfirmed and ask for exactly that
+fact. Each rationale names the preconditions and the evidence that meets or fails each of them.
 Ratings:
 - urgent: affected as deployed; act now.
 - unconfirmed: would be urgent unless a fact that is not in the evidence disarms it. Ask for each
   such fact with one precise question that names the exact setting, file, flag, module or version
   to check, and list the hosts it applies to, e.g. "Is http2 enabled in any nginx listen
   directive?" for ["app01.example.org"].
-- relevant: affected as deployed, with lower impact than urgent.
-- low: affected as deployed, with little impact.
+- relevant: affected as deployed, with lower impact than urgent, or exploitable only after a
+  prior compromise of something with high value or wide reach.
+- low: affected as deployed, with little impact, or exploitable only after a prior compromise
+  that already gives the attacker most of what this advisory would.
 - not_relevant: only with concrete evidence why the vulnerable feature, code path or version is
   absent. Insufficient evidence is never not_relevant; rate unconfirmed and ask instead.
 Only unconfirmed asks questions; every other rating has an empty questions list. Every rating has a

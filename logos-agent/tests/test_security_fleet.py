@@ -60,6 +60,99 @@ def test_inventory_limits():
         InventoryInput(**inventory(extra_field=1))
 
 
+def container(**extra):
+    return {"name": "db", "image_id": IMAGE, **extra}
+
+
+def port(host_port=5432, **extra):
+    return {"container_port": 5432, "host_port": host_port, **extra}
+
+
+def test_exposure_is_optional_and_unreported_differs_from_none():
+    plain = InventoryInput(**inventory([host(containers=[container()])])).hosts[0]
+    assert plain.firewall is None
+    assert (plain.containers[0].published_ports, plain.containers[0].networks) == (None, None)
+    reported = InventoryInput(**inventory([host(containers=[container(published_ports=[], networks=[])])]))
+    assert (reported.hosts[0].containers[0].published_ports, reported.hosts[0].containers[0].networks) == ([], [])
+
+
+def test_published_ports_and_networks_are_normalised():
+    ports = [
+        port(8443, host_ip="0:0::0", protocol="udp"),
+        port(80, host_ip=""),
+        port(80, host_ip=""),
+        port(8443, host_ip="::"),
+    ]
+    parsed = (
+        InventoryInput(
+            **inventory([host(containers=[container(published_ports=ports, networks=["web", "app_default", "web"])])])
+        )
+        .hosts[0]
+        .containers[0]
+    )
+    assert [(p.host_port, p.protocol, p.host_ip) for p in parsed.published_ports] == [
+        (80, "tcp", None),
+        (8443, "tcp", "::"),
+        (8443, "udp", "::"),
+    ]
+    assert parsed.networks == ["app_default", "web"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"published_ports": [port(0)]},
+        {"published_ports": [port(host_ip="localhost")]},
+        {"published_ports": [port(protocol="icmp")]},
+        {"published_ports": [port(i) for i in range(1, 102)]},
+        {"networks": [""]},
+        {"networks": [f"n{i}" for i in range(21)]},
+    ],
+)
+def test_invalid_container_exposure_is_rejected(extra):
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(containers=[container(**extra)])]))
+
+
+def test_firewall_rules_are_validated_and_sources_normalised():
+    rules = [
+        {"action": "allow", "protocol": "tcp", "port": "443"},
+        {"action": "allow", "port": "8000:8010", "source": "192.0.2.7/24"},
+        {"action": "deny", "source": "2001:db8::1/32"},
+    ]
+    firewall = (
+        InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny", "rules": rules})]))
+        .hosts[0]
+        .firewall
+    )
+    assert [(r.action, r.protocol, r.port, r.source) for r in firewall.rules] == [
+        ("allow", "tcp", "443", "any"),
+        ("allow", "any", "8000:8010", "192.0.2.0/24"),
+        ("deny", "any", None, "2001:db8::/32"),
+    ]
+    assert firewall.filters_published_ports is None
+    for rule in (
+        {"action": "allow", "port": "443:80"},
+        {"action": "allow", "port": "70000"},
+        {"action": "allow", "port": "http"},
+        {"action": "allow", "source": "everywhere"},
+        {"action": "accept"},
+    ):
+        with pytest.raises(ValidationError):
+            InventoryInput(**inventory([host(firewall={"active": True, "rules": [rule]})]))
+
+
+def test_network_evidence_lists_other_peers_and_caps_them():
+    from app.security_fleet import MAX_PEERS, _network_evidence
+
+    members = {("h", "app"): ["db", "web"], ("h", "big"): [f"c{i:02}" for i in range(MAX_PEERS + 3)]}
+    assert _network_evidence("h", "db", "app", members) == {"name": "app", "peers": ["web"]}
+    assert _network_evidence("h", "db", "other", members) == {"name": "other", "peers": []}
+    assert _network_evidence("h", "db", "host", members) == {"name": "host"}
+    big = _network_evidence("h", "c00", "big", members)
+    assert len(big["peers"]) == MAX_PEERS and big["more_peers"] == 2 and "c00" not in big["peers"]
+
+
 async def post(path, headers=None, content=b"{}"):
     import httpx
     from app import main

@@ -1637,3 +1637,124 @@ async def test_whitespace_only_answer_or_reason_is_rejected(database):
         main.app.dependency_overrides.clear()
     row = (await assessments(database))["CVE-2026-0001"]
     assert (row.answers, row.override) == ([], None) and await events_of(database) == []
+
+
+# --- exposure evidence ---
+
+FIREWALL = {
+    "active": True,
+    "default_incoming": "deny",
+    "filters_published_ports": False,
+    "rules": [{"action": "allow", "protocol": "tcp", "port": "443"}],
+}
+
+
+def exposed(networks_db=("app_default",), **extra):
+    """A host whose database publishes nothing and shares a network with the web app only."""
+    return vm(
+        "a.example.org",
+        coverage="ok",
+        containers=[
+            {"name": "app-db-1", "image_id": IMG, "published_ports": [], "networks": list(networks_db)},
+            {
+                "name": "app-web-1",
+                "image_id": IMG2,
+                "published_ports": [{"container_port": 3000, "host_port": 443}],
+                "networks": ["proxy", "app_default"],
+            },
+            {"name": "edge-1", "image_id": IMG3, "networks": ["proxy"]},
+            {"name": "legacy-1", "image_id": IMG4},
+        ],
+        **extra,
+    )
+
+
+async def container_rows(engine):
+    async with engine.connect() as conn:
+        rows = await conn.execute(text("SELECT name, published_ports, networks FROM security_fleet_containers"))
+        return {r.name: (r.published_ports, r.networks) for r in rows}
+
+
+async def test_unreported_exposure_is_sql_null_and_reported_is_kept(database):
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)]), "t")
+    rows = await container_rows(database)
+    assert rows["legacy-1"] == (None, None)
+    assert rows["app-db-1"] == ([], ["app_default"])
+    assert rows["app-web-1"] == (
+        [{"container_port": 3000, "protocol": "tcp", "host_ip": None, "host_port": 443}],
+        ["app_default", "proxy"],
+    )
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert facts["firewall"]["rules"] == [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+
+
+async def test_host_without_firewall_has_no_firewall_fact(database):
+    await security_fleet.ingest_inventory(snapshot([vm("a.example.org")]), "t")
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert "firewall" not in facts
+
+
+async def test_same_exposure_in_another_order_is_unchanged(database):
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)]), "t")
+    before = await host_rows(database)
+    reordered = exposed(firewall=FIREWALL)
+    reordered["containers"][1]["networks"] = ["app_default", "proxy", "proxy"]
+    result = await security_fleet.ingest_inventory(snapshot([reordered], at=T0 + timedelta(hours=1)), "t")
+    assert result["updated"] == 0
+    assert (await host_rows(database))["a.example.org"].updated_at == before["a.example.org"].updated_at
+
+
+async def test_exposure_reaches_the_evidence_with_peers(database):
+    images = scanned(IMG, IMG2, IMG3, IMG4)
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=FIREWALL)], images=images), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL", package="postgresql"))
+    await report(IMG4, vuln("CVE-2026-0002", "CRITICAL", package="legacy"))
+
+    evidence = await pair_evidence("CVE-2026-0001", "postgresql", "1.0")
+    [host] = evidence["subjects"][0]["hosts"]
+    assert host["firewall"]["filters_published_ports"] is False
+    assert host["containers"] == [
+        {
+            "name": "app-db-1",
+            "image_ref": None,
+            "compose_project": None,
+            "compose_service": None,
+            "published_ports": [],
+            "networks": [{"name": "app_default", "peers": ["app-web-1"]}],
+        }
+    ]
+    legacy = (await pair_evidence("CVE-2026-0002", "legacy", "1.0"))["subjects"][0]["hosts"][0]["containers"][0]
+    assert "published_ports" not in legacy and "networks" not in legacy
+
+
+async def test_evidence_without_exposure_has_no_exposure_keys(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert set(host) == {"key", "kind", "groups", "os", "kernel", "containers"}
+    assert set(host["containers"][0]) == {"name", "image_ref", "compose_project", "compose_service"}
+
+
+async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database):
+    bare = exposed()
+    for item in bare["containers"]:
+        item.pop("published_ports", None)
+        item.pop("networks", None)
+    await security_fleet.ingest_inventory(snapshot([bare], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "urgent")
+
+    await security_fleet.ingest_inventory(snapshot([exposed()], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    await rate(database, "CVE-2026-0001", "low")
+
+    joined = exposed()
+    joined["containers"].append({"name": "app-worker-1", "image_id": IMG3, "networks": ["app_default"]})
+    await security_fleet.ingest_inventory(snapshot([joined], at=T0 + timedelta(hours=2)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    networks = evidence["subjects"][0]["hosts"][0]["containers"][0]["networks"]
+    assert networks == [{"name": "app_default", "peers": ["app-web-1", "app-worker-1"]}]
