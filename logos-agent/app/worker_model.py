@@ -19,12 +19,6 @@ from . import capacity, upstream
 from .config import settings
 from .worker_auth import require_worker
 
-if __name__ == "__main__":
-    # Installed worker Compose files may still select the relay through its original module.
-    if sys.argv[1:] not in (["local"], ["cloud"]):
-        raise SystemExit("usage: python -m app.worker_model {local|cloud}")
-    os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", sys.argv[1])
-
 _MODE = Literal["local", "cloud"]
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 _MODEL_PATH = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]*(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)*")
@@ -168,3 +162,14 @@ async def scheduler_snapshot(_: str = Depends(require_worker)):
     if result.snapshot is None:
         raise HTTPException(503, "Scheduler snapshot unavailable")
     return result.snapshot
+
+
+if __name__ == "__main__":
+    # Installed worker Compose files may still select the relay through its original module.
+    match sys.argv[1:]:
+        case ["local"]:
+            os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", "local")
+        case ["cloud"]:
+            os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", "cloud")
+        case _:
+            raise SystemExit("usage: python -m app.worker_model {local|cloud}")

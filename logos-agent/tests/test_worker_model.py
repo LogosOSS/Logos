@@ -1,3 +1,5 @@
+import runpy
+import sys
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -133,3 +135,19 @@ async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(mon
             await worker_model._forward(request, "local", "messages", {})
     assert result.value.status_code == 499
     assert closed.is_set()
+
+
+@pytest.mark.parametrize("args", [["local"], ["cloud"], [], ["egress"], ["local", "/v1/messages"]])
+def test_installed_compose_relay_command(monkeypatch, args):
+    launch = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr("os.execl", launch)
+    monkeypatch.setattr(sys, "argv", ["worker_model", *args])
+    monkeypatch.delitem(sys.modules, "app.worker_model")
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("app.worker_model", run_name="__main__")
+    if args in (["local"], ["cloud"]):
+        assert stopped.value.code == 0
+        launch.assert_called_once_with("/usr/local/bin/logos-model-relay", "logos-model-relay", args[0])
+    else:
+        assert "usage:" in str(stopped.value)
+        launch.assert_not_called()
