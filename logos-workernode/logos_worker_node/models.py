@@ -507,17 +507,17 @@ class WorkerConfig(BaseModel):
     auto_reboot_on_stuck_gpu: bool = Field(
         default=True,
         description=(
-            "Initiate a host OS reboot when all lanes exhaust their crash-restart budget "
+            "Reboot a Linux CUDA worker when all lanes exhaust their crash-restart budget "
             "and at least one has stuck VRAM (unrecoverable GPU state). "
-            "Tries 'sudo reboot' first; falls back to writing a sentinel file at "
-            "reboot_sentinel_path for a host-side watchdog."
+            "Tries 'sudo -n reboot' without prompting for credentials, then writes a sentinel file at "
+            "reboot_sentinel_path for a host-side watchdog if the command fails."
         ),
     )
     reboot_sentinel_path: str = Field(
         default="/host/reboot-requested",
         description=(
-            "Path for the reboot-request sentinel file written when 'sudo reboot' is "
-            "unavailable. Mount the host's /tmp or a dedicated directory so a "
+            "Path for the reboot-request sentinel file written when 'sudo -n reboot' fails. "
+            "Mount the host's /tmp or a dedicated directory so a "
             "host-side watchdog can detect and act on it."
         ),
     )
