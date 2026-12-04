@@ -14,7 +14,7 @@
 # and the container logos-deployer. The image of each tag carries this file as /compose/deployer.yml.
 #
 # The deployer asks the Logos of this host for orders (see the node manager README, "Core host"). It replaces the
-# services of docker-compose.yaml, checks them, and tells that Logos how it went. It has no drain and no rollback.
+# services of docker-compose.yaml, checks them, and tells that Logos how it went. It has no drain.
 services:
   logos-deployer:
     # The tag is NODE_MANAGER_IMAGE_TAG, else IMAGE_TAG (the tag that a deploy workflow deploys), else latest. Set
