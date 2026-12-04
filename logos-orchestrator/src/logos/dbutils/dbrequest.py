@@ -300,6 +300,11 @@ class InternalCalibrateRequest(BaseModel):
     model: str | None = None
 
 
+class InternalRetryCalibrationRequest(BaseModel):
+    provider_id: int
+    model: str
+
+
 class InternalNodeConfigRequest(BaseModel):
     provider_id: int
 

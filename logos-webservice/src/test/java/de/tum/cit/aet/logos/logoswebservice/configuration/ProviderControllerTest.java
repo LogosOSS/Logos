@@ -986,6 +986,79 @@ class ProviderControllerTest {
         verify(workerAdminClient).calibrateUncalibrated(eq(6001), eq("org/a"));
     }
 
+    private int clearedVerdictAudits() {
+        return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'provider.calibration_verdict_cleared' AND target_id = '6001'",
+            Integer.class);
+    }
+
+    @Test
+    void retryCalibration_passesProviderAndModelAndRecordsTheClearedVerdict() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenReturn(ResponseEntity.ok(
+            Map.of("count", 1, "models", java.util.List.of("org/a"), "verdict_cleared", true)));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.count").value(1));
+
+        verify(workerAdminClient).retryCalibration(eq(6001), eq("org/a"));
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void retryCalibration_recordsAVerdictClearedBeforeTheOrchestratorRefused() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.CONFLICT, "Conflict", null,
+                "{\"error\":\"A calibration is already running\",\"verdict_cleared\":true}".getBytes(), null));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isConflict())
+           .andExpect(jsonPath("$.verdict_cleared").value(true));
+
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void retryCalibration_passesTheOrchestratorsRefusalThroughWithoutAnAuditEntry() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.NOT_FOUND, "Not Found", null,
+                "{\"error\":\"org/a is not marked unsupported on this worker\"}".getBytes(), null));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isNotFound())
+           .andExpect(jsonPath("$.error").value("org/a is not marked unsupported on this worker"));
+
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before);
+    }
+
+    @Test
+    void retryCalibration_requiresAModelAndAnAdmin() throws Exception {
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001}"))
+           .andExpect(status().isBadRequest());
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isForbidden());
+    }
+
     @Test
     void calibrateUncalibrated_withoutAModelCalibratesEverything() throws Exception {
         when(workerAdminClient.calibrateUncalibrated(eq(6001), org.mockito.ArgumentMatchers.isNull()))
