@@ -45,26 +45,32 @@ type Snapshot struct {
 }
 
 type Registry struct {
-	maintenance   *maintenanceLeases
-	warmChanged   chan struct{}
-	warmQueue     map[string][]*warmWaiter
-	warmRound     map[string]int
-	Profiles      liveProfileStore
-	Config        NodeConfigStore
-	Settings      NodeSettingsStore
-	ShareProfiles bool
-	profileLocks  [32]sync.Mutex
-	Capabilities  CapabilityStore
-	ProbeLogs     ProbeWriter
-	StreamLimits  StreamLimits
-	syncLocks     [32]sync.Mutex
-	mu            sync.Mutex
-	tickets       map[string]ticket
-	sessions      map[int64]*session
-	stale         time.Duration
+	ColdGuards                   ColdGuardStore
+	coldDisabled, coldApply      bool
+	coldLoadDelay, coldWakeDelay time.Duration
+	coldCooldown                 map[coldKey]time.Time
+	maintenance                  *maintenanceLeases
+	warmChanged                  chan struct{}
+	warmQueue                    map[string][]*warmWaiter
+	warmRound                    map[string]int
+	Profiles                     liveProfileStore
+	Config                       NodeConfigStore
+	Settings                     NodeSettingsStore
+	ShareProfiles                bool
+	profileLocks                 [32]sync.Mutex
+	Capabilities                 CapabilityStore
+	ProbeLogs                    ProbeWriter
+	StreamLimits                 StreamLimits
+	syncLocks                    [32]sync.Mutex
+	mu                           sync.Mutex
+	tickets                      map[string]ticket
+	sessions                     map[int64]*session
+	stale                        time.Duration
 }
 
 type session struct {
+	cold          *coldProposal
+	coldCache     coldCache
 	warm          warmState
 	profileStatus chan Frame
 	actions       map[string]bool
@@ -110,7 +116,9 @@ type Frame struct {
 }
 
 func NewRegistry(stale time.Duration) *Registry {
-	return &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+	r := &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+	r.configureCold()
+	return r
 }
 
 func randomID() string {
@@ -354,6 +362,10 @@ func (r *Registry) Command(ctx context.Context, provider int64, action string, p
 }
 
 func (r *Registry) command(ctx context.Context, provider int64, action string, params map[string]any, expected *session) (Frame, error) {
+	return r.commandGuarded(ctx, provider, action, params, expected, nil)
+}
+
+func (r *Registry) commandGuarded(ctx context.Context, provider int64, action string, params map[string]any, expected *session, allow func() bool) (Frame, error) {
 	id := randomID()
 	if params == nil {
 		params = map[string]any{}
@@ -371,6 +383,10 @@ func (r *Registry) command(ctx context.Context, provider int64, action string, p
 	if expected != nil && s != expected {
 		r.mu.Unlock()
 		return Frame{}, ErrOffline
+	}
+	if allow != nil && !allow() {
+		r.mu.Unlock()
+		return Frame{}, errColdSuperseded
 	}
 	result := make(chan Frame, 1)
 	s.pending[id] = result

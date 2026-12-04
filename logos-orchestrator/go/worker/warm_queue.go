@@ -61,6 +61,9 @@ func (r *Registry) dispatchWarm(model string) {
 		delete(r.warmQueue, model)
 	} else {
 		r.warmQueue[model] = rest
+		for _, waiter := range rest {
+			r.startColdLocked(model, waiter)
+		}
 	}
 	if granted {
 		r.wakeScheduler()

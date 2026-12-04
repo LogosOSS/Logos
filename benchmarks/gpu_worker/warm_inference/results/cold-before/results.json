@@ -1,0 +1,36 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "clients": 3,
+  "median": {
+    "python": {
+      "load_p50_ms": 70617.420657,
+      "load_p95_ms": 70679.1247072,
+      "load_p99_ms": 70679.14193344,
+      "wake_p50_ms": 60209.620819,
+      "wake_p95_ms": 60295.5444536,
+      "wake_p99_ms": 60295.85854672
+    }
+  },
+  "rounds": [
+    {
+      "arm": "python",
+      "load_p50_ms": 70617.420657,
+      "load_p95_ms": 70679.1247072,
+      "load_p99_ms": 70679.14193344,
+      "wake_p50_ms": 60209.620819,
+      "wake_p95_ms": 60295.5444536,
+      "wake_p99_ms": 60295.85854672
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7"
+  },
+  "aisim_sha256": "67b028a34714dc780a0924c7451bedf85f0ace0c6102e70ec98fb98ca501bf08"
+}

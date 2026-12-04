@@ -40,23 +40,74 @@ def database(args, name):
         docker("exec", args.db_container, "dropdb", "-U", "postgres", name)
 
 
-def run(args, scratch):
+def run(args, scratch, *, workload=None):
     if docker("network", "inspect", "-f", "{{.Internal}}", args.network) != "true":
         raise ValueError("use an isolated E2E network")
     archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, "logos-orchestrator/src"])
     subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
     reference = scratch / "logos-orchestrator/src"
     runs = []
-    for arm in (["python", "go", "go", "python", "python", "go"] if not args.smoke else ["go"]):
+    arms = ["python", "go", "go", "python", "python", "go"]
+    if args.smoke or args.reference_only:
+        arms = ["python"] if args.reference_only else ["go"]
+    client_script = "client.py"
+    worker_memory = []
+    if args.cold:
+        meminfo = scratch / "simulated-meminfo"
+        meminfo.write_text("MemTotal: 536870912 kB\nMemAvailable: 268435456 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+        worker_memory = [
+            "-v",
+            str(meminfo) + ":/proc/meminfo:ro",
+            "-e",
+            "LOGOS_SIM_HOST_RAM_AVAILABLE_MB=262144",
+            "-e",
+            "LOGOS_SIM_HOST_RAM_TOTAL_MB=524288",
+        ]
+    if args.cold:
+        client_script = "cold_client.py"
+    elif args.batch_gateway:
+        client_script = "batch_client.py"
+    elif args.inventory or args.catalog:
+        client_script = "inventory_client.py"
+    for arm in arms:
         random = uuid.uuid4().hex[:12]
         name = "warm-stack-" + random
         with database(args, "logos_migration_inference_" + random) as dsn, contextlib.ExitStack() as stack:
             common = ["--network", args.network, "--cpus", "2", "-e", "HF_HUB_OFFLINE=1"]
             controller = args.orchestrator_image
             server_code = ["-v", str(reference) + ":/app/src:ro"]
+            if arm == "python" and args.reference_model:
+                server_code += [
+                    "-v",
+                    str(args.reference_model.resolve()) + ":/opt/python-encoder:ro",
+                    "-e",
+                    "LOGOS_CLASSIFIER_MODEL_DIR=/opt/python-encoder",
+                ]
             if arm == "go" and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
+            if args.batch_gateway:
+                gateway = name + "-gateway"
+                stack.enter_context(
+                    container(
+                        gateway,
+                        [
+                            *common,
+                            "--memory",
+                            "256m",
+                            "--cpuset-cpus",
+                            args.controller_cpus,
+                            "-e",
+                            "GO_GATEWAY_POSTGRES_DSN=" + dsn + "?sslmode=disable",
+                            "-e",
+                            "LOGOS_INTERNAL_SECRET=warm-lane-replay",
+                            "-e",
+                            "LOGOS_ORCHESTRATOR_URL=http://" + name + ":8080",
+                            args.batch_gateway,
+                        ],
+                    )
+                )
+                server_code += ["-e", "LOGOS_INFERENCE_GATEWAY_URL=http://" + gateway + ":8081"]
             stack.enter_context(
                 container(
                     name,
@@ -86,47 +137,49 @@ def run(args, scratch):
                 )
             )
             worker = name + "-gpu"
-            command = [args.worker_image]
-            if arm == "go":
-                command = [
-                    "-v",
-                    str(args.candidate.resolve()) + ":/bench-worker:ro",
-                    "-v",
-                    str(HERE.parent / "native_fixture.py") + ":/native_fixture.py:ro",
-                    "--entrypoint",
-                    "python3",
-                    args.worker_image,
-                    "/native_fixture.py",
-                ]
-            stack.enter_context(
-                container(
-                    worker,
-                    [
-                        *common,
-                        "--memory",
-                        "1g",
-                        "--cpuset-cpus",
-                        args.worker_cpus,
+            if not args.batch_gateway:
+                command = [args.worker_image]
+                if arm == "go" and workload is None:
+                    command = [
                         "-v",
-                        str(args.aisim.resolve()) + ":/usr/local/bin/logos-aisim-lane:ro",
-                        "-e",
-                        "LOGOS_SIM_TIMING_PROFILE=/app/harness/gpusim/timing_profiles/dual_ada_v1.json",
-                        "-e",
-                        "LOGOS_SIM_TIME_FACTOR=8",
-                        "-e",
-                        "LOGOS_SIM_CAPABILITIES=benchmark5",
-                        "-e",
-                        "LOGOS_SIM_NODE_NAME=migration-inference",
-                        "-e",
-                        "LOGOS_ALLOW_INSECURE_HTTP=true",
-                        "-e",
-                        "LOGOS_API_KEY=migration-inference-fixture",
-                        "-e",
-                        "LOGOS_URL=http://" + name + ":8080",
-                        *command,
-                    ],
+                        str(args.candidate.resolve()) + ":/bench-worker:ro",
+                        "-v",
+                        str(HERE.parent / "native_fixture.py") + ":/native_fixture.py:ro",
+                        "--entrypoint",
+                        "python3",
+                        args.worker_image,
+                        "/native_fixture.py",
+                    ]
+                stack.enter_context(
+                    container(
+                        worker,
+                        [
+                            *common,
+                            "--memory",
+                            "1g",
+                            "--cpuset-cpus",
+                            args.worker_cpus,
+                            *worker_memory,
+                            "-v",
+                            str(args.aisim.resolve()) + ":/usr/local/bin/logos-aisim-lane:ro",
+                            "-e",
+                            "LOGOS_SIM_TIMING_PROFILE=/app/harness/gpusim/timing_profiles/dual_ada_v1.json",
+                            "-e",
+                            "LOGOS_SIM_TIME_FACTOR=8",
+                            "-e",
+                            "LOGOS_SIM_CAPABILITIES=benchmark5",
+                            "-e",
+                            "LOGOS_SIM_NODE_NAME=migration-inference",
+                            "-e",
+                            "LOGOS_ALLOW_INSECURE_HTTP=true",
+                            "-e",
+                            "LOGOS_API_KEY=migration-inference-fixture",
+                            "-e",
+                            "LOGOS_URL=http://" + name + ":8080",
+                            *command,
+                        ],
+                    )
                 )
-            )
             output = scratch / (random + ".json")
             docker(
                 "run",
@@ -139,26 +192,36 @@ def run(args, scratch):
                 "-v",
                 str(scratch) + ":/out",
                 "-v",
-                str(HERE / ("inventory_client.py" if (args.inventory or args.catalog) else "client.py"))
-                + ":/client.py:ro",
+                str(HERE) + ":/replay:ro",
+                *(
+                    ["-v", str(workload.resolve().parent) + ":/workload:ro", "-e", "PYTHONPATH=/replay"]
+                    if workload
+                    else []
+                ),
                 "--entrypoint",
                 "python",
                 args.orchestrator_image,
-                "/client.py",
+                "/workload/" + workload.name if workload else "/replay/" + client_script,
                 "--orchestrator",
                 "http://" + name + ":8080",
-                "--worker-host",
-                worker,
+                *([] if args.cold else ["--worker-host", worker]),
                 "--output",
                 "/out/" + output.name,
                 *(["--catalog"] if args.catalog else []),
-                *(["--samples", "4", "--warmup", "2", "--blocks", "1"] if args.smoke else []),
+                *(["--resource"] if args.resource else []),
+                *(
+                    ["--clients", str(args.clients)]
+                    if not (args.catalog or args.inventory or args.batch_gateway)
+                    else []
+                ),
+                *(["--blocks", "1"] if args.cold and (args.smoke or not args.reference_only) else []),
+                *(["--samples", "4", "--warmup", "2", "--blocks", "1"] if args.smoke and not args.cold else []),
             )
             data = json.loads(output.read_text())
             print(
                 (
-                    f"{arm}: checked {data['checked_requests']} catalog/inventory reads"
-                    if (args.inventory or args.catalog)
+                    f"{arm}: checked {data['checked_requests']} API reads"
+                    if (args.inventory or args.catalog or args.batch_gateway)
                     else f"{arm}: checked and settled {data['settled_requests']} requests"
                 ),
                 flush=True,
@@ -175,7 +238,59 @@ def quantile(values, q):
 
 
 def report(args, runs):
-    if args.inventory or args.catalog:
+    if args.cold:
+        rounds = [
+            {
+                "arm": run["arm"],
+                **{
+                    f"{phase}_p{int(q * 100)}_ms": quantile([pair[0] for pair in samples], q)
+                    for phase, samples in run["samples_ns"].items()
+                    for q in (0.50, 0.95, 0.99)
+                },
+            }
+            for run in runs
+        ]
+        medians = {
+            arm: {k: statistics.median(r[k] for r in rounds if r["arm"] == arm) for k in rounds[0] if k != "arm"}
+            for arm in {r["arm"] for r in runs}
+        }
+        failures = [
+            k
+            for k in medians.get("go", {})
+            if k in medians.get("python", {})
+            and medians["go"][k] > max(medians["python"][k] * 1.1, medians["python"][k] + 1)
+        ]
+        args.output.mkdir(parents=True, exist_ok=True)
+        with gzip.open(args.output / "samples.json.gz", "wt") as f:
+            json.dump(runs, f)
+        (args.output / "results.json").write_text(
+            json.dumps(
+                {
+                    "base": args.base,
+                    "clients": args.clients,
+                    "cpu_sets": {role: getattr(args, role + "_cpus") for role in ("controller", "worker", "client")},
+                    "images": {
+                        name: docker("image", "inspect", "-f", "{{.Id}}", image)
+                        for name, image in (
+                            ("python_controller", args.orchestrator_image),
+                            ("worker_fixture", args.worker_image),
+                            ("go_controller", args.native_orchestrator),
+                        )
+                        if image
+                    },
+                    "native_worker_sha256": hashlib.sha256(args.candidate.read_bytes()).hexdigest(),
+                    "aisim_sha256": hashlib.sha256(args.aisim.read_bytes()).hexdigest(),
+                    "median": medians,
+                    "rounds": rounds,
+                    "regressions": failures,
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        print(json.dumps(medians))
+        return bool(failures)
+    if args.inventory or args.catalog or args.batch_gateway:
         return inventory_report(args, runs)
     rounds = []
     for run in runs:
@@ -196,7 +311,7 @@ def report(args, runs):
         for arm in set(r["arm"] for r in runs)
     }
     regressions = []
-    if not args.smoke:
+    if not (args.smoke or args.reference_only):
         for metric in ("logos_ttfc_p95_ms", "logos_ttfc_p99_ms", "logos_completion_p95_ms", "logos_completion_p99_ms"):
             py, go = summary["python"][metric], summary["go"][metric]
             if go > max(py + 1, py * 1.1):
@@ -209,6 +324,8 @@ def report(args, runs):
     full = {
         "base": subprocess.check_output(["git", "-C", REPO, "rev-parse", args.base], text=True).strip(),
         "rounds": rounds,
+        "stream_clients": args.clients,
+        "resource_mode": args.resource,
         "median": summary,
         "regressions": regressions,
         "images": {
@@ -223,6 +340,8 @@ def report(args, runs):
         "aisim_sha256": hashlib.sha256(args.aisim.read_bytes()).hexdigest(),
         "cpu_sets": {k: getattr(args, k + "_cpus") for k in ("controller", "worker", "client")},
     }
+    if args.batch_gateway:
+        full["images"]["gateway"] = docker("image", "inspect", "-f", "{{.Id}}", args.batch_gateway)
     (args.output / "results.json").write_text(json.dumps(full, indent=2) + "\n")
     print(json.dumps(summary))
     return bool(regressions)
@@ -250,7 +369,7 @@ def inventory_report(args, runs):
         for arm in {r["arm"] for r in rounds}
     }
     regressions = []
-    if not args.smoke:
+    if not (args.smoke or args.reference_only):
         for metric in ("p95_ms", "p99_ms"):
             py, go = median["python"][metric], median["go"][metric]
             if go > max(py + 1, py * 1.1):
@@ -267,15 +386,18 @@ def inventory_report(args, runs):
         "regressions": regressions,
         "cpu_sets": {k: getattr(args, k + "_cpus") for k in ("controller", "worker", "client")},
         "images": {
-            k: docker("image", "inspect", "-f", "{{.Id}}", v)
-            for k, v in (
-                ("python_controller", args.orchestrator_image),
-                ("go_controller", args.native_orchestrator or args.orchestrator_image),
-                ("worker_fixture", args.worker_image),
-            )
+            "python_controller": docker("image", "inspect", "-f", "{{.Id}}", args.orchestrator_image),
+            "go_controller": docker(
+                "image", "inspect", "-f", "{{.Id}}", args.native_orchestrator or args.orchestrator_image
+            ),
         },
-        "native_worker_sha256": hashlib.sha256(args.candidate.read_bytes()).hexdigest(),
     }
+    if args.batch_gateway:
+        full["images"]["gateway"] = docker("image", "inspect", "-f", "{{.Id}}", args.batch_gateway)
+        del full["cpu_sets"]["worker"]
+    else:
+        full["images"]["worker_fixture"] = docker("image", "inspect", "-f", "{{.Id}}", args.worker_image)
+        full["native_worker_sha256"] = hashlib.sha256(args.candidate.read_bytes()).hexdigest()
     (args.output / "results.json").write_text(json.dumps(full, indent=2) + "\n")
     print(json.dumps(median))
     return bool(regressions)
@@ -283,10 +405,15 @@ def inventory_report(args, runs):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("base", "network", "db-container", "worker-image", "orchestrator-image"):
+    for name in ("base", "network", "db-container", "orchestrator-image"):
         parser.add_argument("--" + name, required=True)
-    for name in ("candidate", "aisim", "output"):
-        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--worker-image")
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--aisim", type=Path)
+    parser.add_argument(
+        "--clients", type=int, default=1, choices=range(1, 33), help="Concurrent streaming clients per measured block"
+    )
     parser.add_argument("--controller-cpus", default="12,13")
     parser.add_argument("--worker-cpus", default="6,7")
     parser.add_argument("--client-cpus", default="8,9")
@@ -295,7 +422,20 @@ if __name__ == "__main__":
         "--inventory", action="store_true", help="Compare the authenticated worker startup and live inventory"
     )
     parser.add_argument("--catalog", action="store_true", help="Compare the public model catalog after worker startup")
+    parser.add_argument("--batch-gateway", help="Compare Batch API requests using this local gateway image")
+    parser.add_argument(
+        "--reference-only", action="store_true", help="Record a full reference run before changing the service"
+    )
+    parser.add_argument(
+        "--reference-model", type=Path, help="Mount the offline FP32 classifier assets for the reference orchestrator"
+    )
+    parser.add_argument(
+        "--resource", action="store_true", help="Run the full classifier on a prompt without an explicit model"
+    )
+    parser.add_argument("--cold", action="store_true", help="Request an unloaded model and a sleeping lane")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if not args.batch_gateway and not all((args.worker_image, args.candidate, args.aisim)):
+        parser.error("GPU workloads require --worker-image, --candidate and --aisim")
     with tempfile.TemporaryDirectory() as temp:
         raise SystemExit(report(args, run(args, Path(temp))))

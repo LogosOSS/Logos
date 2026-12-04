@@ -1,6 +1,7 @@
 """Measure checked first-content latency through Logos and directly on the same simulated lane."""
 
 import argparse
+import concurrent.futures
 import json
 import os
 import time
@@ -48,10 +49,11 @@ def wait_for_lane(client, base):
     raise TimeoutError("worker failed to publish the loaded lane")
 
 
-def request(client, url, headers):
+def request(client, url, headers, resource=False):
     started = time.monotonic_ns()
     content, usage, done, first = "", None, False, None
-    with client.stream("POST", url + "/v1/chat/completions", headers=headers, json=PAYLOAD) as response:
+    payload = {k: v for k, v in PAYLOAD.items() if not resource or k != "model"}
+    with client.stream("POST", url + "/v1/chat/completions", headers=headers, json=payload) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if not line.startswith("data:"):
@@ -81,48 +83,70 @@ def request(client, url, headers):
     return first, time.monotonic_ns() - started
 
 
+def check_accounting(cur, start_id, expected):
+    for _ in range(100):
+        cur.execute(
+            """SELECT count(*), count(*) FILTER(WHERE l.result_status='success' AND l.cost_finalized
+            AND l.provider_id=%s AND m.name=%s AND k.key_value='lg-e2e-developer-key'
+            AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+              WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count=4)
+            AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+              WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0)) FROM log_entry l
+            LEFT JOIN models m ON m.id=l.model_id LEFT JOIN api_keys k ON k.id=l.api_key_id WHERE l.id>%s""",
+            (PROVIDER, MODEL, start_id),
+        )
+        total, settled = cur.fetchone()
+        if total == settled == expected:
+            break
+        time.sleep(0.1)
+    else:
+        raise ValueError(
+            f"expected {expected} settled requests for this key, model and provider, got {settled}/{total}"
+        )
+    return settled
+
+
 def run(args):
     with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db, db.cursor() as cur, httpx.Client(timeout=60) as client:
         cur.execute("SELECT current_database(),coalesce(max(id),0) FROM log_entry")
         database, start_id = cur.fetchone()
         if not database.startswith("logos_migration_inference"):
             raise ValueError("use a disposable inference replay database")
+        if args.resource:
+            # One granted model makes the expected provider and token ledger
+            # deterministic while still running semantic ranking for every call.
+            cur.execute(
+                """DELETE FROM team_model_permissions g USING teams t,models m
+                WHERE g.team_id=t.id AND g.model_id=m.id AND t.name='e2e' AND m.name<>%s""",
+                (MODEL,),
+            )
+            db.commit()
         port = wait_for_lane(client, args.orchestrator)
         direct = f"http://{args.worker_host}:{port}"
         samples = {"logos": [], "direct": []}
         elapsed_ns = {"logos": 0, "direct": 0}
         for name, url, headers in (("logos", args.orchestrator, HEADERS), ("direct", direct, {})):
             for _ in range(args.warmup):
-                request(client, url, headers)
+                request(client, url, headers, args.resource and name == "logos")
         for _ in range(args.blocks):
             for name, url, headers, count in (
                 ("logos", args.orchestrator, HEADERS, args.samples),
                 ("direct", direct, {}, args.samples // 2),
             ):
                 started = time.monotonic_ns()
-                for _ in range(count):
-                    samples[name].append(request(client, url, headers))
+                if args.clients == 1:
+                    for _ in range(count):
+                        samples[name].append(request(client, url, headers, args.resource and name == "logos"))
+                else:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=args.clients) as pool:
+                        futures = [
+                            pool.submit(request, client, url, headers, args.resource and name == "logos")
+                            for _ in range(count)
+                        ]
+                        samples[name].extend(f.result() for f in futures)
                 elapsed_ns[name] += time.monotonic_ns() - started
         expected = args.warmup + len(samples["logos"])
-        for _ in range(100):
-            cur.execute(
-                """SELECT count(*), count(*) FILTER(WHERE l.result_status='success' AND l.cost_finalized
-                AND l.provider_id=%s AND m.name=%s AND k.key_value='lg-e2e-developer-key'
-                AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
-                  WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count=4)
-                AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
-                  WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0)) FROM log_entry l
-                LEFT JOIN models m ON m.id=l.model_id LEFT JOIN api_keys k ON k.id=l.api_key_id WHERE l.id>%s""",
-                (PROVIDER, MODEL, start_id),
-            )
-            total, settled = cur.fetchone()
-            if total == settled == expected:
-                break
-            time.sleep(0.1)
-        else:
-            raise ValueError(
-                f"expected {expected} settled requests for this key, model and provider, got {settled}/{total}"
-            )
+        settled = check_accounting(cur, start_id, expected)
     return {"settled_requests": settled, "samples_ns": samples, "elapsed_ns": elapsed_ns}
 
 
@@ -133,6 +157,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--blocks", type=int, default=4)
     parser.add_argument("--samples", type=int, default=100)
+    parser.add_argument("--resource", action="store_true")
+    parser.add_argument("--clients", type=int, default=1)
     parser.add_argument("--warmup", type=int, default=50)
     args = parser.parse_args()
     args.output.write_text(json.dumps(run(args)) + "\n")
