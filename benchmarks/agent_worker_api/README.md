@@ -48,3 +48,16 @@ A second three-round run assigned CPU 2 to the API, CPUs 3–4 to PostgreSQL and
 | Operator session list | 10.179 ms | 3.377 ms | 11.491 ms | 5.086 ms | 930 | 3,546 |
 
 Pass `--scenarios write_replay sessions` to repeat the quota-only run. Add `--pinned --per-client 512` on a Docker VM with at least six cores to repeat the longer run.
+
+## Operator capacity and controls
+
+The capacity route authenticates the operator, reads the registered worker, current controls, memory reservations and the managed identity’s allowed model deployments from PostgreSQL, and fetches a fresh scheduler observation over authenticated HTTP. The client verifies that the six-slot window contains four busy slots, one belonging to the agent, and that both local and remote sessions may start. The controls route checks the reported worker ceiling, per-session memory and reserved memory. Before each trial the client submits a real worker heartbeat. Each of the three paired rounds measures 512 requests per route with CPU affinity and eight concurrent clients. [Individual rounds](capacity-results.json)
+
+| Route | Python p95 | Go p95 | Python p99 | Go p99 | Python requests/s | Go requests/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Capacity | 67.138 ms | 6.183 ms | 111.546 ms | 10.518 ms | 154 | 3,344 |
+| Controls | 8.216 ms | 2.449 ms | 9.406 ms | 5.149 ms | 1,094 | 7,380 |
+
+Repeat with `--pinned --scenarios capacity controls`. The scheduler fixture enables TCP_NODELAY, matching asyncio’s TCP transports. The initial comparison kept the Python HTTP fixture’s default Nagle setting. On that transport the persistent Go connection had a 41.969 ms median and a 43.275 ms p95, compared to Python’s 54.171 ms median and 82.569 ms p95. Pass `--delayed-acks` to repeat that experiment. [Initial paired rounds](capacity-delayed-ack-results.json)
+
+The cross-runtime contract test also checks every scheduler payload from the existing Python capacity suites against the Go parser, including ownership-aware yielding and admission on both live and legacy data. Run `logos-agent/.venv/bin/python benchmarks/agent_worker_api/capacity_parity.py` from the repository root.

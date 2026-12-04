@@ -41,3 +41,16 @@ UPDATE agent_worker_registry SET last_contact=now(),ready=true,
 ALTER TABLE agent_sessions ADD COLUMN reply_attempts int NOT NULL DEFAULT 0, ADD COLUMN reply_posted_at timestamptz;
 CREATE TABLE agent_worker_receipts(worker_id text,request_id uuid,request_digest text,result jsonb,
     created_at timestamptz DEFAULT now(),PRIMARY KEY(worker_id,request_id));
+
+CREATE TABLE agent_controls(id int PRIMARY KEY,mode text,mode_reason text,max_parallel int,session_memory_mb int,
+    comments_scanned_at timestamptz, updated_by text, updated_at timestamptz);
+INSERT INTO agent_controls(id,mode) VALUES(1,'running');
+CREATE TABLE api_keys(id bigint PRIMARY KEY, internal_service text,is_active boolean);
+INSERT INTO api_keys VALUES(42,'agent',true);
+CREATE TABLE models(id bigint PRIMARY KEY,name text);
+CREATE TABLE providers(id bigint PRIMARY KEY,provider_type text,reserved boolean);
+CREATE TABLE model_provider(model_id bigint,provider_id bigint);
+CREATE TABLE model_aliases(model_id bigint,alias text);
+INSERT INTO models VALUES(7,'local-model');
+INSERT INTO providers VALUES(1,'logosnode',false);
+INSERT INTO model_provider VALUES(7,1);

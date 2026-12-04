@@ -18,12 +18,13 @@ def main():
     parser.add_argument(
         "--scenarios",
         nargs="+",
-        choices=("grant", "local", "cloud", "heartbeat", "events", "sessions", "write_replay"),
+        choices=("grant", "local", "cloud", "heartbeat", "events", "sessions", "write_replay", "capacity", "controls"),
         default=("grant", "local", "cloud"),
     )
     parser.add_argument(
         "--pinned", action="store_true", help="Run the API on core 2, Postgres on 3-4 and the client on 5"
     )
+    parser.add_argument("--delayed-acks", action="store_true", help="Leave Nagle enabled on the scheduler HTTP fixture")
     parser.add_argument("--per-client", type=int, default=64)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
@@ -33,6 +34,7 @@ def main():
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     env = dict(os.environ, BASELINE_IMAGE=args.baseline, CANDIDATE_IMAGE=args.candidate)
+    env["FIXTURE_TCP_NODELAY"] = "0" if args.delayed_acks else "1"
     compose = [
         "docker",
         "compose",
@@ -96,6 +98,7 @@ def main():
     result = {
         "baseline": args.baseline,
         "pinned": args.pinned,
+        "fixture_tcp_nodelay": not args.delayed_acks,
         "per_client": args.per_client,
         "candidate": args.candidate,
         "rounds": results,

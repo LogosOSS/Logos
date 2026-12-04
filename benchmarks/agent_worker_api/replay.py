@@ -97,14 +97,52 @@ def operator_identity():
     Path("/identity/operator").write_text(jwt.encode(claims, key, algorithm="RS256", headers={"kid": "replay"}))
 
     class SigningKeys(BaseHTTPRequestHandler):
+        # Match the asyncio TCP transport used by the orchestrator HTTP server.
+        disable_nagle_algorithm = os.environ.get("FIXTURE_TCP_NODELAY", "1") == "1"
+        protocol_version = "HTTP/1.1"
+
         def do_GET(self):
-            if self.path != "/jwks":
+            if self.path == "/jwks":
+                data = bundle
+            elif (
+                self.path == "/logosdb/scheduler_state"
+                and self.headers.get("Authorization") == "Bearer fixture-core-secret"
+            ):
+                data = json.dumps(
+                    {
+                        "logosnode": {
+                            "providers": {
+                                "1": {
+                                    "runtime": {
+                                        "online": True,
+                                        "session_id": "benchmark",
+                                        "observed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                    },
+                                    "models": {
+                                        "7": {
+                                            "model_name": "local-model",
+                                            "loaded": True,
+                                            "active": 4,
+                                            "active_by_api_key": {"42": 1},
+                                            "admission": {"can_admit": True, "batch_limit": 2},
+                                            "engine_lanes": [
+                                                {"runtime_state": "running", "requests_running": 4, "queue_waiting": 0}
+                                            ],
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+                ).encode()
+            else:
                 self.send_error(404)
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(bundle)
+            self.wfile.write(data)
 
         def log_message(self, *_):
             pass
@@ -129,7 +167,9 @@ def fixture():
 def replay(scenario, count):
     timings = []
     connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
-    operator = Path("/identity/operator").read_text() if scenario in ("events", "sessions") else None
+    operator = (
+        Path("/identity/operator").read_text() if scenario in ("events", "sessions", "capacity", "controls") else None
+    )
     try:
         for _ in range(count):
             start = time.perf_counter_ns()
@@ -144,6 +184,9 @@ def replay(scenario, count):
                         "_issued_at": int(time.time()),
                     }
                 ).encode()
+            elif scenario in ("capacity", "controls"):
+                method, headers = "GET", {"Authorization": f"Bearer {operator}"}
+                route, body = "/" + scenario, None
             elif scenario == "sessions":
                 method, headers = "GET", {"Authorization": f"Bearer {operator}"}
                 route, body = "/sessions?status=running&limit=10", None
@@ -173,6 +216,23 @@ def replay(scenario, count):
                 raise RuntimeError(f"{scenario}: HTTP {response.status}: {payload[:300]}")
             if scenario == "write_replay":
                 assert json.loads(payload) is None
+            elif scenario == "capacity":
+                data = json.loads(payload)
+                assert data["models_local_only"] and data["may_start"] and data["remote_may_start"], data
+                assert (data["busy_slots"], data["total_slots"], data["own_slots"], data["other_slots"]) == (
+                    4,
+                    6,
+                    1,
+                    3,
+                ), data
+            elif scenario == "controls":
+                data = json.loads(payload)
+                assert data["mode"] == "running" and data["admits_new_sessions"], data
+                assert (data["max_parallel"], data["session_memory_mb"], data["memory_reserved_mb"]) == (
+                    4,
+                    512,
+                    512,
+                ), data
             elif scenario == "sessions":
                 rows = json.loads(payload)
                 assert len(rows) == 1 and rows[0]["id"] == 1 and rows[0]["workspace_name"] == "test workspace"
@@ -229,6 +289,17 @@ def measure():
         raise RuntimeError("API did not become ready")
     per_client = int(os.environ.get("PER_CLIENT", "64"))
     for scenario in sys.argv[2:] or ("grant", "local", "cloud"):
+        if scenario in ("capacity", "controls"):
+            replay("heartbeat", 1)
+        if scenario == "capacity":
+            # The Python service fills its last known model policy on the first observation.
+            token = Path("/identity/operator").read_text()
+            connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
+            connection.request("GET", "/capacity", headers={"Authorization": f"Bearer {token}"})
+            response = connection.getresponse()
+            response.read()
+            connection.close()
+            assert response.status == 200
         before = asyncio.run(durable_writes()) if scenario == "write_replay" else None
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _: replay(scenario, 2), range(8)))
