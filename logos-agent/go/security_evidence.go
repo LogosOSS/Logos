@@ -11,28 +11,33 @@ import (
 	"github.com/lib/pq"
 )
 
-func secCanonical(v any) string {
+func secCanonical(v any) string { return canonicalFact(v, "", false) }
+func canonicalFact(v any, parent string, ordered bool) string {
 	var b strings.Builder
 	switch x := v.(type) {
+	case int:
+		return canonicalFact(int64(x), parent, ordered)
 	case []any:
 		parts := make([]string, 0, len(x))
 		for _, item := range x {
 			parts = append(parts, secCanonical(item))
 		}
-		slices.Sort(parts)
+		if !ordered {
+			slices.Sort(parts)
+		}
 		return "[" + strings.Join(parts, ",") + "]"
 	case []string:
 		a := make([]any, len(x))
 		for i, s := range x {
 			a[i] = s
 		}
-		return secCanonical(a)
+		return canonicalFact(a, parent, ordered)
 	case []secMap:
 		a := make([]any, len(x))
 		for i, s := range x {
 			a[i] = s
 		}
-		return secCanonical(a)
+		return canonicalFact(a, parent, ordered)
 	case map[string]any:
 		keys := make([]string, 0, len(x))
 		for k := range x {
@@ -46,7 +51,7 @@ func secCanonical(v any) string {
 			}
 			receiptString(&b, k)
 			b.WriteByte(':')
-			b.WriteString(secCanonical(x[k]))
+			b.WriteString(canonicalFact(x[k], k, parent == "firewall" && k == "rules"))
 		}
 		b.WriteByte('}')
 		return b.String()
@@ -70,7 +75,11 @@ func secWanted(keys []secPair) secMap {
 	return secMap{"advisories": pq.Array(ids), "packages": pq.Array(p), "versions": pq.Array(v)}
 }
 func secHostEvidence(h secMap) secMap {
-	return secMerge(secPick(h, "key", "kind", "groups", "kernel"), secMap{"os": secMap{"id": h["os_id"], "version_id": h["os_version_id"]}, "containers": []secMap{}})
+	m := secMerge(secPick(h, "key", "kind", "groups", "kernel"), secMap{"os": secMap{"id": h["os_id"], "version_id": h["os_version_id"]}, "containers": []secMap{}})
+	if h["firewall"] != nil {
+		m["firewall"] = h["firewall"]
+	}
+	return m
 }
 func sortEvidence(rows []secMap) {
 	slices.SortFunc(rows, func(a, b secMap) int { return strings.Compare(secCanonical(a), secCanonical(b)) })
@@ -93,7 +102,9 @@ func (s *secTransaction) evidence(keys []secPair, answers map[secPair]any) map[s
 		set[secString(f["subject_key"])] = true
 	}
 	imageHosts := map[string]map[string]secMap{}
-	for _, row := range s.rows(sqlFindImageHosts, secMap{"images": pq.Array(sortedSet(images))}) {
+	containers := s.rows(sqlFindImageHosts, secMap{"images": pq.Array(sortedSet(images))})
+	peers := s.peerNetworks(containers)
+	for _, row := range containers {
 		img, h := secString(row["image_id"]), secString(row["key"])
 		if imageHosts[img] == nil {
 			imageHosts[img] = map[string]secMap{}
@@ -103,7 +114,7 @@ func (s *secTransaction) evidence(keys []secPair, answers map[secPair]any) map[s
 			entry = secHostEvidence(row)
 			imageHosts[img][h] = entry
 		}
-		entry["containers"] = append(entry["containers"].([]secMap), secPick(row, "name", "image_ref", "compose_project", "compose_service"))
+		entry["containers"] = append(entry["containers"].([]secMap), peers.container(row))
 	}
 	facts := map[string]secMap{}
 	for _, h := range s.rows(sqlFindHostFacts, secMap{"hosts": pq.Array(sortedSet(hosts))}) {
@@ -143,6 +154,7 @@ func (s *secTransaction) evidence(keys []secPair, answers map[secPair]any) map[s
 		}
 		sub["findings"] = append(sub["findings"].([]secMap), secPick(f, "target", "fixed_version", "severity"))
 	}
+	matcher := noteMatcher{s.allNotes(), map[[3]string][]int64{}}
 	for _, key := range keys {
 		listing := []secMap{}
 		for _, sub := range subjects[key] {
@@ -166,6 +178,9 @@ func (s *secTransaction) evidence(keys []secPair, answers map[secPair]any) map[s
 			adv = secMap{"title": nil, "description": nil}
 		}
 		result[key] = secMap{"advisory_id": key[0], "package": key[1], "installed_version": key[2], "known_exploited": kev[key[0]], "advisory": adv, "subjects": listing, "answers": answer}
+		if notes := matcher.evidence(listing); len(notes) > 0 {
+			result[key]["notes"] = notes
+		}
 	}
 	return result
 }

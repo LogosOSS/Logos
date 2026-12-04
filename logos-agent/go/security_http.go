@@ -21,6 +21,10 @@ type secRoute struct {
 }
 
 var securityRoutes = []secRoute{
+	{"/security/fleet/notes", "GET", "notes", 200, false, 0},
+	{"/security/fleet/notes", "POST", "createNote", 201, false, 0},
+	{"/security/fleet/notes/{id}", "PUT", "updateNote", 200, false, 0},
+	{"/security/fleet/notes/{id}", "DELETE", "deleteNote", 200, false, 0},
 	{"/security", "GET", "overview", 200, false, 0},
 	{"/security/repositories", "POST", "enroll", 201, false, 0},
 	{"/security/incidents", "POST", "incident", 201, false, 0},
@@ -198,6 +202,8 @@ func (d database) securityRequest(ctx context.Context, r securityInput) (any, er
 	result, err := d.secDo(ctx, func(s *secTransaction) any {
 		switch r.action {
 
+		case "notes", "createNote", "updateNote", "deleteNote":
+			return s.notes(r)
 		case "enroll":
 			row := s.one(sqlEnrollRepository, secMerge(r.body, secMap{"by": r.by}))
 			if row == nil {
@@ -225,6 +231,11 @@ func (d database) securityRequest(ctx context.Context, r securityInput) (any, er
 	})
 	if r.action == "answer" && err == nil {
 		_, err = d.secDo(ctx, func(s *secTransaction) any { return s.syncPairs() })
+	}
+	if err == nil && (r.action == "createNote" || r.action == "updateNote" || r.action == "deleteNote") {
+		if _, resyncErr := d.secDo(ctx, func(s *secTransaction) any { return s.syncPairs() }); resyncErr != nil {
+			log.Print("Could not apply changed standing facts; the next security poll applies them")
+		}
 	}
 	return result, err
 }

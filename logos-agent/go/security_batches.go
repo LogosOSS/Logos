@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
+	"sort"
 	"strconv"
 
 	"github.com/lib/pq"
@@ -50,6 +53,7 @@ func secAffected(ev secMap) []string {
 }
 func secBatchTask(checkout any, claims []secClaim) string {
 	facts := map[string]secMap{}
+	notes := map[int64]secMap{}
 	items := []secMap{}
 	ids := []int64{}
 	for _, c := range claims {
@@ -61,7 +65,8 @@ func secBatchTask(checkout any, claims []secClaim) string {
 				key := secString(h["key"])
 				fields := facts[key]
 				if fields == nil {
-					fields = secPick(h, "kind", "groups", "os", "kernel")
+					fields = maps.Clone(h)
+					delete(fields, "key")
 					fields["containers"] = secMap{}
 					facts[key] = fields
 				}
@@ -74,7 +79,22 @@ func secBatchTask(checkout any, claims []secClaim) string {
 		m := secPick(ev, "advisory_id", "package", "installed_version", "known_exploited", "advisory", "answers")
 		m["assessment_id"] = c.id
 		m["subjects"] = secGroups(carriers, "refs", "findings")
-		m["hosts"] = secAffected(ev)
+		hosts := secAffected(ev)
+		m["hosts"] = hosts
+		refs := []secMap{}
+		for _, n := range evidenceNotes(ev) {
+			id := n["id"].(int64)
+			notes[id] = secPick(n, "id", "fact", "scope")
+			ref := secMap{"id": id}
+			if h := secStrings(n["hosts"]); !slices.Equal(h, hosts) {
+				ref["hosts"] = h
+			}
+			refs = append(refs, ref)
+		}
+		m["notes"] = refs
+		if n, ok := ev["omitted_notes"]; ok {
+			m["omitted_notes"] = n
+		}
 		items = append(items, m)
 		ids = append(ids, c.id)
 	}
@@ -87,7 +107,46 @@ func secBatchTask(checkout any, claims []secClaim) string {
 	for _, k := range keys {
 		group = append(group, secGroupItem{k, facts[k]})
 	}
-	return prompts.SecurityFleet + "\nEvidence snapshot:\n" + secJSON(secMap{"checkout": checkout, "assessment_ids": ids, "host_groups": secGroups(group, "hosts", "facts"), "assessments": items})
+	listed := []secMap{}
+	for _, id := range slices.Sorted(maps.Keys(notes)) {
+		listed = append(listed, notes[id])
+	}
+	return prompts.SecurityFleet + "\nEvidence snapshot:\n" + secJSON(secMap{"checkout": checkout, "assessment_ids": ids, "host_groups": secGroups(group, "hosts", "facts"), "notes": listed, "assessments": items})
+}
+
+const fleetTaskLimit = 100000
+
+func evidenceNotes(e secMap) []secMap { notes, _ := e["notes"].([]secMap); return notes }
+func shownEvidence(checkout any, claim secClaim) secMap {
+	if len(secBatchTask(checkout, []secClaim{claim})) <= fleetTaskLimit {
+		return claim.e
+	}
+	notes := evidenceNotes(claim.e)
+	ranked := slices.Clone(notes)
+	slices.SortFunc(ranked, func(a, b secMap) int {
+		return cmp.Or(cmp.Compare(len(secString(a["fact"])), len(secString(b["fact"]))), cmp.Compare(a["id"].(int64), b["id"].(int64)))
+	})
+	keeping := func(n int) secMap {
+		ids := map[int64]bool{}
+		for _, p := range ranked[:n] {
+			ids[p["id"].(int64)] = true
+		}
+		shown := []secMap{}
+		for _, p := range notes {
+			if ids[p["id"].(int64)] {
+				shown = append(shown, p)
+			}
+		}
+		return secMerge(claim.e, secMap{"notes": shown, "omitted_notes": len(notes) - n})
+	}
+	fits := func(n int) bool {
+		return len(secBatchTask(checkout, []secClaim{{claim.id, keeping(n)}})) <= fleetTaskLimit
+	}
+	if !fits(0) {
+		return nil
+	}
+	n := sort.Search(len(notes), func(i int) bool { return !fits(i + 1) })
+	return keeping(n)
 }
 func (s *secTransaction) dueBatches() []secBatch {
 	n, err := strconv.Atoi(setting("LOGOS_AGENT_FLEET_MAX_ACTIVE", "2"))
@@ -130,6 +189,7 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 	}
 	checkout := repo["repo_slug"]
 	claims := []secClaim{}
+	shown := []secClaim{}
 	for _, row := range rows {
 		k := pairOf(row)
 		answer := s.one(sqlFindAnswers, secMap{"a": k[0], "p": k[1], "v": k[2]})
@@ -138,13 +198,15 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 			continue
 		}
 		c := secClaim{row["id"].(int64), e}
-		next := append(slices.Clone(claims), c)
-		if len(secBatchTask(checkout, next)) <= 100000 {
-			claims = next
+		fit := shownEvidence(checkout, c)
+		if fit != nil {
+			next := append(slices.Clone(shown), secClaim{c.id, fit})
+			if len(secBatchTask(checkout, next)) > fleetTaskLimit {
+				break
+			}
+			claims = append(claims, c)
+			shown = next
 			continue
-		}
-		if len(secBatchTask(checkout, []secClaim{c})) <= 100000 {
-			break
 		}
 		const msg = "Evidence exceeds the session task limit"
 		s.exec(sqlFailBatch, secMap{"ids": pq.Array([]int64{c.id}), "error": msg})
@@ -165,10 +227,14 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 		}
 		link = "https://github.com/" + slug + ".git"
 	}
-	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, claims), "by": by, "kind": "security-fleet", "ref": fmt.Sprintf("security-fleet:%v:%v", claims[0].id, sid), "url": link, "slug": checkout, "verification_command": repo["verification_command"]})
-	for _, c := range claims {
+	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, shown), "by": by, "kind": "security-fleet", "ref": fmt.Sprintf("security-fleet:%v:%v", claims[0].id, sid), "url": link, "slug": checkout, "verification_command": repo["verification_command"]})
+	for i, c := range claims {
 		s.exec(sqlAssignFleetSession, secMap{"id": c.id, "session": sid, "fp": secFingerprint(c.e), "hosts": secJSON(secAffected(c.e))})
-		s.event(true, c.id, "analyzing", securityAuthor, secMap{"session_id": sid})
+		detail := secMap{"session_id": sid}
+		if n, ok := shown[i].e["omitted_notes"]; ok {
+			detail["omitted_notes"] = n
+		}
+		s.event(true, c.id, "analyzing", securityAuthor, detail)
 	}
 }
 func (a *agentAPI) queueFleet(ctx context.Context, d database) error {
