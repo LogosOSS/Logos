@@ -91,13 +91,20 @@ class LauraEmbeddingClassifier:
             self.save_db()
 
     def classify_prompt(self, prompt: str, top_k: int = 1):
-        """Returns top-k most similar model IDs for a given prompt; empty while the model is not loaded."""
+        """Returns top-k most similar model IDs for a given prompt.
+
+        Empty while the model is not loaded, and when no registered model is
+        allowed: models are embedded on demand once the model is ready, so
+        the database can hold only models other requests were allowed.
+        """
         if not self.model_db or not self.ready:
             return []
-        query_emb = self.encode_text(prompt, prefix="query:")
         logging.debug(f"Allowed: {self.allowed}")
         logging.debug(f"Keys: {list(self.model_db.keys())}")
         model_ids = list(i for i in self.model_db.keys() if i in self.allowed or not self.allowed)
+        if not model_ids:
+            return []
+        query_emb = self.encode_text(prompt, prefix="query:")
         model_matrix = torch.stack([self.model_db[mid] for mid in model_ids])
         sims = util.cos_sim(query_emb, model_matrix).squeeze(0)  # shape: (N,)
         top_indices = torch.topk(sims, k=min(top_k, len(model_ids))).indices.tolist()

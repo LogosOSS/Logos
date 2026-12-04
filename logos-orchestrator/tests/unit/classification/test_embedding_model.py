@@ -364,6 +364,22 @@ def test_proxy_mode_still_skips_the_laura_stage_with_the_model_ready(loaders, ma
     assert all(m["classification_weight"].weights["ai"] == [] for m in manager.models)
 
 
+def test_a_policy_rejection_after_a_late_load_is_an_empty_ranking(loaders, manager_with, numpy_torch):
+    # The model loads after startup, so only models a request was allowed get embedded.
+    load = _BlockingLoad()
+    loader = loaders(load)
+    manager = manager_with(loader)
+    load.release.set()
+    assert loader.wait(5.0)
+    assert manager.classify("fix my code", POLICY, allowed=[1])[0][0] == 1
+    assert set(manager.laura.model_db) == {1}
+
+    # Model 2 (weight_cost 0) fails this cost threshold, so no model reaches the Laura stage.
+    ranking = manager.classify("fix my code", {**POLICY, "threshold_cost": 1}, allowed=[2])
+
+    assert ranking == []
+
+
 # answer reuse
 
 
