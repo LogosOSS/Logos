@@ -28,6 +28,8 @@ The initial integrated build regressed bulk egress p99 from 13.471 to 26.305 ms 
 
 **The throughput gate fails for sustained TLS transfers.** Python achieved 1,542, 1,505 and 1,500 MiB/s across the three rounds. Go achieved 1,230, 1,325 and 1,303 MiB/s, a 13.5% drop in the median. Go used 0.278 CPU seconds per 1,000 objects versus 0.298 for Python, and 14.54 MiB RSS versus 81.80 MiB. The result applies to this local four-tunnel workload. Every model response, tunnel admission and transferred object passed the contract checks. [Per-round and median results](results/comparison.json) · [Individual request timings](results/samples.jsonl.gz)
 
+A final trial substituted a reusable 256 KiB userspace copy buffer for Linux splice on the same isolated CPU pairs. Python achieved 1,439, 1,321 and 1,393 MiB/s. Go achieved 1,314, 1,198 and 1,266 MiB/s. The buffered variant reduced median throughput by 9.1% and raised p99 from 2.986 to 4.124 ms, triggering the latency gate. Both copy implementations reduced throughput across all three fixed-CPU pairs. [Buffered comparison](results/buffered-comparison.json) · [Buffered samples](results/buffered-samples.jsonl.gz)
+
 ## Reproduction
 
 Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.

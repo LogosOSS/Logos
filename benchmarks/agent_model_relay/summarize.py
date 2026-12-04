@@ -11,12 +11,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rounds", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument(
+        "--modes", nargs="+", choices=("local", "cloud", "egress"), default=("local", "cloud", "egress")
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     records = []
     with gzip.open(args.out / "samples.jsonl.gz", "wt", encoding="utf-8") as samples:
         for record_path in sorted(args.rounds.glob("*.json")):
             record = json.loads(record_path.read_text())
+            if record["mode"] not in args.modes:
+                continue
             labels = {key: record[key] for key in ("arm", "round", "mode")}
             with gzip.open(record_path.with_suffix(".jsonl.gz"), "rt", encoding="utf-8") as source:
                 for line in source:
@@ -26,7 +31,7 @@ def main():
     report = {}
     regressions = []
     throughput_regressions = []
-    for mode in ("local", "cloud", "egress"):
+    for mode in args.modes:
         scenarios = ("denied", "connect", "transfer") if mode == "egress" else ("serial", "concurrent")
         time_fields = ("elapsed_ms",) if mode == "egress" else ("elapsed_ms", "sse_first_event_ms")
         for scenario in scenarios:
