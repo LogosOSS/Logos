@@ -43,6 +43,8 @@ Three alternating pairs used 35 complete sessions per implementation per run. Ea
 
 The gate rejects a median p95 or p99 increase exceeding both 1 ms and 10%, and a serial phase rate decrease above 10%. All five phases passed. Median peak RSS across phases ranged from 22.4 to 23.5 MiB for Python and 5.4 to 9.5 MiB for Go. [Per-run and aggregate results](results/workspace-comparison.json) · [Raw samples](results/workspace-samples.jsonl.gz)
 
+The workspace with the installed CLI path and per-process reminder file repeated the same 1,050 measured phase invocations. All five p95, p99 and throughput gates passed. Median p95 for the agent phase was 74.95 ms with Python and 9.31 ms with Go. [Paired report](results/workspace-hardened-comparison.json) · [Raw samples](results/workspace-hardened-samples.jsonl.gz)
+
 To repeat the paired replay on ARM64, continue from the reference extraction above. For AMD64, build the corresponding Linux executable with `GOARCH=amd64`. Set `--cpus` to an available pair.
 
 ```sh
