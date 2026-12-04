@@ -3,6 +3,8 @@ FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aae
 WORKDIR /src
 COPY logos-agent/model-relay/go.mod logos-agent/model-relay/*.go ./
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /model-relay .
+COPY logos-agent/model-relay/cmd/agent-health ./cmd/agent-health
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-health ./cmd/agent-health
 
 # ──────────────────────────────────────────────────────────
 # Stage 1: Builder – resolve dependencies into a virtual env
@@ -48,6 +50,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ──────────────────────────────────────────────────────────
 FROM python:3.13-slim
 COPY --from=model-relay /model-relay /usr/local/bin/logos-model-relay
+COPY --from=model-relay /agent-health /usr/local/bin/logos-agent-health
 
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \
@@ -66,7 +69,6 @@ COPY logos-agent/app ./app
 EXPOSE 8082
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD python -c "import urllib.request,sys; \
-sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8082/health', timeout=4).status == 200 else 1)"
+  CMD ["/usr/local/bin/logos-agent-health", "core"]
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8082"]

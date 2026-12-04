@@ -114,7 +114,7 @@ services:
         volume:
           nocopy: true
     healthcheck:
-      test: [CMD, python, -m, app.worker, --healthcheck]
+      test: [CMD, /usr/local/bin/logos-agent-health, worker]
       interval: 10s
       timeout: 5s
       retries: 3
