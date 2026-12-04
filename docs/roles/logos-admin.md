@@ -1415,7 +1415,8 @@ means unknown, but an empty list means none.
   all interfaces. Send at most 100 ports for each container.
 - `networks` lists the names of the container's networks, at most 20. The model sees for each network the
   other containers of the same host on it. The network `host` means that the container uses the network of
-  the host.
+  the host. If a container of the host has no `networks`, the model learns that the list of other containers
+  is incomplete.
 - `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
   `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
   `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;

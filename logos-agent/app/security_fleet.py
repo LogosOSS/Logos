@@ -539,8 +539,14 @@ UNSHARED_NETWORKS = ("host", "none")
 MAX_PEERS = 20
 
 
-def _network_evidence(host: str, container: str, network: str, members: dict[tuple[str, str], list[str]]) -> dict:
-    """A network of a container, with the other containers of its host on it (at most `MAX_PEERS`)."""
+def _network_evidence(
+    host: str, container: str, network: str, members: dict[tuple[str, str], list[str]], unknown: dict[str, int]
+) -> dict:
+    """A network of a container, with the other containers of its host on it (at most `MAX_PEERS`).
+
+    `unknown_peers` counts the host's containers whose networks were not reported: any of them may
+    be on this network, so the peer list is incomplete whenever it is present.
+    """
     entry: dict[str, Any] = {"name": network}
     if network in UNSHARED_NETWORKS:
         return entry
@@ -548,10 +554,12 @@ def _network_evidence(host: str, container: str, network: str, members: dict[tup
     entry["peers"] = peers[:MAX_PEERS]
     if len(peers) > MAX_PEERS:
         entry["more_peers"] = len(peers) - MAX_PEERS
+    if unknown.get(host):
+        entry["unknown_peers"] = unknown[host]
     return entry
 
 
-def _container_evidence(row, members: dict[tuple[str, str], list[str]]) -> dict:
+def _container_evidence(row, members: dict[tuple[str, str], list[str]], unknown: dict[str, int]) -> dict:
     container = {
         "name": row["name"],
         "image_ref": row["image_ref"],
@@ -562,7 +570,7 @@ def _container_evidence(row, members: dict[tuple[str, str], list[str]]) -> dict:
         container["published_ports"] = row["published_ports"]
     if row["networks"] is not None:
         container["networks"] = [
-            _network_evidence(row["key"], row["name"], network, members) for network in row["networks"]
+            _network_evidence(row["key"], row["name"], network, members, unknown) for network in row["networks"]
         ]
     return container
 
@@ -604,17 +612,20 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
         .all()
     )
     members: dict[tuple[str, str], list[str]] = {}
+    unknown: dict[str, int] = {}
     for row in await conn.execute(
         text("""SELECT host_key, name, networks FROM security_fleet_containers
-                WHERE host_key = ANY(:hosts) AND networks IS NOT NULL ORDER BY host_key, name"""),
+                WHERE host_key = ANY(:hosts) ORDER BY host_key, name"""),
         {"hosts": sorted({row["key"] for row in container_rows if row["networks"]})},
     ):
-        for network in row.networks:
+        if row.networks is None:
+            unknown[row.host_key] = unknown.get(row.host_key, 0) + 1
+        for network in row.networks or ():
             members.setdefault((row.host_key, network), []).append(row.name)
     image_hosts: dict[str, dict[str, dict]] = {}
     for row in container_rows:
         entry = image_hosts.setdefault(row["image_id"], {}).setdefault(row["key"], _host_evidence(row))
-        entry["containers"].append(_container_evidence(row, members))
+        entry["containers"].append(_container_evidence(row, members, unknown))
     host_facts = {
         row["key"]: _host_evidence(row)
         for row in (

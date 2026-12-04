@@ -154,11 +154,21 @@ def test_network_evidence_lists_other_peers_and_caps_them():
     from app.security_fleet import MAX_PEERS, _network_evidence
 
     members = {("h", "app"): ["db", "web"], ("h", "big"): [f"c{i:02}" for i in range(MAX_PEERS + 3)]}
-    assert _network_evidence("h", "db", "app", members) == {"name": "app", "peers": ["web"]}
-    assert _network_evidence("h", "db", "other", members) == {"name": "other", "peers": []}
-    assert _network_evidence("h", "db", "host", members) == {"name": "host"}
-    big = _network_evidence("h", "c00", "big", members)
+    assert _network_evidence("h", "db", "app", members, {}) == {"name": "app", "peers": ["web"]}
+    assert _network_evidence("h", "db", "other", members, {}) == {"name": "other", "peers": []}
+    assert _network_evidence("h", "db", "host", members, {}) == {"name": "host"}
+    big = _network_evidence("h", "c00", "big", members, {})
     assert len(big["peers"]) == MAX_PEERS and big["more_peers"] == 2 and "c00" not in big["peers"]
+
+
+def test_network_evidence_counts_containers_with_unknown_networks():
+    from app.security_fleet import _network_evidence
+
+    members = {("h", "app"): ["db"]}
+    unknown = {"h": 2, "other": 5}
+    assert _network_evidence("h", "db", "app", members, unknown) == {"name": "app", "peers": [], "unknown_peers": 2}
+    assert _network_evidence("h", "db", "host", members, unknown) == {"name": "host"}
+    assert _network_evidence("h", "db", "app", members, {"h": 0}) == {"name": "app", "peers": []}
 
 
 async def post(path, headers=None, content=b"{}"):

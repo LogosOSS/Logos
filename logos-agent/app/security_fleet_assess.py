@@ -39,8 +39,10 @@ Exposure facts, present only when the fleet reported them (an absent key means u
 - "published_ports": the container's ports published on the host. An empty list means it publishes
   none. A null host_ip means every host interface.
 - "networks": the container's networks, each with "peers", the other containers of the same host
-  on that network ("more_peers" counts those left out). A container on network "host" shares the
-  host's network stack: whatever it listens on is a host port.
+  on that network ("more_peers" counts those left out). "unknown_peers" counts the host's
+  containers whose networks were not reported: any of them may be on that network, so the peer
+  list is incomplete and cannot show isolation. A container on network "host" shares the host's
+  network stack: whatever it listens on is a host port.
 - "firewall": the host's live inbound rules in order, whether the firewall is active, its default
   for incoming traffic, and "filters_published_ports": whether the rules also filter ports that
   containers publish. Ports Docker publishes bypass ordinary host firewall rules (ufw included),

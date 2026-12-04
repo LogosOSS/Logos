@@ -1722,7 +1722,7 @@ async def test_exposure_reaches_the_evidence_with_peers(database):
             "compose_project": None,
             "compose_service": None,
             "published_ports": [],
-            "networks": [{"name": "app_default", "peers": ["app-web-1"]}],
+            "networks": [{"name": "app_default", "peers": ["app-web-1"], "unknown_peers": 1}],
         }
     ]
     legacy = (await pair_evidence("CVE-2026-0002", "legacy", "1.0"))["subjects"][0]["hosts"][0]["containers"][0]
@@ -1779,6 +1779,27 @@ async def test_omitted_firewall_rules_stay_unknown_and_differ_from_none(database
     assert host["firewall"]["rules"] == []
 
 
+async def test_unknown_networks_mark_peers_incomplete_until_reported_empty(database):
+    def isolated(other_networks):
+        other = {"name": "batch-1", "image_id": IMG2}
+        if other_networks is not None:
+            other["networks"] = other_networks
+        db = {"name": "app-db-1", "image_id": IMG, "published_ports": [], "networks": ["app"]}
+        return vm("a.example.org", coverage="ok", containers=[db, other])
+
+    await security_fleet.ingest_inventory(snapshot([isolated(None)], images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "unconfirmed")
+    [db] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"][0]["containers"]
+    assert db["networks"] == [{"name": "app", "peers": [], "unknown_peers": 1}]
+
+    await security_fleet.ingest_inventory(snapshot([isolated([])], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [db] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"][0]["containers"]
+    assert db["networks"] == [{"name": "app", "peers": []}]
+
+
 async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database):
     bare = exposed()
     for item in bare["containers"]:
@@ -1799,4 +1820,4 @@ async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database
     assert await security_fleet.sync_assessments() == 1
     evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
     networks = evidence["subjects"][0]["hosts"][0]["containers"][0]["networks"]
-    assert networks == [{"name": "app_default", "peers": ["app-web-1", "app-worker-1"]}]
+    assert networks == [{"name": "app_default", "peers": ["app-web-1", "app-worker-1"], "unknown_peers": 1}]
