@@ -177,31 +177,6 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	return &WarmLease{Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
 }
 
-// AcquireWarm books capacity from the key's eligible providers for a named
-// model. Waiters wake on capacity changes and caller cancellation.
-func (r *Registry) AcquireWarm(ctx context.Context, providers []int64, model string, tokens int) (*WarmLease, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		r.mu.Lock()
-		lease := r.acquireWarmLocked(providers, model, tokens)
-		if lease != nil {
-			r.mu.Unlock()
-			return lease, nil
-		}
-		if r.warmChanged == nil {
-			r.warmChanged = make(chan struct{})
-		}
-		changed := r.warmChanged
-		r.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-changed:
-		}
-	}
-}
 func (l *WarmLease) Release() {
 	l.once.Do(func() {
 		r := l.registry

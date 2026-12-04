@@ -19,6 +19,7 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+	"logos.local/orchestrator/batchapi"
 	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/inference"
@@ -139,15 +140,32 @@ func run(ctx context.Context) error {
 	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
 	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
 	publicModels.Routes(mux)
-	inferTimeout, err := number("LOGOSNODE_INFER_TIMEOUT_SECONDS", 120, 1)
+	batches, err := batchapi.New(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), auth, identity.Postgres{DB: db})
 	if err != nil {
 		return err
 	}
-	idle, err := number("LOGOSNODE_STREAM_TIMEOUT_SECONDS", inferTimeout, 1)
-	if err != nil {
-		return err
+	batches.Routes(mux)
+	// A deployment-wide timeout overrides the per-stage worker settings.
+	workerTimeout := func(key string, fallback time.Duration) time.Duration {
+		value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+		if err != nil || value < 1 {
+			return fallback
+		}
+		parsed := inference.Seconds(strconv.Itoa(value))
+		if parsed == 0 {
+			return fallback
+		}
+		return parsed
 	}
-	infer := inference.API{DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: time.Duration(inferTimeout) * time.Second, StreamIdle: time.Duration(idle) * time.Second}
+	callTimeout := workerTimeout("LOGOSNODE_INFER_TIMEOUT_SECONDS", 120*time.Second)
+	idle := workerTimeout("LOGOSNODE_STREAM_TIMEOUT_SECONDS", callTimeout)
+	queueTimeout := 20 * time.Minute
+	if global := inference.Seconds(os.Getenv("LOGOS_TIMEOUT_S")); global > 0 {
+		queueTimeout = global
+		callTimeout = max(time.Second, global.Truncate(time.Second))
+		idle = callTimeout
+	}
+	infer := inference.API{DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	infer.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {

@@ -18,12 +18,12 @@ import (
 )
 
 type API struct {
-	DB                  *sql.DB
-	Auth                *identity.Public
-	Workers             *worker.Registry
-	ClientIP            func(*http.Request) string
-	Timeout, StreamIdle time.Duration
-	quota               localQuota
+	DB                                *sql.DB
+	Auth                              *identity.Public
+	Workers                           *worker.Registry
+	ClientIP                          func(*http.Request) string
+	Timeout, StreamIdle, QueueTimeout time.Duration
+	quota                             localQuota
 }
 
 func (a *API) Routes(m *http.ServeMux) {
@@ -33,15 +33,10 @@ func (a *API) Routes(m *http.ServeMux) {
 		}
 	}
 }
-func problem(w http.ResponseWriter, code int, s string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(map[string]string{"detail": s})
-}
 func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 	at := time.Now()
 	if strings.Contains(r.URL.EscapedPath(), "%") {
-		problem(w, 404, "Not found")
+		identity.PublicError(w, 404, "Not found")
 		return
 	}
 	key, ok := a.Auth.Authenticate(w, r)
@@ -50,29 +45,30 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 50<<20))
 	if err != nil {
-		problem(w, 413, "Request exceeds size limit")
+		identity.PublicError(w, 413, "Request exceeds size limit")
 		return
 	}
 	var p map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&p) != nil || p == nil || decoder.Decode(new(any)) != io.EOF {
-		problem(w, 400, "Invalid inference request")
+		identity.PublicError(w, 400, "Invalid inference request")
 		return
 	}
 	if _, multipart := p["_logos_multipart"]; multipart {
-		problem(w, 400, "Invalid multipart inference request")
+		identity.PublicError(w, 400, "Invalid multipart inference request")
 		return
 	}
+	clientTimeout := requestTimeout(p["timeout_s"])
 	store := ledger{a.DB}
 	ip := ""
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
 	}
-	rec, err := store.begin(r.Context(), key, r, raw, ip, at)
+	rec, err := store.begin(r.Context(), key, r, raw, ip, at, clientTimeout)
 	if err != nil {
 		log.Printf("start inference ledger: %v", err)
-		problem(w, 503, "Usage database unavailable")
+		identity.PublicError(w, 503, "Usage database unavailable")
 		return
 	}
 	outcome := tracking{full: rec.level == "FULL"}
@@ -97,7 +93,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 			}
 		}
 	}()
-	fail := func(code int, msg string) { reason = msg; problem(w, code, msg) }
+	fail := func(code int, msg string) { reason = msg; identity.PublicError(w, code, msg) }
 	requested, _ := p["model"].(string)
 	if strings.TrimSpace(requested) == "" {
 		fail(503, "Resource-mode scheduling is unavailable on this orchestrator")
@@ -117,8 +113,15 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 	if timeout <= 0 {
 		timeout = 120 * time.Second
 	}
-	acquire, stop := context.WithTimeout(r.Context(), timeout)
-	lease, err := a.Workers.AcquireWarm(acquire, providers, model, requestWindow(p))
+	queueTimeout := a.QueueTimeout
+	if queueTimeout <= 0 {
+		queueTimeout = 20 * time.Minute
+	}
+	if clientTimeout > 0 {
+		queueTimeout = clientTimeout
+	}
+	acquire, stop := context.WithTimeout(r.Context(), queueTimeout)
+	lease, err := a.Workers.AcquireQueued(acquire, providers, model, requestWindow(p), choices[0].priority)
 	stop()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -210,13 +213,13 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 		if !sent {
 			prefix = append(prefix, chunk...)
 			trim := bytes.TrimSpace(prefix)
+			if len(prefix) > 1<<20 {
+				return errors.New("invalid upstream stream prefix")
+			}
 			if len(trim) < 5 {
 				return nil
 			}
 			if !bytes.HasPrefix(trim, []byte("data:")) && trim[0] != ':' {
-				if len(prefix) > 1<<20 {
-					return errors.New("invalid upstream stream prefix")
-				}
 				return nil
 			}
 			chunk, prefix = prefix, nil
@@ -247,7 +250,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, path string) {
 				w.WriteHeader(provider.Status)
 				_, _ = w.Write(provider.Body)
 			} else {
-				problem(w, 502, "GPU stream failed before the first event")
+				identity.PublicError(w, 502, "GPU stream failed before the first event")
 			}
 		}
 		return

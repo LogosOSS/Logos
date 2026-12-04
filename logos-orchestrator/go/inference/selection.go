@@ -12,6 +12,7 @@ import (
 
 	"logos.local/gateway/modelnames"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/worker"
 )
 
 type fault struct {
@@ -26,6 +27,7 @@ type deployment struct {
 	name, kind, privacy string
 	aliases             []string
 	cost                int
+	priority            worker.QueuePriority
 }
 
 func (d deployment) ModelNames() (string, []string) { return d.name, d.aliases }
@@ -80,14 +82,15 @@ func handoff(h http.Header) (*scope, *fault) {
 }
 
 type policy struct {
-	privacy string
-	cost    int
+	priority int
+	privacy  string
+	cost     int
 }
 
 var privacyLevels = []string{"LOCAL", "CLOUD_IN_EU_BY_EU_PROVIDER", "CLOUD_IN_EU_BY_US_PROVIDER", "CLOUD_NOT_IN_EU_BY_US_PROVIDER", "THIRD_PARTY_HARDWARE"}
 
 func resolvePolicy(ctx context.Context, db *sql.DB, h http.Header, c identity.Caller) (policy, *fault) {
-	p := policy{"CLOUD_NOT_IN_EU_BY_US_PROVIDER", -1024}
+	p := policy{privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER", cost: -1024}
 	vals := h.Values("Policy")
 	if len(vals) == 0 {
 		return p, nil
@@ -96,8 +99,8 @@ func resolvePolicy(ctx context.Context, db *sql.DB, h http.Header, c identity.Ca
 	if e != nil || len(vals) != 1 {
 		return p, &fault{400, "policy header must be an integer"}
 	}
-	e = db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0) FROM policies p JOIN api_keys k ON k.id=$1 LEFT JOIN users u ON u.id=k.user_id
- WHERE p.id=$2 AND k.is_active AND k.internal_service IS NULL AND (p.api_key_id=k.id OR p.team_id=k.team_id OR u.role='logos_admin')`, c.ID, id).Scan(&p.privacy, &p.cost)
+	e = db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0),coalesce(p.priority,0) FROM policies p JOIN api_keys k ON k.id=$1 LEFT JOIN users u ON u.id=k.user_id
+ WHERE p.id=$2 AND k.is_active AND k.internal_service IS NULL AND (p.api_key_id=k.id OR p.team_id=k.team_id OR u.role='logos_admin')`, c.ID, id).Scan(&p.privacy, &p.cost, &p.priority)
 	if errors.Is(e, sql.ErrNoRows) {
 		return p, &fault{404, "Policy not found for this process"}
 	}
@@ -106,17 +109,38 @@ func resolvePolicy(ctx context.Context, db *sql.DB, h http.Header, c identity.Ca
 	}
 	return p, nil
 }
+func (p policy) queuePriority(c identity.Caller) worker.QueuePriority {
+	priority := c.Priority
+	if priority == 0 {
+		priority = c.TeamPriority
+	}
+	if priority == 0 {
+		priority = p.priority
+	}
+	if priority == 0 {
+		priority = 5
+	}
+	role := 0
+	switch {
+	case c.Kind == "application":
+		role = 2
+	case c.Role == "app_admin" || c.Role == "logos_admin":
+		role = 1
+	}
+	return worker.QueuePriority{Value: priority, Role: role}
+}
+
 func (p policy) allows(d deployment) bool {
 	threshold := max(0, slices.Index(privacyLevels, p.privacy))
 	rank := slices.Index(privacyLevels, d.privacy)
 	return rank >= 0 && rank <= threshold && (p.cost == 1024 || p.cost == -1024 || d.cost >= p.cost)
 }
 
-const candidatesSQL = `SELECT m.id,m.name,p.id,p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
+const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
  coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json)
- FROM allowed_key_model_deployments g JOIN models m ON m.id=g.model_id JOIN providers p ON p.id=g.provider_id
+ FROM effective_deployments g JOIN models m ON m.id=g.model_id JOIN providers p ON p.id=g.provider_id
  JOIN provider_processing_privacy region ON region.provider_id=p.id
- WHERE g.api_key_id=$1 AND NOT EXISTS(SELECT FROM nightly_benchmarks n WHERE n.recovery->>'provider_id'=p.id::text
+ WHERE NOT EXISTS(SELECT FROM nightly_benchmarks n WHERE n.recovery->>'provider_id'=p.id::text
  AND (coalesce(n.recovery->>'model_scoped','false')<>'true' OR n.recovery->>'model'=m.name))
  AND NOT EXISTS(SELECT FROM maintenance_calibration c WHERE c.provider_id=p.id)
  AND NOT EXISTS(SELECT FROM maintenance_benchmark b LEFT JOIN jobs j ON j.id=b.job_id WHERE b.provider_id=p.id
@@ -163,6 +187,7 @@ func localChoices(ctx context.Context, db *sql.DB, c identity.Caller, h http.Hea
 			return nil, &fault{503, "Cloud routing is unavailable on this orchestrator"}
 		}
 		if d.kind == "logosnode" {
+			d.priority = p.queuePriority(c)
 			eligible = append(eligible, d)
 		}
 	}

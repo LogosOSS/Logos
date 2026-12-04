@@ -69,3 +69,35 @@ func TestGatewaySelectorAndLogOptOut(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestQueuePriorityPrecedence(t *testing.T) {
+	p := policy{priority: 3}
+	c := identity.Caller{Priority: 9, TeamPriority: 7, Kind: "application", Role: "logos_admin"}
+	if q := p.queuePriority(c); q.Value != 9 || q.Role != 2 {
+		t.Fatal(q)
+	}
+	c.Priority = 0
+	c.Kind = "developer"
+	if q := p.queuePriority(c); q.Value != 7 || q.Role != 1 {
+		t.Fatal(q)
+	}
+	c.TeamPriority = 0
+	c.Role = "app_developer"
+	if q := p.queuePriority(c); q.Value != 3 || q.Role != 0 {
+		t.Fatal(q)
+	}
+	if q := (policy{}).queuePriority(c); q.Value != 5 {
+		t.Fatal(q)
+	}
+}
+
+func TestClientDeadlineRejectsUnrepresentableValues(t *testing.T) {
+	for _, v := range []any{nil, true, json.Number("0"), "-1", "inf", "nan", "1e60"} {
+		if got := requestTimeout(v); got != 0 {
+			t.Fatalf("%v = %v", v, got)
+		}
+	}
+	if got := requestTimeout(json.Number("0.125")); got != 125*time.Millisecond {
+		t.Fatal(got)
+	}
+}

@@ -36,7 +36,7 @@ func logLevel(h http.Header, fallback string) string {
 		return "BILLING"
 	}
 }
-func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time) (requestRecord, error) {
+func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
 	var input, headers, addr any
 	if rec.level == "FULL" {
@@ -60,9 +60,13 @@ func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request,
 		}
 		headers = string(encoded)
 	}
-	err := l.db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id)
- VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text)
- RETURNING id,request_id`, at, key.ID, key.Team, key.User, key.Environment, rec.level, addr, input, headers).Scan(&rec.id, &rec.request)
+	var timeoutSeconds any
+	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
+		timeoutSeconds = clientTimeout.Seconds()
+	}
+	err := l.db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s)
+ VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision)
+ RETURNING id,request_id`, at, key.ID, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds).Scan(&rec.id, &rec.request)
 	return rec, err
 }
 

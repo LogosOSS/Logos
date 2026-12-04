@@ -49,7 +49,7 @@ func models(rows *sql.Rows, err error) ([]Model, error) {
 	return out, rows.Err()
 }
 
-const grantedModelsSQL = projection + ` WHERE EXISTS (SELECT FROM allowed_key_model_deployments d WHERE d.api_key_id=$1 AND d.model_id=m.id) ORDER BY m.id`
+const grantedModelsSQL = identity.EffectiveDeploymentsSQL + projection + ` WHERE EXISTS (SELECT FROM effective_deployments d WHERE d.model_id=m.id) ORDER BY m.id`
 const allNamesSQL = projection + " ORDER BY m.id"
 
 func (p Postgres) Models(ctx context.Context, key int) ([]Model, error) {
@@ -86,7 +86,7 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := c.Store.Models(r.Context(), caller.ID)
 	if err != nil {
-		send(w, 503, map[string]string{"detail": "Model catalog unavailable"})
+		identity.PublicError(w, 503, "Model catalog unavailable")
 		return
 	}
 	stats := c.Stats(r.Context())
@@ -96,7 +96,7 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 		if caller.Role == "logos_admin" || caller.Role == "app_admin" {
 			names, err = c.Store.Names(r.Context())
 			if err != nil {
-				send(w, 503, map[string]string{"detail": "Model catalog unavailable"})
+				identity.PublicError(w, 503, "Model catalog unavailable")
 				return
 			}
 		}
@@ -147,7 +147,7 @@ func (c *Catalog) retrieve(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := c.Store.Models(r.Context(), caller.ID)
 	if err != nil {
-		send(w, 503, map[string]string{"detail": "Model catalog unavailable"})
+		identity.PublicError(w, 503, "Model catalog unavailable")
 		return
 	}
 	requested := r.PathValue("model")
@@ -164,7 +164,7 @@ func (c *Catalog) retrieve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if name == "" {
-		send(w, 404, map[string]string{"detail": "Model not found or access denied"})
+		identity.PublicError(w, 404, "Model not found or access denied")
 		return
 	}
 	limit := c.Stats(r.Context())[name]

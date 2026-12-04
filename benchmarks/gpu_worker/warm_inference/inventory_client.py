@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import time
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -15,7 +16,48 @@ MODEL = "google/gemma-3-4b-it"
 PREFIX = "/logosdb/providers/logosnode/"
 
 
+async def check_agent_grants(client):
+    issued = await client.get("/internal/agent_credentials", headers={"Authorization": "Bearer warm-lane-replay"})
+    issued.raise_for_status()
+    agent = {"Authorization": "Bearer " + issued.headers["x-logos-agent-token"]}
+    with closing(psycopg2.connect(os.environ["LOGOS_DB_URL"])) as connection:
+        connection.autocommit = True
+        with connection.cursor() as cur:
+            cur.execute("SELECT current_database()")
+            if not cur.fetchone()[0].startswith("logos_migration_inference_"):
+                raise ValueError("use a disposable per-run database")
+            cur.execute("""INSERT INTO models(name,weight_latency,weight_accuracy,weight_cost,weight_quality)
+                VALUES('worker-only-grant',0,0,0,0) RETURNING id""")
+            model_id = cur.fetchone()[0]
+            cur.execute("""INSERT INTO providers(name,provider_type,privacy_level,auth_name,auth_format)
+                VALUES ('catalog-agent-only','logosnode','LOCAL','','{}') RETURNING id""")
+            provider_id = cur.fetchone()[0]
+            cur.execute("INSERT INTO model_provider(model_id,provider_id) VALUES (%s,%s)", (model_id, provider_id))
+            path = "/v1/models/worker-only-grant"
+            allowed = await client.get(path, headers=agent)
+            allowed.raise_for_status()
+            if allowed.json().get("id") != "worker-only-grant":
+                raise ValueError("scoped agent credential resolved an unrelated model")
+            ordinary = await client.get(path, headers={"Authorization": "Bearer lg-e2e-developer-key"})
+            if ordinary.status_code != 404:
+                raise ValueError("developer could see the agent-only model")
+            cur.execute("UPDATE providers SET reserved=true WHERE id=%s", (provider_id,))
+            reserved = await client.get(path, headers=agent)
+            if reserved.status_code != 404:
+                raise ValueError("reserved worker was available through a scoped agent credential")
+            cur.execute("UPDATE providers SET reserved=false WHERE id=%s", (provider_id,))
+            cur.execute("UPDATE api_keys SET is_active=false WHERE internal_service='agent'")
+            expired = await client.get("/v1/models", headers=agent)
+            if expired.status_code != 401 or expired.json()["error"]["type"] != "authentication_error":
+                raise ValueError("credential remained usable after its backing key was disabled")
+            cur.execute("UPDATE api_keys SET is_active=true WHERE internal_service='agent'")
+            cur.execute("DELETE FROM model_provider WHERE model_id=%s", (model_id,))
+            cur.execute("DELETE FROM models WHERE id=%s", (model_id,))
+            cur.execute("DELETE FROM providers WHERE id=%s", (provider_id,))
+
+
 async def check_public_catalog(client, models):
+    await check_agent_grants(client)
     headers = {"Authorization": "Bearer lg-e2e-developer-key"}
     alias = "catalog-replay-alias"
     hidden = "claude-" + MODEL

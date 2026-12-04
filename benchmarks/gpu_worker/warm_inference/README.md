@@ -82,3 +82,5 @@ Run the streaming replay with `--native-orchestrator "$GO_ORCHESTRATOR_IMAGE"` t
 | Routed requests per second | 40.93 | 57.51 |
 
 The named local model was already loaded. The measurements cover transport, warm-lane admission and database accounting. [Per-round results and image digests](results/native-stream/results.json) · [Per-request measurements](results/native-stream/samples.json.gz)
+
+The scoped agent credential sees models on unreserved local workers. An extra replay compared a model with no developer grant, toggled the provider reservation and revoked the credential's backing identity after issuance. All six stacks passed, with 2,400 measured developer catalog reads at p95 30.69 → 6.54 ms. [Per-round results](results/agent-grants/results.json) · [Samples](results/agent-grants/samples.json.gz)

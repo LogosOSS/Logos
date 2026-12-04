@@ -67,7 +67,50 @@ func headerKey(h http.Header) string {
 	return key
 }
 
+// PublicError writes the OpenAI-compatible envelope used by inference clients.
+func PublicError(w http.ResponseWriter, status int, message string) {
+	kind := "api_error"
+	switch status {
+	case 401:
+		kind = "authentication_error"
+	case 403:
+		kind = "permission_error"
+	case 404:
+		kind = "not_found_error"
+	case 409:
+		kind = "conflict_error"
+	case 429:
+		kind = "rate_limit_error"
+	case 504:
+		kind = "timeout_error"
+	default:
+		if status >= 400 && status < 500 {
+			kind = "invalid_request_error"
+		}
+	}
+	respond(w, status, map[string]any{"error": map[string]string{"type": kind, "message": message}})
+}
+
 func (p *Public) Authenticate(w http.ResponseWriter, r *http.Request) (Caller, bool) {
+	return p.authenticate(w, r, nil)
+}
+
+type BatchKeyStore interface {
+	BatchKey(context.Context, int) (Caller, error)
+}
+
+const activeBatchKeySQL = callerSQL + "k.internal_service IS NULL AND k.id=$1"
+
+func (p Postgres) BatchKey(ctx context.Context, id int) (Caller, error) {
+	return scanCaller(p.DB.QueryRowContext(ctx, activeBatchKeySQL, id))
+}
+
+// AuthenticateBatch permits a batch-scoped credential only on the batch API.
+func (p *Public) AuthenticateBatch(w http.ResponseWriter, r *http.Request, store BatchKeyStore) (Caller, bool) {
+	return p.authenticate(w, r, store)
+}
+
+func (p *Public) authenticate(w http.ResponseWriter, r *http.Request, batch BatchKeyStore) (Caller, bool) {
 	key := headerKey(r.Header)
 	message := "Invalid or inactive logos key"
 	var c Caller
@@ -75,7 +118,11 @@ func (p *Public) Authenticate(w http.ResponseWriter, r *http.Request) (Caller, b
 	switch {
 	case key == "":
 		message = "Missing logos key"
-	case strings.HasPrefix(key, "ac1."):
+	case batch != nil && strings.HasPrefix(key, "bc1."):
+		if id, ok := credentials.VerifyBatch(key, p.Secret, time.Now()); ok {
+			c, err = batch.BatchKey(r.Context(), id)
+		}
+	case strings.HasPrefix(key, "ac1.") && batch == nil:
 		if id, ok := credentials.VerifyAgent(key, p.Secret, time.Now()); ok {
 			c, err = p.Store.Agent(r.Context(), id)
 		}
@@ -86,14 +133,14 @@ func (p *Public) Authenticate(w http.ResponseWriter, r *http.Request) (Caller, b
 		return c, true
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		detail(w, 503, "Identity database unavailable")
+		PublicError(w, 503, "Identity database unavailable")
 		return Caller{}, false
 	}
 	if p.AllowFailure != nil && !p.AllowFailure(r) {
 		w.Header().Set("Retry-After", "60")
-		detail(w, 429, "Too many failed authentication attempts")
+		PublicError(w, 429, "Too many failed authentication attempts")
 	} else {
-		detail(w, 401, message)
+		PublicError(w, 401, message)
 	}
 	return Caller{}, false
 }

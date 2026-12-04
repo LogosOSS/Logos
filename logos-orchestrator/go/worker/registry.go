@@ -47,6 +47,7 @@ type Snapshot struct {
 type Registry struct {
 	maintenance   *maintenanceLeases
 	warmChanged   chan struct{}
+	warmQueue     map[string][]*warmWaiter
 	warmRound     map[string]int
 	Profiles      liveProfileStore
 	Config        NodeConfigStore
