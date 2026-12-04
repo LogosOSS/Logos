@@ -99,6 +99,7 @@ type session struct {
 }
 
 type Frame struct {
+	ContentType string `json:"content_type"`
 	profiles.Report
 	Replay           bool                       `json:"replay"`
 	CalibratingModel string                     `json:"calibrating_model"`
@@ -341,7 +342,13 @@ func (r *Registry) receive(s *session, f Frame) error {
 			}
 			r.wakeScheduler()
 		}
-	case "heartbeat", "stream_start":
+	case "heartbeat":
+	case "stream_start":
+		if q := s.streams[f.ID]; q != nil && !q.started && !q.ended {
+			q.started = true
+			q.status = f.StatusCode
+			q.media = f.ContentType
+		}
 	case "event":
 		if len(f.Event) > 0 && f.Event[0] == '{' {
 			if !f.Replay {

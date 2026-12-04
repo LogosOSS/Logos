@@ -49,6 +49,11 @@ func TestWorkerSessionRelaysAndCancels(t *testing.T) {
 	t.Setenv("LOGOS_WORKER_PERF_TRACE", "1")
 	entered, disconnected := make(chan struct{}), make(chan struct{})
 	lane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/v1/audio/speech" {
+			w.Header().Set("Content-Type", "audio/wav")
+			w.Write([]byte{0xff, 0, 1})
+			return
+		}
 		if r.Method != "POST" || r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("unexpected lane request %s %s", r.Method, r.URL.Path)
 		}
@@ -155,6 +160,12 @@ func TestWorkerSessionRelaysAndCancels(t *testing.T) {
 		if !ok || span["count"] != 1.0 || span["total_ns"].(float64) < 0 {
 			t.Fatal(trace)
 		}
+	}
+	command("audio", "infer", map[string]any{"lane_id": "model", "request_path": "v1/audio/speech", "payload": map[string]string{"input": "voice"}})
+	audio := read()
+	audioResult := audio["result"].(map[string]any)
+	if audio["success"] != true || audioResult["body_encoding"] != "base64" || audioResult["body_base64"] != "/wAB" || audioResult["body"] != nil {
+		t.Fatal(audio)
 	}
 	command("stream", "infer_stream", map[string]any{"lane_id": "model", "payload": map[string]any{"stream": true}})
 	if r := read(); r["type"] != "stream_start" || r["content_type"] != "text/event-stream" {

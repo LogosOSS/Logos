@@ -14,6 +14,7 @@ import (
 	"logos.local/gateway/modelnames"
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
 )
 
@@ -188,7 +189,7 @@ const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.i
  AND NOT EXISTS(SELECT FROM maintenance_benchmark b LEFT JOIN jobs j ON j.id=b.job_id WHERE b.provider_id=p.id
  AND coalesce(nullif(j.request_payload->>'model',''),m.name)=m.name) ORDER BY m.id,p.id`
 
-func (a *API) localChoices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, localOnly bool) ([]deployment, *fault) {
+func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string) ([]deployment, *fault) {
 	db := a.DB
 	pin, bad := handoff(h)
 	if bad != nil {
@@ -243,8 +244,8 @@ func (a *API) localChoices(ctx context.Context, c identity.Caller, h http.Header
 			all = filtered
 		}
 	}
-	if localOnly {
-		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != "logosnode" })
+	if requiredKind != "" {
+		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != requiredKind })
 	}
 	var eligible []deployment
 	if model == "" {
@@ -280,7 +281,11 @@ func (a *API) localChoices(ctx context.Context, c identity.Caller, h http.Header
 		}
 		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != "logosnode" })
 	}
+	jobModel := protocols.JobModel(ctx)
 	for _, d := range modelnames.Resolve(all, model) {
+		if jobModel != 0 && d.model != jobModel {
+			continue
+		}
 		if pin != nil && (pin.model != d.model || !pin.required[d.provider]) {
 			continue
 		}

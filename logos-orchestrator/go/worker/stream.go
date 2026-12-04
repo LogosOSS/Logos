@@ -28,11 +28,16 @@ type StreamError struct {
 func (e *StreamError) Error() string { return e.Message }
 
 type streamEvent struct {
-	chunk []byte
-	final *Frame
+	status int
+	media  string
+	chunk  []byte
+	final  *Frame
 }
 
 type commandStream struct {
+	started  bool
+	status   int
+	media    string
 	events   chan streamEvent
 	buffered int
 	ended    bool
@@ -66,17 +71,17 @@ func (r *Registry) enqueue(s *session, q *commandStream, f Frame) error {
 	}
 	q.buffered += len(chunk)
 	s.buffered += len(chunk)
-	q.events <- streamEvent{chunk: chunk}
+	q.events <- streamEvent{chunk: chunk, status: q.status, media: q.media}
 	return nil
 }
 
 // Stream delivers worker response bytes as they arrive. A terminal worker error
 // carries its status and structured body for conversion to the provider dialect.
 func (r *Registry) Stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte) error) error {
-	return r.stream(ctx, provider, action, params, idle, consume, nil)
+	return r.stream(ctx, provider, action, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) }, nil)
 }
 
-func (r *Registry) stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte) error, expected *session) error {
+func (r *Registry) stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte, int, string) error, expected *session) error {
 	if idle < time.Second {
 		idle = time.Second
 	}
@@ -141,7 +146,7 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 			q.buffered -= len(e.chunk)
 			s.buffered -= len(e.chunk)
 			r.mu.Unlock()
-			if err := consume(e.chunk); err != nil {
+			if err := consume(e.chunk, e.status, e.media); err != nil {
 				return err
 			}
 			timer.Reset(idle)

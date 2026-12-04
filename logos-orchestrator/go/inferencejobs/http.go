@@ -32,6 +32,7 @@ type targetFunc func(*http.Request, identity.Caller, map[string]any) (string, in
 type executeFunc func(http.ResponseWriter, *http.Request, identity.Caller)
 
 type API struct {
+	uploads      uploads
 	db           *sql.DB
 	auth         *identity.Public
 	keys         ownership
@@ -55,10 +56,8 @@ func New(db *sql.DB, auth *identity.Public, keys ownership, target targetFunc, e
 }
 
 func (a *API) Routes(m *http.ServeMux) {
-	for _, op := range protocols.LocalOperations() {
-		for _, prefix := range []string{"/jobs/v1/", "/jobs/openai/"} {
-			m.HandleFunc("POST "+prefix+op, func(w http.ResponseWriter, r *http.Request) { a.submit(w, r, "v1/"+op) })
-		}
+	for uri, op := range protocols.LocalRoutes(true) {
+		m.HandleFunc("POST "+uri, func(w http.ResponseWriter, r *http.Request) { a.submit(w, r, op) })
 	}
 	m.HandleFunc("GET /jobs/{id}", a.poll)
 }
@@ -66,6 +65,8 @@ func (a *API) Routes(m *http.ServeMux) {
 // The job's bearer is never persisted. Only the properties needed to revalidate
 // the original execution scope are restored when a different process claims it.
 type snapshot struct {
+	UploadID    string            `json:"upload_id,omitempty"`
+	UploadOwner string            `json:"upload_owner,omitempty"`
 	Executor    string            `json:"executor"`
 	Path        string            `json:"path"`
 	Method      string            `json:"method"`
@@ -157,7 +158,7 @@ func (a *API) signal() {
 }
 
 func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
-	if strings.Contains(r.URL.EscapedPath(), "%") {
+	if !protocols.Canonical(r) {
 		identity.PublicError(w, 404, "Not found")
 		return
 	}
@@ -165,14 +166,9 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
 	if !ok {
 		return
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		identity.PublicError(w, 413, "Request exceeds size limit")
-		return
-	}
-	body, err := decodeObject(raw)
-	if err != nil {
-		identity.PublicError(w, 400, "Invalid inference request")
+	body, raw, upload, parseError := protocols.ReadBody(w, r, path)
+	if parseError != nil {
+		identity.PublicError(w, parseError.Code, parseError.Message)
 		return
 	}
 	if value := body["model"]; value != nil {
@@ -185,29 +181,28 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
 		identity.PublicError(w, 400, "Invalid multipart inference request")
 		return
 	}
-	model, modelID, provider, cloud, code, msg := a.target(r, key, body)
-	if code != 0 {
-		identity.PublicError(w, code, msg)
+	if field := protocols.StatefulReference(body); field != "" {
+		identity.PublicError(w, 400, protocols.StatelessError(field))
 		return
+	}
+	model, modelID, provider, cloud, code, _ := a.target(r, key, body)
+	if code != 0 {
+		// Selection errors belong to the result of an authenticated job. Its
+		// local executor revalidates the submitted model and records that attempt.
+		model, _ = body["model"].(string)
+		modelID, provider, cloud = 0, 0, false
 	}
 	if cloud {
 		if a.gateway == nil || model == "" || provider <= 0 || strings.HasPrefix(strings.ToLower(model), "logos-v") {
 			identity.PublicError(w, 503, "Cloud routing unavailable")
 			return
 		}
-		body["model"] = model
-		body["stream"] = false
-		delete(body, "stream_options")
-		forwarded, err := json.Marshal(body)
-		if err != nil {
+		q := r.Clone(r.Context())
+		q.Header.Set("X-Logos-Provider", strconv.FormatInt(provider, 10))
+		if err := protocols.ForwardBody(q, body, upload, model, true); err != nil {
 			identity.PublicError(w, 400, "Invalid inference request")
 			return
 		}
-		q := r.Clone(r.Context())
-		q.Header.Set("X-Logos-Provider", strconv.FormatInt(provider, 10))
-		q.Body = io.NopCloser(bytes.NewReader(forwarded))
-		q.ContentLength = int64(len(forwarded))
-		q.GetBody = nil
 		a.gateway.ServeHTTP(w, q)
 		return
 	}
@@ -219,12 +214,23 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
 	if a.clientIP != nil {
 		doc.ClientIP = a.clientIP(r)
 	}
-	if bytes.Contains(raw, []byte(`\u0000`)) {
+	if upload != nil {
+		token, ok := a.uploads.hold(upload, cap(a.finished))
+		if !ok {
+			identity.PublicError(w, 503, "Local audio job capacity reached")
+			return
+		}
+		doc.UploadID, doc.UploadOwner = token, a.installation
+		doc.Body = stripNUL(upload.Audit()).(map[string]any)
+	} else if bytes.Contains(raw, []byte(`\u0000`)) {
 		doc.Body = stripNUL(body).(map[string]any)
 		doc.FullBody = raw
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
+		if doc.UploadID != "" {
+			a.uploads.take(doc.UploadID)
+		}
 		identity.PublicError(w, 400, "Invalid inference request")
 		return
 	}
@@ -232,8 +238,14 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
 	err = a.db.QueryRowContext(r.Context(), `INSERT INTO jobs(status,request_payload,api_key_id,team_id,user_id,environment)
  VALUES('pending',$1::jsonb,$2,$3,$4,$5) RETURNING id`, string(encoded), key.ID, key.Team, key.User, key.Environment).Scan(&id)
 	if err != nil {
+		if doc.UploadID != "" {
+			a.uploads.take(doc.UploadID)
+		}
 		identity.PublicError(w, 503, "Could not create job")
 		return
+	}
+	if doc.UploadID != "" {
+		a.uploads.bind(doc.UploadID, id)
 	}
 	a.signal()
 	scheme := "http"

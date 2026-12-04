@@ -211,7 +211,10 @@ func (s *workerSession) relay(ctx context.Context, id string, stream bool, lane 
 	_, multipart := payload["_logos_multipart"].(map[string]any)
 	text := strings.HasPrefix(media, "text/") || media == "application/x-subrip"
 	jsonType := media == "" || media == "application/json" || strings.HasSuffix(media, "+json")
-	if multipart && response.StatusCode < 400 && text {
+	speech := strings.HasSuffix(target, "/v1/audio/speech")
+	if speech && response.StatusCode < 400 && !jsonType && !text {
+		out["body_encoding"], out["body_base64"] = "base64", base64.StdEncoding.EncodeToString(raw)
+	} else if multipart && response.StatusCode < 400 && text {
 		out["body"] = string(raw)
 	} else if (!multipart || response.StatusCode >= 400 || jsonType) && json.Valid(raw) {
 		out["body"] = json.RawMessage(raw)

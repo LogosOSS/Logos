@@ -7,13 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+
 	"log"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"logos.local/gateway/billingcounts"
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
@@ -32,36 +34,42 @@ type API struct {
 	quota                             localQuota
 }
 
-var publicPaths = protocols.LocalOperations()
-
 func (a *API) Routes(m *http.ServeMux) {
-	for _, path := range publicPaths {
-		for _, prefix := range []string{"/v1/", "/openai/"} {
-			m.HandleFunc("POST "+prefix+path, func(w http.ResponseWriter, r *http.Request) {
-				at := time.Now()
-				if strings.Contains(r.URL.EscapedPath(), "%") {
-					identity.PublicError(w, 404, "Not found")
-					return
-				}
-				key, ok := a.Auth.Authenticate(w, r)
-				if ok {
-					a.execute(w, r, "v1/"+path, key, at, false)
-				}
-			})
-		}
+	a.imageRoutes(m)
+	for uri, operation := range protocols.LocalRoutes(false) {
+		m.HandleFunc("POST "+uri, func(w http.ResponseWriter, r *http.Request) {
+			at := time.Now()
+			if !protocols.Canonical(r) {
+				identity.PublicError(w, http.StatusNotFound, "Not found")
+				return
+			}
+			if key, ok := a.Auth.Authenticate(w, r); ok {
+				a.execute(w, r, operation, key, at, false)
+			}
+		})
 	}
+	m.HandleFunc("POST /v1/web-search", func(w http.ResponseWriter, r *http.Request) {
+		if !protocols.Canonical(r) {
+			identity.PublicError(w, http.StatusNotFound, "Not found")
+			return
+		}
+		if _, ok := a.Auth.Authenticate(w, r); !ok {
+			return
+		}
+		if a.Gateway == nil {
+			identity.PublicError(w, http.StatusServiceUnavailable, "Search gateway unavailable")
+			return
+		}
+		a.Gateway.ServeHTTP(w, r)
+	})
 }
 
 // ServeJob executes a local inference job on behalf of its freshly revalidated
 // owner. A persisted job cannot turn into a cloud operation on recovery.
 func (a *API) ServeJob(w http.ResponseWriter, r *http.Request, owner identity.Caller) {
-	if r.Method == http.MethodPost && !strings.Contains(r.URL.EscapedPath(), "%") {
-		for _, path := range publicPaths {
-			if r.URL.Path == "/v1/"+path || r.URL.Path == "/openai/"+path {
-				a.execute(w, r, "v1/"+path, owner, time.Now(), true)
-				return
-			}
-		}
+	if op, ok := protocols.LocalOperation(r.URL.Path); ok && strings.Contains(op, "/") && r.Method == http.MethodPost && protocols.Canonical(r) {
+		a.execute(w, r, op, owner, time.Now(), true)
+		return
 	}
 	identity.PublicError(w, 404, "Unknown local inference job operation")
 }
@@ -74,7 +82,7 @@ func (a *API) JobTarget(r *http.Request, key identity.Caller, payload map[string
 	if payload["model"] != nil && !isName {
 		return "", 0, 0, false, 400, "model must be a string"
 	}
-	choices, bad := a.localChoices(r.Context(), key, r.Header, strings.TrimSpace(requested), payload, false)
+	choices, bad := a.choices(r.Context(), key, r.Header, strings.TrimSpace(requested), payload, "")
 	if bad != nil {
 		return "", 0, 0, false, bad.code, bad.text
 	}
@@ -87,22 +95,12 @@ func (a *API) JobTarget(r *http.Request, key identity.Caller, payload map[string
 }
 
 func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key identity.Caller, at time.Time, job bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 50<<20))
-	if err != nil {
-		identity.PublicError(w, 413, "Request exceeds size limit")
+	p, raw, upload, parseError := protocols.ReadBody(w, r, path)
+	if parseError != nil {
+		identity.PublicError(w, parseError.Code, parseError.Message)
 		return
 	}
-	var p map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if decoder.Decode(&p) != nil || p == nil || decoder.Decode(new(any)) != io.EOF {
-		identity.PublicError(w, 400, "Invalid inference request")
-		return
-	}
-	if _, multipart := p["_logos_multipart"]; multipart {
-		identity.PublicError(w, 400, "Invalid multipart inference request")
-		return
-	}
+	var err error
 	if field := protocols.StatefulReference(p); field != "" {
 		identity.PublicError(w, 400, protocols.StatelessError(field))
 		return
@@ -112,7 +110,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		identity.PublicError(w, 400, "model must be a string")
 		return
 	}
-	if job {
+	if job && upload == nil {
 		p["stream"] = false
 		delete(p, "stream_options")
 		raw, err = json.Marshal(p)
@@ -121,7 +119,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			return
 		}
 	}
-	choices, bad := a.localChoices(r.Context(), key, r.Header, strings.TrimSpace(requested), p, job)
+	requiredKind := ""
+	if job {
+		requiredKind = "logosnode"
+	}
+	choices, bad := a.choices(r.Context(), key, r.Header, strings.TrimSpace(requested), p, requiredKind)
 	if bad == nil && choices[0].kind == "cloud" {
 		if a.Gateway == nil || strings.HasPrefix(strings.ToLower(choices[0].name), "logos-v") {
 			identity.PublicError(w, 503, "Cloud routing unavailable")
@@ -129,19 +131,14 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		}
 		// The gateway revalidates the named, policy-filtered deployment and
 		// owns the ledger for the entire call, including partial streams.
-		p["model"] = choices[0].name
-		body, err := json.Marshal(p)
-		if err != nil {
+		forwarded := r.Clone(r.Context())
+		if err := protocols.ForwardBody(forwarded, p, upload, choices[0].name, false); err != nil {
 			identity.PublicError(w, 400, "Invalid inference request")
 			return
 		}
-		forwarded := r.Clone(r.Context())
 		if choices[0].pinCloud {
 			forwarded.Header.Set("X-Logos-Provider", strconv.FormatInt(choices[0].provider, 10))
 		}
-		forwarded.Body = io.NopCloser(bytes.NewReader(body))
-		forwarded.ContentLength = int64(len(body))
-		forwarded.GetBody = nil
 		a.Gateway.ServeHTTP(w, forwarded)
 		return
 	}
@@ -205,7 +202,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	track := a.Workers.Track(rec.request, choices[0].model, providers[0], key.ID, choices[0].priority.Value)
 	defer track.Finish()
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
-	lease, err := a.Workers.AcquireQueued(acquire, providers, model, requestWindow(p), choices[0].priority)
+	window := requestWindow(p)
+	lease, err := a.Workers.AcquireQueued(acquire, providers, model, window, choices[0].priority)
 	stop()
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -220,7 +218,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	// the request was waiting for capacity. Revalidate before spending its quota.
 	recheck := r.Header.Clone()
 	recheck.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/%d", choices[0].model, lease.Provider))
-	fresh, bad := a.localChoices(r.Context(), key, recheck, model, p, true)
+	fresh, bad := a.choices(r.Context(), key, recheck, model, p, "logosnode")
 	if bad != nil {
 		fail(bad.code, bad.text)
 		return
@@ -250,8 +248,22 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
 	p["model"] = model
 	protocols.PrepareLocal(path, p)
-	params := map[string]any{"lane_id": lease.Lane, "request_path": path, "payload": p}
 	stream, _ := p["stream"].(bool)
+	format := ""
+	if upload != nil {
+		stream = upload.Stream() && !job
+		if job && p["stream"] != nil {
+			upload.Set("stream", "false")
+		}
+		upload.Set("model", model)
+		requestFormat, _ := p["response_format"].(string)
+		format = billingcounts.WhisperFormat(strings.TrimPrefix(path, "v1/"), requested, model, requestFormat, stream)
+		if format != "" {
+			upload.Set("response_format", "verbose_json")
+		}
+		p = upload.WorkerPayload()
+	}
+	params := map[string]any{"lane_id": lease.Lane, "request_path": path, "payload": p}
 	if !stream {
 		ctx, stop := context.WithTimeout(r.Context(), timeout)
 		frame, err := lease.Infer(ctx, params)
@@ -260,12 +272,23 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			fail(502, "Worker inference failed")
 			return
 		}
-		var result struct {
-			Status int             `json:"status_code"`
-			Body   json.RawMessage `json:"body"`
-		}
+		var result laneReply
 		if json.Unmarshal(frame.Result, &result) != nil || result.Status < 100 || result.Status > 599 || len(result.Body) == 0 {
 			fail(502, "Invalid worker response")
+			return
+		}
+		if result.Status < 400 && (upload != nil || path == "v1/audio/speech") {
+			data, media, e := result.audio(&outcome, format, job)
+			if e != nil {
+				fail(502, "Invalid audio response")
+				return
+			}
+			now := time.Now()
+			outcome.first = &now
+			status, reason = "success", ""
+			w.Header().Set("Content-Type", media)
+			w.WriteHeader(result.Status)
+			_, _ = w.Write(data)
 			return
 		}
 		if result.Status >= 400 {
@@ -296,8 +319,38 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		idle = timeout
 	}
 	sent := false
-	var prefix []byte
-	err = lease.Stream(r.Context(), params, idle, func(chunk []byte) error {
+	var prefix, errorBody []byte
+	var errorStatus int
+	var binarySize int64
+	binaryMedia := ""
+	err = streamWithRetry(r.Context(), lease, model, window, params, idle, func(chunk []byte, code int, media string) error {
+		if code >= 400 && code <= 599 {
+			errorStatus = code
+			if len(errorBody)+len(chunk) <= 1<<20 {
+				errorBody = append(errorBody, chunk...)
+			} else {
+				return errors.New("provider error body too large")
+			}
+			return nil
+		}
+		if path == "v1/audio/speech" && len(chunk) > 0 {
+			mt, _, parseErr := mime.ParseMediaType(media)
+			if parseErr == nil && (strings.HasPrefix(mt, "audio/") || mt == "application/octet-stream") {
+				if !sent {
+					now := time.Now()
+					outcome.first = &now
+					binaryMedia = mt
+					w.Header().Set("Content-Type", media)
+					w.WriteHeader(200)
+					sent = true
+				}
+				binarySize += int64(len(chunk))
+				if _, err := w.Write(chunk); err != nil {
+					return err
+				}
+				return http.NewResponseController(w).Flush()
+			}
+		}
 		if len(chunk) == 0 {
 			return nil
 		}
@@ -329,7 +382,13 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		}
 		return http.NewResponseController(w).Flush()
 	})
-	if err == nil {
+	if errorStatus != 0 {
+		err = &worker.StreamError{Status: errorStatus, Body: errorBody, Message: fmt.Sprintf("Provider HTTP %d", errorStatus)}
+	} else if binaryMedia != "" {
+		if outcome.full {
+			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})
+		}
+	} else if err == nil {
 		err = outcome.end()
 	}
 	if err != nil {

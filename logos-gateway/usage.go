@@ -6,8 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"logos.local/gateway/billingcounts"
-	"math"
-	"strconv"
+
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -28,30 +27,6 @@ type capture struct {
 	audioDuration                         bool
 	outputChars                           int64
 	responseBody                          []byte
-}
-
-// Audio endpoints may report fractional seconds as a usage quantity or a
-// top-level duration. Prefer explicit usage over verbose response metadata.
-func audioCounts(root, reported jsonObject, counts usage) usage {
-	raw := reported["seconds"]
-	if len(reported) == 0 {
-		raw = root["duration"]
-	}
-	value := string(raw)
-	if len(raw) > 0 && raw[0] == '"' {
-		value = strings.TrimSpace(textOf(raw))
-	}
-	seconds, err := strconv.ParseFloat(value, 64)
-	ms := math.Ceil(seconds * 1000)
-	if err != nil || math.IsNaN(ms) || ms < 0 || ms >= float64(math.MaxInt64) {
-		return counts
-	}
-	if counts == nil {
-		counts = usage{}
-	}
-	delete(counts, "seconds")
-	counts["audio_milliseconds"] = int64(ms)
-	return counts
 }
 
 func normalize(raw map[string]json.RawMessage) usage { return billingcounts.Normalize(raw) }
@@ -294,7 +269,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	settledMetadata := gemini && (!c.eventStream || geminiFinished(target))
 	counts := normalize(latest)
 	if c.audioDuration {
-		counts = audioCounts(root, latest, counts)
+		counts = billingcounts.Audio(root, latest, counts)
 	}
 	nativeStream := c.eventStream && (d.dialect == fromMessages || d.dialect == nativeMessages)
 	if nativeStream && typ == "message_start" {
