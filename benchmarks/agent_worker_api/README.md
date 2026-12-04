@@ -67,3 +67,14 @@ The cross-runtime contract test also checks every scheduler payload from the exi
 Run `logos-agent/.venv/bin/python benchmarks/agent_worker_api/route_coverage.py` from the repository root. It obtains the HTTP methods from FastAPI’s OpenAPI catalogue, sends unauthenticated requests to the native handler in process and compares the worker’s registered operation names with the native dispatcher. It prints every route or operation still missing. A protected route that runs anonymously fails this check. Separate functional and PostgreSQL tests exercise the supported operations with their real authorization and data contracts.
 
 The production `logos-agent/Dockerfile` launches Uvicorn on port 8082. The candidate `logos-agent/go/Dockerfile` launches the native binary on that port. Cutover also depends on the background repository-trigger, workflow-analysis and security-incident pollers and on access to historical operator artifacts under production filesystem permissions.
+
+### Repository trigger status
+
+Three paired runs sent 4,096 authenticated `GET /triggers` requests per implementation and round. The replay verifies the account, queue counters, configured ceiling and idle polling state on every response. The Core used one dedicated CPU, PostgreSQL used two separate CPUs and the client another. Each request verified a signed operator token and queried PostgreSQL for active self-queued sessions.
+
+| Implementation | p50 ms | p95 ms | p99 ms | Requests/s |
+| --- | ---: | ---: | ---: | ---: |
+| Python | 5.095 | 5.857 | 7.119 | 1,544 |
+| Go | 0.544 | 1.421 | 3.824 | 11,571 |
+
+Use the same comparison command with `--pinned --scenarios triggers --per-client 512 --rounds 3`. The round results and image identifiers are in [trigger-status-results.json](trigger-status-results.json).

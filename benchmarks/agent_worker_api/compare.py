@@ -18,7 +18,18 @@ def main():
     parser.add_argument(
         "--scenarios",
         nargs="+",
-        choices=("grant", "local", "cloud", "heartbeat", "events", "sessions", "write_replay", "capacity", "controls"),
+        choices=(
+            "grant",
+            "local",
+            "cloud",
+            "heartbeat",
+            "events",
+            "sessions",
+            "write_replay",
+            "capacity",
+            "controls",
+            "triggers",
+        ),
         default=("grant", "local", "cloud"),
     )
     parser.add_argument(

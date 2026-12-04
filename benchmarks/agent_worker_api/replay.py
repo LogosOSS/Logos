@@ -168,7 +168,9 @@ def replay(scenario, count):
     timings = []
     connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
     operator = (
-        Path("/identity/operator").read_text() if scenario in ("events", "sessions", "capacity", "controls") else None
+        Path("/identity/operator").read_text()
+        if scenario in ("events", "sessions", "capacity", "controls", "triggers")
+        else None
     )
     try:
         for _ in range(count):
@@ -184,7 +186,7 @@ def replay(scenario, count):
                         "_issued_at": int(time.time()),
                     }
                 ).encode()
-            elif scenario in ("capacity", "controls"):
+            elif scenario in ("capacity", "controls", "triggers"):
                 method, headers = "GET", {"Authorization": f"Bearer {operator}"}
                 route, body = "/" + scenario, None
             elif scenario == "sessions":
@@ -216,6 +218,10 @@ def replay(scenario, count):
                 raise RuntimeError(f"{scenario}: HTTP {response.status}: {payload[:300]}")
             if scenario == "write_replay":
                 assert json.loads(payload) is None
+            elif scenario == "triggers":
+                data = json.loads(payload)
+                assert data["enabled"] and not data["polling"] and data["account"] == "LogosOSSAgent", data
+                assert (data["active_sessions"], data["max_active_sessions"], data["queued_total"]) == (0, 10, 0), data
             elif scenario == "capacity":
                 data = json.loads(payload)
                 assert data["models_local_only"] and data["may_start"] and data["remote_may_start"], data
