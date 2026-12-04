@@ -345,7 +345,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/agent-api-coverage"
           logos-agent/.venv/bin/python benchmarks/agent_worker_api/capacity_parity.py \
             --write-reference "$RUNNER_TEMP/agent-api-coverage/capacity.jsonl"
-          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_TEST_DSN -e LOGOS_AGENT_CAPACITY_REFERENCE=/out/capacity.jsonl \
+          logos-agent/.venv/bin/python benchmarks/agent_worker_api/route_coverage.py --write-reference "$RUNNER_TEMP/agent-api-coverage/routes.json"
+          python3 benchmarks/agent_security/replay.py --write-schema "$RUNNER_TEMP/agent-api-coverage/security.sql"
+          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_ROUTING_CONTRACT=/out/routes.json -e LOGOS_AGENT_SECURITY_SCHEMA=/out/security.sql -e LOGOS_AGENT_TEST_DSN -e LOGOS_AGENT_CAPACITY_REFERENCE=/out/capacity.jsonl \
             -v "$PWD/logos-agent/go:/src:ro" -w /src -v "$RUNNER_TEMP/agent-api-coverage:/out" \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...

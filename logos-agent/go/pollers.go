@@ -58,6 +58,7 @@ func (s *pollState) loop(ctx context.Context, interval time.Duration, pass func(
 func (a *agentAPI) background(ctx context.Context, d database) func() {
 	live, stop := context.WithCancel(ctx)
 	var workers sync.WaitGroup
+	workers.Go(func() { a.runSecurityPoller(live, d) })
 	if triggersEnabled() {
 		if os.Getenv("LOGOS_AGENT_GITHUB_TOKEN") != "" {
 			workers.Go(func() {

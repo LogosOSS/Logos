@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	secStore
 	activeTriggers(context.Context) (int, error)
 	operatorRetry(context.Context, int64, string) (int64, error)
 	queueManual(context.Context, manualSession, string) (int64, error)
@@ -57,6 +58,7 @@ type store interface {
 }
 
 type agentAPI struct {
+	securityState    pollState
 	triggers         pollState
 	github           gitHubClient
 	controlsCache    operatorControls
@@ -154,6 +156,18 @@ func reject(w http.ResponseWriter, status int, detail string) {
 }
 
 func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if coreDocumentsOrRedirect(w, r) {
+		return
+	}
+	if r.URL.Path == "/health" && r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		reject(w, 405, "Method Not Allowed")
+		return
+	}
+	if r.URL.Path == "/security" || strings.HasPrefix(r.URL.Path, "/security/") {
+		a.securityRoutes(w, r)
+		return
+	}
 	if r.URL.Path == "/health" && r.Method == http.MethodGet {
 		ok := a.store.PingContext(r.Context()) == nil
 		status := "degraded"
@@ -343,6 +357,15 @@ func (a *agentAPI) egress(w http.ResponseWriter, r *http.Request, worker string)
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "--healthcheck" {
+			log.Fatal("usage: logos-agent-api [--healthcheck]")
+		}
+		if err := checkCoreHealth("http://127.0.0.1:8082/health"); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp", ":8082")

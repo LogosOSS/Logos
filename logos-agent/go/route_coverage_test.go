@@ -43,6 +43,9 @@ func TestMigrationRoutes(t *testing.T) {
 		for _, method := range methods {
 			total++
 			r := httptest.NewRequest(method, path, nil)
+			if method == "POST" {
+				r.Header.Set("Content-Length", "0")
+			}
 			w := httptest.NewRecorder()
 			api.ServeHTTP(w, r)
 			switch w.Code {
@@ -72,4 +75,8 @@ func TestMigrationRoutes(t *testing.T) {
 	for _, op := range unimplemented {
 		t.Logf("remaining RPC: %s", op)
 	}
+	if len(missing) > 0 || len(unimplemented) > 0 {
+		t.Fatal("the native Agent Core is missing Python routes or worker operations")
+	}
+
 }
