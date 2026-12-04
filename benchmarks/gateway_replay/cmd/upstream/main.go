@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
 	"logos.local/bench/gateway-replay/internal/fixture"
@@ -139,6 +140,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func main() {
-	s := http.Server{Addr: "127.0.0.1:29100", Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second}
+	addr := flag.String("listen", "127.0.0.1:29100", "listen address of the synthetic provider")
+	flag.Parse()
+	s := http.Server{Addr: *addr, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(s.ListenAndServe())
 }

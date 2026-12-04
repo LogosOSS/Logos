@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import shutil
 import statistics
 import subprocess
 import tempfile
@@ -40,10 +41,19 @@ def database(args, name):
         docker("exec", args.db_container, "dropdb", "-U", "postgres", name)
 
 
-def run(args, scratch, *, workload=None):
+def run(args, scratch, *, workload=None, native_protocols=False):
     if docker("network", "inspect", "-f", "{{.Internal}}", args.network) != "true":
         raise ValueError("use an isolated E2E network")
-    archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, "logos-orchestrator/src"])
+    paths = ["logos-orchestrator/src"]
+    fixture_mounts = []
+    if native_protocols:
+        paths.append("logos-workernode/logos_worker_node")
+        for simulated in ("gpusim/server.py", "fake_vllm/native.py", "fake_vllm/structured.py"):
+            snapshot = scratch / "harness" / simulated
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / "e2e/harness" / simulated, snapshot)
+            fixture_mounts.extend(["-v", f"{snapshot}:/app/harness/{simulated}:ro"])
+    archive = subprocess.check_output(["git", "-C", REPO, "archive", args.base, *paths])
     subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
     reference = scratch / "logos-orchestrator/src"
     runs = []
@@ -65,6 +75,8 @@ def run(args, scratch, *, workload=None):
         ]
     if args.cold:
         client_script = "switch_client.py" if getattr(args, "switch", False) else "cold_client.py"
+    elif getattr(args, "cloud_peer", None):
+        client_script = "cloud_client.py"
     elif args.batch_gateway:
         client_script = "batch_client.py"
     elif args.inventory or args.catalog:
@@ -86,6 +98,47 @@ def run(args, scratch, *, workload=None):
             if arm == "go" and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
+            if getattr(args, "cloud_peer", None):
+                peer = name + "-cloud"
+                stack.enter_context(
+                    container(
+                        peer,
+                        [
+                            *common,
+                            "--memory",
+                            "128m",
+                            "--cpuset-cpus",
+                            args.worker_cpus,
+                            "-v",
+                            str(args.cloud_peer.resolve()) + ":/peer:ro",
+                            "--entrypoint",
+                            "/peer",
+                            args.orchestrator_image,
+                            "-listen",
+                            ":29100",
+                        ],
+                    )
+                )
+                subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        "-i",
+                        args.db_container,
+                        "psql",
+                        "-q",
+                        "-v",
+                        "ON_ERROR_STOP=1",
+                        "-v",
+                        "origin=http://" + peer + ":29100",
+                        "-U",
+                        "postgres",
+                        "-d",
+                        dsn.rsplit("/", 1)[1],
+                    ],
+                    input=(HERE / "cloud.sql").read_bytes(),
+                    check=True,
+                )
             if args.batch_gateway:
                 gateway = name + "-gateway"
                 stack.enter_context(
@@ -139,7 +192,13 @@ def run(args, scratch, *, workload=None):
             worker = name + "-gpu"
             if not args.batch_gateway:
                 command = [args.worker_image]
-                if arm == "go" and workload is None:
+                if arm == "python" and native_protocols:
+                    command = [
+                        "-v",
+                        f"{scratch}/logos-workernode/logos_worker_node:/app/logos_worker_node:ro",
+                        *command,
+                    ]
+                if arm == "go" and (workload is None or native_protocols):
                     command = [
                         "-v",
                         str(args.candidate.resolve()) + ":/bench-worker:ro",
@@ -160,6 +219,7 @@ def run(args, scratch, *, workload=None):
                             "--cpuset-cpus",
                             args.worker_cpus,
                             *worker_memory,
+                            *fixture_mounts,
                             "-v",
                             str(args.aisim.resolve()) + ":/usr/local/bin/logos-aisim-lane:ro",
                             "-e",
@@ -349,6 +409,7 @@ def report(args, runs):
 
 
 def inventory_report(args, runs):
+    rate = "requests_per_second" if getattr(args, "cloud_peer", None) else "reads_per_second"
     rounds = []
     for run in runs:
         timings = run["latency_ns"]
@@ -358,14 +419,14 @@ def inventory_report(args, runs):
                 "p50_ms": quantile(timings, 0.5),
                 "p95_ms": quantile(timings, 0.95),
                 "p99_ms": quantile(timings, 0.99),
-                "reads_per_second": len(timings) * 1e9 / run["elapsed_ns"],
+                rate: len(timings) * 1e9 / run["elapsed_ns"],
                 "checked_requests": run["checked_requests"],
             }
         )
     median = {
         arm: {
             key: statistics.median(r[key] for r in rounds if r["arm"] == arm)
-            for key in ("p50_ms", "p95_ms", "p99_ms", "reads_per_second")
+            for key in ("p50_ms", "p95_ms", "p99_ms", rate)
         }
         for arm in {r["arm"] for r in rounds}
     }
@@ -375,8 +436,8 @@ def inventory_report(args, runs):
             py, go = median["python"][metric], median["go"][metric]
             if go > max(py + 1, py * 1.1):
                 regressions.append(metric)
-        if median["go"]["reads_per_second"] < 0.9 * median["python"]["reads_per_second"]:
-            regressions.append("reads_per_second")
+        if median["go"][rate] < 0.9 * median["python"][rate]:
+            regressions.append(rate)
     args.output.mkdir(parents=True, exist_ok=True)
     with gzip.open(args.output / "samples.json.gz", "wt") as f:
         json.dump(runs, f)
@@ -395,6 +456,9 @@ def inventory_report(args, runs):
     }
     if args.batch_gateway:
         full["images"]["gateway"] = docker("image", "inspect", "-f", "{{.Id}}", args.batch_gateway)
+        if getattr(args, "cloud_peer", None):
+            full["cloud_peer_sha256"] = hashlib.sha256(args.cloud_peer.read_bytes()).hexdigest()
+            full["cpu_sets"]["cloud_peer"] = full["cpu_sets"]["worker"]
         del full["cpu_sets"]["worker"]
     else:
         full["images"]["worker_fixture"] = docker("image", "inspect", "-f", "{{.Id}}", args.worker_image)
@@ -423,6 +487,9 @@ if __name__ == "__main__":
         "--inventory", action="store_true", help="Compare the authenticated worker startup and live inventory"
     )
     parser.add_argument("--catalog", action="store_true", help="Compare the public model catalog after worker startup")
+    parser.add_argument(
+        "--cloud-peer", type=Path, help="Compare cloud inference against the compiled gateway replay provider"
+    )
     parser.add_argument("--batch-gateway", help="Compare Batch API requests using this local gateway image")
     parser.add_argument(
         "--reference-only", action="store_true", help="Record a full reference run before changing the service"
@@ -439,6 +506,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.switch:
         args.cold = True
+    if args.cloud_peer and not args.batch_gateway:
+        parser.error("--cloud-peer needs --batch-gateway")
     if not args.batch_gateway and not all((args.worker_image, args.candidate, args.aisim)):
         parser.error("GPU workloads require --worker-image, --candidate and --aisim")
     with tempfile.TemporaryDirectory() as temp:
