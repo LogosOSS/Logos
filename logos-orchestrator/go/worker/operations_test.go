@@ -123,4 +123,24 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 		t.Fatal(count, e)
 	}
 
+	// Only the confirmed absence clears an accepted unload. A new lane
+	// observed while the whole-worker lock remains held gets its own snapshot.
+	live := coldLane{laneTelemetry: laneTelemetry{ID: "fresh", Model: "fresh-model", State: "loaded"}, Config: map[string]any{"model": "fresh-model", "gpu_devices": "0"}}
+	if job, e := store.captureLocked(ctx, id, []coldLane{live}, nil); e != nil || job != nil {
+		t.Fatal(job, e)
+	}
+	job, e := store.captureLocked(ctx, id, nil, nil)
+	if e != nil || job == nil || job.id != "fresh" {
+		t.Fatal(job, e)
+	}
+	if ok, e := store.restoreStillHeld(ctx, id, job); e != nil || !ok {
+		t.Fatal(ok, e)
+	}
+	if _, e := db.ExecContext(ctx, "UPDATE lane_locks SET revision=revision+1 WHERE provider_id=$1", id); e != nil {
+		t.Fatal(e)
+	}
+	if ok, e := store.restoreStillHeld(ctx, id, job); e != nil || ok {
+		t.Fatal(ok, e)
+	}
+
 }

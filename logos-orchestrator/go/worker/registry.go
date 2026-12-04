@@ -45,6 +45,9 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	manualLoads                  map[coldKey]*manualLoad
+	calibrationTickMu            sync.Mutex
+	calibrationWindow            calibrationWindow
 	unloadStamp                  int64
 	planner                      residencyPolicy
 	demand                       map[string]*modelDemand
@@ -75,6 +78,12 @@ type Registry struct {
 }
 
 type session struct {
+	benchmark     *BenchmarkReservation
+	bookedModels  map[string]int
+	metricsText   string
+	restoreWake   chan struct{}
+	restoreRetry  map[string]time.Time
+	lockUpdates   map[string]lockRevision
 	extra         *coldProposal
 	residency     residencyState
 	cold          *coldProposal
@@ -100,7 +109,8 @@ type session struct {
 }
 
 type Frame struct {
-	ContentType string `json:"content_type"`
+	MetricsText json.RawMessage `json:"metrics_text"`
+	ContentType string          `json:"content_type"`
 	profiles.Report
 	Replay           bool                       `json:"replay"`
 	CalibratingModel string                     `json:"calibrating_model"`
@@ -191,7 +201,7 @@ func (r *Registry) Consume(token string) (Admission, bool) {
 func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission) (*session, error) {
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
-	s := &session{profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
+	s := &session{restoreWake: make(chan struct{}, 1), profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
 		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
@@ -300,8 +310,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 	}
 	switch f.Type {
 	case "hello", "status":
-		if f.Calibrating != nil {
+		if f.Calibrating != nil && (*f.Calibrating || !time.Now().Before(s.calibration.optimisticUntil)) {
 			s.calibrating = *f.Calibrating
+			s.calibration.optimisticUntil = time.Time{}
 		}
 		if f.Type == "hello" && strings.TrimSpace(f.Worker) != "" {
 			s.Worker = strings.TrimSpace(f.Worker)
@@ -342,6 +353,14 @@ func (r *Registry) receive(s *session, f Frame) error {
 				r.considerHintLocked(model)
 			}
 			r.wakeScheduler()
+		}
+	case "vllm_metrics":
+		// Other frame types continue to work after malformed or oversized telemetry.
+		if len(f.MetricsText) > 0 && f.MetricsText[0] == '"' && len(f.MetricsText) <= 6*(4<<20)+2 {
+			var snapshot string
+			if json.Unmarshal(f.MetricsText, &snapshot) == nil && len(snapshot) <= 4<<20 {
+				s.metricsText = snapshot
+			}
 		}
 	case "heartbeat":
 	case "stream_start":
@@ -416,11 +435,37 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 		r.mu.Unlock()
 		return Frame{}, errColdSuperseded
 	}
+	var optimistic, oldDeadline time.Time
+	oldCalibrating := s.calibrating
+	if action == "start_calibration_session" {
+		if r.cordonedLocked(provider) {
+			r.mu.Unlock()
+			return Frame{Success: false, Error: "Worker is cordoned for deployment"}, nil
+		}
+		oldDeadline = s.calibration.optimisticUntil
+		optimistic = time.Now().Add(time.Minute)
+		s.calibration.optimisticUntil = optimistic
+		s.calibrating = true
+		r.wakeScheduler()
+	}
+	undoStart := func() {
+		if optimistic.IsZero() {
+			return
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s.calibration.optimisticUntil == optimistic {
+			s.calibrating = oldCalibrating
+			s.calibration.optimisticUntil = oldDeadline
+			r.wakeScheduler()
+		}
+	}
 	result := make(chan Frame, 1)
 	s.pending[id] = result
 	r.mu.Unlock()
 	defer func() { r.mu.Lock(); delete(s.pending, id); r.mu.Unlock() }()
 	if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
+		undoStart()
 		return Frame{}, err
 	}
 	if sent != nil {
@@ -442,6 +487,9 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 					frame.Error = "worker refused '" + action + "'"
 				}
 			}
+		}
+		if !frame.Success {
+			undoStart()
 		}
 		return frame, nil
 	case <-s.life.Done():

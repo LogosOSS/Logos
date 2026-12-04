@@ -17,9 +17,10 @@ type ModelProfileStore interface {
 }
 
 type calibrationProgress struct {
-	model    string
-	reserved map[string]bool
-	pending  map[string]time.Time
+	optimisticUntil time.Time
+	model           string
+	reserved        map[string]bool
+	pending         map[string]time.Time
 }
 
 func (s *session) noteCalibration(raw json.RawMessage) {
@@ -30,8 +31,10 @@ func (s *session) noteCalibration(raw json.RawMessage) {
 	p := &s.calibration
 	switch f.Event {
 	case "calibration_session_started":
+		p.optimisticUntil = time.Time{}
 		s.calibrating = true
 	case "calibration_session_finished", "calibration_session_cancelled":
+		p.optimisticUntil = time.Time{}
 		s.calibrating = false
 		p.model = ""
 		clear(p.reserved)

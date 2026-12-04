@@ -49,7 +49,7 @@ func (r *Registry) reclaim(s *session, target string, now time.Time, assumeWaiti
 	targetScore := r.demand[target].value(now, r.planner.cycle) + float64(queued)*0.5
 	victims := make([]victim, 0, len(s.residency.rows))
 	for _, l := range s.residency.rows {
-		if l.Model == target || l.Model == "" || l.ID == "" || l.Cold || l.Transition != "" || l.VRAM <= 0 || (l.State != "running" && l.State != "loaded" && l.State != "sleeping") {
+		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || l.Model == target || l.Model == "" || l.ID == "" || l.Cold || l.Transition != "" || l.VRAM <= 0 || (l.State != "running" && l.State != "loaded" && l.State != "sleeping") {
 			continue
 		}
 		age := s.residency.ages[l.ID]
@@ -159,7 +159,7 @@ func (r *Registry) beginResidency(s *session, a *residencyAction) {
 	go r.runResidency(s, a)
 }
 func (r *Registry) needResidency(s *session, a *residencyAction) bool {
-	if !r.canPlan(s) || s.residency.action != a || s.cold != nil {
+	if !r.canPlan(s) || s.residency.action != a || s.cold != nil || r.benchmarkHeldLocked(s.Provider, a.model, a.lane) {
 		return false
 	}
 	if a.target != "" {

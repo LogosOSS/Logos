@@ -1,0 +1,318 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math/bits"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type calibrationProfile struct {
+	Source      string            `json:"residency_source"`
+	Unsupported bool              `json:"calibration_unsupported"`
+	Reason      string            `json:"calibration_unsupported_reason"`
+	Stale       bool              `json:"calibration_stale"`
+	NoSleep     bool              `json:"sleep_mode_disabled"`
+	Residual    *float64          `json:"sleeping_residual_mb"`
+	Transient   *float64          `json:"sleep_l1_transient_host_ram_mb"`
+	MinKV       float64           `json:"min_kv_cache_mb"`
+	MaxKV       float64           `json:"max_kv_cache_mb"`
+	Pairs       []json.RawMessage `json:"kv_cache_to_max_model_len_pairs"`
+	MetalFloor  float64           `json:"metal_capacity_floor_mb"`
+}
+
+func (p calibrationProfile) needs(metal bool) bool {
+	return !p.Unsupported && (p.Source != "calibrated" || p.Stale || !metal && !p.NoSleep && (p.Residual == nil || p.Transient == nil) || !metal && len(p.Pairs) == 0 || p.MinKV > 0 && p.MinKV == p.MaxKV)
+}
+
+type calibrationInfo struct {
+	models, needing, skip []string
+	profiles              map[string]calibrationProfile
+}
+
+func (r *Registry) calibrationInfoLocked(s *session) calibrationInfo {
+	var device struct {
+		Mode  string  `json:"mode"`
+		Total float64 `json:"total_memory_mb"`
+	}
+	_ = json.Unmarshal(s.Runtime["devices"], &device)
+	info := calibrationInfo{models: s.Configured, needing: []string{}, skip: []string{}}
+	if len(info.models) == 0 {
+		info.models = s.Capabilities
+	}
+	_ = json.Unmarshal(s.Runtime["model_profiles"], &info.profiles)
+	metal := device.Mode == "metal"
+	if metal && device.Total > 0 {
+		excluded := map[string]bool{}
+		for _, node := range r.sessions {
+			var profiles map[string]calibrationProfile
+			_ = json.Unmarshal(node.Runtime["model_profiles"], &profiles)
+			for model, p := range profiles {
+				if p.MetalFloor >= device.Total {
+					excluded[model] = true
+				}
+			}
+		}
+		info.skip = slices.Sorted(maps.Keys(excluded))
+	}
+	for _, m := range info.models {
+		if info.profiles[m].needs(metal) {
+			info.needing = append(info.needing, m)
+		}
+	}
+	return info
+}
+func (i calibrationInfo) whyNot(m string) string {
+	p := i.profiles[m]
+	switch {
+	case !slices.Contains(i.models, m):
+		return m + " is not configured on this worker."
+	case p.Unsupported:
+		if p.Reason != "" {
+			return "Calibration is not supported for " + m + ": " + p.Reason
+		}
+		return "Calibration is not supported for " + m + "."
+	case slices.Contains(i.skip, m):
+		return m + " needs more memory than this node is known to have, so it cannot be calibrated here."
+	case !slices.Contains(i.needing, m):
+		return m + " does not need calibration."
+	}
+	return ""
+}
+func calibrationParams(skip, models []string) map[string]any {
+	lvl, e := strconv.Atoi(strings.TrimSpace(os.Getenv("LOGOS_CALIB_SLEEP_LEVEL")))
+	if e != nil {
+		lvl = 1
+	}
+	p := map[string]any{"skip_models": skip, "sleep_level": lvl}
+	if len(models) > 0 {
+		p["models"] = models
+	}
+	return p
+}
+func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool) {
+	var in struct {
+		Provider *int64 `json:"provider_id"`
+		Model    string `json:"model"`
+	}
+	if !o.read(w, q, &in) {
+		return
+	}
+	if in.Provider == nil {
+		writeJSON(w, 422, map[string]string{"detail": "Invalid provider ID"})
+		return
+	}
+	if start {
+		holds, e := o.Store.LaneHolds(q.Context(), *in.Provider)
+		if e != nil {
+			opError(w, 503, "Could not read benchmark reservations")
+			return
+		}
+		if len(holds) > 0 {
+			writeJSON(w, 409, map[string]string{"detail": "Worker is reserved for nightly benchmarks"})
+			return
+		}
+	}
+	r := o.Registry
+	r.mu.Lock()
+	s, e := r.active(*in.Provider)
+	if e != nil {
+		r.mu.Unlock()
+		opError(w, 503, "Worker not connected")
+		return
+	}
+	if start && r.benchmarkHeldLocked(s.Provider, "", "") {
+		r.mu.Unlock()
+		writeJSON(w, 409, map[string]string{"detail": "Worker is reserved for nightly benchmarks"})
+		return
+	}
+	name := s.Worker
+	if name == "" {
+		name = fmt.Sprint(s.Provider)
+	}
+	reported := s.HasStatus
+	var info calibrationInfo
+	if start && reported {
+		info = r.calibrationInfoLocked(s)
+	}
+	r.mu.Unlock()
+	var models []string
+	var params map[string]any
+	action := "stop_calibration_session"
+	if start {
+		if !reported {
+			opError(w, 503, "Worker has not sent its first status yet")
+			return
+		}
+		models = info.needing
+		var selected []string
+		if in.Model != "" {
+			if reason := info.whyNot(in.Model); reason != "" {
+				writeJSON(w, 200, map[string]any{"message": reason, "count": 0, "models": []string{}})
+				return
+			}
+			selected = []string{in.Model}
+			models = selected
+		}
+		if len(models) == 0 {
+			writeJSON(w, 200, map[string]any{"message": "No uncalibrated models on this worker", "count": 0, "models": []string{}})
+			return
+		}
+		action, params = "start_calibration_session", calibrationParams(info.skip, selected)
+	}
+	f, e := o.workerCommand(q.Context(), s, action, params, 30*time.Second)
+	if e != nil {
+		opError(w, 503, "Worker not connected")
+		return
+	}
+	if !f.Success {
+		opError(w, 409, f.Error)
+		return
+	}
+	if start {
+		writeJSON(w, 200, map[string]any{"message": fmt.Sprintf("Calibration session started on %s (%d candidate model(s))", name, len(models)), "models": models, "count": len(models)})
+		return
+	}
+	var out struct {
+		Was   bool    `json:"was_active"`
+		Model *string `json:"current_model"`
+	}
+	_ = json.Unmarshal(f.Result, &out)
+	msg := "No calibration session was running on " + name
+	if out.Was {
+		model := "None"
+		if out.Model != nil {
+			model = *out.Model
+		}
+		msg = fmt.Sprintf("Calibration session on %s cancelled (was calibrating %s)", name, model)
+	}
+	writeJSON(w, 200, map[string]any{"message": msg, "was_active": out.Was, "current_model": out.Model})
+}
+
+type calibrationWindow struct {
+	inside    bool
+	attempted map[int64]bool
+	owned     map[int64]*session
+}
+
+func (r *Registry) CalibratingProviders() []int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []int64{}
+	for id, s := range r.sessions {
+		if s.calibrating {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+func calibrationBusy(s *session) bool {
+	var devices coldDevices
+	_ = json.Unmarshal(s.Runtime["devices"], &devices)
+	size := 0
+	if len(devices.Devices) > 0 && devices.Mode == "nvidia" {
+		size = 1 << (bits.Len(uint(len(devices.Devices))) - 1)
+	}
+	for _, l := range s.residency.rows {
+		if !busyLane(s, l) {
+			continue
+		}
+		ids, ok := gpuSelector(l.GPUs)
+		if size == 0 || !ok || ids == nil || slices.ContainsFunc(ids, func(i int) bool { return i < size }) {
+			return true
+		}
+	}
+	return false
+}
+
+// CalibrationTick runs before nightly benchmarks in their shared maintenance
+// window. A queued calibration also holds the benchmark slot while a lane drains.
+func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_CALIB_ENABLED"))) {
+	case "false", "0", "no", "off":
+		return false, nil
+	}
+	if r.ColdGuards == nil {
+		return false, nil
+	}
+	r.calibrationTickMu.Lock()
+	defer r.calibrationTickMu.Unlock()
+	c := &r.calibrationWindow
+	if c.owned == nil {
+		c.owned = map[int64]*session{}
+	}
+	if c.inside != inWindow || c.attempted == nil {
+		c.attempted = map[int64]bool{}
+		c.inside = inWindow
+	}
+	r.mu.Lock()
+	for id, s := range c.owned {
+		if r.sessions[id] != s || !s.calibrating {
+			delete(c.owned, id)
+		}
+	}
+	ids := slices.Sorted(maps.Keys(r.sessions))
+	r.mu.Unlock()
+	if !inWindow {
+		for id, s := range c.owned {
+			call, stop := context.WithTimeout(ctx, 30*time.Second)
+			f, e := r.command(call, id, "stop_calibration_session", nil, s)
+			stop()
+			if e == nil && f.Success {
+				delete(c.owned, id)
+			}
+		}
+		return false, nil
+	}
+	wait := len(c.owned) > 0
+	for _, id := range ids {
+		if c.attempted[id] {
+			continue
+		}
+		r.mu.Lock()
+		s, e := r.active(id)
+		eligible := e == nil && s.HasStatus && s.warm.healthy && !s.calibrating && !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && s.actions["start_calibration_session"] && s.actions["stop_calibration_session"] && s.actions["get_calibration_status"]
+		var info calibrationInfo
+		var busy bool
+		if eligible {
+			info = r.calibrationInfoLocked(s)
+			eligible = slices.ContainsFunc(info.needing, func(m string) bool { return !slices.Contains(info.skip, m) })
+			busy = calibrationBusy(s) || s.residency.action != nil || s.cold != nil
+		}
+		r.mu.Unlock()
+		if !eligible {
+			continue
+		}
+		allowed, e := r.ColdGuards.ColdAllowed(ctx, id, "", "*", true)
+		if e != nil {
+			return true, e
+		}
+		if !allowed {
+			continue
+		}
+		wait = true
+		if busy || len(c.owned) >= max(1, limit) {
+			continue
+		}
+		call, stop := context.WithTimeout(ctx, 30*time.Second)
+		frame, e := r.commandGuarded(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
+			return !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && !s.calibrating && s.cold == nil && s.residency.action == nil && !calibrationBusy(s)
+		})
+		stop()
+		if e == nil {
+			c.attempted[id] = true
+			if frame.Success {
+				c.owned[id] = s
+			}
+		}
+	}
+	return wait, nil
+}

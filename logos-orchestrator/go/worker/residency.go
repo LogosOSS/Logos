@@ -161,11 +161,13 @@ func (r *Registry) residencyLoop(s *session) {
 		select {
 		case <-s.life.Done():
 			return
-		case now := <-tick.C:
-			r.mu.Lock()
-			r.residencyCycle(s, now)
-			r.mu.Unlock()
+		case <-tick.C:
+		case <-s.restoreWake:
 		}
+		r.reconcileLockedLanes(s)
+		r.mu.Lock()
+		r.residencyCycle(s, time.Now())
+		r.mu.Unlock()
 	}
 }
 func (r *Registry) residencyCycle(s *session, now time.Time) {
@@ -233,7 +235,7 @@ func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
 	for _, l := range s.residency.rows {
 		a := s.residency.ages[l.ID]
 		queued, _ := r.waitingOn(s.Provider, l.Model)
-		if a == nil || l.Cold || l.Transition != "" || !l.SleepEnabled || busyLane(s, l) || queued > 0 || now.Before(s.residency.retry[l.ID]) {
+		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || a == nil || l.Cold || l.Transition != "" || !l.SleepEnabled || busyLane(s, l) || queued > 0 || now.Before(s.residency.retry[l.ID]) {
 			continue
 		}
 		level := 0

@@ -113,7 +113,7 @@ func (o Operations) unload(ctx context.Context, s *session, lane string, allow f
 		bg, stop := context.WithTimeout(s.life, 30*time.Minute)
 		defer stop()
 		sent := false
-		frame, err := r.commandObserved(bg, s.Provider, "delete_lane", map[string]any{"lane_id": lane}, s, func() bool { return ctx.Err() == nil && (allow == nil || allow()) }, func() { sent = true })
+		frame, err := r.commandObserved(bg, s.Provider, "delete_lane", map[string]any{"lane_id": lane}, s, func() bool { return ctx.Err() == nil && !r.benchmarkLaneHeld(s, lane) && (allow == nil || allow()) }, func() { sent = true })
 		if !sent || err == nil && !frame.Success {
 			for {
 				writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

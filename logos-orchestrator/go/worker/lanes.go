@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -22,7 +23,12 @@ type LaneHoldStore interface {
 }
 
 func (p Postgres) LaneHolds(ctx context.Context, id int64) ([]LaneHold, error) {
-	rows, err := p.DB.QueryContext(ctx, `SELECT recovery FROM nightly_benchmarks WHERE recovery->>'provider_id'=$1`, strconv.FormatInt(id, 10))
+	return readLaneHolds(ctx, p.DB, id)
+}
+func readLaneHolds(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]LaneHold, error) {
+	rows, err := q.QueryContext(ctx, `SELECT recovery FROM nightly_benchmarks WHERE recovery->>'provider_id'=$1`, strconv.FormatInt(id, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +168,20 @@ func (a *API) laneAction(w http.ResponseWriter, r *http.Request, action string, 
 		writeJSON(w, 503, map[string]string{"error": ErrOffline.Error()})
 		return
 	}
-	reply, err := a.Registry.command(ctx, *in.Provider, action, params, s)
+	reply, err := a.Registry.commandGuarded(ctx, *in.Provider, action, params, s, func() bool {
+		if s.benchmark == nil {
+			return true
+		}
+		if action == "apply_lanes" || in.Lane == nil {
+			return false
+		}
+		next, _ := in.Updates["model"].(string)
+		return !a.Registry.benchmarkLaneHeld(s, *in.Lane) && (next == "" || !a.Registry.benchmarkHeldLocked(s.Provider, next, *in.Lane))
+	})
+	if errors.Is(err, errColdSuperseded) {
+		writeJSON(w, 502, map[string]string{"error": "The lane is reserved for benchmarks"})
+		return
+	}
 	if err != nil {
 		message := err.Error()
 		if errors.Is(err, context.DeadlineExceeded) {

@@ -17,6 +17,7 @@ import (
 )
 
 type operatorStore interface {
+	insights(context.Context, int64, []string) (insightData, error)
 	MarkUnload(context.Context, int64, string, float64, bool) error
 	Config(context.Context, int64) (NodeConfig, error)
 	Settings(context.Context, int64) (NodeSettings, error)
@@ -25,14 +26,23 @@ type operatorStore interface {
 	LaneHolds(context.Context, int64) ([]LaneHold, error)
 }
 type Operations struct {
-	Registry *Registry
-	Store    operatorStore
-	Secret   string
+	BenchmarkInsights func(context.Context, int64, map[string]map[string]any) (map[string]map[string]any, error)
+	Registry          *Registry
+	Store             operatorStore
+	Secret            string
 }
 
 const operatorNode = "POST /internal/logosnode/"
 
 func (o Operations) Routes(m *http.ServeMux) {
+	m.HandleFunc(operatorNode+"node_config/insights", o.nodeInsights)
+	for path, check := range map[string]bool{"add": false, "load_status": true} {
+		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })
+	}
+	for path, start := range map[string]bool{"calibrate_uncalibrated": true, "stop_calibration": false} {
+		m.HandleFunc(operatorNode+path, func(w http.ResponseWriter, q *http.Request) { o.calibrate(w, q, start) })
+	}
+	m.HandleFunc("POST /internal/lane_lock_changed", o.lockChanged)
 	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain"} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, r *http.Request) { o.laneCall(w, r, cmd) })
 	}

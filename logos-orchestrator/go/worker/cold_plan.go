@@ -322,11 +322,21 @@ func gpuSelector(value string) ([]int, bool) {
 	return ids, true
 }
 
+func (p coldProfile) minimumContext() int {
+	native := p.MaxContext
+	for _, point := range p.Pairs {
+		if point.MB > 0 {
+			native = max(native, point.Context)
+		}
+	}
+	return int(max(0., min(1., p.ContextFloor)) * float64(native))
+}
+
 func (p coldProfile) kvConfig(available float64) (map[string]any, bool) {
 	result := map[string]any{}
 	var best coldKV
 	hasPairs := false
-	floor := int(math.Ceil(p.ContextFloor * float64(p.MaxContext)))
+	floor := p.minimumContext()
 	for _, k := range p.Pairs {
 		if k.MB <= 0 || k.Context <= 0 {
 			continue

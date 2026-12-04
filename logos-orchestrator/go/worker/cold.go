@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"maps"
@@ -61,7 +60,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	}
 	for _, id := range w.providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) {
+		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", benchmarkPermit(w.ctx)) {
 			continue
 		}
 		if s.cold != nil && s.cold.model == model || slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.model == model }) {
@@ -76,7 +75,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 			continue
 		}
 		p := s.coldPlan(model)
-		if p == nil {
+		if p == nil || !r.benchmarkAllows(s, model, p.lane, benchmarkPermit(w.ctx)) {
 			continue
 		}
 		action := p.action
@@ -104,6 +103,11 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 		return r.stillWantsReplica(s, p)
 	}
 	if !r.hintWantsLocked(p, s.Provider) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
+		return false
+	}
+	if r.benchmarkHeldLocked(s.Provider, p.model, p.lane) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool {
+		return w.ctx.Err() == nil && r.benchmarkAllows(s, p.model, p.lane, benchmarkPermit(w.ctx))
+	}) {
 		return false
 	}
 	return reflect.DeepEqual(s.coldPlan(p.model), p)
@@ -172,30 +176,34 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		log.Printf("worker %d %s %s failed: %v %s", s.Provider, action, p.lane, err, reply.Error)
 		return
 	}
+	fail = r.waitForCold(ctx, s, p) != nil
+}
+func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal) error {
 	// The command reply can acknowledge a still-starting engine. Wait for a
 	// published, routable status on this socket before releasing the reservation.
 	for {
 		r.mu.Lock()
 		ready := slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.id == p.lane && l.model == p.model })
-		var lanes []laneTelemetry
-		_ = json.Unmarshal(s.Runtime["lanes"], &lanes)
-		failed := slices.ContainsFunc(lanes, func(l laneTelemetry) bool { return l.ID == p.lane && l.State == "error" })
+		closed := s.cold != p
+		l, exists := s.residency.lane(p.lane)
+		failed := exists && l.State == "error"
 		if r.warmChanged == nil {
 			r.warmChanged = make(chan struct{})
 		}
 		changed := r.warmChanged
 		r.mu.Unlock()
 		if ready {
-			return
+			return nil
 		}
 		if failed {
-			fail = true
-			return
+			return errors.New("worker reported a failed lane")
+		}
+		if closed {
+			return errors.New("worker did not complete the lane load")
 		}
 		select {
 		case <-ctx.Done():
-			fail = true
-			return
+			return ctx.Err()
 		case <-changed:
 		}
 	}

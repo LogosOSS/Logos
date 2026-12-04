@@ -29,6 +29,11 @@ func (o Operations) laneCall(w http.ResponseWriter, r *http.Request, action stri
 		return
 	}
 	o.Registry.mu.Lock()
+	if o.Registry.benchmarkLaneHeld(s, lane) {
+		o.Registry.mu.Unlock()
+		opError(w, 502, "The lane is reserved for benchmarks")
+		return
+	}
 	reported := s.HasStatus
 	l, exists := s.residency.lane(lane)
 	runtime := s.Runtime
@@ -75,9 +80,13 @@ func (o Operations) laneCall(w http.ResponseWriter, r *http.Request, action stri
 		if action == "sleep_lane" {
 			params["level"], params["mode"] = 1, "wait"
 		}
-		reply, e = o.Registry.command(ctx, id, action, params, s)
+		reply, e = o.Registry.commandGuarded(ctx, id, action, params, s, func() bool { return !o.Registry.benchmarkLaneHeld(s, lane) })
 	}
 	o.commandResponse(w, reply, e)
+}
+func (r *Registry) benchmarkLaneHeld(s *session, id string) bool {
+	l, ok := s.residency.lane(id)
+	return r.benchmarkHeldLocked(s.Provider, l.Model, id) || !ok && r.benchmarkHeldLocked(s.Provider, "", "")
 }
 func (o Operations) commandResponse(w http.ResponseWriter, f Frame, e error) {
 	if errors.Is(e, ErrOffline) || errors.Is(e, ErrStale) {
@@ -199,7 +208,7 @@ func (o Operations) drain(ctx context.Context, s *session, id string) (int, map[
 	check := func() bool {
 		l, exists := s.residency.lane(id)
 		at = s.statuses
-		return exists && l.Transition == "" && !busyLane(s, l) && (cmd != "sleep_lane" || canSleep(s, l, 1))
+		return !r.benchmarkLaneHeld(s, id) && exists && l.Transition == "" && !busyLane(s, l) && (cmd != "sleep_lane" || canSleep(s, l, 1))
 	}
 	var result Frame
 	if cmd == "delete_lane" {

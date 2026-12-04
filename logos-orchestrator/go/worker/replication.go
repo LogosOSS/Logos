@@ -11,7 +11,7 @@ import (
 // A speculative replica can consume reported free capacity only. Queued work
 // needing its first lane, including work on another model, takes precedence.
 func (r *Registry) replicaPlan(s *session, model string, now time.Time) *coldProposal {
-	if r.planner.mode == "simple" || !r.canPlan(s) || s.residency.action != nil || now.Before(r.coldCooldown[coldKey{s.Provider, model}]) || !slices.Contains(s.Capabilities, model) || r.demand[model].value(now, r.planner.cycle) < 0.5 {
+	if r.benchmarkHeldLocked(s.Provider, model, "") || r.planner.mode == "simple" || !r.canPlan(s) || s.residency.action != nil || now.Before(r.coldCooldown[coldKey{s.Provider, model}]) || !slices.Contains(s.Capabilities, model) || r.demand[model].value(now, r.planner.cycle) < 0.5 {
 		return nil
 	}
 	for target, queue := range r.warmQueue {
