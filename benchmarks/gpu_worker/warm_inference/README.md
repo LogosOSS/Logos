@@ -20,6 +20,8 @@ In three matched pairs, 2,700 routed streams (including warm-ups) settled under 
 
 [Runs and artifact digests](results/results.json) · [Per-request measurements](results/samples.json.gz)
 
+The release binary at SHA-256 `9d0ebeb801702da013a54c4bac0ed588d57a524cb4fdfc2e8e0c536c38a3f744` went through the same six fresh container runs. The client verified another 2,700 routed streams and their accounting entries. Median first-content p95/p99 was 28.28/42.86 → 19.18/23.89 ms, completion p95/p99 was 36.91/48.47 → 24.27/28.76 ms and routed throughput was 40.22 → 49.04 requests/s. The first pair showed higher Go latency (p95 20.48 → 44.01 ms), while the other two favored Go. Direct lane throughput was 98.04 → 95.80 requests/s across the three pairs. [Release rounds and artifact digests](results/release/results.json) · [Per-request measurements](results/release/samples.json.gz)
+
 ## Reproduction
 
 Build the reference worker simulator, native worker and isolated E2E database using the instructions in the [worker benchmark](../README.md) and [orchestrator replay](../../orchestrator_worker_session/README.md). Use a PostgreSQL container reachable as `logos-db` and the baseline orchestrator's E2E image. The benchmark mounts the original orchestrator application from the named Git revision. To build the Linux simulator executable, export the repository's scratch AISim image. With the reference database migrated and seeded, prepare the template once.
