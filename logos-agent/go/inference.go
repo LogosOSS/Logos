@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"logos.local/agent/capacity"
 )
 
 var dnsLabel = regexp.MustCompile("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -99,15 +101,17 @@ func (s selection) matches(c cloudChoice) bool {
 }
 
 type localPolicy struct {
-	Offered []string `json:"models"`
-	Default string   `json:"default"`
-	OK      bool     `json:"local_only"`
-	Detail  string   `json:"detail"`
-	names   map[string]string
+	Offered  []string `json:"models"`
+	Default  string   `json:"default"`
+	OK       bool     `json:"local_only"`
+	Detail   string   `json:"detail"`
+	names    map[string]string
+	lane     map[capacity.Deployment]bool
+	identity string
 }
 
 func (d database) localModels(ctx context.Context) localPolicy {
-	policy := localPolicy{Offered: []string{}, names: map[string]string{}}
+	policy := localPolicy{Offered: []string{}, names: map[string]string{}, lane: map[capacity.Deployment]bool{}}
 	if os.Getenv("LOGOS_INTERNAL_SECRET") == "" {
 		policy.Detail = "LOGOS_INTERNAL_SECRET is not configured"
 		return policy
@@ -121,10 +125,13 @@ func (d database) localModels(ctx context.Context) localPolicy {
 		policy.Detail = "Internal agent identity is missing or disabled; check database migrations"
 		return policy
 	}
+	policy.identity = string(key)
 	raw, err := d.workerRead(ctx, "", "reachable_deployments", nil)
 	var rows []struct {
-		Name    string  `json:"model_name"`
-		Aliases *string `json:"aliases"`
+		Name     string      `json:"model_name"`
+		Provider json.Number `json:"provider_id"`
+		Model    json.Number `json:"model_id"`
+		Aliases  *string     `json:"aliases"`
 	}
 	if err != nil || json.Unmarshal(raw, &rows) != nil {
 		policy.Detail = "model permissions unreadable"
@@ -135,6 +142,9 @@ func (d database) localModels(ctx context.Context) localPolicy {
 		name := strings.TrimSpace(r.Name)
 		if name == "" {
 			continue
+		}
+		if r.Provider != "" && r.Model != "" {
+			policy.lane[capacity.Deployment{Provider: r.Provider.String(), Model: r.Model.String()}] = true
 		}
 		lower := strings.ToLower(name)
 		if !primary[lower] {

@@ -146,6 +146,10 @@ func testControlsSQL(t *testing.T, d database) {
 	if err != nil || worker.Healthy {
 		t.Fatal(worker, err)
 	}
+	counts, err := d.sessionCounts(ctx)
+	if err != nil || len(counts) == 0 {
+		t.Fatal(counts, err)
+	}
 	mode := "draining"
 	limit := int64(2)
 	if err := d.saveControls(ctx, controlsUpdate{Mode: &mode, Reason: "maintenance", Parallel: &limit, SetParallel: true}, "first"); err != nil {

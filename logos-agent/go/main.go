@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	sessionCounts(context.Context) (map[string]int, error)
 	runner(context.Context) (*runnerStatus, error)
 	saveControls(context.Context, controlsUpdate, string) error
 	loadInstructions(context.Context) (instructionView, error)
@@ -144,6 +145,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "ok"
 		}
 		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	if r.URL.Path == "/capacity" {
+		a.capacityRoute(w, r)
 		return
 	}
 	if r.URL.Path == "/workspace-storage" {

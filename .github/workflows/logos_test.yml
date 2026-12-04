@@ -323,7 +323,9 @@ jobs:
           LOGOS_AGENT_TEST_DSN: postgres://postgres:test-password@localhost:5432/security_tests?sslmode=disable
         run: |
           mkdir -p "$RUNNER_TEMP/agent-api-coverage"
-          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_TEST_DSN \
+          logos-agent/.venv/bin/python benchmarks/agent_worker_api/capacity_parity.py \
+            --write-reference "$RUNNER_TEMP/agent-api-coverage/capacity.jsonl"
+          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_TEST_DSN -e LOGOS_AGENT_CAPACITY_REFERENCE=/out/capacity.jsonl \
             -v "$PWD/logos-agent/go:/src:ro" -w /src -v "$RUNNER_TEMP/agent-api-coverage:/out" \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...

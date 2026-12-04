@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"strconv"
+
 	"strings"
 	"time"
 )
@@ -25,6 +25,10 @@ func peerTag(worker, address string) (string, error) {
 	digest := sha256.Sum256(append([]byte(worker+"\x00"), ip.AsSlice()...))
 	return netip.AddrFrom16([16]byte(digest[:16])).String(), nil
 }
+
+type orchestratorStatus int
+
+func (s orchestratorStatus) Error() string { return "orchestrator request failed" }
 func (a *agentAPI) orchestratorRequest(ctx context.Context, method, path string, body []byte, timeout time.Duration, out any) error {
 	secret := os.Getenv("LOGOS_INTERNAL_SECRET")
 	if secret == "" {
@@ -47,7 +51,7 @@ func (a *agentAPI) orchestratorRequest(ctx context.Context, method, path string,
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return errors.New("orchestrator request failed")
+		return orchestratorStatus(response.StatusCode)
 	}
 	decoder := json.NewDecoder(response.Body)
 	decoder.UseNumber()
@@ -59,13 +63,13 @@ func (a *agentAPI) orchestratorRequest(ctx context.Context, method, path string,
 	}
 	return nil
 }
+func (a *agentAPI) readSnapshot(ctx context.Context, target any) error {
+	seconds := floatSetting("LOGOS_AGENT_CAPACITY_TIMEOUT_S", 1)
+	return a.orchestratorRequest(ctx, "GET", "/logosdb/scheduler_state", nil, time.Duration(seconds*float64(time.Second)), target)
+}
 func (a *agentAPI) schedulerSnapshot(w http.ResponseWriter, r *http.Request) {
-	seconds, err := strconv.ParseFloat(setting("LOGOS_AGENT_CAPACITY_TIMEOUT_S", "1"), 64)
-	if err != nil {
-		seconds = 1
-	}
 	var snapshot map[string]json.RawMessage
-	if err := a.orchestratorRequest(r.Context(), "GET", "/logosdb/scheduler_state", nil, time.Duration(seconds*float64(time.Second)), &snapshot); err != nil || snapshot == nil {
+	if err := a.readSnapshot(r.Context(), &snapshot); err != nil || snapshot == nil {
 		reject(w, 503, "Scheduler snapshot unavailable")
 		return
 	}

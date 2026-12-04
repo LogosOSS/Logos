@@ -26,6 +26,9 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) sessionCounts(context.Context) (map[string]int, error) {
+	return map[string]int{}, s.check
+}
 func (s fixtureStore) runner(context.Context) (*runnerStatus, error)              { return nil, s.check }
 func (s fixtureStore) saveControls(context.Context, controlsUpdate, string) error { return s.check }
 func (s fixtureStore) loadInstructions(context.Context) (instructionView, error) {
