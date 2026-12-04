@@ -1,6 +1,7 @@
 .metrics { grid-template-columns: repeat(5, 1fr); }
 .filters { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 28px 0 4px; }
 .filters label { min-width: 0; } .filters .search { flex: 1 1 240px; }
+.configuration { margin: 0 0 16px; font-size: .82rem; color: rgb(var(--color-typography-700)); overflow-wrap: anywhere; }
 .filter-help { font-size: .76rem; margin: 6px 0 0; }
 .host-class { margin-top: 28px; } .host-class h2, .count { margin: 0 0 12px; }
 .count { color: rgb(var(--color-typography-700)); font-weight: 400; }

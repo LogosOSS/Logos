@@ -1220,7 +1220,7 @@ The page answers one question: which hosts are critically vulnerable now? The fl
 list of hosts and the Trivy findings of all severities. The model rates each important finding for this
 fleet. A Trivy severity alone does not show if a finding matters on your hosts.
 
-![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+![Fleet security with the configuration repository, host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
 
 ### Host classes
 
@@ -1379,6 +1379,41 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
+
+### Link a configuration repository
+
+The model reads files only in a repository checkout. An image with a registered repository gets the checkout
+of that repository. Upstream images such as `postgres` and host packages have no repository of their own. For
+these findings, the model can read the repository that holds the fleet's deployment configuration, for example
+compose files and firewall rules. It can then answer many questions itself, such as which services hold the
+credentials of a database.
+
+The configuration repository is the repository linked on the security ingest team:
+
+1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions run on local
+   models in any case; the setting keeps it that way for everything else that uses the team.
+3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
+4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
+   not an application.
+
+Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. The
+settings of the link for the coding agent, such as internet access and comments, do not apply to fleet
+sessions. These sessions have no internet access and do not use GitHub.
+
+The session clones the repository with the deploy key before the model starts. The model never gets the key,
+and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
+session fails, and the finding is rated again later. The session never clones the repository in another way.
+
+Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
+say where the configuration of each compose project is. The model reads this file first. The file describes
+the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
+the reported facts count.
+
+A push to the repository does not cause new ratings, and neither does linking it. Each rating records the
+commit that the model read. Findings get the checkout when the model rates them again, for example after their
+evidence changes.
 
 ### Standing fact routes
 

@@ -1186,6 +1186,7 @@ async def test_worker_claim_result_and_event_replay_are_atomic_and_ownership_sur
         ("transition_session", body(session_id=sid, target="running")),
         ("egress_grant", {"session_id": sid}),
         ("analysis_checkout_key", {"session_id": sid}),
+        ("fleet_configuration_key", {"session_id": sid}),
     ]:
         with pytest.raises(HTTPException) as unassigned:
             await worker_store.store(op, patch, "other")
