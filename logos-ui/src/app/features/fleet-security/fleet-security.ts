@@ -100,6 +100,7 @@ export class FleetSecurity implements OnInit {
   readonly editingNote = signal<number | null>(null);
   private readonly noteHost = viewChild<ElementRef<HTMLInputElement>>('noteHost');
   noteDraft: NoteDraft = { ...EMPTY_NOTE };
+  private editedNote: NoteDraft | null = null;
   answerDrafts: Record<string, string> = {};
   overrideRating: Record<number, string> = {};
   overrideReason: Record<number, string> = {};
@@ -175,16 +176,26 @@ export class FleetSecurity implements OnInit {
       host: n.host ?? '', group_name: n.group_name ?? '', group_value: n.group_value ?? '',
       compose_project: n.compose_project ?? '', compose_service: n.compose_service ?? '', image: n.image ?? '', fact: n.fact,
     };
+    this.editedNote = { ...this.noteDraft };
     // The form sits below the list: bring it into view and put the focus in its first field.
     const field = this.noteHost()?.nativeElement;
     field?.scrollIntoView?.({ block: 'center' });
     field?.focus();
   }
   scopeLabel(n: FleetNote): string { return this.scopeParts(n).join(', '); }
-  cancelNote(): void { this.editingNote.set(null); this.noteError.set(''); this.noteDraft = { ...EMPTY_NOTE }; }
+  cancelNote(): void {
+    this.editingNote.set(null); this.noteError.set(''); this.noteDraft = { ...EMPTY_NOTE }; this.editedNote = null;
+  }
+  private unchanged(): boolean {
+    const before = this.editedNote;
+    return before !== null && (Object.keys(before) as (keyof NoteDraft)[])
+      .every(k => before[k].trim() === this.noteDraft[k].trim());
+  }
   async saveNote(): Promise<void> {
     if (!this.canSaveNote()) return;
     const id = this.editingNote();
+    // Saving an unchanged fact would rate its findings again for nothing.
+    if (id !== null && this.unchanged()) { this.cancelNote(); return; }
     if (id !== null && !window.confirm(
       'Save the changed standing fact? The findings it matches are rated again, and their overrides are cleared.')) return;
     const body = Object.fromEntries(Object.entries(this.noteDraft).map(([k, v]) => [k, v.trim() || null]));
@@ -202,7 +213,7 @@ export class FleetSecurity implements OnInit {
     try { await firstValueFrom(request()); }
     catch (e) { this.noteError.set(this.message(e)); this.busy.set(false); return; }
     if (resetForm) this.cancelNote();
-    try { await Promise.all([this.loadNotes(), this.refresh(true)]); }
+    try { await Promise.all([this.loadNotes(), this.refresh(true, true)]); }
     finally { this.busy.set(false); }
   }
 

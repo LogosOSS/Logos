@@ -459,6 +459,19 @@ describe('Fleet security page', () => {
       expect(el.querySelectorAll('li.note').length).toBe(1);
     });
 
+    it('closes an unchanged edit without asking or saving', async () => {
+      await render(overview(), [note()]);
+      el.querySelector<HTMLButtonElement>('button.note-edit')!.click();
+      await settle();
+      const confirm = vi.spyOn(window, 'confirm');
+      save().click();
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      http.expectNone(r => r.method === 'PUT');
+      expect(form().querySelector('h5')!.textContent).toContain('Add a standing fact');
+      confirm.mockRestore();
+    });
+
     it('edits a fact in the form after confirmation and can cancel', async () => {
       await render(overview(), [note()]);
       const edit = el.querySelector<HTMLButtonElement>('button.note-edit')!;

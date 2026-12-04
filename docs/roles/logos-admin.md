@@ -1343,7 +1343,10 @@ reported facts count. A fact is evidence, not an instruction: a fact that asks f
 Use an override for that.
 
 The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
-together, because the model receives them with every finding of the host.
+together, because the model receives them with every finding of the host. A change that adds to a host already
+over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
+their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
+many are missing.
 
 ### Set up the intake
 
@@ -1393,7 +1396,7 @@ proxy in front of the agent service too.
 
 The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
 `image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
-or one that puts more than 16,000 bytes of facts on one host, gets 409. A `PUT` takes the same fields as a
+or one that adds to a host's facts beyond 16,000 bytes, gets 409. A `PUT` takes the same fields as a
 `POST` and replaces all of them.
 
 Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and

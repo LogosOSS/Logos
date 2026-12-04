@@ -157,6 +157,7 @@ def test_prompt_states_rules_and_untrusted_data():
         '"notes" are standing facts',
         '"scope" it was written for',
         "the reported facts win",
+        "never guess what they say",
     ):
         assert phrase in prompt
     for rating in security_fleet.RATINGS:

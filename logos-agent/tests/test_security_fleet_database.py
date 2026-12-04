@@ -1983,3 +1983,42 @@ async def test_facts_on_one_host_stay_within_the_budget(database, monkeypatch):
     await security_fleet_notes.create(third, "admin")
     # Rejected changes are rolled back.
     assert [n["fact"] for n in await security_fleet_notes.listing()] == [NOTE] * 4
+
+
+async def test_notes_beyond_the_task_cap_are_left_out_largest_first(database, fleet_settings, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", 100_000)
+    small = "Only the application connects to this database container."
+    large = "L" * 1_900 + " Only the application connects to this database."
+    for fact in (small, large, small + " Checked twice."):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=fact), "admin")
+    # Room for the pair and both small notes, but not for the large one as well.
+    monkeypatch.setattr(security_fleet_assess, "TASK_LIMIT", len(security_fleet_assess.FLEET_ANALYZE) + 2_000)
+    await queue_all()
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.status == "analyzing"
+    # The claim fingerprints the whole evidence, so the pair is not queued again for the left-out note.
+    assert row.claimed_fingerprint == row.evidence_fingerprint
+    (session,) = await fleet_sessions(database)
+    assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+    snapshot_part = json.loads(session.task.split(security_fleet_assess.SNAPSHOT)[1])
+    assert [n["fact"] for n in snapshot_part["notes"]] == [small, small + " Checked twice."]
+    assert snapshot_part["assessments"][0]["omitted_notes"] == 1
+
+
+async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(database, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG), ok("b.example.org")], images=scanned(IMG)), "t")
+    first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 40), "admin")
+    await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    # The budget shrinks below what a.example.org already holds.
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", len(NOTE.encode()) + 10)
+    assert (await security_fleet_notes.create(NoteInput(host="b.example.org", fact=NOTE), "admin"))["hosts"] == [
+        "b.example.org"
+    ]
+    shorter = await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " x"), "admin")
+    assert shorter["fact"] == NOTE + " x"
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " xx"), "admin")
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " Again."), "admin")

@@ -126,18 +126,26 @@ def _matched_hosts(notes: list[dict], hosts: dict[str, dict]) -> dict[int, list[
     return {note["id"]: sorted(key for key, host in hosts.items() if _host_matches(note, host)) for note in notes}
 
 
-def _check_budget(notes: list[dict], hosts: dict[str, dict]) -> None:
-    load: dict[str, int] = {}
-    for note in notes:
-        size = len(note["fact"].encode())
-        for key, host in hosts.items():
-            if _host_matches(note, host):
-                load[key] = load.get(key, 0) + size
-    over = sorted(key for key, total in load.items() if total > HOST_BUDGET)
-    if over:
-        raise OverBudget(
-            f"The standing facts for {over[0]} would exceed {HOST_BUDGET} bytes. Shorten or combine facts."
-        )
+def _size(note) -> int:
+    return len(note["fact"].encode())
+
+
+def _check_budget(before: dict | None, after: dict, notes: list[dict], hosts: dict[str, dict]) -> None:
+    """Reject a change only where it adds to a host's facts and leaves them over `HOST_BUDGET`.
+
+    `notes` are all notes with the change in place; `before` is the changed note as it was (None for
+    a new one). A host already over the budget, for example after an inventory change, does not block
+    changes elsewhere, nor one that makes its own facts smaller.
+    """
+    for key, host in hosts.items():
+        if not _host_matches(after, host):
+            continue
+        load = sum(_size(note) for note in notes if _host_matches(note, host))
+        previous = load - _size(after) + (_size(before) if before is not None and _host_matches(before, host) else 0)
+        if load > HOST_BUDGET and load > previous:
+            raise OverBudget(
+                f"The standing facts for {key} would exceed {HOST_BUDGET} bytes. Shorten or combine facts."
+            )
 
 
 def _values(body: NoteInput, by: str) -> dict[str, Any]:
@@ -164,13 +172,13 @@ async def _resync() -> None:
         logger.exception("Could not apply changed standing facts; the next security poll applies them")
 
 
-async def _saved(conn, note_id: int) -> dict:
+async def _saved(conn, note_id: int, before: dict | None) -> dict:
     """Check the budget with the change in place, commit, and return the note with its matched hosts."""
     notes = await stored(conn)
     hosts = await _current_hosts(conn)
-    _check_budget(notes, hosts)
-    await conn.commit()
     note = next(n for n in notes if n["id"] == note_id)
+    _check_budget(before, note, notes, hosts)
+    await conn.commit()
     return {**note, "hosts": _matched_hosts([note], hosts)[note_id]}
 
 
@@ -191,7 +199,7 @@ async def create(body: NoteInput, by: str) -> dict:
                 _values(body, by),
             )
         ).scalar_one()
-        note = await _saved(conn, note_id)
+        note = await _saved(conn, note_id, None)
     await _resync()
     return note
 
@@ -199,6 +207,13 @@ async def create(body: NoteInput, by: str) -> dict:
 async def update(note_id: int, body: NoteInput, by: str) -> dict | None:
     async with db.sessionmaker()() as conn:
         await conn.execute(text("LOCK TABLE security_fleet_notes IN SHARE ROW EXCLUSIVE MODE"))
+        before = (
+            (await conn.execute(text(f"SELECT {COLUMNS} FROM security_fleet_notes WHERE id = :id"), {"id": note_id}))
+            .mappings()
+            .first()
+        )
+        if before is None:
+            return None
         found = (
             await conn.execute(
                 text("""UPDATE security_fleet_notes SET host_key = :host_key, group_name = :group_name,
@@ -211,7 +226,7 @@ async def update(note_id: int, body: NoteInput, by: str) -> dict | None:
         ).first()
         if found is None:
             return None
-        note = await _saved(conn, note_id)
+        note = await _saved(conn, note_id, dict(before))
     await _resync()
     return note
 
