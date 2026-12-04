@@ -253,15 +253,22 @@ func boundedQuery(r *http.Request, key string, fallback, min, max int64) (int64,
 
 func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
+	detail := len(parts) == 1 && parts[0] != ""
+	cancel := len(parts) == 2 && parts[1] == "cancel"
 	screenshot := len(parts) == 3 && parts[1] == "screenshots" && parts[2] != ""
 	list := len(parts) == 2 && parts[1] == "events"
+	stream := len(parts) == 2 && parts[1] == "stream"
 	messages := len(parts) == 2 && parts[1] == "messages"
-	if (!screenshot && !list && !messages) || parts[0] == "" {
+	if (!detail && !cancel && !screenshot && !list && !messages && !stream) || parts[0] == "" {
 		reject(w, 404, "Not Found")
 		return
 	}
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
+	method := http.MethodGet
+	if cancel {
+		method = http.MethodPost
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
 		reject(w, 405, "Method Not Allowed")
 		return
 	}
@@ -273,13 +280,17 @@ func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 		reject(w, 422, "Invalid session ID")
 		return
 	}
+	if detail {
+		a.sessionList(w, r, &id)
+		return
+	}
 	if screenshot && (strings.Contains(parts[2], "\\") || strings.HasPrefix(parts[2], ".")) {
 		reject(w, 400, "Invalid name")
 		return
 	}
 	after, validAfter := boundedQuery(r, "after_id", 0, 0, -1)
 	limit, validLimit := boundedQuery(r, "limit", 500, 1, 2000)
-	if list && (!validAfter || !validLimit) {
+	if (list || stream) && !validAfter || list && !validLimit {
 		reject(w, 422, "Invalid event query")
 		return
 	}
@@ -293,10 +304,14 @@ func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case cancel:
+		a.cancelSession(w, r, id, s)
 	case screenshot:
 		a.sessionArtifact(w, r, id, s.Owner, "screenshot", parts[2])
 	case messages:
 		a.sessionArtifact(w, r, id, s.Owner, "messages", "messages.json")
+	case stream:
+		a.stream(w, r.Context(), id, after)
 	case list:
 		events, err := a.store.events(r.Context(), id, after, limit)
 		if err != nil {

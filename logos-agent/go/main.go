@@ -23,6 +23,10 @@ import (
 )
 
 type store interface {
+	summaries(context.Context, *int64, string, *int64, int64) ([]json.RawMessage, error)
+	cancelQueued(context.Context, int64) (bool, error)
+	workerRead(context.Context, string, string, map[string]any) (json.RawMessage, error)
+	write(context.Context, string, workerWrite) (json.RawMessage, int64, error)
 	session(context.Context, int64) (sessionRef, error)
 	workerReady(context.Context, string) (bool, error)
 	events(context.Context, int64, int64, int64) ([]event, error)
@@ -41,6 +45,7 @@ type agentAPI struct {
 	models   map[string]*http.Transport
 	commands workerCommands
 	contact  contactLog
+	watchers eventWatchers
 }
 
 func setting(name, fallback string) string {
@@ -124,6 +129,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"database": ok, "status": status})
 		return
 	}
+	if r.URL.Path == "/sessions" {
+		a.sessionList(w, r, nil)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/sessions/") {
 		a.sessions(w, r)
 		return
@@ -139,7 +148,9 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	volumeKey, volumeRemoved := removedVolumeRoute(route)
 	replyID, reply := strings.CutPrefix(route, "replies/")
 	reply = reply && replyID != "" && !strings.Contains(replyID, "/")
-	if !modelRoute && route != "store/egress_grant" && route != "volumes/pending" && route != "heartbeat" && !reply && !volumeRemoved {
+	op, storeRoute := strings.CutPrefix(route, "store/")
+	storeRoute = storeRoute && op != "" && !strings.Contains(op, "/")
+	if !storeRoute && !modelRoute && route != "volumes/pending" && route != "heartbeat" && !reply && !volumeRemoved {
 		reject(w, 404, "Not Found")
 		return
 	}
@@ -171,12 +182,21 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case storeRoute:
+		switch {
+		case op == "egress_grant":
+			a.egress(w, r, worker.name)
+		case receiptOperations[op]:
+			a.workerWrite(w, r, worker.name, op)
+		case workerReads[op].query != "":
+			a.readRPC(w, r, worker.name, op)
+		default:
+			reject(w, 404, "Unknown worker operation")
+		}
 	case modelRoute:
 		a.model(w, r, worker.name, mode, path)
 	case reply:
 		a.commands.reply(w, r, worker.name, replyID)
-	case route == "store/egress_grant":
-		a.egress(w, r, worker.name)
 	case route == "volumes/pending":
 		rows, err := a.store.pendingVolumes(r.Context())
 		if err != nil {

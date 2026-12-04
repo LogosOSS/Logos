@@ -26,6 +26,18 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) summaries(context.Context, *int64, string, *int64, int64) ([]json.RawMessage, error) {
+	return []json.RawMessage{}, s.check
+}
+func (s fixtureStore) cancelQueued(context.Context, int64) (bool, error) { return true, s.check }
+func (s fixtureStore) workerRead(context.Context, string, string, map[string]any) (json.RawMessage, error) {
+	return json.RawMessage("null"), s.check
+}
+
+func (s fixtureStore) write(context.Context, string, workerWrite) (json.RawMessage, int64, error) {
+	return json.RawMessage("null"), 0, s.check
+}
+
 func (s fixtureStore) session(ctx context.Context, id int64) (sessionRef, error) {
 	if id != 7 && id != 8 {
 		return sessionRef{}, sql.ErrNoRows

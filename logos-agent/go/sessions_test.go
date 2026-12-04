@@ -167,4 +167,7 @@ func testSessionQueries(t *testing.T, d database) {
 	if err != nil || len(events) != 1 || events[0].ID != 2 || !json.Valid(events[0].Payload) {
 		t.Fatalf("%+v %v", events, err)
 	}
+	testReceiptTransactions(t, d)
+	testWorkerReadSQL(t, d)
+	testSessionListSQL(t, d)
 }
