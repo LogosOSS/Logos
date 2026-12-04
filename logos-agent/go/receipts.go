@@ -170,7 +170,7 @@ func decodeWrite(body io.Reader, op string) (workerWrite, error) {
 }
 
 var receiptOperations = map[string]bool{"add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
-	"archive_workspace": true, "set_workspace_base_branch": true, "claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
+	"set_agent_inference_grant": true, "clear_agent_inference_client_tag": true, "archive_workspace": true, "set_workspace_base_branch": true, "claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
 var eventKinds = map[string]bool{"log": true, "status": true, "pull_request": true, "deploy": true, "screenshot": true, "capacity": true, "error": true}
 
 func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrite) (int64, error) {

@@ -26,7 +26,17 @@ const (
 
 type fixtureStore struct{ check error }
 
-func (s fixtureStore) workspaces(context.Context) ([]workspace, error) { return []workspace{}, s.check }
+func (s fixtureStore) localModels(context.Context) localPolicy {
+	return localPolicy{Offered: []string{}}
+}
+func (s fixtureStore) cloudChoices(context.Context) ([]cloudChoice, error) {
+	return []cloudChoice{}, s.check
+}
+func (s fixtureStore) inferenceSelection(context.Context) (selection, error) {
+	return selection{Mode: "local"}, s.check
+}
+func (s fixtureStore) saveSelection(context.Context, selection, string) error { return s.check }
+func (s fixtureStore) workspaces(context.Context) ([]workspace, error)        { return []workspace{}, s.check }
 func (s fixtureStore) createWorkspace(_ context.Context, name, branch, by string) (workspace, error) {
 	return workspace{Name: name, BaseBranch: branch, CreatedBy: by}, s.check
 }
@@ -327,7 +337,6 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 	if contact, err := storage.heartbeat(ctx, owner, body); err != nil || contact.IsZero() {
 		t.Fatalf("register: %s %v", contact, err)
 	}
-	testSessionQueries(t, storage)
 	for _, step := range []struct {
 		worker, environment string
 		bound               bool
@@ -358,4 +367,5 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 			t.Errorf("grant %#v: %v", grant, err)
 		}
 	}
+	testSessionQueries(t, storage)
 }

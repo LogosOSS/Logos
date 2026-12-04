@@ -23,6 +23,10 @@ import (
 )
 
 type store interface {
+	localModels(context.Context) localPolicy
+	cloudChoices(context.Context) ([]cloudChoice, error)
+	inferenceSelection(context.Context) (selection, error)
+	saveSelection(context.Context, selection, string) error
 	workspaces(context.Context) ([]workspace, error)
 	createWorkspace(context.Context, string, string, string) (workspace, error)
 	deleteWorkspace(context.Context, int64) error
@@ -44,12 +48,13 @@ type store interface {
 }
 
 type agentAPI struct {
-	auth     operatorAuth
-	store    store
-	models   map[string]*http.Transport
-	commands workerCommands
-	contact  contactLog
-	watchers eventWatchers
+	orchestrator *http.Client
+	auth         operatorAuth
+	store        store
+	models       map[string]*http.Transport
+	commands     workerCommands
+	contact      contactLog
+	watchers     eventWatchers
 }
 
 func setting(name, fallback string) string {
@@ -104,10 +109,11 @@ func newAPI(s store, sockets string) *agentAPI {
 			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
 		}
 	}
-	return &agentAPI{store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
+	return &agentAPI{orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
 }
 
 func (a *agentAPI) close() {
+	a.orchestrator.CloseIdleConnections()
 	for _, pool := range a.models {
 		pool.CloseIdleConnections()
 	}
@@ -131,6 +137,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "ok"
 		}
 		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	if r.URL.Path == "/models" || r.URL.Path == "/inference-settings" {
+		a.modelSettings(w, r)
 		return
 	}
 	if r.URL.Path == "/workspaces" || strings.HasPrefix(r.URL.Path, "/workspaces/") || r.URL.Path == "/repositories" {
@@ -158,7 +168,7 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply = reply && replyID != "" && !strings.Contains(replyID, "/")
 	op, storeRoute := strings.CutPrefix(route, "store/")
 	storeRoute = storeRoute && op != "" && !strings.Contains(op, "/")
-	if !storeRoute && !modelRoute && route != "volumes/pending" && route != "heartbeat" && !reply && !volumeRemoved {
+	if route != "capacity/snapshot" && route != "model/cancel" && !storeRoute && !modelRoute && route != "volumes/pending" && route != "heartbeat" && !reply && !volumeRemoved {
 		reject(w, 404, "Not Found")
 		return
 	}
@@ -190,6 +200,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case route == "capacity/snapshot":
+		a.schedulerSnapshot(w, r)
+	case route == "model/cancel":
+		a.cancelModel(w, r, worker.name)
 	case storeRoute:
 		switch {
 		case op == "egress_grant":

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -103,13 +102,11 @@ func (a *agentAPI) model(w http.ResponseWriter, r *http.Request, worker, mode, p
 		reject(w, 503, "Core model gateway is not configured")
 		return
 	}
-	address, err := netip.ParseAddr(r.Header.Get("X-Logos-Worker-Address"))
+	tag, err := peerTag(worker, r.Header.Get("X-Logos-Worker-Address"))
 	if err != nil {
 		reject(w, 400, "Invalid session address")
 		return
 	}
-	hash := sha256.Sum256(append([]byte(worker+"\x00"), address.AsSlice()...))
-	tag := netip.AddrFrom16([16]byte(hash[:16])).String()
 	target := url.URL{Scheme: "http", Host: "localhost", Path: "/v1/" + path, RawQuery: r.URL.RawQuery}
 	var body io.Reader
 	if r.Method != "GET" && r.Method != "HEAD" {

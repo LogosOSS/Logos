@@ -8,13 +8,23 @@ import (
 	"slices"
 )
 
-var recoveryReads = map[string]bool{"get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
+var recoveryReads = map[string]bool{"assigned_pin_permitted": true, "get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
 
 func (d database) recoveryRead(ctx context.Context, worker, op string, args map[string]any) (json.RawMessage, error) {
 	var stmt string
 	var values []any
 	var missing error
 	switch op {
+	case "assigned_pin_permitted":
+		id, ok := intArg(args["session_id"])
+		if !ok || len(args) != 1 {
+			return nil, errArguments
+		}
+		permitted, err := assignedPin(ctx, d, worker, id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(permitted)
 	case "get_session":
 		id, ok := intArg(args["session_id"])
 		if !ok || len(args) > 2 {

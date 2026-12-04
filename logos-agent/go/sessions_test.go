@@ -174,4 +174,5 @@ func testSessionQueries(t *testing.T, d database) {
 	testAdmissionSQL(t, d)
 	testWorkspacesSQL(t, d)
 	testRecoverySQL(t, d)
+	testInferenceSQL(t, d)
 }
