@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -40,6 +41,7 @@ func (p Postgres) IsAdmin(ctx context.Context, key string) (bool, error) {
 }
 
 type API struct {
+	LaneHolds      LaneHoldStore
 	Profiles       ModelProfileStore
 	ShareProfiles  bool
 	NodeConfig     NodeConfigStore
@@ -53,6 +55,14 @@ type API struct {
 }
 
 func (a *API) Routes(m *http.ServeMux) {
+	for _, op := range []struct {
+		path, action string
+		timeout      time.Duration
+	}{
+		{"apply", "apply_lanes", 180 * time.Second}, {"sleep", "sleep_lane", 120 * time.Second}, {"wake", "wake_lane", 120 * time.Second}, {"reconfigure", "reconfigure_lane", 180 * time.Second},
+	} {
+		m.HandleFunc("POST "+nodePath+"lanes/"+op.path, func(w http.ResponseWriter, r *http.Request) { a.laneAction(w, r, op.action, op.timeout) })
+	}
 	m.HandleFunc("POST "+nodePath+"model-profiles", func(w http.ResponseWriter, r *http.Request) { a.modelProfiles(w, r, false) })
 	m.HandleFunc("POST "+nodePath+"calibration-reservation", func(w http.ResponseWriter, r *http.Request) { a.modelProfiles(w, r, true) })
 

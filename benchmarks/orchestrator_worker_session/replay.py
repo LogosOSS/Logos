@@ -27,6 +27,10 @@ async def serve_worker(socket, pushes):
             result = {}
             if command.get("action") == "sync_model_profiles":
                 await pushes.put(command["params"]["profiles"])
+            if command.get("action") in ("apply_lanes", "sleep_lane", "wake_lane", "reconfigure_lane"):
+                result = {"success": True, **command["params"]}
+                if command["params"].get("lane_id") == "reserved":
+                    result = {"ok": False, "error": "fixture is calibrating"}
             if command.get("action") == "get_calibration_log":
                 if command["params"]["model_name"] != "fixture/probe":
                     raise ValueError("unexpected worker log request")
@@ -34,6 +38,33 @@ async def serve_worker(socket, pushes):
             await socket.send(
                 json.dumps({"type": "command_result", "cmd_id": command["cmd_id"], "success": True, "result": result})
             )
+
+
+async def check_lane_commands(client):
+    lane = {"lane_id": "test", "model": "fixture/window", "gpu_devices": "0"}
+    for action, request, expected in (
+        ("apply", {"lanes": [lane]}, {"lanes": [lane]}),
+        ("sleep", {"lane_id": "test"}, {"lane_id": "test", "mode": "wait", "level": 1}),
+        ("wake", {"lane_id": "test"}, {"lane_id": "test"}),
+        (
+            "reconfigure",
+            {"lane_id": "test", "updates": {"tensor_parallel_size": 2}},
+            {"lane_id": "test", "updates": {"tensor_parallel_size": 2}},
+        ),
+    ):
+        res = await client.post(PREFIX + "lanes/" + action, json=ADMIN | request)
+        res.raise_for_status()
+        if res.json() != {"success": True, **expected}:
+            raise ValueError(f"{action} changed the nested worker command")
+    for override, status in (
+        ({"logos_key": "ordinary", "lane_id": "test"}, 403),
+        ({"provider_id": -10, "lane_id": "test"}, 503),
+        ({"lane_id": "reserved"}, 502),
+        ({}, 422),
+    ):
+        res = await client.post(PREFIX + "lanes/sleep", json=ADMIN | override)
+        if res.status_code != status:
+            raise ValueError(f"invalid or declined lane operation returned {res.status_code} instead of {status}")
 
 
 async def check_profiles(client, node):
@@ -371,6 +402,7 @@ async def run():
             await check_diagnostics(client, socket)
             await check_profile_echo(client, socket, pushes)
             await check_context_windows(client, socket)
+            await check_lane_commands(client)
             measures = {}
 
             async def request(path):

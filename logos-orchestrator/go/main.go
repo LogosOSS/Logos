@@ -86,7 +86,7 @@ func run(ctx context.Context) error {
 	db.SetMaxOpenConns(pool + overflow)
 	db.SetConnMaxLifetime(time.Duration(recycle) * time.Second)
 	pg := worker.Postgres{DB: db}
-	api := &worker.API{Registrar: pg, NodeSettings: pg, NodeConfig: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
+	api := &worker.API{LaneHolds: pg, Registrar: pg, NodeSettings: pg, NodeConfig: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
 		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
 	api.Profiles = profiles.Store{DB: db}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_SHARED_PROFILES"))) {
