@@ -91,3 +91,74 @@ func TestCentralProfilesOnLiquibaseDatabase(t *testing.T) {
 		t.Fatal(fp, maxLen, err)
 	}
 }
+
+func TestLocalEchoLinksOnceAndPreservesMeasurementsBeneathOverrides(t *testing.T) {
+	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires a migrated orchestrator test database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var database string
+	if err := db.QueryRow("SELECT current_database()").Scan(&database); err != nil || database != "logos_orchestrator_test" {
+		t.Fatal(database, err)
+	}
+	ctx := t.Context()
+	store := Store{DB: db}
+	name := "echo-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	var id int64
+	if err := db.QueryRow("INSERT INTO providers(name,auth_name,auth_format) VALUES($1,'','{}') RETURNING id", name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, e := db.Exec("DELETE FROM providers WHERE id=$1", id)
+		if e != nil {
+			t.Error(e)
+		}
+		_, e = db.Exec("DELETE FROM model_calibrations WHERE model_name=$1", name)
+		if e != nil {
+			t.Error(e)
+		}
+	}()
+	p := parsed(t, `{"sync_revision":0,"max_context_length":4096,"base_residency_mb":800}`)
+	if _, err := store.Echo(ctx, id, map[string]Profile{name: p}); err != nil {
+		t.Fatal(err)
+	}
+	cal := parsed(t, `{"sync_revision":0,"calibration_origin":"local","calibration_key_hash":"needle","last_measured_epoch":1700000000.331,"residency_source":"calibrated","calibrated_footprint_mb":108,"base_residency_mb":999,"max_context_length":32768,"overridden_fields":["base_residency_mb","max_context_length"],"calibration_key":{"hw":"fixture"}}`)
+	res, err := store.Echo(ctx, id, map[string]Profile{name: cal})
+	if err != nil || len(res.Changed) != 1 || len(res.Rejected) != 0 {
+		t.Fatal(res, err)
+	}
+	res, err = store.Echo(ctx, id, map[string]Profile{name: cal})
+	if err != nil || len(res.Changed) != 0 || len(res.Rejected) != 1 {
+		t.Fatal(res, err)
+	}
+	rows, err := store.Load(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := rows[name]; string(r["sync_revision"]) != "1" || string(r["base_residency_mb"]) != "108" || string(r["max_context_length"]) != "4096" || string(r["calibration_origin"]) != `"local"` {
+		t.Fatal(r)
+	}
+	var count, high int
+	var base float64
+	if err := db.QueryRow("SELECT count(*) FROM model_calibrations WHERE source_provider_id=$1", id).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if err := db.QueryRow("SELECT max_reported_context_length,base_residency_mb FROM model_profiles WHERE provider_id=$1", id).Scan(&high, &base); err != nil || high != 32768 || base != 999 {
+		t.Fatal(high, base, err)
+	}
+	cal["sync_revision"] = json.RawMessage("1")
+	cal["last_measured_epoch"] = json.RawMessage("1700000001.331")
+	cal["calibrated_footprint_mb"] = json.RawMessage("110")
+	res, err = store.Echo(ctx, id, map[string]Profile{name: cal})
+	if err != nil || len(res.Changed) != 1 {
+		t.Fatal(res, err)
+	}
+	if err := db.QueryRow("SELECT sum(confirmations) FROM model_calibrations WHERE source_provider_id=$1", id).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}

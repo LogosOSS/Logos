@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"logos.local/orchestrator/profiles"
 	"slices"
 	"strings"
 	"sync"
@@ -44,18 +45,26 @@ type Snapshot struct {
 }
 
 type Registry struct {
-	profileLocks [32]sync.Mutex
-	Capabilities CapabilityStore
-	ProbeLogs    ProbeWriter
-	StreamLimits StreamLimits
-	syncLocks    [32]sync.Mutex
-	mu           sync.Mutex
-	tickets      map[string]ticket
-	sessions     map[int64]*session
-	stale        time.Duration
+	Profiles      liveProfileStore
+	Config        NodeConfigStore
+	Settings      NodeSettingsStore
+	ShareProfiles bool
+	profileLocks  [32]sync.Mutex
+	Capabilities  CapabilityStore
+	ProbeLogs     ProbeWriter
+	StreamLimits  StreamLimits
+	syncLocks     [32]sync.Mutex
+	mu            sync.Mutex
+	tickets       map[string]ticket
+	sessions      map[int64]*session
+	stale         time.Duration
 }
 
 type session struct {
+	profileStatus chan Frame
+	actions       map[string]bool
+	refresh       nodeRefresh
+	profileDigest [32]byte
 	calibration   calibrationProgress
 	catalogSynced bool
 	connected     time.Time
@@ -72,6 +81,7 @@ type session struct {
 }
 
 type Frame struct {
+	profiles.Report
 	Replay           bool                       `json:"replay"`
 	CalibratingModel string                     `json:"calibrating_model"`
 	PendingSnapshots []string                   `json:"pending_snapshots"`
@@ -157,7 +167,7 @@ func (r *Registry) Consume(token string) (Admission, bool) {
 func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission) (*session, error) {
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
-	s := &session{connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
+	s := &session{profileStatus: make(chan Frame, 1), refresh: nodeRefresh{pending: map[string]bool{}, signal: make(chan struct{}, 1)}, connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
 		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
@@ -219,6 +229,10 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		return err
 	}
 	defer r.detach(s)
+	if r.Profiles != nil {
+		go r.pushUpdates(s)
+		go r.storeUpdates(s)
+	}
 	r.persistCapabilities(s)
 	conn.SetReadLimit(256 << 20)
 	for {
@@ -241,6 +255,11 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		}
 		if frame.Type == "hello" || frame.Type == "status" {
 			r.persistCapabilities(s)
+			if frame.Type == "status" && r.Profiles != nil {
+				r.enqueueStatus(s, frame)
+			} else if err := r.syncReported(s, frame); err != nil && s.life.Err() == nil {
+				log.Printf("persist profiles for provider %d: %v", s.Provider, err)
+			}
 		}
 	}
 }
@@ -260,7 +279,8 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.Worker = strings.TrimSpace(f.Worker)
 		}
 		if f.Type == "hello" {
-			s.canCancel = slices.Contains(f.Actions, "cancel_command")
+			s.actions = helloActions(f.Actions)
+			s.canCancel = s.actions["cancel_command"]
 			s.calibration.model = f.CalibratingModel
 			for _, name := range f.PendingSnapshots {
 				if name != "" {
@@ -322,6 +342,10 @@ func (r *Registry) receive(s *session, f Frame) error {
 // Command waits for the response associated with this command on this session.
 // Disconnect and replacement release all callers immediately.
 func (r *Registry) Command(ctx context.Context, provider int64, action string, params map[string]any) (Frame, error) {
+	return r.command(ctx, provider, action, params, nil)
+}
+
+func (r *Registry) command(ctx context.Context, provider int64, action string, params map[string]any, expected *session) (Frame, error) {
 	id := randomID()
 	if params == nil {
 		params = map[string]any{}
@@ -335,6 +359,10 @@ func (r *Registry) Command(ctx context.Context, provider int64, action string, p
 	if err != nil {
 		r.mu.Unlock()
 		return Frame{}, err
+	}
+	if expected != nil && s != expected {
+		r.mu.Unlock()
+		return Frame{}, ErrOffline
 	}
 	result := make(chan Frame, 1)
 	s.pending[id] = result

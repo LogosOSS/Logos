@@ -93,6 +93,10 @@ func run(ctx context.Context) error {
 	default:
 		api.ShareProfiles = true
 	}
+	api.Registry.Profiles = profiles.Store{DB: db}
+	api.Registry.Config = pg
+	api.Registry.Settings = pg
+	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {

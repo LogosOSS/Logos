@@ -106,6 +106,7 @@ func (a *API) modelProfiles(w http.ResponseWriter, r *http.Request, reserve bool
 	gate := &a.Registry.profileLocks[uint64(node.Provider)%uint64(len(a.Registry.profileLocks))]
 	gate.Lock()
 	defer gate.Unlock()
+	a.Registry.forgetProfileDigest(node.Provider)
 	var names []string
 	if reserve {
 		names = []string{*req.Model}

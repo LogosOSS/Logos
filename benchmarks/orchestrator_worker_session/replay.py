@@ -20,11 +20,13 @@ ADMIN = {"logos_key": "lg-e2e-admin-key", "provider_id": 344001}
 RUNTIME = {"devices": {"gpu_count": 1}, "lanes": [], "max_lanes": 1}
 
 
-async def serve_worker(socket):
+async def serve_worker(socket, pushes):
     async for payload in socket:
         command = json.loads(payload)
         if command.get("type") == "command":
             result = {}
+            if command.get("action") == "sync_model_profiles":
+                await pushes.put(command["params"]["profiles"])
             if command.get("action") == "get_calibration_log":
                 if command["params"]["model_name"] != "fixture/probe":
                     raise ValueError("unexpected worker log request")
@@ -194,6 +196,58 @@ async def check_service_credentials(client):
         raise ValueError("internal model health view failed")
 
 
+async def check_profile_echo(client, socket, pushes):
+    model = "fixture/echo"
+    provider = ADMIN["provider_id"]
+    key = "session-replay-local-calibration"
+    now = datetime.now(timezone.utc)
+    echoed = {
+        "calibration_key_hash": key,
+        "calibration_key": {"device": "fixture"},
+        "calibration_origin": "local",
+        "residency_source": "calibrated",
+        "sync_revision": 0,
+        "calibrated_footprint_mb": 117,
+        "last_measured_epoch": now.timestamp(),
+        "calibration_max_model_len": 8192,
+    }
+    with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as connection, connection.cursor() as cursor:
+        try:
+            frame = RUNTIME | {
+                "timestamp": now.isoformat(),
+                "devices": {"gpu_count": 1, "total_memory_mb": 8192, "used_memory_mb": 117},
+                "model_profiles": {model: echoed},
+            }
+            await socket.send(json.dumps({"type": "status", "runtime": frame}))
+            async with asyncio.timeout(15):
+                while True:
+                    profiles = await pushes.get()
+                    received = profiles.get(model)
+                    if received and received.get("sync_revision") == 1:
+                        break
+            if (
+                received["base_residency_mb"] != 117
+                or received["calibration_origin"] != "local"
+                or received["calibration_stale"]
+            ):
+                raise ValueError("the node did not receive its own saved measurement")
+            cursor.execute(
+                """SELECT count(*),max(profile->>'base_residency_mb') FROM model_calibrations
+                        WHERE source_provider_id=%s AND model_name=%s AND calibration_key_hash=%s""",
+                (provider, model, key),
+            )
+            if cursor.fetchone() != (1, "117"):
+                raise ValueError("calibration was not recorded exactly once")
+        finally:
+            cursor.execute("DELETE FROM model_profiles WHERE provider_id=%s AND model_name=%s", (provider, model))
+            cursor.execute(
+                "DELETE FROM model_calibrations WHERE source_provider_id=%s AND model_name=%s "
+                "AND calibration_key_hash=%s",
+                (provider, model, key),
+            )
+            connection.commit()
+
+
 async def check_context_windows(client, socket):
     headers = {"Authorization": "Bearer " + os.environ["LOGOS_INTERNAL_SECRET"]}
     model = "fixture/window"
@@ -289,10 +343,17 @@ async def run():
             raise RuntimeError("orchestrator failed to accept fixture worker key")
         ws_url = auth.json()["ws_url"]
         async with websockets.connect(ws_url) as socket:
-            worker = asyncio.create_task(serve_worker(socket))
+            pushes = asyncio.Queue()
+            worker = asyncio.create_task(serve_worker(socket, pushes))
             await socket.send(
                 json.dumps(
-                    {"type": "hello", "worker_id": "worker-replay", "capabilities_models": [], "configured_models": []}
+                    {
+                        "type": "hello",
+                        "actions": ["sync_model_profiles"],
+                        "worker_id": "worker-replay",
+                        "capabilities_models": [],
+                        "configured_models": [],
+                    }
                 )
             )
             await socket.send(json.dumps({"type": "status", "runtime": RUNTIME}))
@@ -308,6 +369,7 @@ async def run():
             await check_registration(client)
             await check_service_credentials(client)
             await check_diagnostics(client, socket)
+            await check_profile_echo(client, socket, pushes)
             await check_context_windows(client, socket)
             measures = {}
 
