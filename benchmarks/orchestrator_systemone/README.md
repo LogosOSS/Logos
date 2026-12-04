@@ -18,3 +18,5 @@ The original Python service also generated the [prompt and probability vectors](
 ```sh
 python3 benchmarks/orchestrator_systemone/compare.py --python "$REFERENCE_PYTHON" --output /tmp/decision-cpu
 ```
+
+The initial CPU-only comparison measured 300 decisions per process. Its Go p99 was 186 µs against Python's 119 µs. The Go implementation now decodes fixed fields directly, preserves the order of choice labels, and runs one of the concurrent question handlers on the caller's goroutine. Repeating the original three-pair test passed both tail-latency gates. A further three-pair check with 3,000 decisions per process measured Python/Go at 79/44 µs p50, 126/51 µs p95 and 304/155 µs p99. All CPU timings include synthetic completion callbacks on the shared ARM64 host. Absolute tail latencies varied between repetitions. [Initial CPU comparison](results/cpu/results.json) · [Repeated comparison](results/cpu-tuned/results.json) · [Extended comparison](results/cpu-extended/results.json)

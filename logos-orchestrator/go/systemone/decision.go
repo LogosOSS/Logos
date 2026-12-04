@@ -5,11 +5,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"logos.local/orchestrator/internal/pythonjson"
 	"math"
 	"strconv"
 	"strings"
 	"sync"
+
+	"logos.local/orchestrator/internal/pythonjson"
 )
 
 // The checkpoint's adapter_vllm/decision_head.json and calibration.json at
@@ -55,32 +56,32 @@ func invalid(msg string) *Failure { return &Failure{Status: 422, Message: msg} }
 
 func compile(name, state string, data json.RawMessage) (question, *Failure) {
 	q := question{name: name}
-	o, err := pythonjson.Members(data)
-	if err != nil {
+	var o map[string]json.RawMessage
+	if err := json.Unmarshal(data, &o); err != nil || o == nil {
 		return q, invalid("A question must be an object")
 	}
-	_ = json.Unmarshal(o.Values["type"], &q.kind)
+	_ = json.Unmarshal(o["type"], &q.kind)
 	bounds, ok := jev.Slots[q.kind]
 	if !ok {
 		return q, invalid("Question type must be noul, choice or score")
 	}
-	instructions, err := text(o.Values["instructions"], false)
+	instructions, err := text(o["instructions"], false)
 	if err != nil {
 		return q, invalid("Invalid question instructions")
 	}
-	criteria := o.Values["criteria"]
+	criteria := o["criteria"]
 	var lines []string
 	switch q.kind {
 	case "noul":
 		q.keys = []string{"false", "true"}
 		lines = q.keys
 		if len(criteria) != 0 && string(criteria) != "null" {
-			c, err := pythonjson.Members(criteria)
-			if err != nil {
+			var c map[string]json.RawMessage
+			if err := json.Unmarshal(criteria, &c); err != nil || c == nil {
 				return q, invalid("noul criteria must be an object")
 			}
 			for _, k := range []string{"true", "false"} {
-				if desc := c.Values[k]; len(desc) > 0 && string(desc) != "null" {
+				if desc := c[k]; len(desc) > 0 && string(desc) != "null" {
 					v, err := text(desc, false)
 					if err != nil {
 						return q, invalid("Invalid noul criterion")
@@ -88,7 +89,7 @@ func compile(name, state string, data json.RawMessage) (question, *Failure) {
 					instructions += "\n" + k + ": " + v
 				}
 			}
-			if c.Values["true"] != nil || c.Values["false"] != nil {
+			if c["true"] != nil || c["false"] != nil {
 				instructions = strings.TrimSpace(instructions)
 			}
 		}
@@ -157,7 +158,7 @@ func (q question) read(raw json.RawMessage) (map[string]any, int64, int64, *Fail
 	if json.Unmarshal(raw, &result) != nil || len(result.Choices) == 0 || len(result.Choices[0].Logprobs.Top) == 0 {
 		return nil, 0, 0, failed
 	}
-	scores := map[int]float64{}
+	scores := make(map[int]float64, len(q.ids))
 	for k, v := range result.Choices[0].Logprobs.Top[0] {
 		id, err := strconv.Atoi(k[strings.LastIndexByte(k, ':')+1:])
 		if err != nil || id < 0 {
@@ -166,11 +167,17 @@ func (q question) read(raw json.RawMessage) (map[string]any, int64, int64, *Fail
 		if string(v) == "null" {
 			continue
 		}
-		var val json.Number
-		if json.Unmarshal(v, &val) != nil {
-			continue
+		var n float64
+		var e error
+		if len(v) > 1 && v[0] == '"' {
+			var val json.Number
+			if json.Unmarshal(v, &val) != nil {
+				continue
+			}
+			n, e = val.Float64()
+		} else {
+			n, e = strconv.ParseFloat(string(v), 64)
 		}
-		n, e := val.Float64()
 		if e == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
 			scores[id] = n
 		}
@@ -243,15 +250,15 @@ func Answer(ctx context.Context, model string, raw []byte, turn Turn) (map[strin
 	if !Recognizes(model) {
 		return nil, &Failure{Status: 400, Message: "Model has no decision profile"}
 	}
-	doc, e := pythonjson.Members(raw)
-	if e != nil || doc.Values["state"] == nil {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil || doc["state"] == nil {
 		return nil, invalid("Field required: state")
 	}
-	state, e := text(doc.Values["state"], true)
+	state, e := text(doc["state"], true)
 	if e != nil {
 		return nil, invalid("Invalid state")
 	}
-	qs, e := pythonjson.Members(doc.Values["questions"])
+	qs, e := pythonjson.Members(doc["questions"])
 	if e != nil || len(qs.Keys) < 1 || len(qs.Keys) > 32 {
 		return nil, invalid("questions must contain between 1 and 32 entries")
 	}
@@ -270,32 +277,34 @@ func Answer(ctx context.Context, model string, raw []byte, turn Turn) (map[strin
 	answers := map[string]any{}
 	var failure *Failure
 	var in, out int64
-	for _, q := range compiled {
-		wg.Go(func() {
-			code, b := requestTurn(cctx, q.payload(model), turn)
-			var f *Failure
-			var answer map[string]any
-			var i, o int64
-			if code == 200 {
-				answer, i, o, f = q.read(b)
-			} else {
-				f = &Failure{Status: code, Message: "the decision model request failed"}
-				_ = json.Unmarshal(b, &f.Body)
+	answerQuestion := func(q question) {
+		code, b := requestTurn(cctx, q.payload(model), turn)
+		var f *Failure
+		var answer map[string]any
+		var i, o int64
+		if code == 200 {
+			answer, i, o, f = q.read(b)
+		} else {
+			f = &Failure{Status: code, Message: "the decision model request failed"}
+			_ = json.Unmarshal(b, &f.Body)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if f != nil {
+			if failure == nil {
+				failure = f
+				cancel()
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			if f != nil {
-				if failure == nil {
-					failure = f
-					cancel()
-				}
-				return
-			}
-			answers[q.name] = answer
-			in += i
-			out += o
-		})
+			return
+		}
+		answers[q.name] = answer
+		in += i
+		out += o
 	}
+	for _, q := range compiled[:len(compiled)-1] {
+		wg.Go(func() { answerQuestion(q) })
+	}
+	answerQuestion(compiled[len(compiled)-1])
 	wg.Wait()
 	if failure != nil {
 		return nil, failure
