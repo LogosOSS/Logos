@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"logos.local/orchestrator/identity"
 )
 
 // Inventory contains one row for every provider, including nodes with zero
@@ -216,13 +217,7 @@ func (h *Health) public(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, v)
 }
 func (h *Health) models(w http.ResponseWriter, r *http.Request) {
-	if h.Secret == "" {
-		writeJSON(w, 403, map[string]string{"detail": "Internal model health endpoint disabled"})
-		return
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if !hmac.Equal([]byte(token), []byte(h.Secret)) {
-		writeJSON(w, 401, map[string]string{"detail": "Invalid or missing internal secret"})
+	if !identity.AuthorizeInternal(w, r, h.Secret, "Internal model health endpoint disabled") {
 		return
 	}
 	local, _, models := h.view(r.Context())

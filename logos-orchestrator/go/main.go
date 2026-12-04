@@ -83,9 +83,11 @@ func run(ctx context.Context) error {
 	db.SetMaxIdleConns(pool)
 	db.SetMaxOpenConns(pool + overflow)
 	db.SetConnMaxLifetime(time.Duration(recycle) * time.Second)
-	api := &worker.API{Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: worker.Postgres{DB: db},
+	pg := worker.Postgres{DB: db}
+	api := &worker.API{Registrar: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
 		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
-	api.Registry.Capabilities = worker.Postgres{DB: db}
+	api.Registry.Capabilities = pg
+	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {
 		key   string
 		limit *int
@@ -113,6 +115,8 @@ func run(ctx context.Context) error {
 	}
 	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
 	health.Routes(mux)
+	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
+	diagnostics.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {
 		return err

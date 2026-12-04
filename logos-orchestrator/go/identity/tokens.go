@@ -50,20 +50,22 @@ func respond(w http.ResponseWriter, code int, v any) {
 func detail(w http.ResponseWriter, code int, s string) {
 	respond(w, code, map[string]string{"detail": s})
 }
-func (i *Issuer) authorized(w http.ResponseWriter, r *http.Request, disabled string) bool {
-	if i.Secret == "" {
+
+// AuthorizeInternal checks the service-to-service credential before reading any state.
+func AuthorizeInternal(w http.ResponseWriter, r *http.Request, secret, disabled string) bool {
+	if secret == "" {
 		detail(w, 403, disabled)
 		return false
 	}
 	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if !hmac.Equal([]byte(token), []byte(i.Secret)) {
+	if !hmac.Equal([]byte(token), []byte(secret)) {
 		detail(w, 401, "Invalid or missing internal secret")
 		return false
 	}
 	return true
 }
 func (i *Issuer) agent(w http.ResponseWriter, r *http.Request) {
-	if !i.authorized(w, r, "Internal agent credentials disabled") {
+	if !AuthorizeInternal(w, r, i.Secret, "Internal agent credentials disabled") {
 		return
 	}
 	id, err := i.Store.ActiveAgentID(r.Context())
@@ -85,7 +87,7 @@ func (i *Issuer) agent(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, struct{}{})
 }
 func (i *Issuer) batch(w http.ResponseWriter, r *http.Request) {
-	if !i.authorized(w, r, "Internal batch credential endpoint disabled") {
+	if !AuthorizeInternal(w, r, i.Secret, "Internal batch credential endpoint disabled") {
 		return
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 50<<20))

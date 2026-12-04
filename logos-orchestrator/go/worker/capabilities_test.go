@@ -2,11 +2,13 @@ package worker
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestAnnouncedCatalogInPostgres(t *testing.T) {
@@ -93,4 +95,26 @@ func TestAnnouncedCatalogInPostgres(t *testing.T) {
 			t.Fatalf("missing deployment inventory for %d", id)
 		}
 	}
+	newest := time.Now().UTC()
+	older := newest.Add(-time.Hour)
+	logText := "dated diagnostic"
+	if err := p.WriteProbe(ctx, ids[0], model, &newest, []byte(`{"success":false,"error":"test","stages":["load"]}`), &logText); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteProbe(ctx, ids[0], model, &older, []byte(`{"success":true}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := p.ProbeLogs(ctx, model)
+	if err != nil || len(logs) != 1 {
+		t.Fatal(logs, err)
+	}
+	var entry struct {
+		Success bool
+		Text    string `json:"log_text"`
+		Stages  []string
+	}
+	if err := json.Unmarshal(logs[0], &entry); err != nil || entry.Success || entry.Text != logText || !slices.Equal(entry.Stages, []string{"load"}) {
+		t.Fatal(entry, err)
+	}
+
 }

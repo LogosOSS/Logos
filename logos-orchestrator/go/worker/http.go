@@ -41,6 +41,7 @@ func (p Postgres) IsAdmin(ctx context.Context, key string) (bool, error) {
 }
 
 type API struct {
+	Registrar      Registrar
 	Registry       *Registry
 	Identities     Identities
 	HFToken        string
@@ -49,6 +50,7 @@ type API struct {
 }
 
 func (a *API) Routes(m *http.ServeMux) {
+	m.HandleFunc("POST "+nodePath+"register", a.register)
 	m.HandleFunc("POST "+nodePath+"auth", a.auth)
 	m.HandleFunc("GET "+nodePath+"session", a.socket)
 	for _, path := range []string{"status", "lanes", "devices"} {
@@ -87,7 +89,7 @@ func (a *API) secure(r *http.Request, ws bool) bool {
 
 func (a *API) auth(w http.ResponseWriter, r *http.Request) {
 	if !a.secure(r, false) {
-		writeJSON(w, 403, map[string]string{"detail": "TLS is required for logosnode auth/session endpoints"})
+		writeJSON(w, 400, map[string]string{"detail": "TLS is required for logosnode auth/session endpoints"})
 		return
 	}
 	var input struct {

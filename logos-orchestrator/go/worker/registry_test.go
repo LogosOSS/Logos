@@ -148,7 +148,7 @@ func TestIdentityTransportAndExpiry(t *testing.T) {
 	req.RemoteAddr = "203.0.113.8:1234"
 	rec := httptest.NewRecorder()
 	a.auth(rec, req)
-	if rec.Code != 403 {
+	if rec.Code != 400 {
 		t.Fatal(rec.Code)
 	}
 	req.RemoteAddr = "10.1.2.3:1234"

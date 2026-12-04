@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +45,7 @@ type Snapshot struct {
 
 type Registry struct {
 	Capabilities CapabilityStore
+	ProbeLogs    ProbeWriter
 	StreamLimits StreamLimits
 	syncLocks    [32]sync.Mutex
 	mu           sync.Mutex
@@ -54,6 +56,8 @@ type Registry struct {
 
 type session struct {
 	catalogSynced bool
+	connected     time.Time
+	calibrating   bool
 	Snapshot
 	canCancel bool
 	conn      *websocket.Conn
@@ -66,6 +70,7 @@ type session struct {
 }
 
 type Frame struct {
+	Calibrating  *bool                      `json:"calibrating"`
 	Chunk        string                     `json:"chunk_b64"`
 	StatusCode   int                        `json:"status_code"`
 	Body         json.RawMessage            `json:"body"`
@@ -147,7 +152,7 @@ func (r *Registry) Consume(token string) (Admission, bool) {
 func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission) (*session, error) {
 	life, stop := context.WithCancelCause(ctx)
 	now := time.Now().UTC()
-	s := &session{Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
+	s := &session{connected: now, Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
 		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}, streams: map[string]*commandStream{}}
 	r.mu.Lock()
 	if err := r.conflict(a, now); err != nil {
@@ -224,6 +229,11 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 			s.stop(err)
 			return err
 		}
+		if frame.Type == "event" && r.ProbeLogs != nil {
+			if err := captureProbe(s.life, r.ProbeLogs, s.Provider, frame.Event); err != nil && s.life.Err() == nil {
+				log.Printf("record calibration probe for provider %d: %v", s.Provider, err)
+			}
+		}
 		if frame.Type == "hello" || frame.Type == "status" {
 			r.persistCapabilities(s)
 		}
@@ -238,6 +248,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 	}
 	switch f.Type {
 	case "hello", "status":
+		if f.Calibrating != nil {
+			s.calibrating = *f.Calibrating
+		}
 		if f.Type == "hello" && strings.TrimSpace(f.Worker) != "" {
 			s.Worker = strings.TrimSpace(f.Worker)
 		}

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 import httpx
 import psycopg2
@@ -23,9 +24,50 @@ async def serve_worker(socket):
     async for payload in socket:
         command = json.loads(payload)
         if command.get("type") == "command":
+            result = {}
+            if command.get("action") == "get_calibration_log":
+                if command["params"]["model_name"] != "fixture/probe":
+                    raise ValueError("unexpected worker log request")
+                result = {"log_text": "read from fixture worker"}
             await socket.send(
-                json.dumps({"type": "command_result", "cmd_id": command["cmd_id"], "success": True, "result": {}})
+                json.dumps({"type": "command_result", "cmd_id": command["cmd_id"], "success": True, "result": result})
             )
+
+
+async def check_registration(client):
+    payload = {
+        "logos_key": ADMIN["logos_key"],
+        "provider_name": " migration-registration-fixture ",
+        "privacy_level": "THIRD_PARTY_HARDWARE",
+    }
+    denied = await client.post(PREFIX + "register", json=payload | {"logos_key": "lg-e2e-developer-key"})
+    if denied.status_code != 403:
+        raise ValueError(f"unprivileged registration returned {denied.status_code}")
+    invalid = await client.post(PREFIX + "register", json=payload | {"privacy_level": "UNSPECIFIED"})
+    if invalid.status_code != 422:
+        raise ValueError("invalid privacy level accepted")
+    registered = await client.post(PREFIX + "register", json=payload)
+    registered.raise_for_status()
+    provider = registered.json()
+    with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as connection, connection.cursor() as cursor:
+        try:
+            cursor.execute(
+                """SELECT p.name,p.privacy_level FROM providers p JOIN logosnode_provider_keys k
+                           ON p.id=k.provider_id WHERE p.id=%s AND p.api_key=%s""",
+                (provider["provider_id"], provider["shared_key"]),
+            )
+            if cursor.fetchone() != ("migration-registration-fixture", "THIRD_PARTY_HARDWARE"):
+                raise ValueError("registration lost privacy or worker deployment inventory")
+            authenticated = await client.post(PREFIX + "auth", json={"shared_key": provider["shared_key"]})
+            authenticated.raise_for_status()
+            if authenticated.json()["worker_id"] != "migration-registration-fixture":
+                raise ValueError("registration issued an unusable shared key")
+        finally:
+            cursor.execute(
+                "DELETE FROM providers WHERE id=%s AND name='migration-registration-fixture' AND api_key=%s",
+                (provider["provider_id"], provider["shared_key"]),
+            )
+            connection.commit()
 
 
 async def check_service_credentials(client):
@@ -51,6 +93,57 @@ async def check_service_credentials(client):
     view = await client.get("/internal/model_health", headers=headers)
     if view.status_code not in (200, 503) or not isinstance(view.json()["models"], list):
         raise ValueError("internal model health view failed")
+
+
+async def check_diagnostics(client, socket):
+    headers = {"Authorization": "Bearer " + os.environ["LOGOS_INTERNAL_SECRET"]}
+    provider_status = await client.get("/internal/provider_status", headers=headers)
+    provider_status.raise_for_status()
+    nodes = [node for node in provider_status.json()["providers"] if node["provider_id"] == ADMIN["provider_id"]]
+    if (
+        len(nodes) != 1
+        or not nodes[0]["connected"]
+        or nodes[0]["connection_state"] != "online"
+        or not nodes[0]["connected_at"]
+    ):
+        raise ValueError("online worker missing in internal inventory")
+    observed_at = datetime.now(timezone.utc).isoformat()
+    marker = "recorded details " + observed_at
+    await socket.send(
+        json.dumps(
+            {
+                "type": "event",
+                "event": {
+                    "event": "calibration_probe_log",
+                    "model": "fixture/probe",
+                    "timestamp": observed_at,
+                    "details": json.dumps(
+                        {"success": False, "stages": ["load"], "error": "probe failed", "log_text": marker}
+                    ),
+                },
+            }
+        )
+    )
+    for _ in range(100):
+        logs = await client.get(
+            "/internal/calibration_probe_logs", params={"model_name": "fixture/probe"}, headers=headers
+        )
+        logs.raise_for_status()
+        matching = [row for row in logs.json()["logs"] if row["provider_id"] == ADMIN["provider_id"]]
+        if matching and matching[0]["log_text"] == marker:
+            if matching[0]["stages"] != ["load"] or "log_text" in matching[0]["summary"]:
+                raise ValueError("calibration log metadata mismatch")
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise ValueError("worker event was not persisted")
+    live = await client.get(
+        "/internal/calibration_probe_logs/fetch",
+        params={"provider_id": ADMIN["provider_id"], "model_name": "fixture/probe"},
+        headers=headers,
+    )
+    if live.status_code != 200 or live.json() != {"log_text": "read from fixture worker"}:
+        raise ValueError(f"reading a log from the active worker failed with {live.status_code}")
 
 
 async def run():
@@ -83,7 +176,9 @@ async def run():
                 raise RuntimeError("missing first status")
             if (await client.post(PREFIX + "status", json=ADMIN | {"logos_key": "ordinary"})).status_code != 403:
                 raise ValueError("unprivileged status request accepted")
+            await check_registration(client)
             await check_service_credentials(client)
+            await check_diagnostics(client, socket)
             measures = {}
 
             async def request(path):

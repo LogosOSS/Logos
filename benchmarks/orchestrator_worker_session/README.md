@@ -20,3 +20,7 @@ python3 benchmarks/orchestrator_worker_session/measure.py --base cfd5f149ea230b5
   --network "$INTERNAL_NETWORK" --python-image "$PYTHON_IMAGE" --go-image "$GO_IMAGE" \
   --cores 8,9 --client-cores 10,11 --output /tmp/orchestrator-worker-replay
 ```
+
+The diagnostics replay adds three correctness checks before timing the reads. The active GPU appears online in the operator inventory, a timestamped probe event is persisted with its stages, and a live log is fetched from the same worker over its WebSocket. The client ran these checks against both processes in all six runs. Status, devices and lane p95 were respectively 5.554 → 3.388, 6.109 → 3.453 and 6.539 → 3.388 ms. [Diagnostics comparison](results/with-diagnostics/results.json) · [Request samples](results/with-diagnostics/samples.json.gz)
+
+The registration contract creates a provider with an explicit third-party hardware privacy level, authenticates it with the issued secret and verifies the deployment inventory row. An ordinary developer key is denied and an unrecognized privacy level is rejected. Six fresh container runs exercised this contract alongside the diagnostics checks. [Registration comparison](results/registration/results.json) · [Request samples](results/registration/samples.json.gz)
