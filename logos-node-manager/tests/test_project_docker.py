@@ -198,12 +198,23 @@ def test_the_images_that_run_are_kept_under_the_rollback_tag(settings):
     ]
 
 
-def test_images_that_run_under_the_rollback_tag_do_not_name_the_version(settings):
-    docker, _ = project_with(settings, ok())
+def test_a_project_that_a_rollback_started_names_no_version(settings):
+    # The Logos images run under the rollback tag; the proxy and the cache keep tags that name no release.
+    docker, runner = project_with(settings, ok(), ok(), ok(), ok())
+    containers = [
+        ran("logos-orchestrator", f"registry.example/logos/logos-orchestrator:{ROLLBACK_TAG}", "sha256:orch"),
+        ran("logos-webservice", f"registry.example/logos/logos-webservice:{ROLLBACK_TAG}", "sha256:web"),
+        ran("traefik", "traefik:v3.8.0", "sha256:proxy"),
+        ran("valkey", f"valkey/valkey:9.2.1-alpine@sha256:{'a' * 64}", "sha256:cache"),
+    ]
 
-    kept = docker.keep_for_rollback([ran("logos-orchestrator", f"logos-orchestrator:{ROLLBACK_TAG}", "sha256:orch")])
-
-    assert kept is None
+    assert docker.keep_for_rollback(containers) is None
+    assert [call[0] for call in runner.calls] == [
+        ("docker", "tag", "sha256:orch", f"registry.example/logos/logos-orchestrator:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:web", f"registry.example/logos/logos-webservice:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:proxy", f"traefik:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:cache", f"valkey/valkey:{ROLLBACK_TAG}"),
+    ]
 
 
 def test_an_image_that_cannot_be_kept_is_an_error(settings):

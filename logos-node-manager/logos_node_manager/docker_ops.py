@@ -453,17 +453,22 @@ class ProjectDocker(Docker):
 
         With ``IMAGE_TAG`` set to ``ROLLBACK_TAG``, the compose file that ran before then names exactly these images,
         also when the tag they ran under has moved on since (``latest``). An image of a service that does not use
-        ``IMAGE_TAG`` gets the tag too, which changes nothing for it. Raises ``DockerError`` if an image cannot be
-        tagged.
+        ``IMAGE_TAG`` gets the tag too, which changes nothing for it. A container that already runs under
+        ``ROLLBACK_TAG`` was started by a rollback. The tag its release ran under is gone from the host, and the tags
+        of the services outside ``IMAGE_TAG`` name no release, so the result is then ``None``. Raises ``DockerError``
+        if an image cannot be tagged.
         """
         tagged: dict[str, str] = {}
         ran_tags: Counter[str] = Counter()
+        started_by_rollback = False
         for container in containers:
             info = container.info
             name, ran_tag = split_image_ref(info.image_ref)
             if not name or not info.image_id:
                 continue
-            if ran_tag and ran_tag != ROLLBACK_TAG:
+            if ran_tag == ROLLBACK_TAG:
+                started_by_rollback = True
+            elif ran_tag:
                 ran_tags[ran_tag] += 1
             if tagged.get(name, info.image_id) != info.image_id:
                 logger.warning("Two containers of %s run different images; the rollback keeps the last one", name)
@@ -475,7 +480,9 @@ class ProjectDocker(Docker):
             if not result.ok:
                 raise DockerError(f"the image {info.image_ref} could not be kept for a rollback: {result.tail()}")
             tagged[name] = info.image_id
-        return ran_tags.most_common(1)[0][0] if ran_tags else None
+        if started_by_rollback or not ran_tags:
+            return None
+        return ran_tags.most_common(1)[0][0]
 
     def missing_bind_sources(self, tag: str) -> list[str]:
         """The bind mounts of the project whose source Docker would refuse, as ``service: source``.

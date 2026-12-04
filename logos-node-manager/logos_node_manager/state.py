@@ -155,7 +155,7 @@ class Deployment:
     # that the deployment started from the ones that were there already.
     previous_container_ids: list[str] = field(default_factory=list)
     # Core host only: whether the images of those containers are kept under the rollback tag, and the tag most of them
-    # ran under. Without the kept images the core cannot roll back.
+    # ran under (empty when a rollback started them). Without the kept images the core cannot roll back.
     rollback_images_kept: bool = False
     previous_tag: str = ""
 
