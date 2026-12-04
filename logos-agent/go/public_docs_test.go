@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -64,6 +65,29 @@ func TestCorePublicDocumentationPinsExternalAssets(t *testing.T) {
 			hash, err := base64.StdEncoding.DecodeString(digest[1])
 			if err != nil || len(hash) != 48 {
 				t.Fatalf("%s contains an invalid SHA-384 digest: %s", path, tag)
+			}
+		}
+	}
+}
+
+func TestDocumentLinksResolveBehindTheProductionPrefix(t *testing.T) {
+	api := setup(t, fixtureStore{}, "/unused")
+	for _, test := range []struct{ path, tag, want string }{
+		{"/docs", `url: '([^']+)'`, "/openapi.json"},
+		{"/docs", `oauth2RedirectUrl: new URL\('([^']+)'`, "/docs/oauth2-redirect"},
+		{"/redoc", `spec-url="([^"]+)"`, "/openapi.json"},
+	} {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest("GET", test.path, nil))
+		match := regexp.MustCompile(test.tag).FindStringSubmatch(w.Body.String())
+		if len(match) != 2 {
+			t.Fatalf("%s lacks %s", test.path, test.tag)
+		}
+		for _, prefix := range []string{"", "/api/agent"} {
+			document := url.URL{Scheme: "https", Host: "docs.example", Path: prefix + test.path}
+			target, err := document.Parse(match[1])
+			if err != nil || target.Scheme != document.Scheme || target.Host != document.Host || target.Path != prefix+test.want {
+				t.Fatalf("%s resolves %s to %v: %v", document.String(), match[1], target, err)
 			}
 		}
 	}
