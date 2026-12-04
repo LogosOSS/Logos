@@ -343,6 +343,12 @@ On the Dev deployment workflow, select **save-quality-workload** to register ver
 To register it inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --save-quality-workload`.
 In **Edit schedule**, select the version 4 snapshot and choose **Apply dataset** to start its comparison series.
 
+To upgrade the Qwen pilot on **Hochbruegge VM2**, select **upgrade-quality-workload** in the Dev deployment workflow.
+For the same operation inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --upgrade-quality-workload`.
+The command selects version 4 only when the pilot still uses its exact frozen version 3 dataset.
+It preserves the automatic benchmark switch. The output shows the dataset before and after the check.
+If the schedule is busy, repeat the operation after the current benchmark finishes.
+
 ## Completion Notifications
 
 Logos records the measurements during each model block. A reused baseline keeps its original measurement ID.

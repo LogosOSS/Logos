@@ -47,18 +47,22 @@ def build_workload(model_id, *, functional_checks=False):
     return workloads.build_snapshot(rows, name, "synthetic")
 
 
+def _pilot_query(db):
+    return db.session.execute(
+        text(
+            "SELECT mp.id AS pair_id, m.id AS model_id FROM model_provider mp "
+            "JOIN models m ON m.id = mp.model_id JOIN providers p ON p.id = mp.provider_id "
+            "WHERE m.name = :model AND p.name = :worker"
+        ),
+        {"model": MODEL_NAME, "worker": WORKER_NAME},
+    )
+
+
 def install():
     if recent_requests.username():
         raise RuntimeError("The Dev pilot requires manually selected nightly requests")
     with DBManager() as db:
-        target = db.session.execute(
-            text(
-                "SELECT mp.id AS pair_id, m.id AS model_id FROM model_provider mp "
-                "JOIN models m ON m.id = mp.model_id JOIN providers p ON p.id = mp.provider_id "
-                "WHERE m.name = :model AND p.name = :worker"
-            ),
-            {"model": MODEL_NAME, "worker": WORKER_NAME},
-        ).one()
+        target = _pilot_query(db).one()
     pair_id = target.pair_id
     snapshot = build_workload(target.model_id)
     schedule = nightly_store.status(pair_id)
@@ -82,22 +86,69 @@ def install():
     )
 
 
-def save_quality_workload():
-    """Publish a selectable dataset without reading or changing the active schedule."""
+def save_quality_workload(*, upgrade=False):
+    """Register v4 in the dataset picker."""
     with DBManager() as db:
-        model_id = db.session.execute(
-            text("SELECT id FROM models WHERE name=:model"), {"model": MODEL_NAME}
-        ).scalar_one()
+        if upgrade:
+            target = _pilot_query(db).one_or_none()
+            if target is None:
+                print("Skipped Dev pilot upgrade. No matching Qwen model and Hochbruegge worker pair.")
+                return
+            model_id = target.model_id
+        else:
+            model_id = db.session.execute(
+                text("SELECT id FROM models WHERE name=:model"), {"model": MODEL_NAME}
+            ).scalar_one()
         snapshot = build_workload(model_id, functional_checks=True)
         workloads.save_snapshot(db, snapshot)
         db.session.commit()
-    print(f"Saved {snapshot['name']} ({snapshot['id']}). Select it in the benchmark schedule to use it.")
+    print(f"Saved {snapshot['name']} ({snapshot['id']}, {snapshot['request_count']} requests).")
+    if upgrade:
+        saved = workloads.load(snapshot["id"], model_id)
+        _upgrade_pilot(target.pair_id, build_workload(model_id), saved)
+
+
+def _upgrade_pilot(pair_id, v3, v4):
+    before = after = nightly_store.status(pair_id)
+    current = before["workload_id"]
+    enabled = before["enabled"]
+    if recent_requests.username():
+        result = "Skipped. This deployment selects recent requests."
+    elif current == v4["id"]:
+        result = "Already selected."
+    elif current != v3["id"]:
+        result = "Skipped. The selected dataset differs from the frozen v3."
+    else:
+        try:
+            after = nightly_store.set_enabled(
+                pair_id, enabled, expected=enabled, workload_id=v4["id"], expected_workload_id=v3["id"]
+            )
+        except ValueError:
+            after = nightly_store.status(pair_id)
+            result = "Skipped. The schedule changed or is busy."
+        else:
+            result = (
+                "Updated."
+                if after["workload_id"] == v4["id"] and after["enabled"] == enabled
+                else "The schedule changed after the update."
+            )
+
+    def selection(state):
+        workload = state["workload_id"]
+        versions = {v3["id"]: f"v3 ({v3['request_count']} requests)", v4["id"]: f"v4 ({v4['request_count']} requests)"}
+        name = versions.get(workload, "other dataset" if workload else "no dataset")
+        return f"{name}, enabled={state['enabled']}"
+
+    print(f"Dev pilot pair {pair_id}. {result} Before: {selection(before)}. After: {selection(after)}.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--save-quality-workload", action="store_true", help=save_quality_workload.__doc__)
-    if parser.parse_args().save_quality_workload:
-        save_quality_workload()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--save-quality-workload", action="store_true", help=save_quality_workload.__doc__)
+    mode.add_argument("--upgrade-quality-workload", action="store_true", help="Select v4 only for the frozen v3 pilot.")
+    args = parser.parse_args()
+    if args.save_quality_workload or args.upgrade_quality_workload:
+        save_quality_workload(upgrade=args.upgrade_quality_workload)
     else:
         install()
