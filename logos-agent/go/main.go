@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	moveSession(context.Context, int64, string, string) error
 	sessionCounts(context.Context) (map[string]int, error)
 	runner(context.Context) (*runnerStatus, error)
 	saveControls(context.Context, controlsUpdate, string) error

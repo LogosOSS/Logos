@@ -169,7 +169,7 @@ func decodeWrite(body io.Reader, op string) (workerWrite, error) {
 	return workerWrite{key, op, fmt.Sprintf("%x", sha256.Sum256([]byte(encoded.String()))), issued, args}, nil
 }
 
-var receiptOperations = map[string]bool{"add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
+var receiptOperations = map[string]bool{"record_session_activity": true, "add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
 	"set_agent_inference_grant": true, "clear_agent_inference_client_tag": true, "archive_workspace": true, "set_workspace_base_branch": true, "claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
 var eventKinds = map[string]bool{"log": true, "status": true, "pull_request": true, "deploy": true, "screenshot": true, "capacity": true, "error": true}
 
@@ -200,6 +200,8 @@ func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrit
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO agent_events(session_id,kind,payload) VALUES ($1,$2,$3::jsonb)", id, kind, string(data))
 		return id, err
+	case "record_session_activity":
+		err = recordActivity(ctx, tx, worker, id, args)
 	case "record_reply_attempt":
 		delivered, ok := boolArg(args["delivered"])
 		if len(args) != 2 || !ok {

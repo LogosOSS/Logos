@@ -190,3 +190,45 @@ func executeWrite(ctx context.Context, tx *sql.Tx, worker string, call workerWri
 	ring, err := runMutation(ctx, tx, worker, call)
 	return json.RawMessage("null"), ring, err
 }
+
+func recordActivity(ctx context.Context, tx *sql.Tx, worker string, id int64, args map[string]any) error {
+	if len(args) != 5 {
+		return errArguments
+	}
+	var values [3]*int64
+	for i, name := range []string{"count", "percent", "elapsed"} {
+		v, provided := args[name]
+		if !provided {
+			return errArguments
+		}
+		if v != nil {
+			n, ok := intArg(v)
+			if !ok {
+				return errArguments
+			}
+			values[i] = &n
+		}
+	}
+	v, provided := args["reported"]
+	if !provided {
+		return errArguments
+	}
+	var report *time.Time
+	if v != nil {
+		raw, ok := v.(string)
+		if !ok {
+			return errArguments
+		}
+		when, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return errArguments
+		}
+		report = &when
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE agent_sessions SET subagent_count=greatest(subagent_count,$1::int),
+ progress_percent=CASE WHEN $4::timestamptz IS NOT NULL AND (progress_reported_at IS NULL OR progress_reported_at<$4) THEN $2::int ELSE progress_percent END,
+ progress_active_s=CASE WHEN $4::timestamptz IS NOT NULL AND (progress_reported_at IS NULL OR progress_reported_at<$4) THEN $3::int ELSE progress_active_s END,
+ progress_reported_at=greatest(progress_reported_at,$4)
+ WHERE id=$5 AND worker_id=$6 AND (($1::int IS NOT NULL AND (subagent_count IS NULL OR subagent_count<$1)) OR ($4::timestamptz IS NOT NULL AND (progress_reported_at IS NULL OR progress_reported_at<$4)))`, values[0], values[1], values[2], report, id, worker)
+	return err
+}
