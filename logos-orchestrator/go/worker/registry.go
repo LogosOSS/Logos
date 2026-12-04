@@ -45,6 +45,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	unloadStamp                  int64
 	planner                      residencyPolicy
 	demand                       map[string]*modelDemand
 	prefix                       prefixCache
@@ -389,6 +390,10 @@ func (r *Registry) command(ctx context.Context, provider int64, action string, p
 }
 
 func (r *Registry) commandGuarded(ctx context.Context, provider int64, action string, params map[string]any, expected *session, allow func() bool) (Frame, error) {
+	return r.commandObserved(ctx, provider, action, params, expected, allow, nil)
+}
+
+func (r *Registry) commandObserved(ctx context.Context, provider int64, action string, params map[string]any, expected *session, allow func() bool, sent func()) (Frame, error) {
 	id := randomID()
 	if params == nil {
 		params = map[string]any{}
@@ -418,8 +423,26 @@ func (r *Registry) commandGuarded(ctx context.Context, provider int64, action st
 	if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
 		return Frame{}, err
 	}
+	if sent != nil {
+		sent()
+	}
 	select {
 	case frame := <-result:
+		// A transport-successful reply may still be a rejected worker action.
+		if frame.Success && len(frame.Result) > 0 {
+			var rejection struct {
+				OK     *bool    `json:"ok"`
+				Error  string   `json:"error"`
+				Errors []string `json:"errors"`
+				Reason string   `json:"reason_code"`
+			}
+			if json.Unmarshal(frame.Result, &rejection) == nil && rejection.OK != nil && !*rejection.OK {
+				frame.Success, frame.Error, frame.Errors, frame.Reason = false, rejection.Error, rejection.Errors, rejection.Reason
+				if frame.Error == "" {
+					frame.Error = "worker refused '" + action + "'"
+				}
+			}
+		}
 		return frame, nil
 	case <-s.life.Done():
 		return Frame{}, context.Cause(s.life)

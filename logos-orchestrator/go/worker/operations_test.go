@@ -69,6 +69,10 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := t.Context()
+	var current string
+	if e = db.QueryRowContext(ctx, "SELECT current_database()").Scan(&current); e != nil || current != "logos_orchestrator_test" && !strings.HasPrefix(current, "logos_ops_check_") {
+		t.Fatalf("use a disposable operator database: %s %v", current, e)
+	}
 	var id int64
 	if e = db.QueryRowContext(ctx, `INSERT INTO providers(name,auth_name,auth_format) VALUES($1,'','{}') RETURNING id`, "operator-"+randomID()).Scan(&id); e != nil {
 		t.Fatal(e)
@@ -101,4 +105,22 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 	if rev, ok, e := store.ReplaceSettings(ctx, id, 0, nil, map[string]json.RawMessage{}); e != nil || rev != 1 || ok {
 		t.Fatal(rev, ok, e)
 	}
+	// A locked lane can appear in both its own and the whole-worker record.
+	// Preserve the earlier controller's scalar mark across concurrent attempts.
+	if _, e = db.ExecContext(ctx, `INSERT INTO lane_locks(provider_id,lane_id,restore_lanes) VALUES ($1,'*','{"l":{"lane_config":{"model":"a"},"unloading":1}}'), ($1,'l','{"l":{"lane_config":{"model":"a"},"unloading":1}}')`, id); e != nil {
+		t.Fatal(e)
+	}
+	for _, step := range []struct {
+		stamp float64
+		add   bool
+	}{{2, true}, {3, true}, {2, false}, {2, false}} {
+		if e = store.MarkUnload(ctx, id, "l", step.stamp, step.add); e != nil {
+			t.Fatal(e)
+		}
+	}
+	var count int
+	if e = db.QueryRowContext(ctx, `SELECT count(*) FROM lane_locks WHERE provider_id=$1 AND restore_lanes->'l'->'unloading'='[1,3]'::jsonb AND restore_lanes->'l'->'lane_config'->>'model'='a'`, id).Scan(&count); e != nil || count != 2 {
+		t.Fatal(count, e)
+	}
+
 }

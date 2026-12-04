@@ -182,17 +182,5 @@ func (a *API) laneAction(w http.ResponseWriter, r *http.Request, action string, 
 	if len(reply.Result) == 0 {
 		reply.Result = json.RawMessage("{}")
 	}
-	var outcome struct {
-		OK    *bool   `json:"ok"`
-		Error *string `json:"error"`
-	}
-	if json.Unmarshal(reply.Result, &outcome) == nil && outcome.OK != nil && !*outcome.OK {
-		message := "worker refused '" + action + "'"
-		if outcome.Error != nil {
-			message = *outcome.Error
-		}
-		writeJSON(w, 502, map[string]string{"error": message})
-		return
-	}
 	writeJSON(w, 200, reply.Result)
 }

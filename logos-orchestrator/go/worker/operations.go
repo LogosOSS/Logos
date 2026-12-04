@@ -17,6 +17,7 @@ import (
 )
 
 type operatorStore interface {
+	MarkUnload(context.Context, int64, string, float64, bool) error
 	Config(context.Context, int64) (NodeConfig, error)
 	Settings(context.Context, int64) (NodeSettings, error)
 	ReplaceConfig(context.Context, int64, int64, *int64, []ConfigEntry) (int64, bool, error)
@@ -32,6 +33,9 @@ type Operations struct {
 const operatorNode = "POST /internal/logosnode/"
 
 func (o Operations) Routes(m *http.ServeMux) {
+	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain"} {
+		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, r *http.Request) { o.laneCall(w, r, cmd) })
+	}
 	for _, kind := range []string{"node_config", "node_settings"} {
 		for _, action := range []string{"get", "replace"} {
 			m.HandleFunc(operatorNode+kind+"/"+action, func(w http.ResponseWriter, r *http.Request) { o.configuration(w, r, kind, action == "replace") })
