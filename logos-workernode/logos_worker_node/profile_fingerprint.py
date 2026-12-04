@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from typing import Any, Iterable
 
 from logos_worker_node.gpu_slice import parse_gpu_indices
@@ -30,6 +31,7 @@ SELECTION_KEYS = frozenset({"kv_cache_memory_bytes", "max_model_len", "tensor_pa
 # A KV size a calibration is pinned to; unlike the pick above, it shapes the
 # measurement and therefore belongs to the key.
 CALIBRATION_KV_KEY = "calibration_kv_cache_memory_bytes"
+CALIBRATION_CONTEXT_KEY = "calibration_fixed_max_model_len"
 # Launch-contract revision for CUDA probes with prefix caching disabled.
 # These profiles are valid only when the negative CLI flag is explicit;
 # unaffected default/true and Metal plans retain their existing keys.
@@ -75,7 +77,7 @@ def config_fingerprint(plan: dict[str, Any]) -> str:
 def calibration_plan(plan: dict[str, Any], *, keep_tensor_parallel: bool = False) -> dict[str, Any]:
     """The plan a calibration measures: the full range, whatever the lane is set to.
 
-    A KV size to pin the measurement to comes only from ``CALIBRATION_KV_KEY``.
+    Separate measurement pins select one KV size and, optionally, its exact context.
     The tensor-parallel search drops the chosen size once, before it starts; each
     attempt of that search then keeps the size it was given (``keep_tensor_parallel``).
     """
@@ -84,6 +86,13 @@ def calibration_plan(plan: dict[str, Any], *, keep_tensor_parallel: bool = False
     pinned = plan.get(CALIBRATION_KV_KEY)
     if pinned:
         measured["kv_cache_memory_bytes"] = pinned
+    if CALIBRATION_CONTEXT_KEY in plan:
+        context = plan[CALIBRATION_CONTEXT_KEY]
+        if not isinstance(pinned, str) or not re.fullmatch(r"[1-9][0-9]*[MG]", pinned):
+            raise ValueError(f"{CALIBRATION_CONTEXT_KEY} requires {CALIBRATION_KV_KEY} in whole MiB (M) or GiB (G)")
+        if type(context) is not int or context < 0:
+            raise ValueError(f"{CALIBRATION_CONTEXT_KEY} must be a nonnegative integer (0 for auto)")
+        measured["max_model_len"] = context
     return measured
 
 

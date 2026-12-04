@@ -55,6 +55,8 @@ def calibration_config(cfg):
         "enable_prompt_tokens_details": False,
         "reasoning_parser": "none",
     }
+    overrides["calibration_kv_cache_memory_bytes"] = args.kv_cache_memory_bytes
+    overrides["calibration_fixed_max_model_len"] = overrides["max_model_len"]
     if cfg.api_server == "rust":
         extra.append("--language-model-only")
         overrides["env_overrides"] = {RUST_SERVER_ENV: "1"}

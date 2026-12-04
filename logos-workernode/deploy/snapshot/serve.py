@@ -250,7 +250,11 @@ def serving_pod(cfg, fingerprint, worker_image, worker_secret, state_claim, cali
                 "model": cfg.model,
                 "num_parallel": 1,
                 "vllm_config": {
-                    **settings,
+                    **{
+                        k: v
+                        for k, v in settings.items()
+                        if k not in ("calibration_kv_cache_memory_bytes", "calibration_fixed_max_model_len")
+                    },
                     "tensor_parallel_size": capability["tensor_parallel_size"],
                     "kv_cache_memory_bytes": capability["kv_cache_memory_bytes"],
                 },

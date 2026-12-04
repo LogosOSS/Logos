@@ -242,6 +242,8 @@ class ModelProfileRecord:
     # The lane spawner reuses this so production matches the configuration that
     # actually passed the binary search.
     calibration_max_model_len: int | None = None
+    # Context reported by a live, single-point calibration.
+    fixed_calibration_context: int | None = None
     # --max-num-seqs that calibration auto-injected for a hybrid Mamba/SSM
     # model whose state-cache block pool was smaller than vLLM's default 1024
     # (see vllm_compat.py's _extract_vllm_max_num_seqs_suggestion). None = no
@@ -1239,7 +1241,7 @@ def _awaits_snapshot(profile: ModelProfileRecord) -> bool:
 # stale value would hide that (it would also survive an enable_sleep_mode flip
 # back to true). For every other field None means "not measured" and keeps
 # what is already known.
-_PROBE_OWNED_PROFILE_FIELDS = frozenset({"sleeping_residual_mb"})
+_PROBE_OWNED_PROFILE_FIELDS = frozenset({"sleeping_residual_mb", "fixed_calibration_context"})
 
 
 def merge_profile(prior: dict[str, Any] | None, measured: dict[str, Any]) -> dict[str, Any]:

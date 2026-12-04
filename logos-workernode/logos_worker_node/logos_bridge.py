@@ -2246,6 +2246,13 @@ class LogosBridgeClient:
                 and profile.max_kv_cache_mb is not None
                 and profile.min_kv_cache_mb > 0
                 and profile.min_kv_cache_mb == profile.max_kv_cache_mb
+                and not (
+                    type(profile.fixed_calibration_context) is int
+                    and profile.fixed_calibration_context > 0
+                    and profile.calibrated_kv_mb == profile.min_kv_cache_mb
+                    and profile.kv_cache_to_max_model_len_pairs
+                    == [{"kv_mb": profile.calibrated_kv_mb, "max_model_len": profile.fixed_calibration_context}]
+                )
             )
             needs_calib = (
                 profile is None
@@ -2357,6 +2364,7 @@ class LogosBridgeClient:
                 _READY_TIMEOUT_S,
                 _plan_needs_gpu_pin,
                 calibrate_with_tp_escalation,
+                calibration_gpu_selector,
                 extract_revision_arg,
                 result_to_profile_dict,
             )
@@ -2390,7 +2398,9 @@ class LogosBridgeClient:
             if not metal:
                 for model_name in models:
                     plan = plan_by_model.get(model_name, {})
-                    pin = str(plan.get("gpu_devices") or "")
+                    pin = calibration_gpu_selector(plan)
+                    if pin and pin != plan.get("gpu_devices"):
+                        plan_by_model[model_name] = {**plan, "gpu_devices": pin}
                     overrides = plan.get("env_overrides") or {}
                     if overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID":
                         raise RuntimeError(f"Calibration GPU ordering is not confirmed for {model_name}")

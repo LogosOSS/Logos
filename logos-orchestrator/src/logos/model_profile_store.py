@@ -30,6 +30,7 @@ CALIBRATION_FIELDS = frozenset(
         "max_kv_cache_mb",
         "kv_cache_to_max_model_len_pairs",
         "calibration_max_model_len",
+        "fixed_calibration_context",
         "calibration_max_num_seqs",
         "tensor_parallel_size",
         "enforce_eager_at_calibration",
@@ -95,12 +96,19 @@ def profile_needs_calibration(profile: Mapping[str, Any] | None, *, metal: bool 
         return False
     sleep_na = metal or bool(profile.get("sleep_mode_disabled"))
     min_kv, max_kv = profile.get("min_kv_cache_mb"), profile.get("max_kv_cache_mb")
+    fixed_context = profile.get("fixed_calibration_context")
     collapsed_envelope = (
         profile.get("residency_source") == "calibrated"
         and min_kv is not None
         and max_kv is not None
         and min_kv > 0
         and min_kv == max_kv
+        and not (
+            type(fixed_context) is int
+            and fixed_context > 0
+            and profile.get("calibrated_kv_mb") == min_kv
+            and profile.get("kv_cache_to_max_model_len_pairs") == [{"kv_mb": min_kv, "max_model_len": fixed_context}]
+        )
     )
     return (
         # Only a calibration counts; anything else stays a candidate.

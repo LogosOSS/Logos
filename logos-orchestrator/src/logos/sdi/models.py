@@ -368,6 +368,7 @@ class ModelProfile:
     base_residency_mb: Optional[float] = None
     kv_budget_mb: Optional[float] = None
     calibrated_kv_mb: Optional[float] = None
+    fixed_calibration_context: Optional[int] = None
     calibration_stale: Optional[bool] = None
     calibration_unsupported: Optional[bool] = None
     # KV cache envelope discovered by calibration on the worker's hardware.
