@@ -94,7 +94,8 @@ func serve(ctx context.Context, listener net.Listener) error {
 	case err := <-serving:
 		return err
 	case <-ctx.Done():
-		return server.Shutdown(context.Background())
+		// Active inference streams drain while Docker enforces the deployment grace period.
+		return server.Shutdown(context.WithoutCancel(ctx))
 	}
 }
 
