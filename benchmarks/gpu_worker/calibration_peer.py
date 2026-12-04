@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request, WebSocket
-
 from peer import MODEL, PREFIX, worker
 
 app = FastAPI()
