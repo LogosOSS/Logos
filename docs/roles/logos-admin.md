@@ -1380,6 +1380,39 @@ Each request needs a `Content-Length` header. A request without it gets 411. A r
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
 
+### Link a configuration repository
+
+The model reads files only in a repository checkout. An image with a registered repository gets the checkout
+of that repository. Upstream images such as `postgres` and host packages have no repository of their own. For
+these findings, the model can read the repository that holds the fleet's deployment configuration, for example
+compose files and firewall rules. It can then answer many questions itself, such as which services hold the
+credentials of a database.
+
+The configuration repository is the repository linked on the security ingest team:
+
+1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions with this checkout
+   then use local models only.
+3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
+4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
+   not an application.
+
+Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. If the
+team allows cloud providers and the coding agent is on, fleet sessions can send the repository content to an
+allowed cloud model.
+
+The session clones the repository with the deploy key before the model starts. The model never gets the key,
+and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
+session fails, and the finding is rated again later.
+
+Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
+say where the configuration of each compose project is. The model reads this file first. The file describes
+the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
+the reported facts count.
+
+A push to the repository does not cause new ratings. Each rating records the commit that the model read.
+
 ### Standing fact routes
 
 `GET /security/fleet/notes` lists the standing facts with the hosts that each one matches now.

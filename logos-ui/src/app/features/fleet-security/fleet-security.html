@@ -8,6 +8,7 @@
   @if (error()) { <p role="alert" class="notice danger">{{ error() }}</p> }
   @if (loading()) { <p role="status">Loading fleet security…</p> }
   @if (data(); as overview) {
+    @if (configurationText(overview); as text) { <p class="configuration">{{ text }}</p> }
     <section class="metrics" aria-label="Fleet totals">
       <div class="metric urgent"><span>Critical hosts</span><strong>{{ overview.counts.critical }}</strong><small>Urgent or unconfirmed findings</small></div>
       <div class="metric"><span>Relevant hosts</span><strong>{{ overview.counts.relevant }}</strong><small>Affected, lower impact as deployed</small></div>
