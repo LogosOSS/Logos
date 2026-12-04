@@ -1391,27 +1391,29 @@ credentials of a database.
 The configuration repository is the repository linked on the security ingest team:
 
 1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
-2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions with this checkout
-   then use local models only.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions run on local
+   models in any case; the setting keeps it that way for everything else that uses the team.
 3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
 4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
    not an application.
 
 Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
-why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. If the
-team allows cloud providers and the coding agent is on, fleet sessions can send the repository content to an
-allowed cloud model.
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. The
+settings of the link for the coding agent, such as internet access and comments, do not apply to fleet
+sessions. These sessions have no internet access and do not use GitHub.
 
 The session clones the repository with the deploy key before the model starts. The model never gets the key,
 and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
-session fails, and the finding is rated again later.
+session fails, and the finding is rated again later. The session never clones the repository in another way.
 
 Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
 say where the configuration of each compose project is. The model reads this file first. The file describes
 the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
 the reported facts count.
 
-A push to the repository does not cause new ratings. Each rating records the commit that the model read.
+A push to the repository does not cause new ratings, and neither does linking it. Each rating records the
+commit that the model read. Findings get the checkout when the model rates them again, for example after their
+evidence changes.
 
 ### Standing fact routes
 

@@ -384,8 +384,15 @@ def _fork_environment(push_repo_slug: str | None) -> dict[str, str]:
 
 
 def _uses_repository_sandbox(session: dict[str, Any]) -> bool:
-    """Whether a session works on a linked repository (cache, proxy, GitHub requests)."""
-    return bool(session.get("repo_slug")) and session.get("team_repository_id") is not None
+    """Whether a session works on a linked repository (cache, proxy, GitHub requests).
+
+    Never a fleet session: it holds the whole fleet's evidence, and its link only supplies a checkout.
+    """
+    return (
+        bool(session.get("repo_slug"))
+        and session.get("team_repository_id") is not None
+        and session.get("trigger_kind") != "security-fleet"
+    )
 
 
 def container_name(session_id: int) -> str:
@@ -1066,7 +1073,7 @@ class SessionManager:
         """Carry out what the given sessions asked of GitHub (see github_broker)."""
         for session in sessions:
             link = session.get("team_repository_id")
-            if link is None or not session.get("repo_slug"):
+            if link is None or not session.get("repo_slug") or session.get("trigger_kind") == "security-fleet":
                 # The platform repository's sessions answer through the
                 # runner's settlement only, as they always have.
                 continue
@@ -2425,8 +2432,11 @@ class SessionManager:
         no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
         # Fleet evidence with the fleet's configuration repository: cloned
         # with that link's read-only deploy key, never with the bot token.
-        fleet_configuration = (
-            str(session.get("trigger_kind") or "") == "security-fleet" and session.get("team_repository_id") is not None
+        # The trigger_ref marks it even after the link is deleted and its
+        # team_repository_id is NULL; the key request then fails closed.
+        fleet_configuration = str(session.get("trigger_kind") or "") == "security-fleet" and (
+            session.get("team_repository_id") is not None
+            or str(session.get("trigger_ref") or "").endswith(":configuration")
         )
         push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
@@ -2493,9 +2503,11 @@ class SessionManager:
         elif fleet_configuration:
             from . import repo_credentials
 
-            pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
+            pem = None
+            if session.get("team_repository_id") is not None:
+                pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
             if not pem:
-                raise RuntimeError("the fleet configuration repository has no usable deploy key")
+                raise RuntimeError("the fleet configuration repository changed or has no usable deploy key")
             env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
             key_runner_path = state_dir(int(session["id"])) / "deploy_key"
             repo_credentials.write_deploy_key_file(pem, key_runner_path)

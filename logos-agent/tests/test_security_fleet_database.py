@@ -2138,8 +2138,11 @@ async def test_batches_without_a_repository_get_the_configuration_checkout(datab
     own, without, host = await queued_sessions(database)
     assert (own.repo_slug, own.team_repository_id) == ("example-org/image-source", None)
     assert task_snapshot(own)["checkout_kind"] == "image_source"
+    assert not own.trigger_ref.endswith(":configuration")
     for session in (without, host):
         assert (session.repo_url, session.repo_slug, session.team_repository_id) == (CONFIG_URL, CONFIG_SLUG, link_id)
+        # Survives the link being deleted, which sets team_repository_id to NULL.
+        assert session.trigger_ref == f"security-fleet:{session.trigger_ref.split(':')[1]}:{session.id}:configuration"
         assert session.no_push and session.verification_command is None and session.base_branch == "production"
         assert task_snapshot(session)["checkout"] == CONFIG_SLUG
         assert task_snapshot(session)["checkout_kind"] == "deployment_configuration"

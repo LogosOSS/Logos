@@ -28,6 +28,7 @@ from .security_incidents import ACTIVE
 logger = logging.getLogger(__name__)
 
 TRIGGER_KIND = "security-fleet"
+CONFIGURATION_REF = ":configuration"
 CREATED_BY = "LogosOSSAgent (security)"
 SNAPSHOT = "\nEvidence snapshot:\n"
 
@@ -394,7 +395,10 @@ async def queue_batch(batch: dict) -> None:
                 "task": task,
                 "by": CREATED_BY,
                 "kind": TRIGGER_KIND,
-                "ref": f"{TRIGGER_KIND}:{ids[0]}:{session_id}",
+                # The suffix marks a configuration checkout even after the link is deleted, which
+                # sets the session's team_repository_id to NULL: such a session then fails closed.
+                "ref": f"{TRIGGER_KIND}:{ids[0]}:{session_id}"
+                + (CONFIGURATION_REF if checkout and checkout.kind == "deployment_configuration" else ""),
                 "url": checkout.repo_url if checkout else None,
                 "slug": checkout.repo_slug if checkout else None,
                 "verification_command": checkout.verification_command if checkout else None,
