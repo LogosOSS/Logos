@@ -78,3 +78,28 @@ func (r *Registry) CanProposeNightly(excluded, provider int64, model string) boo
 	}
 	return false
 }
+
+// HoldTemporaryLoad shares the existing cold-load slot with residency and manual
+// loading. Keep it until the new lane is visible so two loaders cannot spend the
+// same available host memory before the next worker status.
+func (b *BenchmarkReservation) HoldTemporaryLoad() (func(), error) {
+	r, s := b.r, b.s
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[s.Provider] != s || s.benchmark != b || b.owner >= 0 || b.lane == "" {
+		return nil, ErrBenchmarkOwner
+	}
+	if s.cold != nil || s.residency.action != nil {
+		return nil, ErrBenchmarkBusy
+	}
+	claim := &coldProposal{action: "add_lane", model: b.model, lane: b.lane}
+	s.cold = claim
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s.cold == claim {
+			s.cold = nil
+			r.wakeScheduler()
+		}
+	}, nil
+}

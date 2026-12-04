@@ -33,3 +33,25 @@ func (a *API) temporaryLane(ctx context.Context, t target, runtime data) (data, 
 	}
 	return a.Registry.NightlyLaneConfig(ctx, t.Provider, t.Name, id)
 }
+
+// A newly added replica can grow to the measured high-water mark of any
+// awake sibling. Older workers lacking /proc/meminfo retain GPU-only admission.
+func temporaryFits(rt data, model string) bool {
+	host := obj(rt["host_memory"])
+	available, known := number(host["available_mb"])
+	if host["source"] != "proc-meminfo" || !known {
+		return true
+	}
+	profile := obj(sub(rt, "model_profiles", model))
+	projected := positive(profile["host_ram_mb"])
+	if projected == 0 {
+		projected = positive(profile["disk_size_bytes"]) / (1 << 20)
+	}
+	for _, v := range arr(rt["lanes"]) {
+		l := obj(v)
+		if l["model"] == model && l["sleep_state"] != "sleeping" && l["runtime_state"] != "sleeping" {
+			projected = max(projected, positive(l["host_ram_mb"]))
+		}
+	}
+	return projected == 0 || projected <= available-4096
+}

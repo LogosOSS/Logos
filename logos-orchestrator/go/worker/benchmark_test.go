@@ -88,3 +88,38 @@ func TestBenchmarkBookingDrainsBeforeMeasurementAndRejectsLateRelease(t *testing
 		t.Fatal("expired benchmark access on new connection", e)
 	}
 }
+
+func TestTemporaryBenchmarkAndProductionShareColdLoadSlot(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	s := &session{Snapshot: Snapshot{Provider: 17, ID: "local", Heartbeat: time.Now(), HasStatus: true}}
+	r.sessions[17] = s
+	hold, e := r.ReserveBenchmark(17, "local", "demo", -5, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer hold.Release()
+	if e = hold.Pin("temporary"); e != nil {
+		t.Fatal(e)
+	}
+	s.cold = &coldProposal{model: "production"}
+	if _, e = hold.HoldTemporaryLoad(); !errors.Is(e, ErrBenchmarkBusy) {
+		t.Fatal(e)
+	}
+	s.cold = nil
+	end, e := hold.HoldTemporaryLoad()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if s.cold.model != "demo" || s.cold.lane != "temporary" {
+		t.Fatal(s.cold)
+	}
+	end()
+	if s.cold != nil {
+		t.Fatal("cold-load slot retained after lane readiness")
+	}
+	s.cold = &coldProposal{model: "production"}
+	end()
+	if s.cold == nil {
+		t.Fatal("late cleanup released another load")
+	}
+}

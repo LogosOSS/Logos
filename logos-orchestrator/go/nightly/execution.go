@@ -402,6 +402,24 @@ func (x *execution) prepare(ctx context.Context) (data, data, bool, error) {
 		return nil, nil, false, e
 	}
 	if temporary {
+		release, err := x.hold.HoldTemporaryLoad()
+		if errors.Is(err, worker.ErrBenchmarkBusy) {
+			return nil, nil, false, refused{"nightly_gpu_budget", "Another worker load still holds the available host memory"}
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
+		defer release()
+		r, e = x.call(ctx, "get_runtime", nil)
+		if e != nil {
+			return nil, nil, false, e
+		}
+		if !healthyRuntime(r) {
+			return nil, nil, false, errors.New("worker cannot confirm current host memory")
+		}
+		if !temporaryFits(r, model) {
+			return nil, nil, false, refused{"nightly_gpu_budget", "Worker lacks host memory to safely load the benchmark model " + model}
+		}
 		params := maps.Clone(config)
 		params["nightly_gpu_budget"] = true
 		reply, e := x.call(ctx, "add_lane", params)

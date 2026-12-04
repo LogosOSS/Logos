@@ -225,3 +225,28 @@ func TestOutboxRetriesAndDeduplicatesAndProposalDisclosesOnlyPerformance(t *test
 		t.Fatal(summary)
 	}
 }
+
+func TestTemporaryWorkerHostBudgetAndPersistedCapacityDenial(t *testing.T) {
+	rt := data{"host_memory": data{"source": "proc-meminfo", "available_mb": 6000}, "model_profiles": data{"demo": data{"disk_size_bytes": 1000 << 20}}, "lanes": []any{data{"model": "demo", "sleep_state": "sleeping", "host_ram_mb": 8000}, data{"model": "other", "host_ram_mb": 6000}}}
+	if !temporaryFits(rt, "demo") {
+		t.Fatal("counted an unrelated or sleeping lane")
+	}
+	rt["lanes"] = append(arr(rt["lanes"]), data{"model": "demo", "host_ram_mb": 2400})
+	if temporaryFits(rt, "demo") {
+		t.Fatal("ignored observed awake PSS")
+	}
+	rt["host_memory"] = data{"source": "unavailable"}
+	if !temporaryFits(rt, "demo") {
+		t.Fatal("old workers cannot report host memory")
+	}
+	db := isolatedDB(t)
+	if _, e := db.Exec(`CREATE TABLE jobs (id int primary key,environment text,status text,error_message text,result_payload jsonb);
+	INSERT INTO jobs VALUES(1,'model-provider-benchmark','failed','not enough memory','{"failure":{"reason_code":"nightly_gpu_budget"}}')`); e != nil {
+		t.Fatal(e)
+	}
+	x := execution{api: &API{DB: db}}
+	_, e := x.jobResult(t.Context(), 1)
+	if r, ok := e.(refused); !ok || r.reason != "nightly_gpu_budget" {
+		t.Fatal(e)
+	}
+}

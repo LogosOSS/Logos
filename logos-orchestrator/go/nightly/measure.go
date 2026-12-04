@@ -13,12 +13,15 @@ import (
 func (x *execution) jobResult(ctx context.Context, id int64) (int64, error) {
 	var measurement sql.NullInt64
 	var state string
-	var info sql.NullString
-	e := x.api.DB.QueryRowContext(ctx, `SELECT status,(result_payload->>'benchmark_id')::int,error_message FROM jobs WHERE id=$1 AND environment='model-provider-benchmark'`, id).Scan(&state, &measurement, &info)
+	var info, reason sql.NullString
+	e := x.api.DB.QueryRowContext(ctx, `SELECT status,(result_payload->>'benchmark_id')::int,error_message,result_payload->'failure'->>'reason_code' FROM jobs WHERE id=$1 AND environment='model-provider-benchmark'`, id).Scan(&state, &measurement, &info, &reason)
 	if e != nil {
 		return 0, e
 	}
 	if state != "success" || measurement.Int64 <= 0 {
+		if reason.String == "nightly_gpu_budget" {
+			return 0, refused{reason.String, info.String}
+		}
 		if info.Valid {
 			return 0, errors.New(info.String)
 		}
@@ -218,6 +221,10 @@ func (x *execution) trial(ctx context.Context, s, search data, meta *snapshot, b
 				}
 				return m, nil
 			}
+		}
+		var denied refused
+		if errors.As(e, &denied) && denied.reason == "nightly_gpu_budget" {
+			return measurement{}, denied
 		}
 		var stop stopped
 		if errors.As(e, &stop) {
