@@ -33,7 +33,7 @@ func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int
 		return nil, err
 	}
 	e.mu.Lock()
-	if e.reserved != nil || len(e.nightly) > 0 {
+	if e.rebootRequested || e.reserved != nil || len(e.nightly) > 0 {
 		e.mu.Unlock()
 		return nil, errors.New("GPUs are already reserved")
 	}
