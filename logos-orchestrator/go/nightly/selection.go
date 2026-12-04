@@ -34,6 +34,14 @@ func sub(v any, path ...string) any {
 func obj(v any) data   { m, _ := v.(map[string]any); return m }
 func str(v any) string { s, _ := v.(string); return s }
 func number(v any) (float64, bool) {
+	switch x := v.(type) {
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case float64:
+		return x, !math.IsNaN(x) && !math.IsInf(x, 0)
+	}
 	n, ok := v.(json.Number)
 	if !ok {
 		return 0, false
@@ -42,6 +50,12 @@ func number(v any) (float64, bool) {
 	return f, e == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 func whole(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int:
+		return int64(x), true
+	case int64:
+		return x, true
+	}
 	n, ok := v.(json.Number)
 	if !ok {
 		return 0, false

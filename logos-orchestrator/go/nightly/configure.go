@@ -78,7 +78,7 @@ func (a *API) statusRow(ctx context.Context, id int64) (data, error) {
 		return nil, err
 	}
 	var out data
-	err = json.Unmarshal(raw, &out)
+	err = decode(raw, &out)
 	return out, err
 }
 func (a *API) loadSnapshot(ctx context.Context, id string, model int64) (snapshot, []data, error) {

@@ -157,6 +157,9 @@ func digest(v any) (string, error) {
 	hash := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(hash[:]), nil
 }
+
+const frozenReplayEngine = "logos-frozen-replay-v1"
+
 func searchContext(current, runtime data, meta snapshot, source, previous data) (data, error) {
 	settings := maps.Clone(current)
 	if settings == nil {
@@ -200,7 +203,7 @@ func searchContext(current, runtime data, meta snapshot, source, previous data) 
 	if version == nil || version == "" {
 		version = runtime["service_version"]
 	}
-	identity := data{"measurement_engine": "guidellm", "serving": settings, "devices": devices, "worker_version": version, "profile": data{"concurrency": 4, "transport": "streaming", "output_limits": "source_requests"}}
+	identity := data{"measurement_engine": frozenReplayEngine, "serving": settings, "devices": devices, "worker_version": version, "profile": data{"concurrency": 4, "transport": "streaming", "output_limits": "source_requests"}}
 	if source != nil {
 		identity["source"] = data{"username": source["username"], "user_id": source["user_id"]}
 	}

@@ -170,12 +170,17 @@ func (a *API) recordComparison(ctx context.Context, id, baseline int64, paramete
 	for k := range parameters {
 		before[k] = original[k]
 	}
-	record := data{"selection_policy": selectionPolicy, "baseline_id": baseline, "parameters": parameters, "original": before, "selection_source": source}
+	record := data{"selection_policy": selectionPolicy, "baseline_id": baseline, "parameters": parameters, "original": before}
+	if source != "" {
+		record["selection_source"] = source
+	}
 	if confirms > 0 {
 		record["confirms_benchmark_id"] = confirms
 	}
-	for _, k := range []string{"series_key", "reference_id", "workload_id"} {
-		record[k] = search[k]
+	if search != nil {
+		for _, k := range []string{"series_key", "reference_id", "workload_id", "source_selection"} {
+			record[k] = search[k]
+		}
 	}
 	if id == baseline && search["baseline_key"] != nil {
 		record["baseline_key"] = search["baseline_key"]
@@ -188,7 +193,7 @@ func (a *API) recordComparison(ctx context.Context, id, baseline int64, paramete
 	_, e = a.DB.ExecContext(ctx, "UPDATE model_provider_benchmarks SET configuration=configuration||$2::jsonb WHERE id=$1", id, payload)
 	return e
 }
-func (a *API) finishRound(ctx context.Context, pair int64, state string, report []data, search, result, recovery data, resume bool) error {
+func (a *API) finishRound(ctx context.Context, pair int64, state string, report []data, search, recovery data, resume bool) error {
 	tx, e := a.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -222,7 +227,11 @@ func (a *API) finishRound(ctx context.Context, pair int64, state string, report 
 		delete(updated, "last_round_result")
 	}
 	if search != nil {
-		updated = maps.Clone(obj(search["state"]))
+		var result data
+		updated, result, e = roundSummary(ctx, tx, pair, search, report)
+		if e != nil {
+			return e
+		}
 		if updated == nil {
 			updated = data{}
 		}
@@ -231,7 +240,7 @@ func (a *API) finishRound(ctx context.Context, pair int64, state string, report 
 		} else if same {
 			updated["last_round_result"] = old["last_round_result"]
 		}
-		if id := search["baseline_id"]; id != nil {
+		if id, ok := search["baseline_id"]; ok {
 			session["baseline_id"] = id
 		}
 	}

@@ -423,11 +423,6 @@ func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runS
 	return fmt.Errorf("GuideLLM did not complete all %d requests successfully", s.Samples)
 }
 
-func sameJSON(a, b any) bool {
-	left, _ := json.Marshal(a)
-	right, _ := json.Marshal(b)
-	return bytes.Equal(left, right)
-}
 func applied(want, got data) bool {
 	if got == nil {
 		return false

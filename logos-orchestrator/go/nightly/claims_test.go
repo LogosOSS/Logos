@@ -53,14 +53,14 @@ func TestNightlyDateClaimBudgetAndIdempotentCompletionOutbox(t *testing.T) {
 		t.Fatal(e)
 	}
 	report := []data{{"kind": "trial", "job_id": 991, "status": "success", "parameters": data{"max_num_seqs": 8}}}
-	if e = a.finishRound(ctx, 39, "completed", report, nil, nil, nil, false); e != nil {
+	if e = a.finishRound(ctx, 39, "completed", report, nil, nil, false); e != nil {
 		t.Fatal(e)
 	}
 	var matches bool
 	if e = db.QueryRow(`SELECT recovery IS NULL AND (optimizer->'nightly_session'->>'trials_used')='1' AND (optimizer->'nightly_session'->>'trial_budget')='6' AND (optimizer->'nightly_session'->'default_dataset_trials'->'parameters')='[{"max_num_seqs":8}]'::jsonb FROM nightly_benchmarks WHERE model_provider_id=39`).Scan(&matches); e != nil || !matches {
 		t.Fatal(matches, e)
 	}
-	if e = a.finishRound(ctx, 39, "completed", report, nil, nil, nil, false); e != nil {
+	if e = a.finishRound(ctx, 39, "completed", report, nil, nil, false); e != nil {
 		t.Fatal(e)
 	}
 	var n int
