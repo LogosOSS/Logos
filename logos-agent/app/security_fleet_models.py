@@ -280,3 +280,66 @@ class OverrideInput(Strict):
 
     rating: Literal["urgent", "unconfirmed", "relevant", "low", "not_relevant"]
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+
+
+def image_repository(ref: str | None) -> str | None:
+    """The repository of an image reference, without tag or digest, with Docker Hub's implicit parts.
+
+    `postgres:17`, `library/postgres` and `docker.io/library/postgres@sha256:…` all give
+    `docker.io/library/postgres`.
+    """
+    if not ref:
+        return None
+    name = ref.strip().split("@", 1)[0]
+    head, _, last = name.rpartition("/")
+    if ":" in last:
+        last = last.split(":", 1)[0]
+    parts = [*head.split("/"), last] if head else [last]
+    if len(parts) == 1:
+        parts = ["docker.io", "library", *parts]
+    elif not ("." in parts[0] or ":" in parts[0] or parts[0] == "localhost"):
+        parts = ["docker.io", *parts]
+    if parts[0] in ("index.docker.io", "registry-1.docker.io"):
+        parts[0] = "docker.io"
+    if parts[0] == "docker.io" and len(parts) == 2:
+        parts.insert(1, "library")
+    return "/".join(parts).lower() or None
+
+
+Scope = Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class NoteInput(Strict):
+    """A standing fact about part of the fleet. It applies where every scope field it sets matches.
+
+    Host and group scope a host; compose project, compose service and image scope its containers.
+    """
+
+    host: Scope = None
+    group_name: Scope = None
+    group_value: Scope = None
+    compose_project: Scope = None
+    compose_service: Scope = None
+    image: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=500)] = None
+    fact: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
+
+    @model_validator(mode="before")
+    @classmethod
+    def blank_is_unset(cls, value):
+        if isinstance(value, dict):
+            return {k: (None if isinstance(v, str) and not v.strip() and k != "fact" else v) for k, v in value.items()}
+        return value
+
+    @model_validator(mode="after")
+    def coherent_scope(self) -> "NoteInput":
+        if self.host is not None:
+            self.host = normalise_host_key(self.host)
+        if self.image is not None:
+            self.image = image_repository(self.image)
+        if not any((self.host, self.group_name, self.compose_project, self.image)):
+            raise ValueError("Set a host, a group, a compose project or an image")
+        if (self.group_name is None) != (self.group_value is None):
+            raise ValueError("A group needs both its name and its value")
+        if self.compose_service is not None and self.compose_project is None:
+            raise ValueError("A compose service needs its compose project")
+        return self

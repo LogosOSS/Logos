@@ -27,6 +27,7 @@ from . import (
     pulse,
     repository_context,
     security_fleet,
+    security_fleet_notes,
     security_fleet_views,
     security_incidents,
     security_scans,
@@ -61,7 +62,8 @@ from .schemas import (
     WorkspaceStorage,
 )
 from .security_fleet import BodyLimitMiddleware, StaleSnapshot
-from .security_fleet_models import AnswerInput, InventoryInput, OverrideInput
+from .security_fleet_models import AnswerInput, InventoryInput, NoteInput, OverrideInput
+from .security_fleet_notes import TooManyNotes
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, resumption_base
 from .worker_control import Status
@@ -1010,6 +1012,36 @@ async def fleet_assessment_history(assessment_id: int, _: Principal = Depends(re
     if events is None:
         raise HTTPException(404, "Assessment not found")
     return events
+
+
+@app.get("/security/fleet/notes", tags=["security"])
+async def list_fleet_notes(_: Principal = Depends(require_agent_operator)) -> list[dict]:
+    return await security_fleet_notes.listing()
+
+
+@app.post("/security/fleet/notes", tags=["security"], status_code=status.HTTP_201_CREATED)
+async def create_fleet_note(body: NoteInput, principal: Principal = Depends(require_agent_operator)) -> dict:
+    try:
+        return await security_fleet_notes.create(body, principal.username)
+    except TooManyNotes as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.put("/security/fleet/notes/{note_id}", tags=["security"])
+async def update_fleet_note(
+    note_id: int, body: NoteInput, principal: Principal = Depends(require_agent_operator)
+) -> dict:
+    note = await security_fleet_notes.update(note_id, body, principal.username)
+    if note is None:
+        raise HTTPException(404, "Standing fact not found")
+    return note
+
+
+@app.delete("/security/fleet/notes/{note_id}", tags=["security"])
+async def delete_fleet_note(note_id: int, _: Principal = Depends(require_agent_operator)) -> dict:
+    if not await security_fleet_notes.delete(note_id):
+        raise HTTPException(404, "Standing fact not found")
+    return {"ok": True}
 
 
 @app.post("/security/inventory", tags=["security"])

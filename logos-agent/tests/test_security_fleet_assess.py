@@ -154,6 +154,9 @@ def test_prompt_states_rules_and_untrusted_data():
         '"peers"',
         '"filters_published_ports"',
         "Ports Docker publishes bypass ordinary host firewall rules",
+        '"notes" are standing facts',
+        '"scope" it was written for',
+        "the reported facts win",
     ):
         assert phrase in prompt
     for rating in security_fleet.RATINGS:

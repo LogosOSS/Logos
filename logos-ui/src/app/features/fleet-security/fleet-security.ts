@@ -3,7 +3,7 @@ import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { Observable, firstValueFrom } from 'rxjs';
 
 export const RATINGS = ['urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant'] as const;
 export type Rating = typeof RATINGS[number];
@@ -42,6 +42,14 @@ interface FleetEvent {
   detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null } | null;
 }
 interface HostGroup { label: string; hosts: FleetHost[] }
+export interface FleetNote {
+  id: number; host_key: string | null; group_name: string | null; group_value: string | null;
+  compose_project: string | null; compose_service: string | null; image: string | null; fact: string;
+  created_by: string; created_at: string; updated_by: string; updated_at: string; hosts: string[];
+}
+type NoteDraft = Record<'host' | 'group_name' | 'group_value' | 'compose_project' | 'compose_service' | 'image' | 'fact', string>;
+const EMPTY_NOTE: NoteDraft = { host: '', group_name: '', group_value: '', compose_project: '', compose_service: '', image: '', fact: '' };
+const LISTED_HOSTS = 5;
 type EventState = FleetEvent[] | 'loading' | { error: string };
 
 const BASE = '/api/agent/security/fleet';
@@ -86,6 +94,11 @@ export class FleetSecurity implements OnInit {
   readonly expandedFinding = signal<string | null>(null);
   readonly events = signal<Record<number, EventState>>({});
   readonly actionError = signal<{ id: number; message: string } | null>(null);
+  readonly notes = signal<FleetNote[] | null>(null);
+  readonly notesError = signal('');
+  readonly noteError = signal('');
+  readonly editingNote = signal<number | null>(null);
+  noteDraft: NoteDraft = { ...EMPTY_NOTE };
   answerDrafts: Record<string, string> = {};
   overrideRating: Record<number, string> = {};
   overrideReason: Record<number, string> = {};
@@ -111,6 +124,7 @@ export class FleetSecurity implements OnInit {
 
   ngOnInit(): void {
     void this.refresh();
+    void this.loadNotes();
     const timer = setInterval(() => void this.refresh(true, true), 15_000);
     this.destroyRef.onDestroy(() => clearInterval(timer));
   }
@@ -126,6 +140,61 @@ export class FleetSecurity implements OnInit {
     catch (e) { this.error.set(this.message(e)); }
     finally { this.loading.set(false); }
     await Promise.all(hosts);
+  }
+
+  /** The Refresh button: everything on the page, including the standing facts the poll leaves alone. */
+  async reload(): Promise<void> { await Promise.all([this.refresh(true), this.loadNotes()]); }
+
+  async loadNotes(): Promise<void> {
+    try { this.notes.set(await firstValueFrom(this.http.get<FleetNote[]>(`${BASE}/notes`))); this.notesError.set(''); }
+    catch (e) { this.notesError.set(this.message(e)); }
+  }
+  scopeParts(n: FleetNote): string[] {
+    const parts: string[] = [];
+    if (n.host_key) parts.push(`Host ${n.host_key}`);
+    if (n.group_name) parts.push(`${n.group_name} = ${n.group_value}`);
+    if (n.compose_project) parts.push(`Compose ${n.compose_project}${n.compose_service ? ' / ' + n.compose_service : ''}`);
+    if (n.image) parts.push(`Image ${n.image}`);
+    return parts;
+  }
+  matchText(n: FleetNote): string {
+    if (!n.hosts.length) return 'Matches no current host';
+    const listed = n.hosts.slice(0, LISTED_HOSTS).join(', ');
+    const more = n.hosts.length > LISTED_HOSTS ? ` and ${n.hosts.length - LISTED_HOSTS} more` : '';
+    return `Matches ${n.hosts.length === 1 ? '1 host' : n.hosts.length + ' hosts'}: ${listed}${more}`;
+  }
+  hasScope(d: NoteDraft): boolean {
+    return [d.host, d.group_name, d.compose_project, d.image].some(v => v.trim());
+  }
+  canSaveNote(): boolean { return this.hasScope(this.noteDraft) && this.hasText(this.noteDraft.fact); }
+  editNote(n: FleetNote): void {
+    this.editingNote.set(n.id);
+    this.noteError.set('');
+    this.noteDraft = {
+      host: n.host_key ?? '', group_name: n.group_name ?? '', group_value: n.group_value ?? '',
+      compose_project: n.compose_project ?? '', compose_service: n.compose_service ?? '', image: n.image ?? '', fact: n.fact,
+    };
+  }
+  cancelNote(): void { this.editingNote.set(null); this.noteError.set(''); this.noteDraft = { ...EMPTY_NOTE }; }
+  async saveNote(): Promise<void> {
+    if (!this.canSaveNote()) return;
+    const id = this.editingNote();
+    const body = Object.fromEntries(Object.entries(this.noteDraft).map(([k, v]) => [k, v.trim() || null]));
+    await this.noteAction(() => id === null
+      ? this.http.post(`${BASE}/notes`, body) : this.http.put(`${BASE}/notes/${id}`, body), true);
+  }
+  async deleteNote(n: FleetNote): Promise<void> {
+    if (!window.confirm(`Delete this standing fact? The findings it matches are rated again.\n\n${n.fact}`)) return;
+    await this.noteAction(() => this.http.delete(`${BASE}/notes/${n.id}`), this.editingNote() === n.id);
+  }
+  /** A changed fact queues the findings it matches again, so the overview is reloaded with the facts. */
+  private async noteAction(request: () => Observable<unknown>, resetForm: boolean): Promise<void> {
+    this.busy.set(true); this.noteError.set('');
+    try { await firstValueFrom(request()); }
+    catch (e) { this.noteError.set(this.message(e)); this.busy.set(false); return; }
+    if (resetForm) this.cancelNote();
+    try { await Promise.all([this.loadNotes(), this.refresh()]); }
+    finally { this.busy.set(false); }
   }
 
   /** Groups keep the server order of their hosts; the groups themselves are sorted by label. */

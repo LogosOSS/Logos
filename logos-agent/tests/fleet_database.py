@@ -24,6 +24,7 @@ CHANGELOG_FILES = (
     "094_security_feed_retry_window.xml",
     "112_fleet_security.xml",
     "129_fleet_container_exposure.xml",
+    "130_fleet_notes.xml",
 )
 
 
