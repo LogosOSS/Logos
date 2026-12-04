@@ -165,7 +165,10 @@ def main(args):
     docker(*pg, "-d", "postgres", body=f"CREATE DATABASE {db} TEMPLATE {args.template};")
     results = []
     try:
-        seed = "INSERT INTO providers (id,name,provider_type,base_url,privacy_level,auth_name,auth_format,api_key) VALUES(%d,'%s','logosnode','http://worker.invalid','LOCAL','','{}','%s');"
+        seed = (
+            "INSERT INTO providers (id,name,provider_type,base_url,privacy_level,auth_name,auth_format,api_key) "
+            "VALUES(%d,'%s','logosnode','http://worker.invalid','LOCAL','','{}','%s');"
+        )
         docker(
             *pg,
             "-d",
