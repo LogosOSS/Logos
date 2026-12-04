@@ -54,6 +54,8 @@ A second Linux candidate used one epoll loop to receive up to 256 KiB from each 
 
 Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and used 12.6 MiB RSS after the independent transfer against Python's 81.7 MiB. Both throughput gates and three tail-latency gates failed. The reference service continues to run on dedicated workers. [All six rounds](results/egress-event-loop-comparison.json) · [Per-request measurements](results/egress-event-loop-samples.jsonl.gz) · [Candidate patch](testdata/event_loop.patch.gz)
 
+A third Linux candidate gathered up to four 32 KiB buffers per nonblocking `recvmmsg` and sent each batch with `writev`. The real TCP tests passed for idle timeout, half-close and revocation of an active grant. Across three alternating pairs, throughput on one multiplexed HTTP/2 tunnel fell from 1,473.31 to 1,298.03 MiB/s (11.9%). Across four independent CONNECT/TLS sessions it fell from 1,922.35 to 1,553.29 MiB/s (19.2%). Both exceed the 10% regression limit. Reproduce in a separate checkout with `gzip -dc benchmarks/agent_model_relay/testdata/recvmmsg.patch.gz | git apply`, then build the relay and run the paired egress benchmark below. [Complete comparison](results/egress-recvmmsg-comparison.json) · [Request samples](results/egress-recvmmsg-samples.jsonl.gz)
+
 ## Reproduction
 
 Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.
