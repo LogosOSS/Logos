@@ -123,13 +123,14 @@ class FleetFirewall(Strict):
     """The host's inbound firewall as it is live, in rule order.
 
     `filters_published_ports` says whether these rules also filter ports that containers publish
-    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell.
+    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell. `rules` is None
+    when the source did not report them, and an empty list when the host has none.
     """
 
     active: bool
     default_incoming: Literal["allow", "deny", "reject"] | None = None
     filters_published_ports: bool | None = None
-    rules: list[FleetFirewallRule] = Field(default_factory=list, max_length=MAX_FIREWALL_RULES)
+    rules: list[FleetFirewallRule] | None = Field(default=None, max_length=MAX_FIREWALL_RULES)
 
 
 def normalise_host_key(value: str) -> str:

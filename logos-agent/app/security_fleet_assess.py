@@ -44,7 +44,8 @@ Exposure facts, present only when the fleet reported them (an absent key means u
 - "firewall": the host's live inbound rules in order, whether the firewall is active, its default
   for incoming traffic, and "filters_published_ports": whether the rules also filter ports that
   containers publish. Ports Docker publishes bypass ordinary host firewall rules (ufw included),
-  so unless that is true, the rules say nothing about a published port.
+  so unless that is true, the rules say nothing about a published port. A null firewall field is
+  unknown: null "rules" means the rules were not reported, an empty list means there are none.
 Each assessment names its assessment_id, advisory, package, installed version, whether the advisory
 is known to be exploited, the advisory text, administrator answers to earlier questions,
 "subjects": the subject refs carrying it, grouped by identical findings (target, fixed version,

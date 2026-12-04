@@ -1418,12 +1418,14 @@ means unknown, but an empty list means none.
   the host.
 - `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
   `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
-  `any` or an address range. Send at most 200 rules. Set `filters_published_ports` to `true` only if the
+  `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;
+  an empty list means that the host has no rules. Set `filters_published_ports` to `true` only if the
   rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
   chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
 
 When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
-them again, and overrides on them stop counting.
+them again, and overrides on them stop counting. The same happens when the firewall rules change, including
+their order alone.
 
 The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
 `ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most

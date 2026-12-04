@@ -463,17 +463,29 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _canonical(value: Any) -> Any:
-    """The value with every list sorted by its items' canonical JSON."""
+def _canonical(value: Any, key: str | None = None) -> Any:
+    """The value with every list sorted by its items' canonical JSON, except firewall rules.
+
+    A firewall applies the first rule that matches, so swapping two overlapping rules can open a
+    port: the order of `firewall.rules` is evidence and is kept.
+    """
     if isinstance(value, dict):
-        return {k: _canonical(v) for k, v in value.items()}
+        return {
+            k: (
+                [_canonical(rule) for rule in v]
+                if key == "firewall" and k == "rules" and isinstance(v, list)
+                else _canonical(v, k)
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return sorted((_canonical(v) for v in value), key=_canonical_json)
     return value
 
 
 def evidence_fingerprint(evidence: dict) -> str:
-    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count.
+    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count, except
+    for firewall rules.
 
     The advisory description is left out: Trivy database updates reword it often, and a new
     wording alone must not queue every pair again or clear its override. The session task

@@ -1737,6 +1737,48 @@ async def test_evidence_without_exposure_has_no_exposure_keys(database):
     assert set(host["containers"][0]) == {"name", "image_ref", "compose_project", "compose_service"}
 
 
+async def test_swapped_overlapping_firewall_rules_requeue_the_pair_and_clear_its_override(database):
+    deny = {"action": "deny", "protocol": "tcp", "port": "5432"}
+    allow = {"action": "allow"}
+    blocked = {"active": True, "default_incoming": "deny", "filters_published_ports": True, "rules": [deny, allow]}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=blocked)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "The firewall drops the database port.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    before = (await assessments(database))["CVE-2026-0001"]
+
+    opened = {**blocked, "rules": [allow, deny]}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=opened)], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+
+    after = (await assessments(database))["CVE-2026-0001"]
+    assert after.evidence_fingerprint != before.evidence_fingerprint
+    assert (after.status, after.override) == ("queued", None)
+    assert [(e.status, e.detail["override"]) for e in await events_of(database)] == [("override_cleared", override)]
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert [rule["action"] for rule in host["firewall"]["rules"]] == ["allow", "deny"]
+
+
+async def test_omitted_firewall_rules_stay_unknown_and_differ_from_none(database):
+    unknown = {"active": True, "default_incoming": "deny"}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=unknown)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    async with database.connect() as conn:
+        facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
+    assert "rules" in facts["firewall"] and facts["firewall"]["rules"] is None
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert host["firewall"]["rules"] is None
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "unconfirmed")
+
+    none = {**unknown, "rules": []}
+    await security_fleet.ingest_inventory(snapshot([exposed(firewall=none)], at=T0 + timedelta(hours=1)), "t")
+    assert await security_fleet.sync_assessments() == 1
+    [host] = (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["subjects"][0]["hosts"]
+    assert host["firewall"]["rules"] == []
+
+
 async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database):
     bare = exposed()
     for item in bare["containers"]:

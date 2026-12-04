@@ -76,6 +76,14 @@ def test_exposure_is_optional_and_unreported_differs_from_none():
     assert (reported.hosts[0].containers[0].published_ports, reported.hosts[0].containers[0].networks) == ([], [])
 
 
+def test_omitted_firewall_rules_are_unknown_and_differ_from_none():
+    unknown = InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny"})]))
+    assert unknown.hosts[0].firewall.rules is None
+    assert unknown.hosts[0].firewall.model_dump()["rules"] is None
+    empty = InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny", "rules": []})]))
+    assert empty.hosts[0].firewall.rules == []
+
+
 def test_published_ports_and_networks_are_normalised():
     ports = [
         port(8443, host_ip="0:0::0", protocol="udp"),
@@ -245,6 +253,21 @@ def test_fingerprint_is_order_independent():
     assert len(fingerprint) == 64 and int(fingerprint, 16) >= 0
     assert evidence_fingerprint(second) == fingerprint
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
+
+
+def test_fingerprint_keeps_firewall_rule_order_only():
+    deny = {"action": "deny", "protocol": "tcp", "port": "5432", "source": "any"}
+    allow = {"action": "allow", "protocol": "any", "port": None, "source": "any"}
+    containers = [{"name": "app-db-1"}, {"name": "app-web-1"}]
+
+    def evidence(rules, items):
+        firewall = {"active": True, "default_incoming": "deny", "rules": rules}
+        return {"subjects": [{"hosts": [{"key": "a.example.org", "firewall": firewall, "containers": items}]}]}
+
+    fingerprint = evidence_fingerprint(evidence([deny, allow], containers))
+    assert evidence_fingerprint(evidence([deny, allow], containers[::-1])) == fingerprint
+    assert evidence_fingerprint(evidence([allow, deny], containers)) != fingerprint
+    assert evidence_fingerprint(evidence(None, containers)) != evidence_fingerprint(evidence([], containers))
 
 
 def test_fingerprint_ignores_the_advisory_description_but_not_the_title():
