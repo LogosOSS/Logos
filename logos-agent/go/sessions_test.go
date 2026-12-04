@@ -181,4 +181,5 @@ func testSessionQueries(t *testing.T, d database) {
 	testManualSessionSQL(t, d)
 	testRetriesSQL(t, d)
 	testCheckoutSQL(t, d)
+	testAnalysisIngestSQL(t, d)
 }

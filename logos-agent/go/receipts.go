@@ -169,7 +169,7 @@ func decodeWrite(body io.Reader, op string) (workerWrite, error) {
 	return workerWrite{key, op, fmt.Sprintf("%x", sha256.Sum256([]byte(encoded.String()))), issued, args}, nil
 }
 
-var receiptOperations = map[string]bool{"retry_session": true, "mark_analysis_failed": true, "record_session_activity": true, "add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
+var receiptOperations = map[string]bool{"submit_analysis": true, "retry_session": true, "mark_analysis_failed": true, "record_session_activity": true, "add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
 	"set_agent_inference_grant": true, "clear_agent_inference_client_tag": true, "archive_workspace": true, "set_workspace_base_branch": true, "claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
 var eventKinds = map[string]bool{"log": true, "status": true, "pull_request": true, "deploy": true, "screenshot": true, "capacity": true, "error": true}
 
@@ -205,10 +205,7 @@ func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrit
 		if !ok || len(args) != 2 {
 			return 0, errArguments
 		}
-		if reason == "" {
-			reason = "analysis failed"
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE ai_workflow_analyses SET status='failed',finished_at=now(),error=left($1,2000) WHERE agent_session_id=$2 AND status IN ('queued','running')", reason, id)
+		err = failAnalysis(ctx, tx, id, reason)
 	case "record_session_activity":
 		err = recordActivity(ctx, tx, worker, id, args)
 	case "record_reply_attempt":

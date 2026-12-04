@@ -54,20 +54,11 @@ func retryAnalysis(ctx context.Context, tx *sql.Tx, p retryParent, fromWorker bo
 	}
 	ref := analysisRef.FindStringSubmatch(p.Ref)
 	if p.Private && ref != nil {
-		var roots []string
-		if err := json.Unmarshal(paths, &roots); err != nil {
+		digest, err := scopeDigest(slug, branch, paths)
+		if err != nil {
 			return 0, false, err
 		}
-		slices.Sort(roots)
-		list := make([]any, len(roots))
-		for i, root := range roots {
-			list[i] = root
-		}
-		var data strings.Builder
-		if err := receiptJSON(&data, []any{slug, branch, list}); err != nil {
-			return 0, false, err
-		}
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(data.String()))) != ref[1] {
+		if digest != ref[1] {
 			return 0, false, sessionRejection{409, "the workflow analysis scope changed"}
 		}
 		if auto {
@@ -240,4 +231,21 @@ func workerRetry(ctx context.Context, tx *sql.Tx, worker string, call workerWrit
 	}
 	result, _ := json.Marshal(next)
 	return result, next, nil
+}
+
+func scopeDigest(slug, branch string, paths []byte) (string, error) {
+	var roots []string
+	if err := json.Unmarshal(paths, &roots); err != nil {
+		return "", err
+	}
+	slices.Sort(roots)
+	list := make([]any, len(roots))
+	for i, root := range roots {
+		list[i] = root
+	}
+	var data strings.Builder
+	if err := receiptJSON(&data, []any{slug, branch, list}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(data.String()))), nil
 }
