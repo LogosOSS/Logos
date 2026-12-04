@@ -26,6 +26,7 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) operatorRetry(context.Context, int64, string) (int64, error) { return 1, s.check }
 func (s fixtureStore) queueManual(context.Context, manualSession, string) (int64, error) {
 	return 1, s.check
 }

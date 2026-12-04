@@ -163,6 +163,9 @@ func executeWrite(ctx context.Context, tx *sql.Tx, worker string, call workerWri
 	if call.operation == "archive_workspace" || call.operation == "set_workspace_base_branch" {
 		return managedWorkspace(ctx, tx, worker, call)
 	}
+	if call.operation == "retry_session" {
+		return workerRetry(ctx, tx, worker, call)
+	}
 	if call.operation == "claim_session" {
 		return claim(ctx, tx, worker, call.arguments)
 	}

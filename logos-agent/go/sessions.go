@@ -256,18 +256,19 @@ func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
 	detail := len(parts) == 1 && parts[0] != ""
 	pull := len(parts) == 2 && parts[1] == "pull-request"
+	retry := len(parts) == 2 && parts[1] == "retry"
 	queue := len(parts) == 2 && parts[1] == "queue"
 	cancel := len(parts) == 2 && parts[1] == "cancel"
 	screenshot := len(parts) == 3 && parts[1] == "screenshots" && parts[2] != ""
 	list := len(parts) == 2 && parts[1] == "events"
 	stream := len(parts) == 2 && parts[1] == "stream"
 	messages := len(parts) == 2 && parts[1] == "messages"
-	if (!detail && !pull && !cancel && !queue && !screenshot && !list && !messages && !stream) || parts[0] == "" {
+	if (!detail && !pull && !cancel && !retry && !queue && !screenshot && !list && !messages && !stream) || parts[0] == "" {
 		reject(w, 404, "Not Found")
 		return
 	}
 	method := http.MethodGet
-	if cancel || queue {
+	if cancel || queue || retry {
 		method = http.MethodPost
 	}
 	if r.Method != method {
@@ -282,6 +283,10 @@ func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		reject(w, 422, "Invalid session ID")
+		return
+	}
+	if retry {
+		a.retrySession(w, r, id, principal.name)
 		return
 	}
 	if queue {

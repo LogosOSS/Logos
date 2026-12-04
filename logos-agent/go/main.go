@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	operatorRetry(context.Context, int64, string) (int64, error)
 	queueManual(context.Context, manualSession, string) (int64, error)
 	moveSession(context.Context, int64, string, string) error
 	sessionCounts(context.Context) (map[string]int, error)

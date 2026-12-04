@@ -179,4 +179,6 @@ func testSessionQueries(t *testing.T, d database) {
 	testControlsSQL(t, d)
 	testQueueAndActivitySQL(t, d)
 	testManualSessionSQL(t, d)
+	testRetriesSQL(t, d)
+	testCheckoutSQL(t, d)
 }

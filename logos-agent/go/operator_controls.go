@@ -23,9 +23,12 @@ type runnerStatus struct {
 }
 
 func (d database) runner(ctx context.Context) (*runnerStatus, error) {
+	return loadRunner(ctx, d)
+}
+func loadRunner(ctx context.Context, conn queryRow) (*runnerStatus, error) {
 	var data []byte
 	var s runnerStatus
-	err := d.QueryRowContext(ctx, `SELECT worker_id,last_contact,ready AND last_contact>now()-interval '30 seconds',resources FROM agent_worker_registry`).Scan(&s.Owner, &s.Last, &s.Healthy, &data)
+	err := conn.QueryRowContext(ctx, `SELECT worker_id,last_contact,ready AND last_contact>now()-interval '30 seconds',resources FROM agent_worker_registry`).Scan(&s.Owner, &s.Last, &s.Healthy, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

@@ -104,6 +104,9 @@ func (a *agentAPI) readRPC(w http.ResponseWriter, r *http.Request, worker, op st
 	value, err := a.store.workerRead(r.Context(), worker, op, args)
 	switch err {
 	case nil:
+		if op == "analysis_checkout_key" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		respond(w, 200, value)
 	case errArguments:
 		reject(w, 422, err.Error())

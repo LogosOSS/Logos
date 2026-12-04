@@ -158,14 +158,8 @@ func (d database) queueManual(ctx context.Context, in manualSession, actor strin
 		if err != nil {
 			return 0, err
 		}
-		if worker != nil && worker.Healthy {
-			ceiling := *worker.Limits.Budget
-			if worker.Limits.Host != nil {
-				ceiling = min(ceiling, *worker.Limits.Host)
-			}
-			if *in.Memory > int64(ceiling) {
-				return 0, sessionRejection{422, fmt.Sprintf("Custom RAM limit must not exceed %d MiB on this runner.", ceiling)}
-			}
+		if err := checkMemory(worker, *in.Memory); err != nil {
+			return 0, err
 		}
 	}
 	var present bool
@@ -210,28 +204,8 @@ func (d database) queueManual(ctx context.Context, in manualSession, actor strin
 		}
 		in.Task = repo.task(in.Task)
 	}
-	var locked int64
-	err = tx.QueryRowContext(ctx, "SELECT id FROM agent_workspaces WHERE id=$1 FOR UPDATE", in.Workspace).Scan(&locked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, sessionRejection{409, fmt.Sprintf("workspace %d does not exist", in.Workspace)}
-	}
-	if err != nil {
+	if err := lockWorkspaceTarget(ctx, tx, in.Workspace, nonempty(repo.Slug, ""), nonempty(repo.Branch, "main")); err != nil {
 		return 0, err
-	}
-	var oldRepo string
-	var busy bool
-	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT repo_slug FROM agent_sessions WHERE workspace_id=$1 ORDER BY id DESC LIMIT 1),''),
- EXISTS(SELECT 1 FROM agent_sessions WHERE workspace_id=$1 AND status IN ('queued','starting','running','paused','finalizing'))`, in.Workspace).Scan(&oldRepo, &busy)
-	if err != nil {
-		return 0, err
-	}
-	if !strings.EqualFold(oldRepo, nonempty(repo.Slug, "")) {
-		if busy {
-			return 0, sessionRejection{409, "This workspace has work in flight for another repository; choose or create another workspace"}
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE agent_workspaces SET base_branch=$2 WHERE id=$1", in.Workspace, nonempty(repo.Branch, "main")); err != nil {
-			return 0, err
-		}
 	}
 	current, err := loadSelection(ctx, tx)
 	if err != nil {
@@ -291,4 +265,44 @@ func (a *agentAPI) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 202, rows[0])
+}
+
+func lockWorkspaceTarget(ctx context.Context, tx *sql.Tx, workspace int64, repo, base string) error {
+	var locked int64
+	err := tx.QueryRowContext(ctx, "SELECT id FROM agent_workspaces WHERE id=$1 FOR UPDATE", workspace).Scan(&locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sessionRejection{409, fmt.Sprintf("workspace %d does not exist", workspace)}
+	}
+	if err != nil {
+		return err
+	}
+	var oldRepo string
+	var busy bool
+	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT repo_slug FROM agent_sessions WHERE workspace_id=$1 ORDER BY id DESC LIMIT 1),''),
+ EXISTS(SELECT 1 FROM agent_sessions WHERE workspace_id=$1 AND status IN ('queued','starting','running','paused','finalizing'))`, workspace).Scan(&oldRepo, &busy)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(oldRepo, repo) {
+		if busy {
+			return sessionRejection{409, "This workspace has work in flight for another repository; choose or create another workspace"}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE agent_workspaces SET base_branch=$2 WHERE id=$1", workspace, base); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkMemory(worker *runnerStatus, memory int64) error {
+	if worker != nil && worker.Healthy {
+		ceiling := *worker.Limits.Budget
+		if worker.Limits.Host != nil {
+			ceiling = min(ceiling, *worker.Limits.Host)
+		}
+		if memory > int64(ceiling) {
+			return sessionRejection{422, fmt.Sprintf("Custom RAM limit must not exceed %d MiB on this runner.", ceiling)}
+		}
+	}
+	return nil
 }

@@ -6,15 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 )
 
-var recoveryReads = map[string]bool{"assigned_pin_permitted": true, "get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
+var recoveryReads = map[string]bool{"analysis_checkout_key": true, "sessions_owing_a_replacement": true, "assigned_pin_permitted": true, "get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
 
 func (d database) recoveryRead(ctx context.Context, worker, op string, args map[string]any) (json.RawMessage, error) {
 	var stmt string
 	var values []any
 	var missing error
 	switch op {
+	case "analysis_checkout_key":
+		id, ok := intArg(args["session_id"])
+		if !ok || len(args) != 1 {
+			return nil, errArguments
+		}
+		return d.checkoutKey(ctx, worker, id)
 	case "assigned_pin_permitted":
 		id, ok := intArg(args["session_id"])
 		if !ok || len(args) != 1 {
@@ -53,6 +60,26 @@ func (d database) recoveryRead(ctx context.Context, worker, op string, args map[
 		}
 		stmt = "SELECT coalesce(json_agg(s),'[]') FROM (" + workerSessionProjection + " WHERE s.status=$1 AND s.worker_id=$2 ORDER BY s.started_at) s"
 		values = []any{status, worker}
+	case "sessions_owing_a_replacement":
+		bound, ok := intArg(args["max_attempts"])
+		raw, valid := args["since"].(string)
+		if !ok || !valid || len(args) != 2 {
+			return nil, errArguments
+		}
+		since, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return nil, errArguments
+		}
+		stmt = `SELECT coalesce(json_agg(r),'[]') FROM (SELECT s.id,s.workspace_id,s.task,s.model,s.branch_name,s.trigger_kind,s.trigger_ref,s.reply_target,s.reaction_target,
+  s.priority,s.priority_reason,s.open_pull_request,s.error,s.finished_at,s.repo_url,s.repo_slug,s.team_repository_id,s.verification_command,s.repo_base_branch,s.no_push,
+  CASE WHEN s.trigger_kind='analysis' AND s.no_push AND s.trigger_ref ~ '^workflow-analysis:[0-9]+:[0-9a-f]{64}:[0-9a-f]{40}:(release|branch):[0-9]+$'
+  THEN jsonb_strip_nulls(jsonb_build_object('scope',split_part(s.trigger_ref,':',3),'sha',split_part(s.trigger_ref,':',4),'kind',nullif(split_part(s.trigger_ref,':',5),'release'),'cycle',split_part(s.trigger_ref,':',6))) END AS workflow_analysis_target
+  FROM agent_sessions s WHERE s.worker_id=$1 AND s.status='failed' AND coalesce(s.trigger_ref,'')<>'' AND coalesce(s.trigger_kind,'') NOT IN ('security-analysis','security-fix','security-fleet')
+  AND (s.trigger_kind IS DISTINCT FROM 'analysis' OR EXISTS(SELECT 1 FROM team_repositories tr WHERE tr.id=s.team_repository_id AND
+  (tr.automatic_workflow_analysis OR NOT(s.created_by='logos-agent (analysis)' OR EXISTS(SELECT 1 FROM ai_workflow_analyses a WHERE a.agent_session_id=s.id AND a.team_repository_id=s.team_repository_id AND a.automatically_queued)))))
+  AND s.finished_at>$2 AND NOT EXISTS(SELECT 1 FROM agent_sessions newer WHERE newer.trigger_ref=s.trigger_ref AND newer.id>s.id)
+  AND (SELECT count(*) FROM agent_sessions tried WHERE tried.trigger_ref=s.trigger_ref)<$3 ORDER BY s.id) r`
+		values = []any{worker, since, bound}
 	case "sessions_awaiting_checks":
 		if len(args) != 0 {
 			return nil, errArguments
