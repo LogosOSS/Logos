@@ -80,7 +80,7 @@ jobs:
           proxy_username: ${{ vars.DEPLOYMENT_GATEWAY_USER }}
           proxy_key: ${{ secrets.DEPLOYMENT_GATEWAY_SSH_KEY }}
           proxy_port: ${{ vars.DEPLOYMENT_GATEWAY_PORT }}
-          source: ${{ steps.extract-basename.outputs.basename }}
+          source: ${{ matrix.environment == 'Dev' && 'docker-compose.yaml,scripts/check-dev-core-readiness.py' || steps.extract-basename.outputs.basename }}
           target: ${{ matrix.base-path }}
 
       - name: Create .env file
@@ -341,6 +341,7 @@ jobs:
             COMPOSE_FILE="${{ matrix.base-path }}/${{ steps.extract-basename.outputs.basename }}"
             if [ "$(basename "$COMPOSE_FILE")" = "docker-compose.yaml" ]; then
               docker compose -f "$COMPOSE_FILE" --env-file="$ENV_FILE" up -d --remove-orphans --scale "logos-webservice=${REPLICAS}"
+              python3 "${{ matrix.base-path }}/scripts/check-dev-core-readiness.py"
             else
               docker compose -f "$COMPOSE_FILE" --env-file="$ENV_FILE" up -d --remove-orphans
             fi
