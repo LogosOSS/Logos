@@ -2,7 +2,11 @@ package inference
 
 import (
 	"encoding/json"
+	"logos.local/orchestrator/classification"
+	"math"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,5 +103,74 @@ func TestClientDeadlineRejectsUnrepresentableValues(t *testing.T) {
 	}
 	if got := requestTimeout(json.Number("0.125")); got != 125*time.Millisecond {
 		t.Fatal(got)
+	}
+}
+
+func TestClassifierPromptsFromChatAndResponses(t *testing.T) {
+	for _, tc := range []struct{ body, user, system string }{
+		{`{"messages":[{"role":"system","content":"first"},{"role":"developer","content":"current"},{"role":"user","content":"earlier"},{"role":"user","content":[{"type":"text","text":"one"},{"type":"image","url":"not text"},{"type":"input_text","text":"two"}]}]}`, "one two", "current"},
+		{`{"input":"question","instructions":"guide"}`, "question", "guide"},
+		{`{"input":[{"role":"user","content":"hello"}]}`, "hello", ""},
+	} {
+		var p map[string]any
+		if err := json.Unmarshal([]byte(tc.body), &p); err != nil {
+			t.Fatal(err)
+		}
+		if u, s := prompts(p); u != tc.user || s != tc.system {
+			t.Fatalf("got %q / %q", u, s)
+		}
+	}
+}
+
+func TestEmptyToolDeltaDoesNotRecordFirstToken(t *testing.T) {
+	var tr tracking
+	for _, payload := range []string{`{"choices":[{"delta":{"tool_calls":null}}]}`, `{"choices":[{"delta":{"tool_calls":[]}}]}`} {
+		if err := tr.event([]byte(payload)); err != nil || tr.first != nil {
+			t.Fatalf("%s recorded first token: %v", payload, err)
+		}
+	}
+	if err := tr.event([]byte(`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup"}}]}}]}`)); err != nil || tr.first == nil {
+		t.Fatalf("tool event missing: %v", err)
+	}
+}
+func TestLargeRequestedWindowCannotWrap(t *testing.T) {
+	n := requestWindow(map[string]any{"prompt": "text", "max_tokens": json.Number(strconv.Itoa(math.MaxInt))})
+	if n != math.MaxInt {
+		t.Fatal(n)
+	}
+}
+func TestJobTargetRejectsNonStringModel(t *testing.T) {
+	_, _, _, _, code, _ := (&API{}).JobTarget(httptest.NewRequest("POST", "/jobs/v1/completions", nil), identity.Caller{}, map[string]any{"model": true})
+	if code != 400 {
+		t.Fatal(code)
+	}
+}
+func TestModelSelectionBalancesReadinessWithinPolicy(t *testing.T) {
+	all := []deployment{
+		{model: 1, provider: 10, name: "first", kind: "logosnode", privacy: "LOCAL"},
+		{model: 2, provider: 11, name: "second", kind: "cloud", privacy: "CLOUD_NOT_IN_EU_BY_US_PROVIDER"},
+		{model: 3, provider: 12, name: "denied", kind: "logosnode", privacy: "LOCAL"},
+	}
+	ranked := []classification.Candidate{{ModelID: 1, Weight: 8}, {ModelID: 2, Weight: 7.8}}
+	for _, tc := range []struct {
+		privacy string
+		delay   float64
+		online  bool
+		want    int64
+	}{
+		{"CLOUD_NOT_IN_EU_BY_US_PROVIDER", 0, true, 1},
+		{"CLOUD_NOT_IN_EU_BY_US_PROVIDER", 45, true, 2},
+		{"LOCAL", 45, true, 1},
+		{"LOCAL", 0, false, 0},
+	} {
+		got := bestReadyModel(all, ranked, policy{privacy: tc.privacy}, func(id int64, model string) (float64, bool) {
+			if id != 10 || model != "first" {
+				t.Fatalf("unranked deployment considered: %d %s", id, model)
+			}
+			return tc.delay, tc.online
+		})
+		if got.model != tc.want {
+			t.Errorf("%+v => %d", tc, got.model)
+		}
 	}
 }

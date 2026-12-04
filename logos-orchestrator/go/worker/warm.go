@@ -20,9 +20,9 @@ type warmState struct {
 	healthy              bool
 }
 type warmLane struct {
-	id, model                  string
-	window, step               int
-	running, parallel, waiting float64
+	id, model                           string
+	window, step                        int
+	running, parallel, waiting, service float64
 }
 type laneTelemetry struct {
 	ID         string          `json:"lane_id"`
@@ -36,6 +36,7 @@ type laneTelemetry struct {
 	Parallel   json.RawMessage `json:"num_parallel"`
 	Backend    struct {
 		Length      json.RawMessage `json:"max_model_len"`
+		Service     json.RawMessage `json:"e2e_latency_p50_seconds"`
 		Running     json.RawMessage `json:"requests_running"`
 		Waiting     json.RawMessage `json:"queue_waiting"`
 		Usage       json.RawMessage `json:"gpu_cache_usage_percent"`
@@ -96,7 +97,7 @@ func (s *warmState) observe(snapshot map[string]json.RawMessage) {
 			usage = row.Backend.LegacyUsage
 		}
 		s.lanes = append(s.lanes, warmLane{id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
-			running: max(signalNumber(row.Active), signalNumber(row.Backend.Running)), parallel: parallel, waiting: signalNumber(row.Backend.Waiting)})
+			running: max(signalNumber(row.Active), signalNumber(row.Backend.Running)), parallel: parallel, waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service)})
 	}
 	for id := range s.turns {
 		if !live[id] {
@@ -145,7 +146,7 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 			continue
 		}
 		for _, l := range s.warm.lanes {
-			if l.model != model {
+			if l.model != model || s.cold != nil && s.cold.lane == l.id {
 				continue
 			}
 			fresh := s.warm.fresh[l.id]

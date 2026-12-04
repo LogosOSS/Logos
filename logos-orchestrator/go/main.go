@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,8 +22,12 @@ import (
 	_ "github.com/lib/pq"
 	"logos.local/orchestrator/batchapi"
 	"logos.local/orchestrator/catalog"
+	"logos.local/orchestrator/classification"
+	"logos.local/orchestrator/embeddings"
+	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/inference"
+	"logos.local/orchestrator/inferencejobs"
 	"logos.local/orchestrator/profiles"
 	"logos.local/orchestrator/worker"
 )
@@ -101,6 +106,7 @@ func run(ctx context.Context) error {
 	api.Registry.Settings = pg
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
+	api.Registry.ColdGuards = pg
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {
 		key   string
@@ -129,6 +135,8 @@ func run(ctx context.Context) error {
 	}
 	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
 	health.Routes(mux)
+	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
+	scheduler.Routes(mux)
 	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	diagnostics.Routes(mux)
 	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
@@ -139,11 +147,19 @@ func run(ctx context.Context) error {
 	}
 	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
 	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
+	publicModels.Warmup = func(ctx context.Context, key int, model string) (bool, error) {
+		providers, err := pg.WarmupProviders(ctx, key, model)
+		if err != nil {
+			return false, err
+		}
+		return api.Registry.Announce(model, providers), nil
+	}
 	publicModels.Routes(mux)
-	batches, err := batchapi.New(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), auth, identity.Postgres{DB: db})
+	upstream, err := gatewayclient.New(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"))
 	if err != nil {
 		return err
 	}
+	batches := batchapi.API{Gateway: upstream, Auth: auth, Keys: identity.Postgres{DB: db}}
 	batches.Routes(mux)
 	// A deployment-wide timeout overrides the per-stage worker settings.
 	workerTimeout := func(key string, fallback time.Duration) time.Duration {
@@ -166,7 +182,21 @@ func run(ctx context.Context) error {
 		idle = callTimeout
 	}
 	infer := inference.API{DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
+	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
+	if err != nil {
+		return err
+	}
+	encoder, err := embeddings.Open(encoderDir, filepath.Join(encoderDir, "encoder.onnx"), filepath.Join(encoderDir, "libonnxruntime.so"), encoderThreads)
+	if err != nil {
+		return fmt.Errorf("open FP32 model classifier: %w", err)
+	}
+	defer encoder.Close()
+	infer.Classifier = &classification.LiveCatalog{DB: db, Encoder: encoder}
+	infer.Gateway = upstream
 	infer.Routes(mux)
+	jobs := inferencejobs.New(db, auth, identity.Postgres{DB: db}, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
+	jobs.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {
 		return err
@@ -175,6 +205,10 @@ func run(ctx context.Context) error {
 	issuer.Routes(mux)
 	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
+	jobCtx, stopJobs := context.WithCancel(ctx)
+	jobsDone := make(chan struct{})
+	go func() { defer close(jobsDone); jobs.Run(jobCtx) }()
+	defer func() { stopJobs(); <-jobsDone }()
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {

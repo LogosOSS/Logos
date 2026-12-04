@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"logos.local/gateway/modelnames"
+	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/worker"
 )
@@ -23,11 +25,12 @@ type fault struct {
 func (f *fault) Error() string { return f.text }
 
 type deployment struct {
-	model, provider     int64
-	name, kind, privacy string
-	aliases             []string
-	cost                int
-	priority            worker.QueuePriority
+	pinCloud                          bool
+	model, provider                   int64
+	name, kind, privacy, providerName string
+	aliases                           []string
+	cost                              int
+	priority                          worker.QueuePriority
 }
 
 func (d deployment) ModelNames() (string, []string) { return d.name, d.aliases }
@@ -82,6 +85,7 @@ func handoff(h http.Header) (*scope, *fault) {
 }
 
 type policy struct {
+	weights  classification.Weights
 	priority int
 	privacy  string
 	cost     int
@@ -99,8 +103,8 @@ func resolvePolicy(ctx context.Context, db *sql.DB, h http.Header, c identity.Ca
 	if e != nil || len(vals) != 1 {
 		return p, &fault{400, "policy header must be an integer"}
 	}
-	e = db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0),coalesce(p.priority,0) FROM policies p JOIN api_keys k ON k.id=$1 LEFT JOIN users u ON u.id=k.user_id
- WHERE p.id=$2 AND k.is_active AND k.internal_service IS NULL AND (p.api_key_id=k.id OR p.team_id=k.team_id OR u.role='logos_admin')`, c.ID, id).Scan(&p.privacy, &p.cost, &p.priority)
+	e = db.QueryRowContext(ctx, `SELECT coalesce(p.threshold_privacy::text,'LOCAL'),coalesce(p.threshold_cost,0),coalesce(p.priority,0),coalesce(p.threshold_latency,0),coalesce(p.threshold_accuracy,0),coalesce(p.threshold_quality,0) FROM policies p JOIN api_keys k ON k.id=$1 LEFT JOIN users u ON u.id=k.user_id
+ WHERE p.id=$2 AND k.is_active AND k.internal_service IS NULL AND (p.api_key_id=k.id OR p.team_id=k.team_id OR u.role='logos_admin')`, c.ID, id).Scan(&p.privacy, &p.cost, &p.priority, &p.weights.Latency, &p.weights.Accuracy, &p.weights.Quality)
 	if errors.Is(e, sql.ErrNoRows) {
 		return p, &fault{404, "Policy not found for this process"}
 	}
@@ -136,7 +140,45 @@ func (p policy) allows(d deployment) bool {
 	return rank >= 0 && rank <= threshold && (p.cost == 1024 || p.cost == -1024 || d.cost >= p.cost)
 }
 
-const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
+// A one-minute predicted wait consumes the full latency correction. Identical
+// readiness retains the semantic ordering, even when weights are very close.
+func bestReadyModel(all []deployment, ranked []classification.Candidate, policy policy, wait func(int64, string) (float64, bool)) deployment {
+	if len(ranked) == 0 {
+		return deployment{}
+	}
+	weights := map[int64]float64{}
+	low, high := ranked[0].Weight, ranked[0].Weight
+	for _, m := range ranked {
+		weights[m.ModelID] = m.Weight
+		low, high = min(low, m.Weight), max(high, m.Weight)
+	}
+	span := max(high-low, 0.2*max(math.Abs(high), math.Abs(low)), 1)
+	best := math.Inf(-1)
+	var chosen deployment
+	for _, d := range all {
+		weight, ok := weights[d.model]
+		if !ok || !policy.allows(d) {
+			continue
+		}
+		seconds := 0.3
+		if d.kind == "logosnode" {
+			var eligible bool
+			seconds, eligible = wait(d.provider, d.name)
+			if !eligible {
+				continue
+			}
+		} else if d.kind != "cloud" {
+			continue
+		}
+		score := weight - 1.5*span*min(1.0, max(0.0, seconds)/60.0)
+		if score > best {
+			best, chosen = score, d
+		}
+	}
+	return chosen
+}
+
+const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.id,coalesce(p.name,''),p.provider_type::text,region.privacy_level::text,coalesce(m.weight_cost,0),
  coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json)
  FROM effective_deployments g JOIN models m ON m.id=g.model_id JOIN providers p ON p.id=g.provider_id
  JOIN provider_processing_privacy region ON region.provider_id=p.id
@@ -146,7 +188,8 @@ const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.i
  AND NOT EXISTS(SELECT FROM maintenance_benchmark b LEFT JOIN jobs j ON j.id=b.job_id WHERE b.provider_id=p.id
  AND coalesce(nullif(j.request_payload->>'model',''),m.name)=m.name) ORDER BY m.id,p.id`
 
-func localChoices(ctx context.Context, db *sql.DB, c identity.Caller, h http.Header, model string) ([]deployment, *fault) {
+func (a *API) localChoices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, localOnly bool) ([]deployment, *fault) {
+	db := a.DB
 	pin, bad := handoff(h)
 	if bad != nil {
 		return nil, bad
@@ -164,7 +207,7 @@ func localChoices(ctx context.Context, db *sql.DB, c identity.Caller, h http.Hea
 	for rows.Next() {
 		var d deployment
 		var raw []byte
-		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.kind, &d.privacy, &d.cost, &raw); err != nil {
+		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &raw); err != nil {
 			return nil, &fault{503, "Deployment catalog unavailable"}
 		}
 		if err := json.Unmarshal(raw, &d.aliases); err != nil {
@@ -175,7 +218,68 @@ func localChoices(ctx context.Context, db *sql.DB, c identity.Caller, h http.Hea
 	if rows.Err() != nil {
 		return nil, &fault{503, "Deployment catalog unavailable"}
 	}
+	if hints := h.Values("X-Logos-Provider"); len(hints) > 0 {
+		if len(hints) != 1 || strings.Contains(hints[0], ",") {
+			return nil, &fault{400, "Specify one provider"}
+		}
+		hint := strings.TrimSpace(hints[0])
+		if hint != "" {
+			_, numberErr := strconv.ParseUint(hint, 10, 64)
+			var found int64
+			filtered := make([]deployment, 0, len(all))
+			for _, d := range all {
+				if strconv.FormatInt(d.provider, 10) != hint && (numberErr == nil || !strings.EqualFold(d.providerName, hint)) {
+					continue
+				}
+				if found != 0 && found != d.provider {
+					return nil, &fault{400, "Ambiguous provider name, specify the provider ID"}
+				}
+				found = d.provider
+				filtered = append(filtered, d)
+			}
+			if len(filtered) == 0 {
+				return nil, &fault{403, "This provider is not permitted for the requested model"}
+			}
+			all = filtered
+		}
+	}
+	if localOnly {
+		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != "logosnode" })
+	}
 	var eligible []deployment
+	if model == "" {
+		if pin != nil {
+			return nil, &fault{400, "A local deployment selection requires a named model"}
+		}
+		if a.Classifier == nil {
+			return nil, &fault{503, "Model classifier unavailable"}
+		}
+		granted := map[int64]bool{}
+		for _, d := range all {
+			if p.allows(d) {
+				granted[d.model] = true
+			}
+		}
+		user, system := prompts(payload)
+		p.weights.Cost = float64(p.cost)
+		ranked, err := a.Classifier.Rank(ctx, classification.Policy{Threshold: p.weights, Priority: p.priority}, granted, user, system)
+		if err != nil {
+			return nil, &fault{503, "Model classification unavailable"}
+		}
+		if len(ranked) == 0 {
+			return nil, &fault{404, "No permitted deployment for this request"}
+		}
+		selected := bestReadyModel(all, ranked, p, a.Workers.ExpectedWait)
+		if selected.model == 0 {
+			return nil, &fault{503, "No eligible deployment is ready for this request"}
+		}
+		model = selected.name
+		if selected.kind == "cloud" {
+			selected.pinCloud = true
+			return []deployment{selected}, nil
+		}
+		all = slices.DeleteFunc(all, func(d deployment) bool { return d.kind != "logosnode" })
+	}
 	for _, d := range modelnames.Resolve(all, model) {
 		if pin != nil && (pin.model != d.model || !pin.required[d.provider]) {
 			continue
@@ -184,7 +288,8 @@ func localChoices(ctx context.Context, db *sql.DB, c identity.Caller, h http.Hea
 			continue
 		}
 		if d.kind == "cloud" && pin == nil {
-			return nil, &fault{503, "Cloud routing is unavailable on this orchestrator"}
+			d.pinCloud = strings.TrimSpace(h.Get("X-Logos-Provider")) != ""
+			return []deployment{d}, nil
 		}
 		if d.kind == "logosnode" {
 			d.priority = p.queuePriority(c)

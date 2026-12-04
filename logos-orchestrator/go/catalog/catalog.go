@@ -60,16 +60,18 @@ func (p Postgres) Names(ctx context.Context) ([]Model, error) {
 }
 
 type Catalog struct {
-	Store Store
-	Auth  *identity.Public
-	Stats func(context.Context) map[string]worker.ContextWindow
-	Start time.Time
+	Warmup func(context.Context, int, string) (bool, error)
+	Store  Store
+	Auth   *identity.Public
+	Stats  func(context.Context) map[string]worker.ContextWindow
+	Start  time.Time
 }
 
 func (c *Catalog) Routes(m *http.ServeMux) {
 	for _, prefix := range []string{"/v1/models", "/openai/models"} {
 		m.HandleFunc("GET "+prefix, c.list)
 		m.HandleFunc("GET "+prefix+"/{model...}", c.retrieve)
+		m.HandleFunc("POST "+prefix+"/{model...}", c.warmup)
 	}
 }
 
@@ -140,17 +142,16 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, map[string]any{"object": "list", "data": data})
 }
 
-func (c *Catalog) retrieve(w http.ResponseWriter, r *http.Request) {
+func (c *Catalog) model(w http.ResponseWriter, r *http.Request, requested string) (string, int, bool) {
 	caller, ok := c.Auth.Authenticate(w, r)
 	if !ok {
-		return
+		return "", 0, false
 	}
 	items, err := c.Store.Models(r.Context(), caller.ID)
 	if err != nil {
 		identity.PublicError(w, 503, "Model catalog unavailable")
-		return
+		return "", 0, false
 	}
-	requested := r.PathValue("model")
 	name := ""
 	for _, m := range items {
 		if m.Name == requested {
@@ -165,8 +166,54 @@ func (c *Catalog) retrieve(w http.ResponseWriter, r *http.Request) {
 	}
 	if name == "" {
 		identity.PublicError(w, 404, "Model not found or access denied")
+		return "", 0, false
+	}
+	return name, caller.ID, true
+}
+
+func (c *Catalog) retrieve(w http.ResponseWriter, r *http.Request) {
+	name, _, ok := c.model(w, r, r.PathValue("model"))
+	if !ok {
 		return
 	}
 	limit := c.Stats(r.Context())[name]
 	send(w, 200, modelnames.OpenAI(name, limit.Min, limit.Max, limit.Overall, c.Start))
+}
+
+func (c *Catalog) warmup(w http.ResponseWriter, r *http.Request) {
+	requested, ok := strings.CutSuffix(r.PathValue("model"), "/warmup")
+	if !ok || requested == "" {
+		identity.PublicError(w, 404, "Not found")
+		return
+	}
+	name, key, ok := c.model(w, r, requested)
+	if !ok {
+		return
+	}
+	accepted := false
+	if c.Warmup != nil {
+		var err error
+		accepted, err = c.Warmup(r.Context(), key, name)
+		if err != nil {
+			identity.PublicError(w, 503, "Warmup unavailable")
+			return
+		}
+	}
+	limit := c.Stats(r.Context())[name]
+	state := "preparing"
+	if limit.Min > 0 {
+		state = "serving"
+	}
+	reply := map[string]any{"model": name, "status": state, "hint_accepted": accepted}
+	if limit.Min > 0 {
+		reply["max_model_len"] = limit.Min
+		reply["max_model_len_current_min"] = limit.Min
+	}
+	if limit.Max > 0 {
+		reply["max_model_len_current_max"] = limit.Max
+	}
+	if limit.Overall > 0 {
+		reply["max_model_len_overall"] = limit.Overall
+	}
+	send(w, 202, reply)
 }

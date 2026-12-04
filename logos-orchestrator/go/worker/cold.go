@@ -100,7 +100,7 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	if r.sessions[s.Provider] != s || s.cold != p || s.calibrating || !slices.Contains(s.Capabilities, p.model) || r.cordonedLocked(s.Provider) || !s.warm.healthy {
 		return false
 	}
-	if !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
+	if !r.hintWantsLocked(p, s.Provider) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
 		return false
 	}
 	return reflect.DeepEqual(s.coldPlan(p.model), p)

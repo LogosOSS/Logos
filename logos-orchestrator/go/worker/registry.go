@@ -46,6 +46,8 @@ type Snapshot struct {
 
 type Registry struct {
 	prefix                       prefixCache
+	hints                        map[string]warmHint
+	tracked                      map[string]*ScheduledRequest
 	ColdGuards                   ColdGuardStore
 	coldDisabled, coldApply      bool
 	coldLoadDelay, coldWakeDelay time.Duration
@@ -325,6 +327,9 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.HasStatus = true
 			s.statuses++
 			s.warm.observe(s.Runtime)
+			for model := range r.hints {
+				r.considerHintLocked(model)
+			}
 			r.wakeScheduler()
 		}
 	case "heartbeat", "stream_start":

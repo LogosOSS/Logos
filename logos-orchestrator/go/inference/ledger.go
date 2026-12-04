@@ -2,6 +2,7 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -36,11 +37,56 @@ func logLevel(h http.Header, fallback string) string {
 		return "BILLING"
 	}
 }
+
+// PostgreSQL JSONB rejects NUL and unpaired UTF-16 surrogates. Normalize
+// escaped strings before logging while preserving numeric precision, object
+// order and literal backslashes in otherwise valid request/response JSON.
+func auditJSON(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	if !bytes.Contains(raw, []byte(`\u`)) {
+		return string(raw)
+	}
+	var out bytes.Buffer
+	for i := 0; i < len(raw); {
+		if raw[i] != '"' {
+			out.WriteByte(raw[i])
+			i++
+			continue
+		}
+		start := i
+		i++
+		for i < len(raw) && raw[i] != '"' {
+			if raw[i] == '\\' {
+				i++
+			}
+			i++
+		}
+		if i >= len(raw) {
+			return nil
+		}
+		i++
+		token := raw[start:i]
+		if !bytes.Contains(token, []byte(`\u`)) {
+			out.Write(token)
+			continue
+		}
+		var value string
+		if json.Unmarshal(token, &value) != nil {
+			return nil
+		}
+		encoded, _ := json.Marshal(strings.ReplaceAll(value, "\x00", ""))
+		out.Write(encoded)
+	}
+	return out.String()
+}
+
 func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
 	var input, headers, addr any
 	if rec.level == "FULL" {
-		input = string(payload)
+		input = auditJSON(payload)
 		addr = ip
 		redacted := make(map[string]string, len(r.Header))
 		for name, values := range r.Header {
@@ -58,7 +104,7 @@ func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request,
 		if err != nil {
 			return rec, err
 		}
-		headers = string(encoded)
+		headers = auditJSON(encoded)
 	}
 	var timeoutSeconds any
 	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
@@ -70,9 +116,9 @@ func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request,
 	return rec, err
 }
 
-func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider int64, admitted bool) error {
+func (l ledger) routed(ctx context.Context, rec requestRecord, model, provider int64, admitted bool, cold bool) error {
 	_, err := l.db.ExecContext(ctx, `UPDATE log_entry SET model_id=$2,provider_id=$3,timestamp_forwarding=clock_timestamp(),timestamp_provider_call=CASE WHEN $4 THEN clock_timestamp() END,
- queue_wait_ms=greatest(0,extract(epoch from (clock_timestamp()-timestamp_request))*1000),was_cold_start=false,rate_limit_admitted=$4 WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted)
+ queue_wait_ms=greatest(0,extract(epoch from (clock_timestamp()-timestamp_request))*1000),was_cold_start=$5,rate_limit_admitted=$4 WHERE id=$1 AND result_status IS NULL`, rec.id, model, provider, admitted, cold)
 	return err
 }
 
@@ -91,7 +137,7 @@ func (l ledger) settle(ctx context.Context, rec requestRecord, out observation, 
 	defer tx.Rollback()
 	var response any
 	if rec.level == "FULL" && len(out.response) > 0 {
-		response = string(out.response)
+		response = auditJSON(out.response)
 	}
 	if len([]rune(message)) > 500 {
 		message = string([]rune(message)[:500])

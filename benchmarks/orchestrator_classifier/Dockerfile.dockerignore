@@ -8,4 +8,4 @@
 !logos-orchestrator/go/go.mod
 !logos-orchestrator/go/go.sum
 !logos-orchestrator/go/embeddings/
-!benchmarks/orchestrator_classifier/fetch_runtime.py
+!logos-orchestrator/go/embeddings/fetch_runtime.py

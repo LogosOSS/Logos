@@ -84,3 +84,44 @@ func TestCatalogRespectsRoleAliasCollisionsAndCursors(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestWarmupIsAuthorizedAndUsesCanonicalName(t *testing.T) {
+	db := directory{"app_developer"}
+	accepted := 0
+	c := Catalog{Store: db, Auth: &identity.Public{Store: db}, Stats: func(context.Context) map[string]worker.ContextWindow {
+		return map[string]worker.ContextWindow{"org/foo": {Min: 200}}
+	}, Warmup: func(_ context.Context, key int, name string) (bool, error) {
+		accepted++
+		if key != 3 || name != "org/foo" {
+			t.Fatal(key, name)
+		}
+		return true, nil
+	}}
+	mux := http.NewServeMux()
+	c.Routes(mux)
+	for _, tc := range []struct {
+		path, key string
+		want      int
+	}{
+		{"/v1/models/org/foo/warmup", "invalid", 401},
+		{"/v1/models/private/warmup", "client", 404},
+		{"/openai/models/logical/warmup", "client", 202},
+	} {
+		r := httptest.NewRequest("POST", tc.path, nil)
+		r.Header.Set("Logos-Key", tc.key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatal(tc.path, w.Code, w.Body.String())
+		}
+		if w.Code == 202 {
+			var v map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || v["model"] != "org/foo" || v["hint_accepted"] != true || v["status"] != "serving" || v["max_model_len"] != 200.0 {
+				t.Fatal(v, err)
+			}
+		}
+	}
+	if accepted != 1 {
+		t.Fatal(accepted)
+	}
+}
