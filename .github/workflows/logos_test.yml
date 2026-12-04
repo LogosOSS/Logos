@@ -128,6 +128,18 @@ jobs:
           coverage xml -o coverage.xml
         working-directory: logos-workernode
 
+      - name: Test the native GPU worker control plane
+        run: |
+          mkdir -p "$RUNNER_TEMP/worker-control-coverage"
+          docker run --rm -e GOTOOLCHAIN=local -v "$PWD/logos-workernode:/worker:ro" -w /worker/control \
+            -v "$RUNNER_TEMP/worker-control-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
+            '
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/worker --directory logos-workernode/control \
+            --out logos-workernode/control/coverage/unit.out "$RUNNER_TEMP/worker-control-coverage/unit.out"
+
       - name: Generate Coverage Report
         run: |
           source .venv/bin/activate
@@ -156,6 +168,7 @@ jobs:
           path: |
             logos-orchestrator/coverage.xml
             logos-workernode/coverage.xml
+            logos-workernode/control/coverage/unit.out
             reports/coverage.xml
             reports/go-dialects.out
           retention-days: 1

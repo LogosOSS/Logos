@@ -1,0 +1,88 @@
+package main
+
+import (
+	"maps"
+	"os/exec"
+	"slices"
+	"sync"
+	"time"
+
+	"logos.local/worker/device"
+	"logos.local/worker/lane"
+	"logos.local/worker/settings"
+)
+
+type managedLane struct {
+	config                   lane.Config
+	observation              laneObservation
+	sleepGeneration          uint64
+	port                     int
+	static                   bool
+	state                    string
+	transition               string
+	sleeping                 string
+	active                   int
+	launch                   time.Time
+	coldSeconds, wakeSeconds *float64
+	process                  *exec.Cmd
+	done                     chan struct{}
+	exitCode                 *int
+}
+
+type laneEngine struct {
+	modelWake                              chan struct{}
+	modelQueue                             []string
+	fetchingModel                          string
+	health                                 device.LiveHealth
+	hfMetadata                             metadataCache
+	calSession                             *activeCalibration
+	reserved                               []int
+	nightly                                map[string][]int
+	checksum                               string
+	central                                centralState
+	mu                                     sync.Mutex
+	cfg                                    settings.Config
+	profiles                               map[string]map[string]any
+	configRevision, settingsRevision       int
+	pendingNodeConfig, pendingNodeSettings map[string]any
+	settingsBaseline                       map[string]any
+	calibratingModel                       string
+	calibrating                            bool
+	gpu                                    *device.Sampler
+	started                                time.Time
+	version                                string
+	lanes                                  map[string]*managedLane
+	order                                  []string
+	events                                 []map[string]any
+	revision, countRevision                uint64
+	changed                                chan struct{}
+}
+
+func newLaneEngine(c settings.Config) *laneEngine {
+	return &laneEngine{modelWake: make(chan struct{}, 1), cfg: c, profiles: map[string]map[string]any{}, settingsBaseline: map[string]any{}, gpu: device.NewNvidia(), started: time.Now().UTC(), lanes: map[string]*managedLane{}, changed: make(chan struct{}), events: []map[string]any{}}
+}
+func (e *laneEngine) broadcastLocked() {
+	if e.changed != nil {
+		close(e.changed)
+	}
+	e.changed = make(chan struct{})
+}
+func (e *laneEngine) changedLocked() { e.revision++; e.broadcastLocked() }
+func (e *laneEngine) BridgeStatus() (revision, countRevision uint64, counts map[string]int, changes <-chan struct{}) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	counts = make(map[string]int, len(e.lanes))
+	for k, l := range e.lanes {
+		counts[k] = l.active
+	}
+	return e.revision, e.countRevision, counts, e.changed
+}
+func (e *laneEngine) BridgeEvents() []map[string]any {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	result := slices.Clone(e.events)
+	for i, r := range result {
+		result[i] = maps.Clone(r)
+	}
+	return result
+}
