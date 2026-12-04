@@ -228,7 +228,11 @@ def main():
                 process.kill()
                 process.wait()
                 logs.seek(0)
-                raise RuntimeError(logs.read()[-6000:])
+                raise RuntimeError(
+                    f"Worker replay did not finish: registered={core.registered is not None}, "
+                    f"ready={core.ready is not None}, batches={core.batches}, replies={len(core.samples)}, "
+                    f"calls={dict(core.calls)}\n{logs.read()[-6000:]}"
+                )
             status = {}
             for line in pathlib.Path(f"/proc/{process.pid}/status").read_text().splitlines():
                 if line.startswith(("VmRSS:", "VmHWM:")):

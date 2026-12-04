@@ -97,11 +97,17 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     records, summaries = [], []
-    for idx, impl in enumerate(("python", "go", "go", "python", "python", "go"), 1):
-        rows = run(args, impl)
-        records.extend(dict(row, run=idx) for row in rows)
-        summaries.append(dict(summarize(rows, args.batches), run=idx, implementation=impl))
-        print(f"Finished {idx}/6 ({impl})", flush=True)
+    partial = args.output / "worker-incomplete.jsonl"
+    with partial.open("w") as stream:
+        for idx, impl in enumerate(("python", "go", "go", "python", "python", "go"), 1):
+            rows = run(args, impl)
+            block = [dict(row, run=idx) for row in rows]
+            for row in block:
+                stream.write(json.dumps(row) + "\n")
+            stream.flush()
+            records.extend(block)
+            summaries.append(dict(summarize(rows, args.batches), run=idx, implementation=impl))
+            print(f"Finished {idx}/6 ({impl})", flush=True)
     by_language = {
         language: {
             k: statistics.median(r[k] for r in summaries if r["implementation"] == language)
@@ -132,6 +138,7 @@ def main():
         "failures": failures,
     }
     (args.output / "worker-comparison.json").write_text(json.dumps(report, indent=2) + "\n")
+    partial.unlink()
     print(json.dumps(by_language, indent=2))
     if failures:
         raise SystemExit("Regressions: " + ", ".join(failures))
