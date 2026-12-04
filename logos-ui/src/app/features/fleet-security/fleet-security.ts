@@ -39,7 +39,8 @@ interface HostDetail {
 interface DetailState { loading: boolean; error: string; data: HostDetail | null }
 interface FleetEvent {
   id: number; status: string; created_by: string; created_at: string;
-  detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null } | null;
+  detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null;
+    omitted_notes?: number; } | null;
 }
 interface HostGroup { label: string; hosts: FleetHost[] }
 export interface FleetNote {
@@ -355,6 +356,9 @@ export class FleetSecurity implements OnInit {
     if (d.reason) return `${d.rating ? this.label(d.rating) + ': ' : ''}${d.reason}`;
     if (d.override) return `${this.label(d.override.rating)}: ${d.override.reason}`;
     if (d.error) return d.error;
+    if (d.omitted_notes) {
+      return `${d.omitted_notes} standing ${d.omitted_notes === 1 ? 'fact was' : 'facts were'} left out to fit the analysis`;
+    }
     return d.rating ? this.label(d.rating) : '';
   }
   label(rating: string): string { return RATING_LABELS[rating as Rating] ?? rating; }

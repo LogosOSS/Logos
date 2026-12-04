@@ -2005,6 +2005,7 @@ async def test_notes_beyond_the_task_cap_are_left_out_largest_first(database, fl
     snapshot_part = json.loads(session.task.split(security_fleet_assess.SNAPSHOT)[1])
     assert [n["fact"] for n in snapshot_part["notes"]] == [small, small + " Checked twice."]
     assert snapshot_part["assessments"][0]["omitted_notes"] == 1
+    assert (row.id, "analyzing", {"session_id": session.id, "omitted_notes": 1}) in await fleet_events(database)
 
 
 async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(database, monkeypatch):

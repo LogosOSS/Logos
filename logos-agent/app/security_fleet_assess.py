@@ -238,18 +238,27 @@ def _shown(checkout: str | None, evidence: dict) -> dict | None:
     if _fits(checkout, [(0, evidence)]):
         return evidence
     notes = evidence.get("notes", [])
-    kept = sorted(notes, key=lambda note: (len(note["fact"].encode()), note["id"]))
-    while kept:
-        kept.pop()
-        ids = {note["id"] for note in kept}
-        trimmed = {
+    by_size = sorted(notes, key=lambda note: (len(note["fact"].encode()), note["id"]))
+
+    def keeping(count: int) -> dict:
+        ids = {note["id"] for note in by_size[:count]}
+        return {
             **evidence,
             "notes": [note for note in notes if note["id"] in ids],
-            "omitted_notes": len(notes) - len(kept),
+            "omitted_notes": len(notes) - count,
         }
-        if _fits(checkout, [(0, trimmed)]):
-            return trimmed
-    return None
+
+    # Keeping fewer notes only shrinks the task, so search for the most that still fit.
+    low, high = 0, len(notes) - 1
+    if not _fits(checkout, [(0, keeping(0))]):
+        return None
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _fits(checkout, [(0, keeping(middle))]):
+            low = middle
+        else:
+            high = middle - 1
+    return keeping(low)
 
 
 async def queue_batch(batch: dict) -> None:
@@ -367,7 +376,18 @@ async def queue_batch(batch: dict) -> None:
                 for i, evidence in claims
             ],
         )
-        await record_events(conn, [{"id": i, "status": "analyzing", "detail": {"session_id": session_id}} for i in ids])
+        omitted = {i: evidence.get("omitted_notes", 0) for i, evidence in shown}
+        await record_events(
+            conn,
+            [
+                {
+                    "id": i,
+                    "status": "analyzing",
+                    "detail": {"session_id": session_id, **({"omitted_notes": omitted[i]} if omitted[i] else {})},
+                }
+                for i in ids
+            ],
+        )
         await conn.commit()
 
 

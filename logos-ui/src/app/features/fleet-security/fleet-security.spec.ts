@@ -202,6 +202,17 @@ describe('Fleet security page', () => {
     expect(el.querySelector('.events-error[role="alert"]')?.textContent).toContain('Assessment not found');
   });
 
+  it('says how many standing facts an analysis left out', async () => {
+    await render();
+    await openFinding();
+    el.querySelector<HTMLButtonElement>('button.events-toggle')!.click();
+    await settle();
+    http.expectOne(`${OVERVIEW}/assessments/7/events`).flush([{ id: 1, status: 'analyzing', created_by: 'system',
+      created_at: '2026-11-30T12:00:00Z', detail: { session_id: 4, omitted_notes: 2 } }]);
+    await settle();
+    expect(el.querySelector('.events')!.textContent).toContain('2 standing facts were left out to fit the analysis');
+  });
+
   it('separates the container name, image reference and image ID', async () => {
     await render();
     await openFinding();

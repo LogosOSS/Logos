@@ -1346,7 +1346,7 @@ The fleet can have at most 500 standing facts. The facts that apply to one host 
 together, because the model receives them with every finding of the host. A change that adds to a host already
 over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
 their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
-many are missing.
+many are missing. The finding's history shows how many facts were left out.
 
 ### Set up the intake
 
