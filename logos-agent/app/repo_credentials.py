@@ -17,7 +17,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
-from . import db, worker_rpc
+from . import db, security_fleet_config, worker_rpc
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,25 @@ async def analysis_checkout_key(session_id: int) -> str | None:
     if not session.get("no_push") or not session.get("team_repository_id") or not session.get("repo_slug"):
         return None
     return await load_deploy_key_pem(int(session["team_repository_id"]), repo_slug=session.get("repo_slug"))
+
+
+@worker_rpc.read
+async def fleet_configuration_key(session_id: int) -> str | None:
+    """Only a starting fleet session receives the key, and only of the current configuration link.
+
+    The link may have been replaced, unlinked or its key revoked since the session was queued.
+    """
+    session = await db.get_session(session_id)
+    if not session or session["status"] != "starting" or session.get("trigger_kind") != "security-fleet":
+        return None
+    if not session.get("no_push") or not session.get("team_repository_id") or not session.get("repo_slug"):
+        return None
+    link = await security_fleet_config.current_link()
+    if link is None or link["id"] != session["team_repository_id"]:
+        return None
+    if link["repo_slug"].lower() != str(session["repo_slug"]).lower():
+        return None
+    return await load_deploy_key_pem(int(session["team_repository_id"]), repo_slug=session["repo_slug"])
 
 
 async def load_deploy_key_pem(team_repository_id: int, *, repo_slug: str | None = None) -> str | None:

@@ -94,6 +94,46 @@ async def test_checkout_key_uses_only_the_read_only_starting_sessions_link(monke
         decrypt.assert_not_awaited()
 
 
+FLEET_LINK = {"id": 7, "repo_slug": "Example-Org/Fleet-Config"}
+
+
+@pytest.mark.parametrize(
+    "changes,link,permitted",
+    [
+        ({}, FLEET_LINK, True),
+        ({"status": "running"}, FLEET_LINK, False),
+        ({"trigger_kind": "analysis"}, FLEET_LINK, False),
+        ({"no_push": False}, FLEET_LINK, False),
+        ({"team_repository_id": None}, FLEET_LINK, False),
+        ({"team_repository_id": 8}, FLEET_LINK, False),
+        ({"repo_slug": "example-org/other"}, FLEET_LINK, False),
+        ({}, None, False),
+    ],
+)
+async def test_fleet_key_serves_only_the_current_configuration_link(monkeypatch, changes, link, permitted):
+    from app import security_fleet_config
+
+    session = {
+        "status": "starting",
+        "trigger_kind": "security-fleet",
+        "no_push": True,
+        "team_repository_id": 7,
+        "repo_slug": "example-org/fleet-config",
+        **changes,
+    }
+    monkeypatch.setattr(db, "get_session", AsyncMock(return_value=session))
+    monkeypatch.setattr(security_fleet_config, "current_link", AsyncMock(return_value=link))
+    decrypt = AsyncMock(return_value="test-deploy-key")
+    monkeypatch.setattr(repo_credentials, "load_deploy_key_pem", decrypt)
+    key = await repo_credentials.fleet_configuration_key(37)
+    if permitted:
+        assert key == "test-deploy-key"
+        decrypt.assert_awaited_once_with(7, repo_slug="example-org/fleet-config")
+    else:
+        assert key is None
+        decrypt.assert_not_awaited()
+
+
 async def test_worker_analysis_submission_uses_core_owned_session_metadata(monkeypatch, tmp_path):
     session_id = 17
     payload = {"commit_sha": "a" * 40, "workflows": []}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
+from . import db
 from .config import settings
 
 NO_INGEST_TEAM = "no_ingest_team"
@@ -44,3 +45,9 @@ async def configuration_link(conn) -> dict:
     if not rows[0]["keyed"]:
         return {"link": None, "reason": NO_KEY}
     return {"link": {key: rows[0][key] for key in ("id", "repo_slug", "repo_url", "branch")}, "reason": None}
+
+
+async def current_link() -> dict | None:
+    """The configuration link as it is now, read in a session of its own."""
+    async with db.sessionmaker()() as conn:
+        return (await configuration_link(conn))["link"]

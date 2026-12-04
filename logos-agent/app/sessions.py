@@ -2423,6 +2423,11 @@ class SessionManager:
         # nothing to clone: the helper builds an empty repository and the
         # session holds no credential at all.
         no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        # Fleet evidence with the fleet's configuration repository: cloned
+        # with that link's read-only deploy key, never with the bot token.
+        fleet_configuration = (
+            str(session.get("trigger_kind") or "") == "security-fleet" and session.get("team_repository_id") is not None
+        )
         push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
         if (
@@ -2477,7 +2482,7 @@ class SessionManager:
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis and not no_checkout:
+        if settings.session_github_token and not is_analysis and not no_checkout and not fleet_configuration:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
@@ -2485,6 +2490,17 @@ class SessionManager:
         key_runner_path: Path | None = None
         if no_checkout:
             pass
+        elif fleet_configuration:
+            from . import repo_credentials
+
+            pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
+            if not pem:
+                raise RuntimeError("the fleet configuration repository has no usable deploy key")
+            env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
+            key_runner_path = state_dir(int(session["id"])) / "deploy_key"
+            repo_credentials.write_deploy_key_file(pem, key_runner_path)
+            _give_to_session_user(key_runner_path)
+            env["LOGOS_SSH_DEPLOY_KEY"] = "1"
         elif is_analysis and team_repo_id is not None:
             from . import repo_credentials, worker_rpc
 
