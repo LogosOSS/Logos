@@ -1163,7 +1163,9 @@ async def start_pipeline():
     _context_resolver = ContextResolver(logosnode_registry=_logosnode_registry)
 
     # 7. Classifier
+    logger.info("Preparing request classifier")
     clf = classifier()
+    logger.info("Request classifier ready")
 
     # 8. Demand Tracker (for capacity planner)
     _demand_tracker = DemandTracker()

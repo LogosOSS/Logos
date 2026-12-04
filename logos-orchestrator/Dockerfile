@@ -60,9 +60,8 @@ RUN mkdir -p src/logos && echo '__version__ = "0.1.0"' > src/logos/__init__.py \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --compile-bytecode
 
-# The E2E stack recreates the orchestrator between scenarios. Fetch the real
-# classifier once at build time so its readiness check never waits on the Hub.
-FROM builder AS e2e-classifier
+# The classifier is loaded during service startup. Fetch its pinned weights at build time.
+FROM builder AS classifier
 RUN python - <<'PY'
 import huggingface_hub
 
@@ -104,6 +103,9 @@ RUN apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=3 update \
 # Copy the pre-built virtual-env from the builder stage
 COPY --from=builder /opt/venv /opt/venv
 
+# SentenceTransformer resolves its configured model name relative to /app.
+COPY --from=classifier /e2e-classifier /app/all-MiniLM-L6-v2
+
 # Copy source code
 COPY logos-orchestrator/src/ ./src/
 
@@ -130,8 +132,6 @@ EXPOSE 8080 50051
 CMD ["uvicorn", "logos.main:app", "--host", "0.0.0.0", "--port", "8080", "--ws-ping-interval", "60", "--ws-ping-timeout", "60", "--ws-max-size", "268435456"]
 
 FROM runtime AS e2e
-# SentenceTransformer resolves its configured model name relative to /app.
-COPY --from=e2e-classifier /e2e-classifier /app/all-MiniLM-L6-v2
 ENV HF_HUB_OFFLINE=1
 
 FROM runtime AS production

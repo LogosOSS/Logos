@@ -32,7 +32,9 @@ class LauraEmbeddingClassifier:
             if callable(disable_progress):
                 disable_progress()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        logging.info("Loading classifier embedding model")
         self.model = SentenceTransformer(model_name, device=str(self.device))
+        logging.info("Classifier embedding model loaded")
         self.db_path = db_path
         self.model_db = self.load_db()
         self.allowed = allowed if allowed else []
