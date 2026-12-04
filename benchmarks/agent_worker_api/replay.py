@@ -11,7 +11,7 @@ import socketserver
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 WORKER_KEY = "test-worker-key-with-32-characters"
@@ -78,7 +78,41 @@ class ModelSocket(socketserver.ThreadingUnixStreamServer):
     request_queue_size = 128
 
 
+def operator_identity():
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    public.update(kid="replay", alg="RS256", use="sig")
+    bundle = json.dumps({"keys": [public]}).encode()
+    claims = {
+        "sub": "25d630b4-32ba-4668-93fd-d14b1c9a76b5",
+        "aud": "replay",
+        "iss": "https://issuer.example.invalid",
+        "exp": int(time.time()) + 3600,
+    }
+    Path("/identity/operator").write_text(jwt.encode(claims, key, algorithm="RS256", headers={"kid": "replay"}))
+
+    class SigningKeys(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/jwks":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(bundle)
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 8900), SigningKeys)
+    threading.Thread(target=server.serve_forever).start()
+
+
 def fixture():
+    operator_identity()
     Path("/identity/agent_worker_keys").write_text(
         json.dumps({"worker": hashlib.sha256(WORKER_KEY.encode()).hexdigest()})
     )
@@ -93,20 +127,40 @@ def fixture():
 def replay(scenario, count):
     timings = []
     connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
+    operator = Path("/identity/operator").read_text() if scenario == "events" else None
     try:
         for _ in range(count):
             start = time.perf_counter_ns()
-            if scenario == "grant":
+            method, headers = "POST", HEADERS
+            if scenario == "events":
+                method, headers = "GET", {"Authorization": f"Bearer {operator}"}
+                route, body = "/sessions/1/events?after_id=8&limit=5", None
+            elif scenario == "heartbeat":
+                route, body = (
+                    "/worker/v1/heartbeat",
+                    b'{"ready":true,"resources":{"max_parallel":4,"session_memory_mb":512,"budget_mb":4096}}',
+                )
+            elif scenario == "grant":
                 route, body = "/worker/v1/store/egress_grant", b'{"session_id":1}'
             else:
                 route, body = f"/worker/v1/model/{scenario}/v1/messages?param=1&param=2", BODY
-            connection.request("POST", route, body, HEADERS)
+            connection.request(method, route, body, headers)
             response = connection.getresponse()
             payload = response.read()
             elapsed = (time.perf_counter_ns() - start) / 1e6
             if response.status != 200:
                 raise RuntimeError(f"{scenario}: HTTP {response.status}: {payload[:300]}")
-            if scenario == "grant":
+            if scenario == "events":
+                events = json.loads(payload)
+                assert [e["id"] for e in events] == list(range(9, 14))
+                assert all(
+                    e["session_id"] == 1 and e["kind"] == "log" and e["payload"] == {"line": f"fixture {e['id']}"}
+                    for e in events
+                )
+            elif scenario == "heartbeat":
+                data = json.loads(payload)
+                assert data["commands"] == [] and data["last_contact"]
+            elif scenario == "grant":
                 assert json.loads(payload) == {
                     "status": "running",
                     "token_hash": "a" * 64,
@@ -136,7 +190,7 @@ def measure():
         time.sleep(0.25)
     else:
         raise RuntimeError("API did not become ready")
-    for scenario in ("grant", "local", "cloud"):
+    for scenario in sys.argv[2:] or ("grant", "local", "cloud"):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _: replay(scenario, 2), range(8)))
             start = time.monotonic()

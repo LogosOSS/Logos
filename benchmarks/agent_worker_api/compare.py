@@ -15,6 +15,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True, help="Pre-migration Python Agent image")
     parser.add_argument("--candidate", required=True, help="Native Agent Core image")
+    parser.add_argument(
+        "--scenarios",
+        nargs="+",
+        choices=("grant", "local", "cloud", "heartbeat", "events"),
+        default=("grant", "local", "cloud"),
+    )
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -42,7 +48,7 @@ def main():
             for arm in order:
                 run("--profile", arm, "up", "-d", arm)
                 try:
-                    output = run("--profile", "bench", "run", "--rm", "-T", "replay", capture=True)
+                    output = run("--profile", "bench", "run", "--rm", "-T", "replay", *args.scenarios, capture=True)
                     for line in output.splitlines():
                         value = json.loads(line)
                         results.append({"round": index + 1, "arm": arm, **value})
@@ -52,7 +58,7 @@ def main():
         run("--profile", "*", "down", "-v")
     medians = {}
     regressions = []
-    for scenario in ("grant", "local", "cloud"):
+    for scenario in args.scenarios:
         arms = {}
         for arm in ("baseline", "candidate"):
             matches = [r for r in results if r["arm"] == arm and r["scenario"] == scenario]

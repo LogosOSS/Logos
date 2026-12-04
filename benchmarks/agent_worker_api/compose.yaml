@@ -16,6 +16,9 @@ x-api: &api
     LOGOS_AGENT_ENVIRONMENT: test
     LOGOS_AGENT_WORKER_KEYS_FILE: /identity/agent_worker_keys
     LOGOS_INTERNAL_SECRET: fixture-core-secret
+    KEYCLOAK_ISSUER_URI: https://issuer.example.invalid
+    KEYCLOAK_JWKS_URI: http://127.0.0.1:8900/jwks
+    KEYCLOAK_AUDIENCE: replay
   volumes:
     - local-socket:/run/logos-agent-local:ro
     - cloud-socket:/run/logos-agent-cloud:ro
@@ -62,7 +65,7 @@ services:
     image: ${BASELINE_IMAGE:?Set the baseline Python runner image}
     network_mode: service:db
     entrypoint: [python, /replay.py, measure]
-    volumes: [./replay.py:/replay.py:ro]
+    volumes: [./replay.py:/replay.py:ro, identity:/identity:ro]
 
 volumes:
   local-socket: {}

@@ -22,3 +22,14 @@ docker build -t logos-agent-api:comparison logos-agent/go
 python3 benchmarks/agent_worker_api/compare.py --baseline logos-relay-python:reference \
   --candidate logos-agent-api:comparison --output "$scratch/core-comparison.json"
 ```
+
+## Worker registration and operator sessions
+
+The heartbeat replay authenticates the worker, checks the installation binding, updates its durable registration and verifies the returned command list. The event replay presents an RS256 operator token using a local JWKS HTTP endpoint, checks the active PostgreSQL role and verifies five consecutive events from a paginated session log. Both arms use image limits, client concurrency and regression thresholds from the table above. The event comparison includes the session lookup and workspace relation in the Python implementation and the smaller session lookup in Go. Signing keys remain cached between requests in both arms. [All rounds](operator-results.json)
+
+| Route | Python p95 | Go p95 | Python p99 | Go p99 | Python requests/s | Go requests/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Worker heartbeat | 11.349 ms | 4.280 ms | 16.549 ms | 6.211 ms | 1,234 | 5,396 |
+| Operator session events | 12.141 ms | 3.377 ms | 14.279 ms | 12.333 ms | 831 | 5,939 |
+
+Pass `--scenarios heartbeat events` to the comparison command to repeat these two routes.
