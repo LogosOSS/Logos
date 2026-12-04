@@ -166,7 +166,7 @@ func (w *worker) sampleMemory(ctx context.Context) error {
 	w.memory, w.memoryStamp = usage, stamp
 	return nil
 }
-func verifyGitHub(ctx context.Context) error {
+func (g *gitHub) verifyIdentity(ctx context.Context) error {
 	tokens := []string{os.Getenv("LOGOS_AGENT_GITHUB_TOKEN"), os.Getenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN")}
 	expected := env("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -197,12 +197,13 @@ func verifyGitHub(ctx context.Context) error {
 		if !strings.EqualFold(acct.Login, strings.TrimSpace(expected)) {
 			return errors.New("configured GitHub token belongs to a different account")
 		}
+		g.verifiedLogin = acct.Login
 	}
 	return nil
 }
 func (w *worker) serve(ctx context.Context) error {
 	_ = os.Remove(healthFile)
-	if err := verifyGitHub(ctx); err != nil {
+	if err := w.sessions.github.verifyIdentity(ctx); err != nil {
 		return err
 	}
 	var info engineInfo

@@ -91,6 +91,7 @@ func (s *sessionManager) recoverJob(ctx context.Context, id int64, row record, c
 	return nil
 }
 func (s *sessionManager) maintain(ctx context.Context) error {
+	var errs []error
 	checks := []struct {
 		name string
 		args record
@@ -98,15 +99,16 @@ func (s *sessionManager) maintain(ctx context.Context) error {
 	for _, check := range checks {
 		var rows []record
 		if err := s.w.core.store(ctx, check.name, check.args, false, &rows); err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		for _, r := range rows {
 			if err := s.handleMaintenance(ctx, check.name, r); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 	logging, stop := context.WithCancel(ctx)

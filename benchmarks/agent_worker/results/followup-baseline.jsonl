@@ -1,0 +1,21 @@
+{"implementation": "python", "phase": "reconciled", "session_id": 1, "wall_ms": 7.519208}
+{"implementation": "python", "phase": "delivered", "session_id": 2, "wall_ms": 5.522875}
+{"implementation": "python", "phase": "reconciled", "session_id": 3, "wall_ms": 2.864042}
+{"implementation": "python", "phase": "delivered", "session_id": 4, "wall_ms": 5.23975}
+{"implementation": "python", "phase": "reconciled", "session_id": 5, "wall_ms": 2.8455}
+{"implementation": "python", "phase": "delivered", "session_id": 6, "wall_ms": 4.736959}
+{"implementation": "python", "phase": "reconciled", "session_id": 7, "wall_ms": 2.636834}
+{"implementation": "python", "phase": "delivered", "session_id": 8, "wall_ms": 4.766167}
+{"implementation": "python", "phase": "reconciled", "session_id": 9, "wall_ms": 2.664291}
+{"implementation": "python", "phase": "delivered", "session_id": 10, "wall_ms": 5.157708}
+{"implementation": "python", "phase": "reconciled", "session_id": 11, "wall_ms": 2.630333}
+{"implementation": "python", "phase": "delivered", "session_id": 12, "wall_ms": 4.526583}
+{"implementation": "python", "phase": "reconciled", "session_id": 13, "wall_ms": 2.681625}
+{"implementation": "python", "phase": "delivered", "session_id": 14, "wall_ms": 5.0255}
+{"implementation": "python", "phase": "reconciled", "session_id": 15, "wall_ms": 2.661167}
+{"implementation": "python", "phase": "delivered", "session_id": 16, "wall_ms": 4.96475}
+{"implementation": "python", "phase": "reconciled", "session_id": 17, "wall_ms": 3.3665}
+{"implementation": "python", "phase": "delivered", "session_id": 18, "wall_ms": 4.7725}
+{"implementation": "python", "phase": "reconciled", "session_id": 19, "wall_ms": 2.6995}
+{"implementation": "python", "phase": "delivered", "session_id": 20, "wall_ms": 4.598}
+{"implementation": "python", "phase": "batch", "sessions_s": 184.59323229155126, "cpu_s": 1.53, "peak_rss_kib": 90692, "sessions": 20, "comments": 10}

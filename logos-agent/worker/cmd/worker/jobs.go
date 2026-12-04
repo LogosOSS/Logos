@@ -64,6 +64,7 @@ type jobFiles struct {
 	branch, cache, volume, artDir, stateDir, artBind, stateBind string
 	mb                                                          int
 	workspace                                                   record
+	verification                                                *helperReport
 }
 
 func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error) {
@@ -88,7 +89,7 @@ func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error
 	if _, err := s.w.engine.volume(ctx, j.volume, map[string]string{"logos.agent.workspace": stringAt(j.workspace, "name")}); err != nil {
 		return j, err
 	}
-	if linked(row) {
+	if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
 		if err := ensureCache(ctx, s.w.engine, &j); err != nil {
 			return j, err
 		}
@@ -170,7 +171,15 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 				return "", errors.New("incorrect helper network")
 			}
 			if environment["GIT_SSH_COMMAND"] != "" {
-				if environment["GIT_SSH_COMMAND"] != sshCommand {
+				withKey := environment["LOGOS_SSH_DEPLOY_KEY"] == "1"
+				expected := sshCommand
+				if withKey {
+					if phase != "ssh-trust" && phase != "prepare" {
+						return "", errors.New("deploy key is restricted to checkout")
+					}
+					expected += " -i /logos/deploy_key"
+				}
+				if environment["GIT_SSH_COMMAND"] != expected {
 					return "", errors.New("invalid trusted SSH command")
 				}
 				mode := "ro"
@@ -180,6 +189,9 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 					payload["WorkingDir"] = "/tmp"
 				}
 				binds = append(binds, filepath.Join(filepath.Dir(j.stateBind), "ssh_known_hosts")+":/logos/ssh_known_hosts:"+mode)
+				if withKey {
+					binds = append(binds, filepath.Join(j.stateBind, "deploy_key")+":/logos/deploy_key:ro")
+				}
 			} else if phase == "ssh-trust" {
 				return "", errors.New("SSH trust requires a known_hosts mount")
 			}
@@ -260,6 +272,9 @@ func (s *sessionManager) helper(ctx context.Context, j jobFiles, environment map
 		}
 		environment = maps.Clone(environment)
 		environment["GIT_SSH_COMMAND"] = sshCommand
+		if environment["LOGOS_SSH_DEPLOY_KEY"] == "1" {
+			environment["GIT_SSH_COMMAND"] += " -i /logos/deploy_key"
+		}
 		trusted := maps.Clone(environment)
 		trusted["LOGOS_SESSION_PHASE"] = "ssh-trust"
 		trusted["LOGOS_ARTIFACT_DIR"] = "/tmp"
@@ -312,7 +327,21 @@ func (s *sessionManager) runHelper(ctx context.Context, j jobFiles, environment 
 			return err
 		}
 		if status.State.Status == "exited" || status.State.Status == "dead" {
+			var output string
+			if status.State.ExitCode != 0 || phase == "verify" {
+				lines := 12
+				if phase == "verify" {
+					lines = 40
+				}
+				output = s.w.engine.helperOutput(ctx, cid, lines, environment)
+				if phase == "verify" && j.verification != nil {
+					*j.verification = helperReport{code: status.State.ExitCode, output: output}
+				}
+			}
 			if status.State.ExitCode != 0 {
+				if output != "" {
+					return fmt.Errorf("%s helper exited with status %d: %s", phase, status.State.ExitCode, output)
+				}
 				return fmt.Errorf("%s helper exited with status %d", phase, status.State.ExitCode)
 			}
 			return nil
@@ -348,13 +377,11 @@ func (s *sessionManager) prepare(ctx context.Context, j jobFiles, row record, co
 	}
 	vars["LOGOS_AGENT_GITHUB_LOGIN"] = env("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent")
 	vars["LOGOS_REPO_SLUG"] = defaultSlug(row)
-	if err := s.repoCheckout(ctx, row, j.branch, base, publication, vars); err != nil {
-		return err
-	}
-	if token := sessionCredential(); token != "" {
-		vars["GITHUB_TOKEN"] = token
-	}
-	if err := s.helper(ctx, j, vars); err != nil {
+	if stringAt(row, "trigger_kind") == "analysis" {
+		if err := s.analysisCheckout(ctx, j, row, vars); err != nil {
+			return err
+		}
+	} else if err := s.prepareRepository(ctx, j, row, base, publication, vars); err != nil {
 		return err
 	}
 	r, err := readDoc(j.artDir, "result.json", 1<<20)
@@ -369,7 +396,13 @@ func (s *sessionManager) prepare(ctx context.Context, j jobFiles, row record, co
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(j.stateDir, "checkout_baseline.json"), data, 0644)
+	if err = writeAtomic(filepath.Join(j.stateDir, "checkout_baseline.json"), data, 0644); err != nil {
+		return err
+	}
+	if stringAt(row, "trigger_kind") == "review-request" {
+		return writeAtomic(filepath.Join(j.stateDir, "reviewed-sha"), []byte(sha), 0644)
+	}
+	return nil
 }
 func (s *sessionManager) grant(ctx context.Context, id int64) (string, error) {
 	var eligible bool
@@ -394,10 +427,10 @@ func (s *sessionManager) launch(ctx context.Context, row record) {
 	}
 }
 func (s *sessionManager) launchJob(ctx context.Context, row record) error {
-	if !manualJob(row) {
-		return errors.New("session requires repository workflows")
+	if !supportedJob(row) {
+		return errors.New("unsupported session profile")
 	}
-	if row["team_repository_id"] != nil && !validLinkedURL(checkoutURL(row), stringAt(row, "repo_slug")) {
+	if (row["team_repository_id"] != nil || stringAt(row, "trigger_kind") == "analysis" && row["repo_slug"] != nil) && !validLinkedURL(checkoutURL(row), stringAt(row, "repo_slug")) {
 		return errors.New("linked checkout URL does not match the authorized GitHub repository")
 	}
 	j, err := s.files(ctx, row)
@@ -413,7 +446,10 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	if err != nil || stringAt(current, "status") != "starting" {
 		return err
 	}
-	images := s.attachments(ctx, j, stringAt(row, "task"))
+	var images []string
+	if stringAt(row, "trigger_kind") != "analysis" {
+		images = s.attachments(ctx, j, stringAt(row, "task"))
+	}
 	current, err = s.get(ctx, j.id)
 	if err != nil || stringAt(current, "status") != "starting" {
 		return err
@@ -497,6 +533,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	if err = s.event(ctx, j.id, "status", record{"status": "running", "branch": j.branch}); err != nil {
 		return err
 	}
+	s.react(ctx, row, "rocket")
 	s.supervise(ctx, j.id, cid)
 	return nil
 }

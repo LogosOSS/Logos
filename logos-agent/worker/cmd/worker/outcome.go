@@ -13,13 +13,18 @@ import (
 
 // A linked repository may keep its URL after it is unlinked. Such a row
 // cannot inherit the platform repository's checkout or token scope.
-func manualJob(row record) bool {
+func supportedJob(row record) bool {
 	if _, ok := row["no_push"].(bool); !ok {
 		return false
 	}
-	for _, key := range []string{"trigger_kind", "trigger_ref", "reply_target", "reaction_target"} {
-		if row[key] != nil {
-			return false
+	if stringAt(row, "trigger_kind") == "analysis" {
+		return row["no_push"] == true && row["reply_target"] == nil && row["reaction_target"] == nil
+	}
+	if !ordinaryTrigger(row) {
+		for _, key := range []string{"trigger_kind", "trigger_ref", "reply_target", "reaction_target"} {
+			if row[key] != nil {
+				return false
+			}
 		}
 	}
 	if row["team_repository_id"] != nil {
@@ -39,7 +44,7 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	if err != nil || row == nil {
 		return err
 	}
-	if !manualJob(row) {
+	if !supportedJob(row) {
 		return errors.New("assigned session requires repository workflows")
 	}
 	state := stringAt(row, "status")
@@ -74,6 +79,11 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 		state = "finalizing"
 	}
 	var publication record
+	if success && stringAt(row, "trigger_kind") == "analysis" {
+		if err = s.ingestAnalysis(ctx, row); err != nil {
+			return err
+		}
+	}
 	if success && row["no_push"] != true {
 		publication, err = s.finishRepository(ctx, row)
 		if err != nil {
@@ -151,6 +161,9 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	s.mu.Lock()
 	delete(s.reserved, cid)
 	s.mu.Unlock()
+	if ok {
+		eventErr = errors.Join(eventErr, s.afterJob(ctx, row, publication, success))
+	}
 	if ok && success {
 		eventErr = errors.Join(eventErr, s.capture(ctx, row))
 	}
@@ -158,8 +171,17 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 }
 
 func (s *sessionManager) handleMaintenance(ctx context.Context, operation string, row record) error {
-	if operation != "disposable_workspaces" {
-		return fmt.Errorf("assigned session %d requires repository follow-up for %s", idAt(row, "id"), operation)
+	switch operation {
+	case "sessions_awaiting_checks":
+		return s.watchCheck(ctx, row)
+	case "sessions_owing_a_replacement":
+		_, err := s.retry(ctx, row, retryNote(row))
+		return err
+	case "sessions_owing_a_reply":
+		return s.deliver(ctx, idAt(row, "id"))
+	case "disposable_workspaces":
+	default:
+		return fmt.Errorf("unknown session maintenance operation %s", operation)
 	}
 	branch := stringAt(row, "base_branch")
 	if branch != "" {

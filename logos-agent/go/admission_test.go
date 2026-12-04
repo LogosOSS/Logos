@@ -83,6 +83,21 @@ func testAdmissionSQL(t *testing.T, d database) {
 	if _, err := d.Exec("UPDATE agent_sessions SET reply_target=NULL WHERE id=30"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec("UPDATE agent_sessions SET trigger_kind='issue',trigger_ref='issue-12' WHERE id=30"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := d.peek(ctx, map[string]any{"repository_jobs_only": true}); err != nil || !strings.Contains(string(r), `"id":30`) {
+		t.Fatal("ordinary repository queue", string(r), err)
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET trigger_kind='unrecognized' WHERE id=30"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, err := take("worker", 30, `,"repository_jobs_only":true`); err != nil || string(r) != "null" {
+		t.Fatal("changed repository job claimed", string(r), err)
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET trigger_kind=NULL,trigger_ref=NULL WHERE id=30"); err != nil {
+		t.Fatal(err)
+	}
 	row, notify, err := take("worker", 30, `,"max_active":10,"memory_mb":1024,"memory_budget_mb":8192,"legacy_default_mb":512`)
 	var session map[string]any
 	if err != nil || notify != 30 || json.Unmarshal(row, &session) != nil || session["worker_id"] != "worker" || session["status"] != "starting" || session["memory_mb"] != float64(1024) {

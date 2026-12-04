@@ -38,14 +38,18 @@ const workerSessionProjection = `SELECT s.id, s.workspace_id, w.name AS workspac
       JOIN agent_workspaces w ON w.id = s.workspace_id
       LEFT JOIN team_repositories tr ON tr.id = s.team_repository_id
       LEFT JOIN teams t ON t.id = tr.team_id`
-const manualJob = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL
- AND ((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL) OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))`
+const repositorySource = `((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL)
+    OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))`
+const manualJob = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL AND ` + repositorySource
+const repositoryJobs = `(` + manualJob + `) OR (s.trigger_kind='analysis' AND s.no_push IS TRUE AND s.reply_target IS NULL AND s.reaction_target IS NULL) OR (s.trigger_kind IN ('issue','comment','review','review-request','takeover')
+    AND NULLIF(s.trigger_ref,'') IS NOT NULL AND ` + repositorySource + `)`
 
 const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.workspace_id, s.memory_override_mb,
        s.inference_provider_id, s.inference_model_id
   FROM agent_sessions s
  WHERE s.status = 'queued'
    AND (NOT $3 OR (` + manualJob + `))
+   AND (NOT $4 OR (` + repositoryJobs + `))
    AND (s.inference_provider_id IS NOT NULL OR s.inference_model_id IS NOT NULL) = $2
    AND ($1 OR s.trigger_ref IS NULL)
    AND NOT EXISTS (
@@ -66,6 +70,7 @@ const claimQueue = `SELECT s.id FROM agent_sessions s
  WHERE s.id = $1
    AND s.status = 'queued'
    AND (NOT $6 OR (` + manualJob + `))
+   AND (NOT $7 OR (` + repositoryJobs + `))
    AND NOT EXISTS (
          SELECT 1 FROM agent_sessions busy
           WHERE busy.workspace_id = s.workspace_id
@@ -130,7 +135,7 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		return nil, 0, errStaleWorker
 	}
 	for key := range args {
-		if !slices.Contains([]string{"session_id", "max_active", "memory_budget_mb", "memory_mb", "legacy_default_mb", "manual_jobs_only"}, key) {
+		if !slices.Contains([]string{"session_id", "max_active", "memory_budget_mb", "memory_mb", "legacy_default_mb", "manual_jobs_only", "repository_jobs_only"}, key) {
 			return nil, 0, errArguments
 		}
 	}
@@ -138,6 +143,13 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 	if raw, exists := args["manual_jobs_only"]; exists {
 		var ok bool
 		if manual, ok = boolArg(raw); !ok {
+			return nil, 0, errArguments
+		}
+	}
+	repository := false
+	if raw, exists := args["repository_jobs_only"]; exists {
+		var ok bool
+		if repository, ok = boolArg(raw); !ok {
 			return nil, 0, errArguments
 		}
 	}
@@ -170,7 +182,7 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		}
 	}
 	var chosen int64
-	err = tx.QueryRowContext(ctx, claimQueue, id, max, budget, mem, legacy, manual).Scan(&chosen)
+	err = tx.QueryRowContext(ctx, claimQueue, id, max, budget, mem, legacy, manual, repository).Scan(&chosen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), 0, nil
 	}
@@ -186,12 +198,13 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		return nil, 0, err
 	}
 	var data json.RawMessage
-	err = tx.QueryRowContext(ctx, "SELECT row_to_json(s) FROM ("+workerSessionProjection+" WHERE s.id=$1) s", chosen).Scan(&data)
+	const selectedWorkerSession = "SELECT row_to_json(s) FROM (" + workerSessionProjection + " WHERE s.id=$1) s"
+	err = tx.QueryRowContext(ctx, selectedWorkerSession, chosen).Scan(&data)
 	return data, chosen, err
 }
 
 func (d database) peek(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	triggered, remote, manual := true, false, false
+	triggered, remote, manual, repository := true, false, false, false
 	for key, value := range args {
 		flag, ok := boolArg(value)
 		if !ok {
@@ -204,12 +217,14 @@ func (d database) peek(ctx context.Context, args map[string]any) (json.RawMessag
 			remote = flag
 		case "manual_jobs_only":
 			manual = flag
+		case "repository_jobs_only":
+			repository = flag
 		default:
 			return nil, errArguments
 		}
 	}
 	var row json.RawMessage
-	err := d.QueryRowContext(ctx, peekQueue, triggered, remote, manual).Scan(&row)
+	err := d.QueryRowContext(ctx, peekQueue, triggered, remote, manual, repository).Scan(&row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), nil
 	}

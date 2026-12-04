@@ -66,10 +66,27 @@ Median batch throughput increased from 354 to 3,680 replies/s. Time from process
 
 The linked-repository candidate at `5f2ae6f8a` repeated the same three-pair control replay. Median p95 for messages was 33.31 ms in Python and 4.59 ms in Go. The 64 KiB screenshot measured 34.69 and 5.98 ms respectively. Throughput was 262 and 2,164 replies/s. All regression gates passed. [Paired report](results/worker-linked-comparison.json) · [Raw samples](results/worker-linked-samples.jsonl.gz)
 
-The native worker can be built with `docker build --target go-worker -f logos-agent/Dockerfile .`. The current worker deployment continues to use Python. The candidate accepts manually queued platform and linked-repository sessions. Its tests exercise trusted checkout and publication, process recovery, repository-scoped cache and egress grants, the GitHub request broker, and requested platform screenshots. Core rechecks eligibility inside the claim transaction. Automatically triggered work still requires its review, reply, retry and analysis contracts before the standard worker entrypoint can change. Workspace phase timing and its production entrypoint are independent of this candidate.
+The native worker can be built with `docker build --target go-worker -f logos-agent/Dockerfile .`. The current worker deployment continues to use Python. The candidate accepts manually queued platform and linked-repository sessions, ordinary GitHub requests and read-only workflow analysis. Its contracts cover trusted checkout and publication, process recovery, repository-scoped cache and grants, comment delivery and thread resolution, bounded CI retries, screenshots, and a per-link read-only deploy key removed before the agent launches. Core rechecks eligibility inside the claim transaction. Fleet-specific behavior and a full deployment replay remain under evaluation.
 
 ```sh
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C logos-agent/worker build -trimpath -o "$src/worker-go" ./cmd/worker
 python3 benchmarks/agent_worker/compare_worker.py --candidate "$src/worker-go" \
   --image logos-worker-python:reference --cpus 12,13 --batches 5
+```
+
+
+## Repository reply delivery
+
+The real worker processes receive 20 assigned issue replies from the local HTTPS Core per run. A second local TLS service answers `api.github.com` over loopback. Ten issues already contain the expected marker from the authenticated account. All 20 also contain a matching marker from a different account. The peers check the exact comment body and model disclosure, each Core delivery acknowledgement and orderly worker shutdown. Each run must produce precisely ten comment writes. The initial reference run completed before the candidate was measured.
+
+| Operation | Python p95, ms | Go p95, ms |
+| --- | ---: | ---: |
+| Deliver a new reply | 20.25 | 1.42 |
+| Recognize an existing reply | 10.52 | 4.44 |
+
+Across three alternating pairs, throughput increased from 102 to 933 completed sessions/s. Each duration runs from the authenticated session read to its confirmed delivery receipt. With ten samples per operation and run the nearest-rank p95 and p99 both equal that run's maximum. The harness also records each process's CPU time and peak RSS. [Paired report](results/followup-comparison.json) · [Raw samples](results/followup-samples.jsonl.gz) · [Initial Python reference](results/followup-baseline.jsonl)
+
+```sh
+python3 benchmarks/agent_worker/compare_followup.py --candidate "$src/worker-go" \
+  --image logos-worker-python:reference --cpus 12,13
 ```

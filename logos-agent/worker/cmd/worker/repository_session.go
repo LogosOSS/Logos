@@ -31,7 +31,7 @@ func forkEnvironment(v map[string]string, slug string) error {
 	return nil
 }
 func (s *sessionManager) repoCheckout(ctx context.Context, row record, branch, base string, proof record, vars map[string]string) error {
-	if !linked(row) {
+	if !linked(row) || stringAt(row, "trigger_kind") == "analysis" {
 		return nil
 	}
 	slug := stringAt(row, "repo_slug")
@@ -92,7 +92,7 @@ func readStrings(items any) []string {
 func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[string]string) error {
 	sid := idAt(row, "id")
 	var notes string
-	if linked(row) {
+	if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
 		var grant struct {
 			Hosts        []string `json:"agent_egress_hosts"`
 			Unrestricted bool     `json:"agent_egress_unrestricted"`
@@ -174,12 +174,38 @@ func (s *sessionManager) claimedIssues(ctx context.Context, row record, art stri
 	return result
 }
 func (s *sessionManager) refreshPublication(ctx context.Context, row record, art string, vars map[string]string) error {
+	ref := localReference(row)
+	m := regexp.MustCompile(`^(issue|pr|thread)-([0-9]+)`).FindStringSubmatch(ref)
+	if len(m) == 3 {
+		switch m[1] {
+		case "issue":
+			vars["LOGOS_SESSION_SUBJECT"] = "Work on issue #" + m[2]
+		case "thread":
+			vars["LOGOS_SESSION_SUBJECT"] = "Answer the question on #" + m[2]
+		default:
+			if strings.Contains(ref, "-review-") {
+				vars["LOGOS_SESSION_SUBJECT"] = "Address the review on #" + m[2]
+			} else {
+				vars["LOGOS_SESSION_SUBJECT"] = "Carry on with pull request #" + m[2]
+			}
+		}
+	}
+	var closes []string
+	if row["open_pull_request"] == true && stringAt(row, "trigger_kind") == "issue" && len(m) == 3 && ref == "issue-"+m[2] {
+		closes = append(closes, m[2])
+	}
+	vars["LOGOS_SESSION_CLOSES"] = strings.Join(closes, ",")
 	if !linked(row) {
 		return nil
 	}
 	vars["LOGOS_SESSION_PR_REVIEWERS"] = ""
 	if row["open_pull_request"] == true {
-		vars["LOGOS_SESSION_CLOSES"] = strings.Join(s.claimedIssues(ctx, row, art), ",")
+		for _, n := range s.claimedIssues(ctx, row, art) {
+			if !slices.Contains(closes, n) {
+				closes = append(closes, n)
+			}
+		}
+		vars["LOGOS_SESSION_CLOSES"] = strings.Join(closes, ",")
 	}
 	return forkEnvironment(vars, stringAt(row, "push_repo_slug"))
 }

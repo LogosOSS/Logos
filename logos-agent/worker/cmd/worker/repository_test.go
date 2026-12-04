@@ -15,9 +15,9 @@ import (
 	"testing"
 )
 
-func TestLinkedManualJobNeedsMatchingRepositoryAndIgnoresTriggerWork(t *testing.T) {
+func TestLinkedJobNeedsMatchingRepositoryAndRejectsUnknownWork(t *testing.T) {
 	base := record{"no_push": true, "team_repository_id": 1, "repo_slug": "example/project", "repo_url": "https://github.com/example/project.git", "screenshot_paths": []any{"/test"}}
-	if !manualJob(base) {
+	if !supportedJob(base) {
 		t.Fatal("valid linked session refused")
 	}
 	for _, bad := range []string{"https://example.invalid/project", "https://github.com/other/project.git", "https://github.com:8443/example/project.git", "file:///tmp/project", "https://github.com@example.invalid/example/project.git"} {
@@ -32,8 +32,8 @@ func TestLinkedManualJobNeedsMatchingRepositoryAndIgnoresTriggerWork(t *testing.
 			t.Fatal("refused", s)
 		}
 	}
-	base["trigger_kind"] = "analysis"
-	if manualJob(base) {
+	base["trigger_kind"] = "unknown"
+	if supportedJob(base) {
 		t.Fatal("triggered work was admitted")
 	}
 }

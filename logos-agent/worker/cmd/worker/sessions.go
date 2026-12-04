@@ -43,6 +43,7 @@ type sessionManager struct {
 	yield        sync.Mutex
 	capacityMu   sync.Mutex
 	brokerMu     sync.Mutex
+	replyMu      sync.Mutex
 	github       gitHub
 	jobs         map[int64]*job
 	spent        map[string]capacity.Marker
@@ -206,7 +207,7 @@ func (s *sessionManager) stop() {
 			continue
 		}
 		row, err := s.get(ctx, id)
-		if err == nil && manualJob(row) && stringAt(row, "status") == "running" {
+		if err == nil && supportedJob(row) && stringAt(row, "status") == "running" {
 			err = s.freeze(ctx, row, "the runner is restarting")
 		}
 		if err != nil {
@@ -226,7 +227,7 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 			return err
 		}
 		for _, r := range rows {
-			if !manualJob(r) {
+			if !supportedJob(r) {
 				return fmt.Errorf("assigned session %d requires repository workflows; keeping its containers intact", idAt(r, "id"))
 			}
 			active[idAt(r, "id")] = r

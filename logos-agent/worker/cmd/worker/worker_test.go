@@ -132,13 +132,13 @@ func TestArtifactsAreBoundedBeneathTheSessionDirectory(t *testing.T) {
 
 func TestPrivateAdmissionAndScratchMountContract(t *testing.T) {
 	base := record{"no_push": true}
-	if !manualJob(base) {
+	if !supportedJob(base) {
 		t.Fatal("manual read-only session rejected")
 	}
-	for k, v := range (record{"trigger_ref": "issue-5", "trigger_kind": "analysis", "reply_target": "issue-5", "team_repository_id": 1, "repo_url": "https://example.invalid/repo", "repo_slug": "org/repo", "reaction_target": "x"}) {
+	for k, v := range (record{"trigger_ref": "issue-5", "trigger_kind": "unknown", "reply_target": "issue-5", "team_repository_id": 1, "repo_url": "https://example.invalid/repo", "repo_slug": "org/repo", "reaction_target": "x"}) {
 		row := record{"no_push": true}
 		row[k] = v
-		if manualJob(row) {
+		if supportedJob(row) {
 			t.Fatalf("accepted %v", row)
 		}
 	}

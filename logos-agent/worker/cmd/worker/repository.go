@@ -70,7 +70,10 @@ type gitHubError int
 
 func (e gitHubError) Error() string { return fmt.Sprintf("GitHub returned HTTP %d", int(e)) }
 
-type gitHub struct{ client *http.Client }
+type gitHub struct {
+	client        *http.Client
+	verifiedLogin string
+}
 
 func newGitHub() gitHub {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
@@ -81,6 +84,9 @@ func (g gitHub) call(ctx context.Context, slug, method, endpoint string, query u
 	if !validSlug(slug) || strings.ContainsAny(endpoint, "?#") || strings.Contains(endpoint, "..") {
 		return errors.New("invalid GitHub repository operation")
 	}
+	return g.api(ctx, method, "/repos/"+slug+endpoint, query, body, dest)
+}
+func (g gitHub) api(ctx context.Context, method, path string, query url.Values, body, dest any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -89,12 +95,13 @@ func (g gitHub) call(ctx context.Context, slug, method, endpoint string, query u
 	if body != nil {
 		input = bytes.NewReader(encoded)
 	}
-	u := url.URL{Scheme: "https", Host: "api.github.com", Path: "/repos/" + slug + endpoint, RawQuery: query.Encode()}
+	u := url.URL{Scheme: "https", Host: "api.github.com", Path: path, RawQuery: query.Encode()}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), input)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	if token := os.Getenv("LOGOS_AGENT_GITHUB_TOKEN"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

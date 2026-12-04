@@ -99,6 +99,8 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 		return nil, err
 	}
 	verdict, detail, code := "passed", "", 0
+	var report helperReport
+	j.verification = &report
 	verifyEnvironment := map[string]string{"LOGOS_VERIFICATION_PATHS": string(b), "LOGOS_VERIFICATION_TREE": tree}
 	if linked(row) {
 		verifyEnvironment["LOGOS_VERIFICATION_MODE"] = "repository"
@@ -110,13 +112,19 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 		}
 		verdict, detail, code = "failed", err.Error(), 1
 	}
+	if report.code != 0 {
+		code = report.code
+	}
+	if report.output != "" {
+		detail = report.output
+	}
 	if err = save(record{"tree": tree, "status": verdict, "exit_code": code, "output": detail}); err != nil {
 		return nil, err
 	}
 	if err = s.event(ctx, j.id, "log", record{"text": fmt.Sprintf("Verification %s (exit %d)\n%s", verdict, code, detail)}); err != nil {
 		return nil, err
 	}
-	environment["LOGOS_SESSION_VERIFIED_TREE"], environment["LOGOS_SESSION_VERIFICATION"], environment["LOGOS_SESSION_VERIFICATION_OUTPUT"] = tree, verdict, detail
+	environment["LOGOS_SESSION_VERIFIED_TREE"], environment["LOGOS_SESSION_VERIFICATION"], environment["LOGOS_SESSION_VERIFICATION_OUTPUT"] = tree, verdict, boundedText(detail, 4000)
 	publishErr := next("finalize", environment)
 	result, err := readDoc(j.artDir, "result.json", 1<<20)
 	if err != nil {

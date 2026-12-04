@@ -96,7 +96,7 @@ func (s *sessionManager) brokerPass(ctx context.Context) error {
 	return nil
 }
 func (s *sessionManager) serveRequests(ctx context.Context, r record) error {
-	if !manualJob(r) || !linked(r) {
+	if !supportedJob(r) || !linked(r) || stringAt(r, "trigger_kind") == "analysis" {
 		return nil
 	}
 	s.brokerMu.Lock()
@@ -106,7 +106,7 @@ func (s *sessionManager) serveRequests(ctx context.Context, r record) error {
 	if err := s.w.core.store(ctx, "sandbox_permissions", record{"link_id": idAt(r, "team_repository_id"), "repo_slug": stringAt(r, "repo_slug")}, false, &grants); err != nil {
 		return err
 	}
-	mayComment := grants["agent_may_comment"] == true && r["no_push"] == false
+	mayComment := grants["agent_may_comment"] == true && !(r["no_push"] == true && stringAt(r, "trigger_kind") == "")
 	art := filepath.Join(s.w.cfg.artifacts, fmt.Sprint(id))
 	names, err := brokerFiles(art)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {

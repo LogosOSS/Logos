@@ -616,6 +616,22 @@ async def test_worker_profile_is_rechecked_when_the_claim_commits(database):
     assert (await db.claim_session(job))["status"] == "starting"
 
 
+async def test_ordinary_repository_worker_claim_rechecks_the_job_kind(database):
+    job = await _queued_job(database, automatic=True)
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE agent_sessions SET trigger_kind='issue' WHERE id=:id"), {"id": job})
+    assert (await REAL_NEXT_QUEUED(repository_jobs_only=True))["id"] == job
+    async with database.begin() as conn:
+        await conn.execute(text("UPDATE agent_sessions SET trigger_kind='unrecognized' WHERE id=:id"), {"id": job})
+    assert await REAL_NEXT_QUEUED(repository_jobs_only=True) is None
+    assert await db.claim_session(job, repository_jobs_only=True) is None
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE agent_sessions SET trigger_kind='analysis', no_push=true WHERE id=:id"), {"id": job}
+        )
+    assert (await db.claim_session(job, repository_jobs_only=True))["id"] == job
+
+
 async def test_a_manual_arrival_wins_the_next_free_slot_without_displacing_running_work(database):
     first = await _queued_job(database, automatic=True, priority=100)
     assert await db.claim_session(first, max_active=2)
