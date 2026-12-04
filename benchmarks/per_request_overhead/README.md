@@ -84,6 +84,10 @@ postgres:17 service + Liquibase migration. The job **fails** when p50 exceeds
 15 ms or p95 exceeds 150 ms. Results between the 10 ms / 30 ms goals and those
 CI thresholds are warnings in the idempotent comment.
 
+## Worker comparison
+
+Three alternating Linux pairs used the same Python orchestrator, PostgreSQL fixture and delayed HTTP engine. Each arm ran 400 verified streaming calls and 200 interleaved direct calls after 50 warm-ups. Median forwarding overhead for the historical Python worker was 8.06 ms at p50 and 15.20 ms at p95. The production Go worker measured 9.00 ms at p50 and 13.61 ms at p95. The median rose by 0.94 ms, and the p95 fell by 1.59 ms. All six local rounds passed the existing 15/150 ms blocking limits. The third pair ran in isolation after PostgreSQL recovery interrupted its initial attempt. Other Docker workloads shared the host during part of the first two pairs. [Per-round results](worker_comparison.json)
+
 ## Notes
 
 - The seed's team has **NULL** rate limits on purpose: the schema defaults are
