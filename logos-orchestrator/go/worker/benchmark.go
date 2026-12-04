@@ -36,7 +36,7 @@ func (r *Registry) ReserveBenchmark(provider int64, sessionID, model string, own
 		if s.benchmark != parent || parent.owner >= 0 || owner <= 0 || parent.model != "*" && parent.model != model {
 			return nil, ErrBenchmarkOwner
 		}
-	} else if s.benchmark != nil {
+	} else if s.benchmark != nil || r.journalHeldLocked(provider, model, "", owner) {
 		return nil, ErrBenchmarkBusy
 	}
 	hold := &BenchmarkReservation{r: r, s: s, owner: owner, model: model, parent: parent}
@@ -71,6 +71,9 @@ func (b *BenchmarkReservation) Release() {
 }
 
 func (r *Registry) benchmarkHeldLocked(provider int64, model, lane string) bool {
+	if r.journalHeldLocked(provider, model, lane, 0) {
+		return true
+	}
 	s := r.sessions[provider]
 	if s == nil {
 		return false
@@ -143,4 +146,16 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// BoundCommand sends to the originally reserved socket even if an identically
+// named replacement registers between validation and dispatch.
+func (b *BenchmarkReservation) BoundCommand(ctx context.Context, action string, params map[string]any) (Frame, error) {
+	return b.r.commandGuarded(ctx, b.s.Provider, action, params, b.s, func() bool { return b.s.benchmark == b && !b.s.calibrating && !b.r.cordonedLocked(b.s.Provider) })
+}
+
+func (b *BenchmarkReservation) Lane() string {
+	b.r.mu.Lock()
+	defer b.r.mu.Unlock()
+	return b.lane
 }

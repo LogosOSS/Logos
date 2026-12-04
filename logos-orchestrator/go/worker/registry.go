@@ -45,6 +45,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	journalHolds                 map[int64]JournalHold
 	manualLoads                  map[coldKey]*manualLoad
 	calibrationTickMu            sync.Mutex
 	calibrationWindow            calibrationWindow

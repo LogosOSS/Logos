@@ -32,6 +32,9 @@ func (a *API) releaseHold(pair int64) {
 	if h != nil {
 		h.Release()
 	}
+	if a.Registry != nil {
+		a.Registry.SetBenchmarkJournal(pair, worker.JournalHold{})
+	}
 }
 
 // A lock belongs to a single PostgreSQL session. Returning a connection with an
