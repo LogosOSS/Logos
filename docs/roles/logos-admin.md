@@ -692,8 +692,11 @@ Select **Stop calibration** and confirm to end the calibration of the node. The 
 
 If the page shows **Calibration not supported**, the worker cannot load the model.
 Select **Open the error report** to see the **Error report** for that model.
+The worker keeps this result. It does not calibrate the model again on its own.
+If the cause is gone, for example after an upgrade of vLLM, select **Retry calibration** and confirm.
+Logos removes the result and the worker calibrates the model again.
 
-![Unsupported calibration with the link to the model error report](/img/roles/logos-admin-node-model-unsupported.png)
+![Unsupported calibration with the link to the model error report and the Retry calibration button](/img/roles/logos-admin-node-model-unsupported.png)
 
 ### Connect a model
 
