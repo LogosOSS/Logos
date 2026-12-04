@@ -270,15 +270,22 @@ public class ProviderController {
     public ResponseEntity<?> retryCalibration(@RequestBody RetryCalibrationRequestDTO req) {
         if (req == null || req.providerId() == null) return missing("provider_id");
         if (req.model() == null || req.model().isBlank()) return missing("model");
-        ResponseEntity<Map> response;
+        ResponseEntity<?> response;
+        Object body;
         try {
-            response = workerAdminClient.retryCalibration(req.providerId(), req.model());
+            ResponseEntity<Map> success = workerAdminClient.retryCalibration(req.providerId(), req.model());
+            response = success;
+            body = success.getBody();
         } catch (RestClientResponseException e) {
-            return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
+            body = parseOrWrap(e.getResponseBodyAsString());
+            response = ResponseEntity.status(e.getStatusCode()).body(body);
         } catch (Exception e) {
             return ResponseEntity.status(503).body(errorBody(e));
         }
-        if (response.getStatusCode().is2xxSuccessful()) {
+        // The orchestrator clears the stored verdict before it delivers it to the
+        // worker and starts the calibration, so a refusal after that step (worker
+        // busy, delivery unconfirmed) has still changed the stored profile.
+        if (body instanceof Map<?, ?> answer && Boolean.TRUE.equals(answer.get("verdict_cleared"))) {
             Map<String, Object> after = new HashMap<>();
             after.put("calibration_unsupported", null);
             auditLog.record("provider.calibration_verdict_cleared", "provider", req.providerId(), null,
