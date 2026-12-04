@@ -27,7 +27,7 @@ from logos_worker_node.gpu import GpuMetricsCollector
 from logos_worker_node.gpu_watchdog import GpuWatchdog
 from logos_worker_node.lane_manager import LaneManager, _lane_id_from_config
 from logos_worker_node.logos_bridge import LogosBridgeClient
-from logos_worker_node.metal import MetalMetricsCollector, is_metal_backend
+from logos_worker_node.metal import MetalMetricsCollector, is_metal_backend, supports_gpu_host_reboot
 from logos_worker_node.model_cache import ModelRamCache, _DisabledModelRamCache, create_model_cache
 from logos_worker_node.model_profiles import ModelProfileRegistry
 from logos_worker_node.models import HF_REDUNDANT_WEIGHT_PATTERNS, ProcessState, model_can_sleep
@@ -1174,7 +1174,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # kernel reclaims it on exit, so a wedged lane is fixed by restarting the
     # lane, which the lane manager already does.
     gpu_watchdog = None
-    if not is_metal_backend():
+    if supports_gpu_host_reboot():
         gpu_watchdog = GpuWatchdog(state_dir=get_state_dir())
         await gpu_watchdog.start()
 
@@ -1325,7 +1325,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         gpu_force_poll=gpu_collector.force_poll,
         max_lanes=cfg.worker.max_lanes,
         model_cache=model_cache,
-        auto_reboot_on_stuck_gpu=cfg.worker.auto_reboot_on_stuck_gpu and not is_metal_backend(),
+        auto_reboot_on_stuck_gpu=cfg.worker.auto_reboot_on_stuck_gpu,
         reboot_sentinel_path=cfg.worker.reboot_sentinel_path,
         metal_config=cfg.engines.metal,
         # The GPUs chosen for a model in its stored configuration narrow the worker's pool for its lanes.

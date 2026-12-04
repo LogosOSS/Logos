@@ -2368,6 +2368,38 @@ async def test_run_compatibility_precheck_skips_vram_fit_on_metal_backend(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_precheck_sizes_vram_without_the_host_resident_table(tmp_path, monkeypatch):
+    """Weights that vLLM keeps in host memory neither raise the TP nor the GPU residency."""
+    from logos_worker_node import config as _wcfg
+    from logos_worker_node.hf_model_info import HfModelMetadata
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    app = _make_app_for_calibration(tmp_path)
+    cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[])
+    client = LogosBridgeClient(app, cfg)
+    gib = 1024 * 1024 * 1024
+
+    monkeypatch.setattr(
+        "logos_worker_node.hf_model_info.fetch_hf_model_metadata",
+        lambda *a, **k: HfModelMetadata(
+            weight_bytes=106 * gib, host_resident_bytes=38 * gib, kv_per_token_bytes=81920, source="hf"
+        ),
+    )
+    monkeypatch.setattr(
+        "logos_worker_node.calibration.query_gpu_vram",
+        lambda *a, **k: {i: {"total_mb": 97887.0, "used_mb": 0.0, "free_mb": 97887.0} for i in range(2)},
+    )
+
+    response = await client._execute_command("run_compatibility_precheck", {"model": "org/ngram"})  # noqa: SLF001
+
+    assert response["fit_tp_idle"] == 1
+    assert response["weight_bytes"] == 68 * gib
+    profile = app.state.model_profiles.get_profile("org/ngram")
+    assert profile.base_residency_mb == 68 * 1024
+    assert profile.disk_size_bytes == 106 * gib
+
+
+@pytest.mark.asyncio
 async def test_run_compatibility_precheck_rpc_returns_fit_result(tmp_path, monkeypatch):
     """The standalone RPC is callable outside any calibration session — no
     session needs to be started, no lanes are touched."""

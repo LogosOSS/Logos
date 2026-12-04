@@ -710,6 +710,7 @@ const SHOTS = [
       });
       await nodeModel(p, ids, model);
       await p.getByRole("link", { name: "Open the error report" }).waitFor();
+      await p.getByRole("button", { name: "Retry calibration" }).waitFor();
     },
     after: (p) => p.unroute("**/api/logosdb/node_config/insights"),
   },

@@ -175,6 +175,19 @@ export class ProviderManagementService {
     );
   }
 
+  /**
+   * Drops the verdict "unsupported" of one model and calibrates it again in the same request; the server does both
+   * so that the worker's state, which still names the model unsupported for a moment, cannot refuse the start.
+   */
+  retryCalibration(providerId: number, model: string): Promise<{ message?: string; count?: number; models?: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ message?: string; count?: number; models?: string[] }>('/api/logosdb/node_config/retry_calibration', {
+        provider_id: providerId,
+        model,
+      }),
+    );
+  }
+
   /** Stops the calibration session of the node; the model in progress stays uncalibrated. */
   stopCalibration(providerId: number): Promise<{ message?: string; was_active?: boolean; current_model?: string }> {
     return firstValueFrom(

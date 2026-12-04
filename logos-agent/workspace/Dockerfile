@@ -45,41 +45,29 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # read-only root filesystem still permits at build time.
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 
-# apt installs exact versions from a fixed Debian archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting. The snapshot is fetched over HTTPS, and the
-# slim Node.js base has no CA bundle yet (the ca-certificates package below
-# installs the real one), so borrow the bundle of a digest-pinned image; the
-# packages themselves are still verified against Debian's signed InRelease.
-COPY --from=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 \
-     /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-ARG APT_SNAPSHOT=20261117T000000Z
-RUN sed -i -E \
-      -e "s#https?://deb\.debian\.org/debian-security/?#https://snapshot.debian.org/archive/debian-security/${APT_SNAPSHOT}/#g" \
-      -e "s#https?://deb\.debian\.org/debian/?#https://snapshot.debian.org/archive/debian/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/debian.sources \
-  && ! grep -q deb.debian.org /etc/apt/sources.list.d/debian.sources \
-  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      git=1:2.39.5-0+deb12u3 \
-      openssh-client=1:9.2p1-2+deb12u10 \
-      ca-certificates=20250419~deb12u2 \
-      curl=7.88.1-10+deb12u15 \
-      gnupg=2.2.40-1.1+deb12u2 \
-      jq=1.6-2.1+deb12u3 \
-      ripgrep=13.0.0-4+b2 \
-      python3=3.11.2-1+b1 \
-      python3-venv=3.11.2-1+b1 \
-      python3-pip=23.0.1+dfsg-1 \
-      # Chromium's runtime dependencies. Installed explicitly rather than via
-      # `playwright install-deps` so the layer is reproducible.
-      libnss3=2:3.87.1-1+deb12u4 libnspr4=2:4.35-1 libatk1.0-0=2.46.0-5 \
-      libatk-bridge2.0-0=2.46.0-5 libcups2=2.4.2-3+deb12u9 libdrm2=2.4.114-1+b1 \
-      libxkbcommon0=1.5.0-1 libxcomposite1=1:0.4.5-1 libxdamage1=1:1.1.6-1 \
-      libxfixes3=1:6.0.0-2 libxrandr2=2:1.5.2-2+b1 libgbm1=22.3.6-1+deb12u2 \
-      libpango-1.0-0=1.50.12+ds-1 libcairo2=1.16.0-7 libasound2=1.2.8-1+b1 \
+# System packages come from the current Debian archive without version pins:
+# Debian drops superseded versions from its archive, so exact pins only resolve
+# through snapshot.debian.org, and snapshot services failed builds for hours.
+# The base image stays pinned by digest; apt verifies the archive's signatures.
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+  && apt-get install -y --no-install-recommends \
+      git \
+      openssh-client \
+      ca-certificates \
+      curl \
+      gnupg \
+      jq \
+      ripgrep \
+      python3 \
+      python3-venv \
+      python3-pip \
+      # Chromium's runtime dependencies, installed here so that sessions need
+      # no `playwright install-deps`.
+      libnss3 libnspr4 libatk1.0-0 \
+      libatk-bridge2.0-0 libcups2 libdrm2 \
+      libxkbcommon0 libxcomposite1 libxdamage1 \
+      libxfixes3 libxrandr2 libgbm1 \
+      libpango-1.0-0 libcairo2 libasound2 \
   && rm -rf /var/lib/apt/lists/*
 
 # A JDK, so a session can build and test logos-webservice. It targets Java 25

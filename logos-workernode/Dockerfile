@@ -64,8 +64,7 @@
 # Host (GPU): driver 590.48.01 | CUDA 13.1 | 2× Quadro RTX 5000 (16 GB each)
 # =============================================================================
 
-# Pinned by digest: the apt pins below are exact noble versions from the
-# APT_SNAPSHOT archive, which must stay consistent with the base's own packages.
+# Pinned by digest. The apt packages below come from the current noble archive.
 ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 # The [audio] extra is required, not cosmetic: the speech-to-text endpoints
 # (/v1/audio/transcriptions, /v1/audio/translations) decode uploads through
@@ -109,30 +108,16 @@ FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
 # ---------------------------------------------------------------------------
 FROM ${BASE_IMAGE} AS worker
 
-# snapshot.ubuntu.com serves HTTPS only, and the bare Ubuntu base has no CA
-# bundle yet (the ca-certificates package below installs the real one).
-# Borrow the bundle of a digest-pinned image so apt can verify the snapshot's
-# TLS certificate; the packages themselves are still verified against
-# Ubuntu's signed InRelease files.
-COPY --from=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 \
-     /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# apt installs exact versions from a fixed Ubuntu archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting.
-ARG APT_SNAPSHOT=20261117T000000Z
-RUN sed -i -E \
-      "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/ubuntu.sources \
-  && ! grep -q -E '(archive|security)\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources \
-  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
+# The apt packages come from the current Ubuntu archive without version pins:
+# the archive drops a superseded version from its indexes and its pool, and the
+# snapshot service that keeps them failed builds for hours with 502/503. The
+# base image stays pinned by digest; apt verifies the archive's signatures.
 
 # ── Python ────────────────────────────────────────────────────────────────────
 # Python 3.12, the noble default and the interpreter the lock is resolved for.
-RUN apt-get update \
+RUN apt-get update -o APT::Update::Error-Mode=any \
     && apt-get install -y --no-install-recommends \
-        python3.12=3.12.3-1ubuntu0.17 python3.12-venv=3.12.3-1ubuntu0.17 \
-        curl=8.5.0-2ubuntu10.16 ca-certificates=20260816ubuntu0.24.04.2 \
+        python3.12 python3.12-venv curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
     && ln -sf /usr/bin/python3.12 /usr/bin/python
@@ -146,10 +131,9 @@ RUN apt-get update \
 #   python3.12-dev — Python.h (Triton compiles a small C module at startup)
 #   libnuma1       — NUMA awareness for vLLM/NCCL
 # nvcc/ptxas/headers come from the pip wheels — nothing CUDA is installed here.
-RUN apt-get update \
+RUN apt-get update -o APT::Update::Error-Mode=any \
     && apt-get install -y --no-install-recommends \
-        gcc=4:13.2.0-7ubuntu1 g++=4:13.2.0-7ubuntu1 \
-        python3.12-dev=3.12.3-1ubuntu0.17 libnuma1=2.0.18-1ubuntu0.24.04.1 \
+        gcc g++ python3.12-dev libnuma1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Virtualenv + Python dependencies ─────────────────────────────────────────
