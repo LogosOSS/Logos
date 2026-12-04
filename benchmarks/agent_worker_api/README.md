@@ -61,3 +61,9 @@ The capacity route authenticates the operator, reads the registered worker, curr
 Repeat with `--pinned --scenarios capacity controls`. The scheduler fixture enables TCP_NODELAY, matching asyncio’s TCP transports. The initial comparison kept the Python HTTP fixture’s default Nagle setting. On that transport the persistent Go connection had a 41.969 ms median and a 43.275 ms p95, compared to Python’s 54.171 ms median and 82.569 ms p95. Pass `--delayed-acks` to repeat that experiment. [Initial paired rounds](capacity-delayed-ack-results.json)
 
 The cross-runtime contract test also checks every scheduler payload from the existing Python capacity suites against the Go parser, including ownership-aware yielding and admission on both live and legacy data. Run `logos-agent/.venv/bin/python benchmarks/agent_worker_api/capacity_parity.py` from the repository root.
+
+## Core cutover contracts
+
+Run `logos-agent/.venv/bin/python benchmarks/agent_worker_api/route_coverage.py` from the repository root. It obtains the HTTP methods from FastAPI’s OpenAPI catalogue, sends unauthenticated requests to the native handler in process and compares the worker’s registered operation names with the native dispatcher. It prints every route or operation still missing. A protected route that runs anonymously fails this check. Separate functional and PostgreSQL tests exercise the supported operations with their real authorization and data contracts.
+
+The production `logos-agent/Dockerfile` launches Uvicorn on port 8082. The candidate `logos-agent/go/Dockerfile` launches the native binary on that port. Cutover also depends on the background repository-trigger, workflow-analysis and security-incident pollers and on access to historical operator artifacts under production filesystem permissions.

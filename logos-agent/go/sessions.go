@@ -21,13 +21,14 @@ import (
 )
 
 type sessionRef struct {
+	PR     string
 	Owner  string
 	Status string
 }
 
 func (d database) session(ctx context.Context, id int64) (sessionRef, error) {
 	var s sessionRef
-	err := d.QueryRowContext(ctx, "SELECT coalesce(worker_id,''),status FROM agent_sessions WHERE id=$1", id).Scan(&s.Owner, &s.Status)
+	err := d.QueryRowContext(ctx, "SELECT coalesce(worker_id,''),status,coalesce(pr_url,'') FROM agent_sessions WHERE id=$1", id).Scan(&s.Owner, &s.Status, &s.PR)
 	return s, err
 }
 
@@ -254,13 +255,14 @@ func boundedQuery(r *http.Request, key string, fallback, min, max int64) (int64,
 func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/sessions/"), "/")
 	detail := len(parts) == 1 && parts[0] != ""
+	pull := len(parts) == 2 && parts[1] == "pull-request"
 	queue := len(parts) == 2 && parts[1] == "queue"
 	cancel := len(parts) == 2 && parts[1] == "cancel"
 	screenshot := len(parts) == 3 && parts[1] == "screenshots" && parts[2] != ""
 	list := len(parts) == 2 && parts[1] == "events"
 	stream := len(parts) == 2 && parts[1] == "stream"
 	messages := len(parts) == 2 && parts[1] == "messages"
-	if (!detail && !cancel && !queue && !screenshot && !list && !messages && !stream) || parts[0] == "" {
+	if (!detail && !pull && !cancel && !queue && !screenshot && !list && !messages && !stream) || parts[0] == "" {
 		reject(w, 404, "Not Found")
 		return
 	}
@@ -310,6 +312,8 @@ func (a *agentAPI) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case pull:
+		respond(w, 200, map[string]any{"pull_request": a.github.pull(r.Context(), s.PR)})
 	case cancel:
 		a.cancelSession(w, r, id, s)
 	case screenshot:

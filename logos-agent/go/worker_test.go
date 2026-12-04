@@ -79,7 +79,7 @@ func (s fixtureStore) session(ctx context.Context, id int64) (sessionRef, error)
 	if id == 8 {
 		owner = fixtureWorker
 	}
-	return sessionRef{owner, "running"}, s.check
+	return sessionRef{Owner: owner, Status: "running"}, s.check
 }
 func (s fixtureStore) workerReady(context.Context, string) (bool, error) { return true, s.check }
 func (s fixtureStore) events(ctx context.Context, id, after, limit int64) ([]event, error) {
@@ -309,12 +309,12 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 		CREATE TEMP TABLE agent_worker_cleanup(id bigint, volume_name text, cache_name text);
 		INSERT INTO agent_worker_cleanup SELECT id, 'logos_agent_ws_'||id, 'logos_agent_cache_'||id FROM generate_series(13,1,-1) AS id;
 		CREATE TEMP TABLE agent_sessions(id bigint, worker_id text, status text, egress_token_hash text,
-		    team_repository_id bigint, repo_slug text);
+		    team_repository_id bigint, repo_slug text,pr_url text);
 		CREATE TEMP TABLE team_repositories(id bigint, agent_enabled bool, repo_slug text,
 		    agent_egress_hosts jsonb, agent_egress_unrestricted bool);
 		INSERT INTO agent_worker_registry(worker_id,environment,installation_id) VALUES ('worker','dev','11111111-2222-4333-8444-555555555555');
 		INSERT INTO team_repositories VALUES (1,true,'owner/project','["packages.example"]',true);
-		INSERT INTO agent_sessions VALUES (1,'worker','running','digest',1,'Owner/Project');`)
+		INSERT INTO agent_sessions(id,worker_id,status,egress_token_hash,team_repository_id,repo_slug) VALUES (1,'worker','running','digest',1,'Owner/Project');`)
 	if err != nil {
 		t.Fatal(err)
 	}

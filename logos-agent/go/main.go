@@ -55,6 +55,7 @@ type store interface {
 }
 
 type agentAPI struct {
+	github           gitHubClient
 	controlsCache    operatorControls
 	instructionCache instructionCache
 	orchestrator     *http.Client
@@ -90,6 +91,13 @@ func serve(ctx context.Context, listener net.Listener) error {
 	db.SetMaxIdleConns(5)
 	api := newAPI(database{db}, "/run")
 	defer api.close()
+	if err := api.github.verify(ctx); err != nil {
+		return err
+	}
+	policy := api.store.localModels(ctx)
+	if !policy.OK {
+		log.Printf("Local sessions cannot start until the model policy is satisfied: %s", policy.Detail)
+	}
 	server := http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Second}
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
@@ -119,7 +127,8 @@ func newAPI(s store, sockets string) *agentAPI {
 			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
 		}
 	}
-	return &agentAPI{controlsCache: operatorControls{state: persistedControls{Mode: "paused", Reason: "the runner has not read its controls yet"}}, instructionCache: instructionCache{state: defaultInstructions()}, orchestrator: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
+	client := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &agentAPI{github: gitHubClient{client: client}, controlsCache: operatorControls{state: persistedControls{Mode: "paused", Reason: "the runner has not read its controls yet"}}, instructionCache: instructionCache{state: defaultInstructions()}, orchestrator: client, store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
 }
 
 func (a *agentAPI) close() {

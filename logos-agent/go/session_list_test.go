@@ -55,7 +55,7 @@ func testSessionListSQL(t *testing.T, d database) {
 	INSERT INTO teams VALUES(1,'team');
 	ALTER TABLE team_repositories ADD COLUMN team_id int DEFAULT 1;
 	ALTER TABLE agent_sessions ADD COLUMN task text, ADD COLUMN model text, ADD COLUMN inference_model_id int,
-		ADD COLUMN pr_url text,ADD COLUMN created_by text,ADD COLUMN created_at timestamptz DEFAULT now(),ADD COLUMN started_at timestamptz,
+		ADD COLUMN created_by text,ADD COLUMN created_at timestamptz DEFAULT now(),ADD COLUMN started_at timestamptz,
 		ADD COLUMN finished_at timestamptz,ADD COLUMN exit_code int,ADD COLUMN error text,ADD COLUMN cost_usd numeric,
 		ADD COLUMN memory_override_mb int,ADD COLUMN memory_peak_bytes bigint,ADD COLUMN subagent_count int,ADD COLUMN progress_percent int,
 		ADD COLUMN progress_active_s int,ADD COLUMN progress_reported_at timestamptz,ADD COLUMN active_seconds float DEFAULT 0,
