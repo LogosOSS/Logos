@@ -4,7 +4,9 @@ import argparse
 import gzip
 import hashlib
 import json
+import shutil
 import statistics
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -64,30 +66,60 @@ def main():
         parser.error("paired run needs --native-orchestrator and --candidate (native GPU worker)")
     args.batch_gateway = args.inventory = args.catalog = args.resource = args.cold = False
     args.reference_model = None
+
+    def revision(ref):
+        return subprocess.check_output(["git", "-C", HERE, "rev-parse", ref], text=True).strip()
+
+    args.base = revision(args.base + "^{commit}")
+    source_trees = {
+        source: revision(args.base + ":" + source)
+        for source in ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
+    }
+    images = {}
+    for arg, label in (
+        ("worker_image", "worker_fixture"),
+        ("orchestrator_image", "python_controller"),
+        ("native_orchestrator", "go_controller"),
+    ):
+        tag = getattr(args, arg)
+        if tag and (arg != "native_orchestrator" or not args.reference_only):
+            images[label] = docker("image", "inspect", "-f", "{{.Id}}", tag)
+            setattr(args, arg, images[label])
+    binaries = {}
     with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        for arg in (("aisim",) if args.reference_only else ("aisim", "candidate")):
+            snapshot = scratch / arg
+            shutil.copy2(getattr(args, arg), snapshot)
+            setattr(args, arg, snapshot)
+            binaries[arg] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
         rounds = run(
             args,
-            Path(tmp),
+            scratch,
             workload=HERE / ("structured_client.py" if args.structured else "native_client.py"),
             native_protocols=True,
         )
+        fixtures = {
+            path.relative_to(scratch / "harness").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted((scratch / "harness").rglob("*.py"))
+        }
     metrics, medians, failures = summarize(rounds)
+    if args.structured and any(r["arm"] == "go" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
+        failures.append("unstreamed job did not return its score")
     args.output.mkdir(parents=True, exist_ok=True)
     with gzip.open(args.output / "samples.json.gz", "wt") as f:
         json.dump(rounds, f)
-    images = {"worker_fixture": args.worker_image, "python_controller": args.orchestrator_image}
-    if not args.reference_only:
-        images["go_controller"] = args.native_orchestrator
     report = {
         "base": args.base,
         "rounds": metrics,
         "median": medians,
         "settled": sum(r["settled_requests"] for r in rounds),
         "regressions": failures,
-        "images": {k: docker("image", "inspect", "-f", "{{.Id}}", img) for k, img in images.items()},
-        "go_worker_sha256": (
-            hashlib.sha256(args.candidate.read_bytes()).hexdigest() if not args.reference_only else None
-        ),
+        "images": images,
+        "reference_source_trees": source_trees,
+        "go_worker_sha256": binaries.get("candidate"),
+        "aisim_sha256": binaries["aisim"],
+        "lane_fixture_sha256": fixtures,
         "cpu_sets": {k: getattr(args, k + "_cpus") for k in ("controller", "worker", "client")},
         "concurrency": args.clients,
     }
