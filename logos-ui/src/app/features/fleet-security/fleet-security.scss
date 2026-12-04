@@ -67,3 +67,4 @@ h5 { margin: 14px 0 6px; font-size: .82rem; }
 .severity.sev-low, .severity.sev-unknown { color: rgb(var(--color-typography-700)); font-weight: 500; }
 :host-context([data-theme='dark']) .severity.sev-critical { color: #f29a82; }
 :host-context([data-theme='dark']) .severity.sev-high { color: #e3b866; }
+:host-context([data-theme='dark']) .no-match { color: #f0a07e; }

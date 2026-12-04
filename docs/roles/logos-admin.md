@@ -1338,8 +1338,12 @@ a repository without a tag: `postgres:17` is stored as `docker.io/library/postgr
 Each fact shows the hosts that it matches now. **Matches no current host** points to a scope with a typing
 error. Select **Edit** to change a fact or **Delete** to remove it. Adding, changing or deleting a fact
 changes the evidence of the findings that it matches. The model rates them again, and their overrides stop
-counting. If a fact contradicts what the orchestrator reports, for example a published port, the reported
-facts count. The fleet can have at most 500 standing facts.
+counting. If a fact contradicts what the fleet orchestrator reports, for example a published port, the
+reported facts count. A fact is evidence, not an instruction: a fact that asks for a rating does not set it.
+Use an override for that.
+
+The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
+together, because the model receives them with every finding of the host.
 
 ### Set up the intake
 
@@ -1388,7 +1392,12 @@ proxy in front of the agent service too.
 ```
 
 The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
-A request without a scope gets 422. A request beyond 500 facts gets 409.
+`image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
+or one that puts more than 16,000 bytes of facts on one host, gets 409. A `PUT` takes the same fields as a
+`POST` and replaces all of them.
+
+Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and
+`hosts`, the present hosts that the fact matches.
 
 ### Intake routes
 

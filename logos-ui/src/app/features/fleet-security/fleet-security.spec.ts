@@ -9,7 +9,7 @@ import { roleGuard } from '../../core/auth/guards/role.guard';
 const OVERVIEW = '/api/agent/security/fleet';
 const NOTES = `${OVERVIEW}/notes`;
 const note = (extra: Record<string, unknown> = {}) => ({
-  id: 3, host_key: null, group_name: null, group_value: null, compose_project: 'app', compose_service: 'db',
+  id: 3, host: null, group_name: null, group_value: null, compose_project: 'app', compose_service: 'db',
   image: null, fact: 'The database publishes no port; only the application connects.', created_by: 'admin',
   created_at: '2026-12-01T09:00:00Z', updated_by: 'admin', updated_at: '2026-12-01T09:00:00Z',
   hosts: ['zeta.example.org'], ...extra,
@@ -459,15 +459,24 @@ describe('Fleet security page', () => {
       expect(el.querySelectorAll('li.note').length).toBe(1);
     });
 
-    it('edits a fact in the form and can cancel', async () => {
+    it('edits a fact in the form after confirmation and can cancel', async () => {
       await render(overview(), [note()]);
-      el.querySelector<HTMLButtonElement>('button.note-edit')!.click();
+      const edit = el.querySelector<HTMLButtonElement>('button.note-edit')!;
+      expect(edit.getAttribute('aria-label')).toBe('Edit the standing fact for Compose app / db');
+      edit.click();
       await settle();
       expect(form().querySelector('h5')!.textContent).toContain('Edit the standing fact');
       expect(field('compose_service').value).toBe('db');
+      expect(document.activeElement).toBe(field('host'));
       await type(field('fact'), 'The database publishes no port; checked again on the host.');
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
       save().click();
       await settle();
+      http.expectNone(r => r.method === 'PUT');
+      save().click();
+      await settle();
+      expect(confirm.mock.calls[1][0]).toContain('overrides are cleared');
+      confirm.mockRestore();
       const request = http.expectOne(r => r.method === 'PUT' && r.url === `${NOTES}/3`);
       expect(request.request.body.fact).toBe('The database publishes no port; checked again on the host.');
       request.flush(note());
@@ -518,13 +527,34 @@ describe('Fleet security page', () => {
     });
 
     it('reloads the facts with the Refresh button but not with the poll', async () => {
-      await render();
-      el.querySelector<HTMLButtonElement>('.page-header .btn')!.click();
-      await settle();
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        await render();
+        vi.advanceTimersByTime(15_000);
+        http.expectOne(OVERVIEW).flush(overview());
+        http.expectNone(NOTES);
+        await settle();
+        el.querySelector<HTMLButtonElement>('.page-header .btn')!.click();
+        await settle();
+        http.expectOne(OVERVIEW).flush(overview());
+        http.expectOne(NOTES).flush([note()]);
+        await settle();
+        expect(el.querySelectorAll('li.note').length).toBe(1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('shows no count while the facts are unknown', async () => {
+      TestBed.configureTestingModule({ imports: [FleetSecurity], providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
+      fixture = TestBed.createComponent(FleetSecurity);
+      http = TestBed.inject(HttpTestingController);
+      el = fixture.nativeElement;
+      fixture.detectChanges();
       http.expectOne(OVERVIEW).flush(overview());
-      http.expectOne(NOTES).flush([note()]);
+      http.expectOne(NOTES).flush({ detail: 'Agent runner unavailable' }, { status: 503, statusText: 'Unavailable' });
       await settle();
-      expect(el.querySelectorAll('li.note').length).toBe(1);
+      const section = el.querySelector('details.class-notes')!;
+      expect(section.querySelector('summary')!.textContent).toContain('Standing facts (…)');
+      expect(section.querySelector('[role="alert"]')!.textContent).toContain('Agent runner unavailable');
     });
   });
 });

@@ -63,7 +63,7 @@ from .schemas import (
 )
 from .security_fleet import BodyLimitMiddleware, StaleSnapshot
 from .security_fleet_models import AnswerInput, InventoryInput, NoteInput, OverrideInput
-from .security_fleet_notes import TooManyNotes
+from .security_fleet_notes import OverBudget, TooManyNotes
 from .security_models import AssessmentAction, IncidentInput, RepositoryInput
 from .sessions import artifact_dir, resumption_base
 from .worker_control import Status
@@ -1023,7 +1023,7 @@ async def list_fleet_notes(_: Principal = Depends(require_agent_operator)) -> li
 async def create_fleet_note(body: NoteInput, principal: Principal = Depends(require_agent_operator)) -> dict:
     try:
         return await security_fleet_notes.create(body, principal.username)
-    except TooManyNotes as exc:
+    except (TooManyNotes, OverBudget) as exc:
         raise HTTPException(409, str(exc)) from exc
 
 
@@ -1031,7 +1031,10 @@ async def create_fleet_note(body: NoteInput, principal: Principal = Depends(requ
 async def update_fleet_note(
     note_id: int, body: NoteInput, principal: Principal = Depends(require_agent_operator)
 ) -> dict:
-    note = await security_fleet_notes.update(note_id, body, principal.username)
+    try:
+        note = await security_fleet_notes.update(note_id, body, principal.username)
+    except OverBudget as exc:
+        raise HTTPException(409, str(exc)) from exc
     if note is None:
         raise HTTPException(404, "Standing fact not found")
     return note

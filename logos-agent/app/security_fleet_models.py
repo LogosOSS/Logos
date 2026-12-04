@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
@@ -282,6 +283,7 @@ class OverrideInput(Strict):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)]
 
 
+@functools.lru_cache(maxsize=4096)
 def image_repository(ref: str | None) -> str | None:
     """The repository of an image reference, without tag or digest, with Docker Hub's implicit parts.
 
@@ -290,7 +292,7 @@ def image_repository(ref: str | None) -> str | None:
     """
     if not ref:
         return None
-    name = ref.strip().split("@", 1)[0]
+    name = ref.strip().lower().split("@", 1)[0]
     head, _, last = name.rpartition("/")
     if ":" in last:
         last = last.split(":", 1)[0]
@@ -303,7 +305,11 @@ def image_repository(ref: str | None) -> str | None:
         parts[0] = "docker.io"
     if parts[0] == "docker.io" and len(parts) == 2:
         parts.insert(1, "library")
-    return "/".join(parts).lower() or None
+    return "/".join(parts) or None
+
+
+# A registry host (with an optional port) and at least one path component, as `image_repository` gives it.
+REPOSITORY = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+$")
 
 
 Scope = Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -335,7 +341,11 @@ class NoteInput(Strict):
         if self.host is not None:
             self.host = normalise_host_key(self.host)
         if self.image is not None:
+            if self.image.lower().startswith("sha256:"):
+                raise ValueError("Image must be a repository such as docker.io/library/postgres, not an image ID")
             self.image = image_repository(self.image)
+            if not self.image or not REPOSITORY.match(self.image):
+                raise ValueError("Image must be a repository such as docker.io/library/postgres")
         if not any((self.host, self.group_name, self.compose_project, self.image)):
             raise ValueError("Set a host, a group, a compose project or an image")
         if (self.group_name is None) != (self.group_value is None):

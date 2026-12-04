@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -43,7 +43,7 @@ interface FleetEvent {
 }
 interface HostGroup { label: string; hosts: FleetHost[] }
 export interface FleetNote {
-  id: number; host_key: string | null; group_name: string | null; group_value: string | null;
+  id: number; host: string | null; group_name: string | null; group_value: string | null;
   compose_project: string | null; compose_service: string | null; image: string | null; fact: string;
   created_by: string; created_at: string; updated_by: string; updated_at: string; hosts: string[];
 }
@@ -98,6 +98,7 @@ export class FleetSecurity implements OnInit {
   readonly notesError = signal('');
   readonly noteError = signal('');
   readonly editingNote = signal<number | null>(null);
+  private readonly noteHost = viewChild<ElementRef<HTMLInputElement>>('noteHost');
   noteDraft: NoteDraft = { ...EMPTY_NOTE };
   answerDrafts: Record<string, string> = {};
   overrideRating: Record<number, string> = {};
@@ -151,7 +152,7 @@ export class FleetSecurity implements OnInit {
   }
   scopeParts(n: FleetNote): string[] {
     const parts: string[] = [];
-    if (n.host_key) parts.push(`Host ${n.host_key}`);
+    if (n.host) parts.push(`Host ${n.host}`);
     if (n.group_name) parts.push(`${n.group_name} = ${n.group_value}`);
     if (n.compose_project) parts.push(`Compose ${n.compose_project}${n.compose_service ? ' / ' + n.compose_service : ''}`);
     if (n.image) parts.push(`Image ${n.image}`);
@@ -171,20 +172,28 @@ export class FleetSecurity implements OnInit {
     this.editingNote.set(n.id);
     this.noteError.set('');
     this.noteDraft = {
-      host: n.host_key ?? '', group_name: n.group_name ?? '', group_value: n.group_value ?? '',
+      host: n.host ?? '', group_name: n.group_name ?? '', group_value: n.group_value ?? '',
       compose_project: n.compose_project ?? '', compose_service: n.compose_service ?? '', image: n.image ?? '', fact: n.fact,
     };
+    // The form sits below the list: bring it into view and put the focus in its first field.
+    const field = this.noteHost()?.nativeElement;
+    field?.scrollIntoView?.({ block: 'center' });
+    field?.focus();
   }
+  scopeLabel(n: FleetNote): string { return this.scopeParts(n).join(', '); }
   cancelNote(): void { this.editingNote.set(null); this.noteError.set(''); this.noteDraft = { ...EMPTY_NOTE }; }
   async saveNote(): Promise<void> {
     if (!this.canSaveNote()) return;
     const id = this.editingNote();
+    if (id !== null && !window.confirm(
+      'Save the changed standing fact? The findings it matches are rated again, and their overrides are cleared.')) return;
     const body = Object.fromEntries(Object.entries(this.noteDraft).map(([k, v]) => [k, v.trim() || null]));
     await this.noteAction(() => id === null
       ? this.http.post(`${BASE}/notes`, body) : this.http.put(`${BASE}/notes/${id}`, body), true);
   }
   async deleteNote(n: FleetNote): Promise<void> {
-    if (!window.confirm(`Delete this standing fact? The findings it matches are rated again.\n\n${n.fact}`)) return;
+    if (!window.confirm(
+      `Delete this standing fact? The findings it matches are rated again, and their overrides are cleared.\n\n${n.fact}`)) return;
     await this.noteAction(() => this.http.delete(`${BASE}/notes/${n.id}`), this.editingNote() === n.id);
   }
   /** A changed fact queues the findings it matches again, so the overview is reloaded with the facts. */
@@ -193,7 +202,7 @@ export class FleetSecurity implements OnInit {
     try { await firstValueFrom(request()); }
     catch (e) { this.noteError.set(this.message(e)); this.busy.set(false); return; }
     if (resetForm) this.cancelNote();
-    try { await Promise.all([this.loadNotes(), this.refresh()]); }
+    try { await Promise.all([this.loadNotes(), this.refresh(true)]); }
     finally { this.busy.set(false); }
   }
 
