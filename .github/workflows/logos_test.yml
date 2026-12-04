@@ -241,11 +241,25 @@ jobs:
           .venv/bin/python -m coverage xml -o coverage.xml
         working-directory: logos-agent
 
+      - name: Check worker model relays and collect Go coverage
+        run: |
+          mkdir -p "$RUNNER_TEMP/model-relay-coverage" logos-agent/model-relay/coverage
+          docker run --rm --network none -e GOTOOLCHAIN=local \
+            -v "$PWD/logos-agent/model-relay:/src:ro" -w /src -v "$RUNNER_TEMP/model-relay-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/model-relay.out ./...
+            '
+          sed 's|^logos\.local/agent-model-relay/|logos-agent/model-relay/|' "$RUNNER_TEMP/model-relay-coverage/model-relay.out" \
+            > logos-agent/model-relay/coverage/unit.out
+
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-coverage
-          path: logos-agent/coverage.xml
+          path: |
+            logos-agent/coverage.xml
+            logos-agent/model-relay/coverage/unit.out
           retention-days: 1
 
   test-webservice:

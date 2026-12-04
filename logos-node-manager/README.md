@@ -429,8 +429,10 @@ retain its `.env`, key directory, Compose project name `logos-agent-worker` and 
 the running worker in place. A fresh worker starts on its first deployment order.
 
 Once the deployer is online, start the deployment in Logos. After the core step succeeds, the worker takes its own
-step, pulls `logos-agent` and `logos-agent-workspace` for the selected build and records both distribution digests before
-updating containers. Every attempt for the same order uses those immutable image references and its saved Compose
+step, pulls `logos-agent`, `logos-agent-workspace` and `logos-agent-model-relay` for the selected build, and records
+their distribution digests before updating containers. Older bundles use the runner image for their relays. On the first
+upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order pins the
+separate relay image. Every attempt for the same order uses those immutable image references and its saved Compose
 bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
 The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
 presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.

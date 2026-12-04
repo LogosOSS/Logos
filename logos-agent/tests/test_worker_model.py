@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from app import egress_proxy, worker_model
+from app import worker_model
 from fastapi import FastAPI, HTTPException, Request
 
 
@@ -19,7 +19,7 @@ class Answer(httpx.AsyncByteStream):
 
 
 @pytest.mark.parametrize("mode", ["local", "cloud"])
-async def test_stream_through_both_relays(monkeypatch, mode):
+async def test_core_gateway_streams_worker_requests(monkeypatch, mode):
     original_client = httpx.AsyncClient
     core = FastAPI()
     core.include_router(worker_model.core_router, prefix="/worker/v1")
@@ -31,8 +31,6 @@ async def test_stream_through_both_relays(monkeypatch, mode):
 
     core.dependency_overrides[worker_model.require_worker] = authenticate
     core_http = httpx.ASGITransport(app=core)
-    session_app = worker_model.relay(mode)
-    session_http = httpx.ASGITransport(app=session_app, client=("172.22.0.8", 8731))
     seen = []
     answer = Answer()
     grant = "Bearer " + "A" * 43
@@ -45,27 +43,22 @@ async def test_stream_through_both_relays(monkeypatch, mode):
     monkeypatch.setattr(worker_model.httpx, "AsyncHTTPTransport", lambda *, uds: sockets.append(uds) or object())
 
     def client(**kwargs):
-        # The worker-to-core hop validates TLS using the worker trust store.
-        transport = core_http if kwargs["verify"] is False else httpx.MockTransport(gateway)
         assert not kwargs["trust_env"]
-        return original_client(transport=transport)
+        return original_client(transport=httpx.MockTransport(gateway))
 
-    monkeypatch.setattr(worker_model.worker_client, "ssl_context", lambda: False)
-    monkeypatch.setattr(worker_model.worker_client, "url", lambda path: "https://core/worker/v1/" + path)
-    monkeypatch.setattr(worker_model.worker_client, "headers", lambda: {"Authorization": "Bearer worker"})
     monkeypatch.setattr(worker_model.httpx, "AsyncClient", client)
     monkeypatch.setattr(worker_model, "settings", Mock(internal_secret="core"))
-    async with original_client(transport=session_http, base_url="http://session") as session:
-        response = await session.post(
-            "/v1/messages?beta=true",
+    async with original_client(transport=core_http, base_url="http://core") as client_http:
+        response = await client_http.post(
+            f"/worker/v1/model/{mode}/v1/messages?beta=true",
             content=b'{"stream":true}',
             headers={
-                "authorization": grant,
+                "authorization": "Bearer worker",
                 "anthropic-version": "version",
                 "x-api-key": "user-key",
                 "x-forwarded-for": "1.1.1.1",
-                "x-logos-worker-address": "1.1.1.1",
-                "x-logos-session-grant": "user-input",
+                "x-logos-worker-address": "172.22.0.8",
+                "x-logos-session-grant": grant,
             },
         )
     assert response.status_code == 200 and response.content == b"event: message\ndata: done\n\n"
@@ -84,32 +77,22 @@ async def test_stream_through_both_relays(monkeypatch, mode):
     [
         ("/worker/v1/store/get_session", "GET", 404),
         ("/internal/agent_credentials", "GET", 404),
-        ("/v1/models", "GET", 404),
-        ("/v1/messages", "GET", 404),
-        ("/v1/messages", "POST", 403),
+        ("/worker/v1/model/cloud/v1/models", "GET", 404),
+        ("/worker/v1/model/cloud/v1/messages", "GET", 404),
+        ("/worker/v1/model/cloud/v1/messages", "POST", 403),
     ],
 )
-async def test_cloud_bridge_only_reaches_messages_with_a_session_grant(monkeypatch, path, method, status):
-    monkeypatch.setattr(worker_model.worker_client, "headers", lambda: {"Authorization": "Bearer worker"})
+async def test_core_only_forwards_cloud_messages_with_a_session_grant(monkeypatch, path, method, status):
+    core = FastAPI()
+    core.include_router(worker_model.core_router, prefix="/worker/v1")
+    core.dependency_overrides[worker_model.require_worker] = lambda: "dev-agent"
+    monkeypatch.setattr(worker_model, "settings", Mock(internal_secret="core"))
     forward = AsyncMock()
     monkeypatch.setattr(worker_model, "_forward", forward)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=worker_model.relay("cloud")), base_url="http://gw"
-    ) as c:
-        response = await c.request(method, path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=core), base_url="http://core") as c:
+        response = await c.request(method, path, headers={"x-logos-worker-address": "172.22.0.8"})
     assert response.status_code == status
     forward.assert_not_awaited()
-
-
-async def test_worker_egress_drops_grant_when_core_goes_away(monkeypatch):
-    proxy = egress_proxy.EgressProxy(worker=True)
-    grant = {"status": "running", "token_hash": egress_proxy.token_hash("s"), "hosts": ["example.org"]}
-    rpc = AsyncMock(side_effect=[grant, httpx.ConnectError("offline")])
-    monkeypatch.setattr(worker_model.worker_client, "post", rpc)
-    clock = Mock(side_effect=[0, egress_proxy.GRANT_TTL_S + 1])
-    monkeypatch.setattr(egress_proxy, "time", Mock(monotonic=clock))
-    assert egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
-    assert not egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
 
 
 async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(monkeypatch):
@@ -136,6 +119,6 @@ async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(mon
     request = Request({"type": "http", "method": "POST", "headers": [], "query_string": b""}, receive)
     with pytest.raises(HTTPException) as result:
         async with asyncio.timeout(1):
-            await worker_model._forward(request, "http://localhost/v1", "messages", {}, gateway="local")
+            await worker_model._forward(request, "local", "messages", {})
     assert result.value.status_code == 499
     assert closed.is_set()

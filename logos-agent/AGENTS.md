@@ -1,6 +1,6 @@
 # AGENTS.md — logos-agent
 
-Python 3.13 / FastAPI service that runs coding agents in isolated containers on serving capacity Logos is not otherwise using. See `README.md` for the architecture, isolation model, and API surface — the notes below are the non-obvious constraints.
+The Python 3.13 / FastAPI service runs coding agents in isolated containers. The dedicated worker’s two model relays use the Go binary in `model-relay/`. See `README.md` for the architecture, isolation model, and API surface — the notes below are the non-obvious constraints.
 
 ## Non-obvious invariants
 

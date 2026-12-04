@@ -1,3 +1,9 @@
+# Older dedicated worker deployers also start the Go model relays from the pinned runner image.
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS model-relay
+WORKDIR /src
+COPY logos-agent/model-relay/go.mod logos-agent/model-relay/*.go ./
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /model-relay .
+
 # ──────────────────────────────────────────────────────────
 # Stage 1: Builder – resolve dependencies into a virtual env
 # ──────────────────────────────────────────────────────────
@@ -41,6 +47,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Stage 2: Runtime
 # ──────────────────────────────────────────────────────────
 FROM python:3.13-slim
+COPY --from=model-relay /model-relay /usr/local/bin/logos-model-relay
 
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \

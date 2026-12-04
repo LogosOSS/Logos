@@ -90,7 +90,9 @@ On an older installation, upgrade Core to a build that supports the **Agent work
 sudo logos-node-manager/install-agent-worker-deployer.sh <build-tag> /opt/logos-agent-worker
 ```
 
-Wait until **Deployments → Deployers** shows the agent worker online. Choose a build and click **Deploy**. Core updates first. The agent deployer then resolves the runner and workspace images for that build, pins their digests, and updates the existing Compose project. The step succeeds when the workspace image has been installed and the runner and its relays are healthy. Open **View details** for the step outcome. If it fails, correct the reported cause and deploy again. Keep the same project directory, worker identity and volumes across updates.
+Wait until **Deployments → Deployers** shows the agent worker online. Choose a build and click **Deploy**. Core updates first. The agent deployer pins the runner, workspace and model relay images for that build. It updates the existing Compose project. The step succeeds when the workspace image has been installed and the runner and its relays are healthy. Open **View details** for the step outcome. If it fails, correct the reported cause and deploy again. Keep the same project directory, worker identity and volumes across updates.
+
+During the first update, an older deployer starts the Go relays from the pinned runner image. After its automatic update, the deployer selects the dedicated relay image for subsequent deployments.
 
 The runtime connects to the dedicated HTTPS path `/api/agent/worker/v1/`. The node manager polls the deployment API with its own credential. Neither service needs an inbound listener on the worker.
 

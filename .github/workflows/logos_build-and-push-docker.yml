@@ -545,6 +545,19 @@ jobs:
       file: logos-agent/Dockerfile
       image: logos-agent
 
+  build-agent-model-relay:
+    name: Build Logos Agent Model Relay
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: ${{ github.actor != 'dependabot[bot]' }}
+      context: ./logos-agent/model-relay
+      file: logos-agent/model-relay/Dockerfile
+      image: logos-agent-model-relay
+
   build-agent-gateway-pr:
     name: Build Logos Agent Gateway
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}

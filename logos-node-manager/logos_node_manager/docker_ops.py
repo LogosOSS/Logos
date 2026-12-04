@@ -437,7 +437,7 @@ class ProjectDocker(Docker):
 
 
 class AgentWorkerDocker(ProjectDocker):
-    """Apply the runner and workspace digests of the ordered build to every Compose command, also after a restart."""
+    """Apply the image pins of the ordered worker build to every Compose command, also after a restart."""
 
     def __init__(self, settings: Settings, runner: Runner) -> None:
         super().__init__(settings, runner)
@@ -449,13 +449,20 @@ class AgentWorkerDocker(ProjectDocker):
     def _tag_env(self, tag: str | None) -> dict[str, str]:
         return {**(super()._tag_env(tag) or {}), **self._release_env}
 
-    def resolve_images(self, tag: str) -> dict[str, str]:
-        registry = read_env_value(self._settings.env_file, "REGISTRY") or DEFAULT_REGISTRY
-        return {
-            "REGISTRY": registry,
-            "LOGOS_AGENT_IMAGE_SHA256": self._digest(f"{registry}/logos-agent", tag),
-            "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": self._digest(f"{registry}/logos-agent-workspace", tag),
-        }
+    def resolve_images(self, tag: str, bundle: Path, saved: dict[str, str]) -> dict[str, str]:
+        images = saved.copy()
+        if not images:
+            registry = read_env_value(self._settings.env_file, "REGISTRY") or DEFAULT_REGISTRY
+            images = {
+                "REGISTRY": registry,
+                "LOGOS_AGENT_IMAGE_SHA256": self._digest(f"{registry}/logos-agent", tag),
+                "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": self._digest(f"{registry}/logos-agent-workspace", tag),
+            }
+        # A previous build runs its Python relays from the runner image and has no separate relay image tag.
+        if "${LOGOS_AGENT_MODEL_RELAY_IMAGE:" in bundle.read_text() and "LOGOS_AGENT_MODEL_RELAY_IMAGE" not in images:
+            repository = f"{images['REGISTRY']}/logos-agent-model-relay"
+            images["LOGOS_AGENT_MODEL_RELAY_IMAGE"] = f"{repository}@sha256:{self._digest(repository, tag)}"
+        return images
 
     def _digest(self, repository: str, tag: str) -> str:
         reference = f"{repository}:{tag}"

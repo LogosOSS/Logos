@@ -9,6 +9,7 @@ const packages = Object.freeze([
   'logos-node-manager',
   'logos-agent',
   'logos-agent-gateway',
+  'logos-agent-model-relay',
   'logos-rate-gateway',
   'logos-agent-workspace',
 ]);

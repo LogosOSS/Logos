@@ -29,11 +29,17 @@ x-worker-service: &worker-service
     - *key-mount
     - worker_identity:/var/lib/logos-agent/identity:ro
 
-x-model-health: &model-health
-  test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://sandbox-model-listener/healthz', timeout=3).close()"]
-  interval: 10s
-  timeout: 5s
-  retries: 3
+x-model-relay: &model-relay
+  <<: *worker-service
+  # Older deployers pin all four worker services to the runner image. Its compatibility binary
+  # serves both bridges through the first deployment, while the deployer updates itself.
+  image: ${LOGOS_AGENT_MODEL_RELAY_IMAGE:-${REGISTRY:-ghcr.io/logososs}/logos-agent@sha256:${LOGOS_AGENT_IMAGE_SHA256:?Set the 64 hexadecimal digits of the runner digest}}
+  entrypoint: [/usr/local/bin/logos-model-relay]
+  healthcheck:
+    test: [CMD, /usr/local/bin/logos-model-relay, healthcheck]
+    interval: 10s
+    timeout: 5s
+    retries: 3
 
 services:
   # Materialize the exact child image on this engine before the runner starts.
@@ -115,28 +121,26 @@ services:
     networks: [control]
 
   logos-agent-gateway:
-    <<: *worker-service
-    command: [python, -m, app.worker_model, local]
-    healthcheck: *model-health
+    <<: *model-relay
+    command: [local]
     networks:
       control: {}
       agent:
         aliases: [sandbox-model-listener]
 
   logos-agent-remote-gateway:
-    <<: *worker-service
-    command: [python, -m, app.worker_model, cloud]
-    healthcheck: *model-health
+    <<: *model-relay
+    command: [cloud]
     networks:
       control: {}
       agent-remote:
         aliases: [sandbox-model-listener]
 
   logos-agent-egress-proxy:
-    <<: *worker-service
-    command: [python, -m, app.egress_proxy, --worker]
+    <<: *model-relay
+    command: [egress]
     healthcheck:
-      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
+      test: [CMD, /usr/local/bin/logos-model-relay, egress-healthcheck]
       interval: 10s
       timeout: 5s
       retries: 3

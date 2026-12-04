@@ -133,6 +133,7 @@ updates:
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"
+      - "/logos-agent/model-relay"
       - "/logos-agent/workspace"
       - "/logos-node-manager"
       - "/logos-node-manager/tests/smoke/dummy-worker"

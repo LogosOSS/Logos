@@ -26,6 +26,8 @@ Core model gateway           ←── HTTPS ── relay ← isolated workspace
 
 The worker connects to its environment and polls the queue. The worker engine applies memory, CPU and PID limits. Each workspace runs without root on a read-only root filesystem. Only its model relay and the allowlisting proxy share its internal network. Core stores the assignment and status. The worker retains the checkout, cache, verifier scratch and new artifacts.
 
+The local and cloud model relays run the same Go binary on separate workspace networks. Each relay streams requests to Core over HTTPS using the worker identity. The cloud relay accepts only a session’s authorized `POST /v1/messages` requests.
+
 Set up the two hosts and migrate existing data with the [dedicated agent worker guide](../docs/admin/agent-worker.md).
 
 ## Capacity, concretely

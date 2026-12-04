@@ -22,6 +22,8 @@
 !logos-agent/pyproject.toml
 !logos-agent/uv.lock
 !logos-agent/app
+!logos-agent/model-relay/go.mod
+!logos-agent/model-relay/*.go
 !logos-agent/workspace/run_session.py
 !logos-agent/workspace/session_activity.py
 !logos-agent/workspace/verify_checkout.py
