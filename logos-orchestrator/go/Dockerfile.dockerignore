@@ -1,0 +1,6 @@
+**
+!logos-gateway/go.mod
+!logos-gateway/go.sum
+!logos-gateway/minilm/
+!logos-orchestrator/go/
+logos-orchestrator/go/coverage/

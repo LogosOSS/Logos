@@ -1,0 +1,312 @@
+// Package worker manages the authenticated connection from each GPU provider.
+package worker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+var ErrOffline = errors.New("No active logosnode worker session")
+var ErrStale = errors.New("Worker session is stale")
+
+type Admission struct {
+	Provider                 int64
+	Worker                   string
+	Capabilities, Configured []string
+}
+
+type ticket struct {
+	Admission
+	expires time.Time
+}
+
+type Snapshot struct {
+	Provider     int64                      `json:"provider_id"`
+	ID           string                     `json:"session_id"`
+	Worker       string                     `json:"worker_id"`
+	Capabilities []string                   `json:"capabilities_models"`
+	Configured   []string                   `json:"configured_models"`
+	HasStatus    bool                       `json:"first_status_received"`
+	Heartbeat    time.Time                  `json:"last_heartbeat"`
+	Runtime      map[string]json.RawMessage `json:"runtime"`
+	Events       []json.RawMessage          `json:"events"`
+}
+
+type Registry struct {
+	mu       sync.Mutex
+	tickets  map[string]ticket
+	sessions map[int64]*session
+	stale    time.Duration
+}
+
+type session struct {
+	Snapshot
+	canCancel bool
+	conn      *websocket.Conn
+	life      context.Context
+	stop      context.CancelCauseFunc
+	pending   map[string]chan Frame
+	statuses  int
+}
+
+type Frame struct {
+	Actions      []string                   `json:"actions"`
+	Type         string                     `json:"type"`
+	ID           string                     `json:"cmd_id"`
+	Worker       string                     `json:"worker_id"`
+	Capabilities []string                   `json:"capabilities_models"`
+	Configured   []string                   `json:"configured_models"`
+	Runtime      map[string]json.RawMessage `json:"runtime"`
+	Event        json.RawMessage            `json:"event"`
+	Result       json.RawMessage            `json:"result"`
+	Success      bool                       `json:"success"`
+	Error        string                     `json:"error"`
+	Reason       string                     `json:"reason_code"`
+	Errors       []string                   `json:"errors"`
+}
+
+func NewRegistry(stale time.Duration) *Registry {
+	return &Registry{tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
+}
+
+func randomID() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+func modelNames(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if strings.TrimSpace(name) != "" {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (r *Registry) conflict(a Admission, now time.Time) error {
+	s := r.sessions[a.Provider]
+	if s != nil && s.Worker != a.Worker && now.Sub(s.Heartbeat) <= r.stale {
+		return fmt.Errorf("Worker '%s' is already connected. Stop the existing worker first.", s.Worker)
+	}
+	return nil
+}
+
+// Issue binds a short-lived single-use ticket to a verified provider key.
+func (r *Registry) Issue(a Admission) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for token, t := range r.tickets {
+		if !t.expires.After(now) {
+			delete(r.tickets, token)
+		}
+	}
+	if err := r.conflict(a, now); err != nil {
+		return "", err
+	}
+	a.Capabilities = modelNames(a.Capabilities)
+	a.Configured = modelNames(a.Configured)
+	if len(a.Configured) == 0 {
+		a.Configured = a.Capabilities
+	}
+	token := randomID()
+	r.tickets[token] = ticket{a, now.Add(time.Minute)}
+	return token, nil
+}
+
+func (r *Registry) Consume(token string) (Admission, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.tickets[token]
+	delete(r.tickets, token)
+	return t.Admission, ok && t.expires.After(time.Now())
+}
+
+func (r *Registry) attach(ctx context.Context, conn *websocket.Conn, a Admission) (*session, error) {
+	life, stop := context.WithCancelCause(ctx)
+	now := time.Now().UTC()
+	s := &session{Snapshot: Snapshot{Provider: a.Provider, ID: randomID(), Worker: a.Worker, Capabilities: a.Capabilities, Configured: a.Configured,
+		Heartbeat: now, Runtime: map[string]json.RawMessage{}, Events: []json.RawMessage{}}, conn: conn, life: life, stop: stop, pending: map[string]chan Frame{}}
+	r.mu.Lock()
+	if err := r.conflict(a, now); err != nil {
+		r.mu.Unlock()
+		stop(err)
+		return nil, err
+	}
+	old := r.sessions[a.Provider]
+	r.sessions[a.Provider] = s
+	r.mu.Unlock()
+	if old != nil {
+		old.stop(errors.New("Worker session replaced"))
+		old.conn.CloseNow()
+	}
+	return s, nil
+}
+
+func (r *Registry) detach(s *session) {
+	r.mu.Lock()
+	if r.sessions[s.Provider] == s {
+		delete(r.sessions, s.Provider)
+	}
+	r.mu.Unlock()
+	s.stop(ErrOffline)
+	s.conn.CloseNow()
+}
+
+func (r *Registry) Snapshot(id int64) (Snapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, err := r.active(id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	// All fields are replaced on receipt. Copy the event slice, whose backing
+	// array is bounded and may be reused when the history is full.
+	snap := s.Snapshot
+	snap.Events = slices.Clone(s.Events)
+	return snap, nil
+}
+
+func (r *Registry) active(id int64) (*session, error) {
+	s := r.sessions[id]
+	if s == nil {
+		return nil, ErrOffline
+	}
+	if time.Since(s.Heartbeat) > r.stale {
+		return nil, ErrStale
+	}
+	return s, nil
+}
+
+// Serve reads frames from one connection. A replaced connection cannot mutate
+// the current session or deliver a previous owner's command results.
+func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission) error {
+	s, err := r.attach(ctx, conn, a)
+	if err != nil {
+		conn.Close(websocket.StatusPolicyViolation, "Conflicting worker session")
+		return err
+	}
+	defer r.detach(s)
+	conn.SetReadLimit(256 << 20)
+	for {
+		_, data, err := conn.Read(s.life)
+		if err != nil {
+			return err
+		}
+		var frame Frame
+		if err = json.Unmarshal(data, &frame); err != nil {
+			return err
+		}
+		r.receive(s, frame)
+	}
+}
+
+func (r *Registry) receive(s *session, f Frame) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sessions[s.Provider] != s {
+		return
+	}
+	switch f.Type {
+	case "hello", "status":
+		if f.Type == "hello" && strings.TrimSpace(f.Worker) != "" {
+			s.Worker = strings.TrimSpace(f.Worker)
+		}
+		if f.Type == "hello" {
+			s.canCancel = slices.Contains(f.Actions, "cancel_command")
+		}
+		if f.Capabilities != nil {
+			s.Capabilities = modelNames(f.Capabilities)
+		}
+		if f.Configured != nil {
+			s.Configured = modelNames(f.Configured)
+		}
+		if f.Type == "status" {
+			s.Runtime = f.Runtime
+			if s.Runtime == nil {
+				s.Runtime = map[string]json.RawMessage{}
+			}
+			s.HasStatus = true
+			s.statuses++
+		}
+	case "heartbeat", "stream_start":
+	case "event":
+		if len(f.Event) > 0 && f.Event[0] == '{' {
+			const maxEvents = 500
+			if len(s.Events) == maxEvents {
+				s.Events = append(s.Events[:0], s.Events[1:]...)
+			}
+			s.Events = append(s.Events, f.Event)
+		}
+	case "command_result":
+		if result := s.pending[f.ID]; result != nil {
+			delete(s.pending, f.ID)
+			result <- f
+		}
+	default:
+		return
+	}
+	s.Heartbeat = time.Now().UTC()
+}
+
+// Command waits for the response associated with this command on this session.
+// Disconnect and replacement release all callers immediately.
+func (r *Registry) Command(ctx context.Context, provider int64, action string, params map[string]any) (Frame, error) {
+	id := randomID()
+	if params == nil {
+		params = map[string]any{}
+	}
+	data, err := json.Marshal(map[string]any{"type": "command", "cmd_id": id, "action": action, "params": params})
+	if err != nil {
+		return Frame{}, err
+	}
+	r.mu.Lock()
+	s, err := r.active(provider)
+	if err != nil {
+		r.mu.Unlock()
+		return Frame{}, err
+	}
+	result := make(chan Frame, 1)
+	s.pending[id] = result
+	r.mu.Unlock()
+	defer func() { r.mu.Lock(); delete(s.pending, id); r.mu.Unlock() }()
+	if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
+		return Frame{}, err
+	}
+	select {
+	case frame := <-result:
+		return frame, nil
+	case <-s.life.Done():
+		return Frame{}, context.Cause(s.life)
+	case <-ctx.Done():
+		// Cancellation is best-effort on the same connection. Never send it to a
+		// replacement session that happens to own the same provider ID.
+		r.mu.Lock()
+		canCancel := s.canCancel
+		r.mu.Unlock()
+		if canCancel {
+			go cancelCommand(s, id)
+		}
+		return Frame{}, ctx.Err()
+	}
+}
+
+func cancelCommand(s *session, id string) {
+	ctx, done := context.WithTimeout(s.life, time.Second)
+	defer done()
+	b, _ := json.Marshal(map[string]any{"type": "command", "cmd_id": randomID(), "action": "cancel_command", "params": map[string]string{"target_cmd_id": id}})
+	_ = s.conn.Write(ctx, websocket.MessageText, b)
+}

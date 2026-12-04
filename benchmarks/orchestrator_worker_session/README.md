@@ -1,0 +1,22 @@
+# GPU worker status through the orchestrator
+
+This HTTP replay reads the authenticated management views of a connected GPU worker. A local client uses the worker's shared key to obtain a single-use ticket, opens a WebSocket and publishes a fixed runtime. The orchestrator queries a PostgreSQL 17 database migrated by the repository's Liquibase changelog. Every admin request checks its HTTP status and the returned worker identity or device/lane data. A non-admin request must be denied. The synthetic node declares no capable models and has no active lanes.
+
+Both service containers have two pinned CPUs and 2 GiB. The client runs on a separate pair of CPUs. Each of three paired rounds starts a fresh service of each kind, alternating order. Eight clients send eight warm-up reads and 256 timed reads per endpoint per arm. The gate flags p95 or p99 regressions exceeding both 1 ms and 10%, or throughput losses exceeding 10%. These results cover management reads with a connected worker. Inference, scheduling, calibration and database writes on status changes require separate workloads.
+
+| Endpoint | Python p95 | Go p95 | Python p99 | Go p99 | Python / Go reads per second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| status | 4.918 ms | 3.928 ms | 6.555 ms | 5.231 ms | 1,495 / 2,080 |
+| devices | 4.651 ms | 3.257 ms | 4.812 ms | 3.534 ms | 1,596 / 2,200 |
+| lanes | 4.709 ms | 3.260 ms | 5.186 ms | 3.595 ms | 1,579 / 2,192 |
+
+The gate passed for all three endpoint comparisons. [Recorded rounds](results/results.json) · [Per-request samples](results/samples.json.gz)
+
+To reproduce, build the Python orchestrator using its `e2e` target from the reference revision and the candidate with `docker build -f logos-orchestrator/go/Dockerfile .`. Start an isolated instance of the E2E database, `migrate` and `seed` services using `e2e/harness/stack/docker-compose.e2e.yaml`. Set `networks.e2e.internal: true` in the Compose override and omit host port bindings. Run the following against that disposable database:
+
+```sh
+docker exec -i "$DB_CONTAINER" psql -X -U postgres -d logosdb -v ON_ERROR_STOP=1 < benchmarks/orchestrator_worker_session/seed.sql
+python3 benchmarks/orchestrator_worker_session/measure.py --base cfd5f149ea230b58c5611e14ed18e03e98bdb9b6 \
+  --network "$INTERNAL_NETWORK" --python-image "$PYTHON_IMAGE" --go-image "$GO_IMAGE" \
+  --cores 8,9 --client-cores 10,11 --output /tmp/orchestrator-worker-replay
+```

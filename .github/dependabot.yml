@@ -127,7 +127,10 @@ updates:
     multi-ecosystem-group: weekly-dependencies
 
   - package-ecosystem: "gomod"
-    directory: "/logos-agent/go"
+    directories:
+      - "/logos-agent/go"
+      - "/logos-orchestrator/go"
+      - "/logos-workernode/control"
     patterns: ["*"]
     multi-ecosystem-group: weekly-dependencies
 
@@ -135,6 +138,7 @@ updates:
     directories:
       - "/agent-gateway"
       - "/benchmarks/aisim"
+      - "/benchmarks/orchestrator_classifier"
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"
@@ -144,6 +148,7 @@ updates:
       - "/logos-node-manager"
       - "/logos-node-manager/tests/smoke/dummy-worker"
       - "/logos-orchestrator"
+      - "/logos-orchestrator/go"
       - "/logos-ui"
       - "/logos-webservice"
       - "/logos-workernode"

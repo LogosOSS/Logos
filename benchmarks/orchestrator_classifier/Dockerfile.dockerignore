@@ -1,0 +1,6 @@
+**
+!logos-gateway/go.mod
+!logos-gateway/go.sum
+!logos-gateway/minilm/
+!logos-gateway/minilm/*.go
+!benchmarks/orchestrator_classifier/encoder.go

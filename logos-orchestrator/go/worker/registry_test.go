@@ -1,0 +1,174 @@
+package worker
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type repository struct{}
+
+func (repository) Provider(_ context.Context, key string) (Admission, error) {
+	if key != "worker-key" {
+		return Admission{}, sql.ErrNoRows
+	}
+	return Admission{Provider: 3, Worker: "gpu"}, nil
+}
+func (repository) IsAdmin(_ context.Context, key string) (bool, error) {
+	return key == "administrator", nil
+}
+
+func TestWebSocketSessionAndCommands(t *testing.T) {
+	r := NewRegistry(time.Minute)
+	mux := http.NewServeMux()
+	a := API{Registry: r, Identities: repository{}, AllowInsecure: true}
+	a.Routes(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	post := func(path, body string, want int) map[string]any {
+		t.Helper()
+		resp, err := server.Client().Post(server.URL+nodePath+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var v map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != want {
+			t.Fatalf("%s => %d %+v", path, resp.StatusCode, v)
+		}
+		return v
+	}
+	post("auth", `{"shared_key":"invalid"}`, 404)
+	open := func() *websocket.Conn {
+		t.Helper()
+		v := post("auth", `{"shared_key":"worker-key","capabilities_models":["demo","demo"]}`, 200)
+		url := v["ws_url"].(string)
+		c, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, resp, err := websocket.Dial(ctx, url, nil); err == nil || resp == nil || resp.StatusCode != 403 {
+			t.Fatal("ticket accepted twice", err)
+		}
+		t.Cleanup(func() { c.CloseNow() })
+		return c
+	}
+	c := open()
+	send := func(data any) {
+		t.Helper()
+		if err := wsjson.Write(ctx, c, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(map[string]any{"type": "hello", "worker_id": "gpu", "actions": []string{"cancel_command"}})
+	send(map[string]any{"type": "status", "runtime": map[string]any{"lanes": []any{"lane"}, "devices": map[string]any{"count": 1}}})
+	send(map[string]any{"type": "event", "event": map[string]any{"name": "ready"}})
+	for {
+		snap, err := r.Snapshot(3)
+		if err == nil && len(snap.Events) == 1 {
+			if !snap.HasStatus || len(snap.Capabilities) != 1 || len(snap.Configured) != 1 {
+				t.Fatalf("%+v", snap)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	post("status", `{"logos_key":"ordinary","provider_id":3}`, 403)
+	for _, path := range []string{"lanes", "devices", "status"} {
+		post(path, `{"logos_key":"administrator","provider_id":3}`, 200)
+	}
+	post("status", `{"logos_key":"administrator","provider_id":4}`, 503)
+	replies := make(chan Frame, 1)
+	go func() { result, _ := r.Command(ctx, 3, "get_runtime", nil); replies <- result }()
+	var cmd map[string]any
+	if err := wsjson.Read(ctx, c, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	send(map[string]any{"type": "command_result", "cmd_id": cmd["cmd_id"], "success": true, "result": map[string]any{"ok": true}})
+	if f := <-replies; !f.Success || string(f.Result) != `{"ok":true}` {
+		t.Fatalf("%+v", f)
+	}
+
+	aborted, stop := context.WithCancel(ctx)
+	errCh := make(chan error, 1)
+	go func() { _, err := r.Command(aborted, 3, "inference", nil); errCh <- err }()
+	if err := wsjson.Read(ctx, c, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	id := cmd["cmd_id"]
+	stop()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if err := wsjson.Read(ctx, c, &cmd); err != nil || cmd["action"] != "cancel_command" || cmd["params"].(map[string]any)["target_cmd_id"] != id {
+		t.Fatal(cmd, err)
+	}
+
+	// A replacement session owns the provider and wakes pending waiters.
+	go func() { _, err := r.Command(ctx, 3, "get_runtime", nil); errCh <- err }()
+	if err := wsjson.Read(ctx, c, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	replacement := open()
+	if err := <-errCh; err == nil {
+		t.Fatal("displaced command succeeded")
+	}
+	replacement.CloseNow()
+}
+func TestIdentityTransportAndExpiry(t *testing.T) {
+	networks, err := TrustedNetworks("10.0.0.0/8, ::1/128")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustedNetworks("bad"); err == nil {
+		t.Fatal("invalid CIDR")
+	}
+	r := NewRegistry(time.Minute)
+	a := API{Registry: r, Identities: repository{}, TrustedProxies: networks}
+	req := httptest.NewRequest(http.MethodPost, nodePath+"auth", strings.NewReader(`{"shared_key":"worker-key"}`))
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.RemoteAddr = "203.0.113.8:1234"
+	rec := httptest.NewRecorder()
+	a.auth(rec, req)
+	if rec.Code != 403 {
+		t.Fatal(rec.Code)
+	}
+	req.RemoteAddr = "10.1.2.3:1234"
+	req.Header.Set("X-Forwarded-Proto", "wss")
+	if a.secure(req, false) || !a.secure(req, true) {
+		t.Fatal("scheme trust")
+	}
+	r.tickets["expired"] = ticket{expires: time.Now().Add(-time.Second)}
+	if _, ok := r.Consume("expired"); ok {
+		t.Fatal("accepted expired ticket")
+	}
+	r.sessions[2] = &session{Snapshot: Snapshot{Provider: 2, Worker: "live", Heartbeat: time.Now()}}
+	if _, err := r.Issue(Admission{Provider: 2, Worker: "other"}); err == nil {
+		t.Fatal("conflicting ticket")
+	}
+	r.sessions[2].Heartbeat = time.Now().Add(-2 * time.Minute)
+	if _, err := r.Snapshot(2); err != ErrStale {
+		t.Fatal(err)
+	}
+	if _, err := r.Issue(Admission{Provider: 2, Worker: "other"}); err != nil {
+		t.Fatal(err)
+	}
+}
