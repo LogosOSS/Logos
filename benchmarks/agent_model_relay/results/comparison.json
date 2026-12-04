@@ -3,139 +3,210 @@
     "local/serial": {
       "python": {
         "elapsed_ms": {
-          "p50": 6.305,
-          "p95": 7.395,
-          "p99": 10.492
+          "p50": 6.602,
+          "p95": 11.169,
+          "p99": 16.632
         },
         "sse_first_event_ms": {
-          "p50": 3.266,
-          "p95": 4.395,
-          "p99": 8.838
+          "p50": 3.402,
+          "p95": 7.06,
+          "p99": 11.319
         },
-        "requests_per_second": 186.77,
-        "cpu_s_per_1000": 2.188,
-        "rss_mib": 85.98
+        "requests_per_second": 154.9,
+        "cpu_s_per_1000": 2.437,
+        "rss_mib": 85.97
       },
       "go": {
         "elapsed_ms": {
-          "p50": 1.615,
-          "p95": 4.107,
-          "p99": 5.426
+          "p50": 1.545,
+          "p95": 4.16,
+          "p99": 5.199
         },
         "sse_first_event_ms": {
-          "p50": 0.348,
-          "p95": 0.457,
-          "p99": 1.694
+          "p50": 0.345,
+          "p95": 0.549,
+          "p99": 1.739
         },
-        "requests_per_second": 448.39,
+        "requests_per_second": 448.12,
         "cpu_s_per_1000": 0.188,
-        "rss_mib": 15.23
+        "rss_mib": 14.98
       }
     },
     "local/concurrent": {
       "python": {
         "elapsed_ms": {
-          "p50": 16.243,
-          "p95": 19.009,
-          "p99": 21.6
+          "p50": 16.748,
+          "p95": 21.338,
+          "p99": 26.343
         },
         "sse_first_event_ms": {
-          "p50": 13.791,
-          "p95": 17.06,
-          "p99": 20.51
+          "p50": 14.32,
+          "p95": 19.495,
+          "p99": 25.343
         },
-        "requests_per_second": 479.12,
-        "cpu_s_per_1000": 1.906,
-        "rss_mib": 86.02
+        "requests_per_second": 459.92,
+        "cpu_s_per_1000": 1.922,
+        "rss_mib": 86.45
       },
       "go": {
         "elapsed_ms": {
-          "p50": 3.055,
-          "p95": 4.5,
-          "p99": 5.04
+          "p50": 3.154,
+          "p95": 4.593,
+          "p99": 4.846
         },
         "sse_first_event_ms": {
-          "p50": 0.506,
-          "p95": 1.308,
-          "p99": 2.479
+          "p50": 0.619,
+          "p95": 1.406,
+          "p99": 2.875
         },
-        "requests_per_second": 2007.91,
+        "requests_per_second": 1944.81,
         "cpu_s_per_1000": 0.172,
-        "rss_mib": 15.38
+        "rss_mib": 14.97
       }
     },
     "cloud/serial": {
       "python": {
         "elapsed_ms": {
-          "p50": 6.125,
-          "p95": 7.835,
-          "p99": 9.626
+          "p50": 6.259,
+          "p95": 7.504,
+          "p99": 11.933
         },
         "sse_first_event_ms": {
-          "p50": 3.283,
-          "p95": 4.826,
-          "p99": 11.35
+          "p50": 3.235,
+          "p95": 4.729,
+          "p99": 10.904
         },
-        "requests_per_second": 182.59,
+        "requests_per_second": 187.57,
         "cpu_s_per_1000": 2.25,
         "rss_mib": 85.98
       },
       "go": {
         "elapsed_ms": {
-          "p50": 1.188,
-          "p95": 4.324,
-          "p99": 5.166
+          "p50": 2.608,
+          "p95": 4.139,
+          "p99": 4.639
         },
         "sse_first_event_ms": {
-          "p50": 0.428,
-          "p95": 0.731,
-          "p99": 2.231
+          "p50": 0.353,
+          "p95": 0.711,
+          "p99": 1.912
         },
-        "requests_per_second": 427.05,
-        "cpu_s_per_1000": 0.312,
-        "rss_mib": 13.23
+        "requests_per_second": 447.16,
+        "cpu_s_per_1000": 0.25,
+        "rss_mib": 15.02
       }
     },
     "cloud/concurrent": {
       "python": {
         "elapsed_ms": {
-          "p50": 16.92,
-          "p95": 20.205,
-          "p99": 23.218
+          "p50": 16.255,
+          "p95": 19.15,
+          "p99": 21.173
         },
         "sse_first_event_ms": {
-          "p50": 14.599,
-          "p95": 18.058,
-          "p99": 19.865
+          "p50": 13.602,
+          "p95": 17.357,
+          "p99": 19.006
         },
-        "requests_per_second": 459.27,
-        "cpu_s_per_1000": 1.969,
-        "rss_mib": 86.0
+        "requests_per_second": 477.55,
+        "cpu_s_per_1000": 1.906,
+        "rss_mib": 86.01
       },
       "go": {
         "elapsed_ms": {
-          "p50": 2.938,
+          "p50": 3.082,
           "p95": 4.517,
-          "p99": 4.89
+          "p99": 4.902
         },
         "sse_first_event_ms": {
-          "p50": 0.526,
-          "p95": 1.301,
-          "p99": 2.434
+          "p50": 0.541,
+          "p95": 1.309,
+          "p99": 2.416
         },
-        "requests_per_second": 1997.83,
-        "cpu_s_per_1000": 0.172,
-        "rss_mib": 13.37
+        "requests_per_second": 1946.24,
+        "cpu_s_per_1000": 0.156,
+        "rss_mib": 15.09
+      }
+    },
+    "egress/denied": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 3.147,
+          "p95": 6.332,
+          "p99": 8.352
+        },
+        "requests_per_second": 687.31,
+        "cpu_s_per_1000": 0.875,
+        "rss_mib": 81.75
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 0.367,
+          "p95": 0.542,
+          "p99": 1.892
+        },
+        "requests_per_second": 7546.46,
+        "cpu_s_per_1000": 0.125,
+        "rss_mib": 13.71
+      }
+    },
+    "egress/connect": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 9.271,
+          "p95": 11.939,
+          "p99": 18.414
+        },
+        "requests_per_second": 415.31,
+        "cpu_s_per_1000": 2.062,
+        "rss_mib": 81.78
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 0.904,
+          "p95": 1.626,
+          "p99": 2.735
+        },
+        "requests_per_second": 3994.21,
+        "cpu_s_per_1000": 0.188,
+        "rss_mib": 14.54
+      }
+    },
+    "egress/transfer": {
+      "python": {
+        "elapsed_ms": {
+          "p50": 1.176,
+          "p95": 2.096,
+          "p99": 2.759
+        },
+        "mib_per_second": 1505.14,
+        "requests_per_second": 3010.28,
+        "cpu_s_per_1000": 0.298,
+        "rss_mib": 81.8
+      },
+      "go": {
+        "elapsed_ms": {
+          "p50": 1.313,
+          "p95": 2.538,
+          "p99": 3.605
+        },
+        "mib_per_second": 1302.67,
+        "requests_per_second": 2605.35,
+        "cpu_s_per_1000": 0.278,
+        "rss_mib": 14.54
       }
     }
   },
   "latency_regressions": [],
+  "throughput_regressions": [
+    "egress/transfer/requests_per_second"
+  ],
   "rounds": [
     {
       "arm": "go",
       "round": 1,
       "mode": "cloud",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -146,38 +217,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 374661,
-          "requests_per_second": 427.05,
-          "cpu_s_per_1000": 0.312,
-          "rss_mib": 15.19,
+          "elapsed_us": 357812,
+          "requests_per_second": 447.16,
+          "cpu_s_per_1000": 0.25,
+          "rss_mib": 15.02,
           "elapsed_ms": {
-            "p50": 1.012,
-            "p95": 4.312,
-            "p99": 4.722
+            "p50": 3.53,
+            "p95": 4.139,
+            "p99": 4.639
           },
           "sse_first_event_ms": {
-            "p50": 0.428,
-            "p95": 0.627,
-            "p99": 2.231
+            "p50": 0.308,
+            "p95": 0.711,
+            "p99": 1.397
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 321881,
-          "requests_per_second": 1988.31,
-          "cpu_s_per_1000": 0.172,
-          "rss_mib": 15.34,
+          "elapsed_us": 334421,
+          "requests_per_second": 1913.76,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 15.09,
           "elapsed_ms": {
-            "p50": 2.938,
-            "p95": 4.517,
-            "p99": 4.779
+            "p50": 2.455,
+            "p95": 4.504,
+            "p99": 4.757
           },
           "sse_first_event_ms": {
-            "p50": 0.59,
-            "p95": 1.315,
-            "p99": 1.819
+            "p50": 0.541,
+            "p95": 0.978,
+            "p99": 2.416
           }
         }
       ]
@@ -185,8 +256,66 @@
     {
       "arm": "go",
       "round": 1,
+      "mode": "egress",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 17089,
+          "requests_per_second": 9362.75,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 14.57,
+          "elapsed_ms": {
+            "p50": 0.314,
+            "p95": 0.529,
+            "p99": 1.346
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 47830,
+          "requests_per_second": 3345.18,
+          "cpu_s_per_1000": 0.188,
+          "rss_mib": 14.74,
+          "elapsed_ms": {
+            "p50": 0.94,
+            "p95": 2.418,
+            "p99": 2.735
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 832356,
+          "requests_per_second": 2460.49,
+          "cpu_s_per_1000": 0.298,
+          "rss_mib": 14.75,
+          "elapsed_ms": {
+            "p50": 1.343,
+            "p95": 2.776,
+            "p99": 4.311
+          },
+          "mib_per_second": 1230.24
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 1,
       "mode": "local",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -197,38 +326,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 360550,
-          "requests_per_second": 443.77,
+          "elapsed_us": 356372,
+          "requests_per_second": 448.97,
           "cpu_s_per_1000": 0.188,
-          "rss_mib": 15.23,
+          "rss_mib": 14.98,
           "elapsed_ms": {
-            "p50": 3.585,
-            "p95": 4.124,
-            "p99": 5.426
+            "p50": 3.526,
+            "p95": 4.118,
+            "p99": 5.25
           },
           "sse_first_event_ms": {
-            "p50": 0.352,
-            "p95": 0.525,
-            "p99": 1.694
+            "p50": 0.345,
+            "p95": 0.488,
+            "p99": 1.518
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 322991,
-          "requests_per_second": 1981.48,
-          "cpu_s_per_1000": 0.172,
-          "rss_mib": 15.38,
+          "elapsed_us": 329081,
+          "requests_per_second": 1944.81,
+          "cpu_s_per_1000": 0.156,
+          "rss_mib": 14.97,
           "elapsed_ms": {
-            "p50": 3.25,
-            "p95": 4.532,
-            "p99": 5.076
+            "p50": 3.154,
+            "p95": 4.593,
+            "p99": 4.846
           },
           "sse_first_event_ms": {
-            "p50": 0.515,
-            "p95": 1.336,
-            "p99": 3.012
+            "p50": 0.619,
+            "p95": 1.406,
+            "p99": 2.875
           }
         }
       ]
@@ -237,7 +366,7 @@
       "arm": "go",
       "round": 2,
       "mode": "cloud",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -248,38 +377,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 386340,
-          "requests_per_second": 414.14,
-          "cpu_s_per_1000": 0.375,
-          "rss_mib": 13.23,
+          "elapsed_us": 373804,
+          "requests_per_second": 428.03,
+          "cpu_s_per_1000": 0.312,
+          "rss_mib": 14.62,
           "elapsed_ms": {
-            "p50": 1.679,
-            "p95": 4.4,
-            "p99": 5.454
+            "p50": 2.118,
+            "p95": 4.334,
+            "p99": 5.986
           },
           "sse_first_event_ms": {
-            "p50": 0.441,
-            "p95": 0.773,
-            "p99": 3.185
+            "p50": 0.358,
+            "p95": 0.897,
+            "p99": 2.041
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 320347,
-          "requests_per_second": 1997.83,
+          "elapsed_us": 328840,
+          "requests_per_second": 1946.24,
           "cpu_s_per_1000": 0.156,
-          "rss_mib": 13.37,
+          "rss_mib": 14.93,
           "elapsed_ms": {
-            "p50": 2.997,
-            "p95": 4.505,
-            "p99": 4.89
+            "p50": 3.322,
+            "p95": 4.517,
+            "p99": 6.241
           },
           "sse_first_event_ms": {
-            "p50": 0.507,
-            "p95": 1.301,
-            "p99": 2.676
+            "p50": 0.483,
+            "p95": 1.411,
+            "p99": 2.832
           }
         }
       ]
@@ -287,8 +416,66 @@
     {
       "arm": "go",
       "round": 2,
+      "mode": "egress",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 69459,
+          "requests_per_second": 2303.52,
+          "cpu_s_per_1000": 0.25,
+          "rss_mib": 12.77,
+          "elapsed_ms": {
+            "p50": 0.447,
+            "p95": 3.647,
+            "p99": 8.62
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 34758,
+          "requests_per_second": 4603.26,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 13.17,
+          "elapsed_ms": {
+            "p50": 0.818,
+            "p95": 1.358,
+            "p99": 1.863
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 772962,
+          "requests_per_second": 2649.55,
+          "cpu_s_per_1000": 0.278,
+          "rss_mib": 13.18,
+          "elapsed_ms": {
+            "p50": 1.264,
+            "p95": 2.538,
+            "p99": 3.605
+          },
+          "mib_per_second": 1324.77
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 2,
       "mode": "local",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -299,38 +486,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 350973,
-          "requests_per_second": 455.88,
+          "elapsed_us": 357046,
+          "requests_per_second": 448.12,
           "cpu_s_per_1000": 0.188,
+          "rss_mib": 13.05,
+          "elapsed_ms": {
+            "p50": 1.545,
+            "p95": 4.16,
+            "p99": 5.199
+          },
+          "sse_first_event_ms": {
+            "p50": 0.343,
+            "p95": 0.549,
+            "p99": 1.739
+          }
+        },
+        {
+          "scenario": "concurrent",
+          "requests": 640,
+          "concurrency": 8,
+          "elapsed_us": 320181,
+          "requests_per_second": 1998.87,
+          "cpu_s_per_1000": 0.172,
           "rss_mib": 13.24,
           "elapsed_ms": {
-            "p50": 1.615,
-            "p95": 4.095,
-            "p99": 4.772
+            "p50": 2.748,
+            "p95": 4.517,
+            "p99": 4.742
           },
           "sse_first_event_ms": {
-            "p50": 0.342,
-            "p95": 0.457,
-            "p99": 1.432
-          }
-        },
-        {
-          "scenario": "concurrent",
-          "requests": 640,
-          "concurrency": 8,
-          "elapsed_us": 318740,
-          "requests_per_second": 2007.91,
-          "cpu_s_per_1000": 0.172,
-          "rss_mib": 15.13,
-          "elapsed_ms": {
-            "p50": 2.718,
-            "p95": 4.5,
-            "p99": 4.739
-          },
-          "sse_first_event_ms": {
-            "p50": 0.486,
-            "p95": 1.308,
-            "p99": 2.384
+            "p50": 0.542,
+            "p95": 1.329,
+            "p99": 2.44
           }
         }
       ]
@@ -339,7 +526,7 @@
       "arm": "go",
       "round": 3,
       "mode": "cloud",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -350,38 +537,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 355337,
-          "requests_per_second": 450.28,
-          "cpu_s_per_1000": 0.188,
-          "rss_mib": 13.21,
+          "elapsed_us": 348539,
+          "requests_per_second": 459.06,
+          "cpu_s_per_1000": 0.25,
+          "rss_mib": 15.19,
           "elapsed_ms": {
-            "p50": 1.188,
-            "p95": 4.324,
-            "p99": 5.166
+            "p50": 2.608,
+            "p95": 4.1,
+            "p99": 4.528
           },
           "sse_first_event_ms": {
-            "p50": 0.33,
-            "p95": 0.731,
-            "p99": 1.747
+            "p50": 0.353,
+            "p95": 0.451,
+            "p99": 1.912
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 314539,
-          "requests_per_second": 2034.72,
-          "cpu_s_per_1000": 0.188,
-          "rss_mib": 13.36,
+          "elapsed_us": 325134,
+          "requests_per_second": 1968.42,
+          "cpu_s_per_1000": 0.172,
+          "rss_mib": 15.24,
           "elapsed_ms": {
-            "p50": 2.569,
-            "p95": 4.704,
-            "p99": 5.013
+            "p50": 3.082,
+            "p95": 4.578,
+            "p99": 4.902
           },
           "sse_first_event_ms": {
-            "p50": 0.526,
-            "p95": 1.27,
-            "p99": 2.434
+            "p50": 0.601,
+            "p95": 1.309,
+            "p99": 2.252
           }
         }
       ]
@@ -389,8 +576,66 @@
     {
       "arm": "go",
       "round": 3,
+      "mode": "egress",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 21202,
+          "requests_per_second": 7546.46,
+          "cpu_s_per_1000": 0.125,
+          "rss_mib": 13.71,
+          "elapsed_ms": {
+            "p50": 0.367,
+            "p95": 0.542,
+            "p99": 1.892
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 40058,
+          "requests_per_second": 3994.21,
+          "cpu_s_per_1000": 0.188,
+          "rss_mib": 14.54,
+          "elapsed_ms": {
+            "p50": 0.904,
+            "p95": 1.626,
+            "p99": 3.2
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 786076,
+          "requests_per_second": 2605.35,
+          "cpu_s_per_1000": 0.278,
+          "rss_mib": 14.54,
+          "elapsed_ms": {
+            "p50": 1.313,
+            "p95": 2.49,
+            "p99": 3.178
+          },
+          "mib_per_second": 1302.67
+        }
+      ]
+    },
+    {
+      "arm": "go",
+      "round": 3,
       "mode": "local",
-      "image_id": "sha256:02f938a83a183d3c133934411f5bddbb5d45e5225397372c856143c480725860",
+      "image_id": "sha256:c5a45fed5de5ecd4e2dd0426efd3c0c1b8a597e29f7d75543af5f78323fbafe0",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
@@ -401,38 +646,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 356835,
-          "requests_per_second": 448.39,
+          "elapsed_us": 371221,
+          "requests_per_second": 431.01,
           "cpu_s_per_1000": 0.25,
-          "rss_mib": 15.26,
+          "rss_mib": 15.05,
           "elapsed_ms": {
-            "p50": 0.9,
-            "p95": 4.107,
-            "p99": 5.455
+            "p50": 1.126,
+            "p95": 4.373,
+            "p99": 5.185
           },
           "sse_first_event_ms": {
-            "p50": 0.348,
-            "p95": 0.426,
-            "p99": 1.794
+            "p50": 0.382,
+            "p95": 0.638,
+            "p99": 1.927
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 313840,
-          "requests_per_second": 2039.26,
-          "cpu_s_per_1000": 0.156,
-          "rss_mib": 15.39,
+          "elapsed_us": 333679,
+          "requests_per_second": 1918.01,
+          "cpu_s_per_1000": 0.188,
+          "rss_mib": 15.19,
           "elapsed_ms": {
-            "p50": 3.055,
-            "p95": 4.451,
-            "p99": 5.04
+            "p50": 3.297,
+            "p95": 4.623,
+            "p99": 5.713
           },
           "sse_first_event_ms": {
-            "p50": 0.506,
-            "p95": 1.281,
-            "p99": 2.479
+            "p50": 0.627,
+            "p95": 1.593,
+            "p99": 2.929
           }
         }
       ]
@@ -485,6 +730,62 @@
             "p95": 42.628,
             "p99": 85.747
           }
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 0,
+      "mode": "egress",
+      "image_id": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 199197,
+          "requests_per_second": 803.22,
+          "cpu_s_per_1000": 1.0,
+          "rss_mib": 81.75,
+          "elapsed_ms": {
+            "p50": 2.829,
+            "p95": 6.512,
+            "p99": 13.298
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 356843,
+          "requests_per_second": 448.38,
+          "cpu_s_per_1000": 1.937,
+          "rss_mib": 81.79,
+          "elapsed_ms": {
+            "p50": 8.477,
+            "p95": 10.953,
+            "p99": 16.844
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 256,
+          "concurrency": 4,
+          "elapsed_us": 136867,
+          "requests_per_second": 1870.43,
+          "cpu_s_per_1000": 0.391,
+          "rss_mib": 81.79,
+          "elapsed_ms": {
+            "p50": 1.499,
+            "p95": 6.501,
+            "p99": 15.177
+          },
+          "mib_per_second": 935.21
         }
       ]
     },
@@ -554,39 +855,97 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 876268,
-          "requests_per_second": 182.59,
+          "elapsed_us": 853026,
+          "requests_per_second": 187.57,
           "cpu_s_per_1000": 2.25,
           "rss_mib": 85.98,
           "elapsed_ms": {
-            "p50": 5.61,
-            "p95": 7.854,
-            "p99": 11.268
+            "p50": 4.713,
+            "p95": 7.504,
+            "p99": 11.933
           },
           "sse_first_event_ms": {
-            "p50": 3.283,
-            "p95": 4.826,
-            "p99": 11.35
+            "p50": 3.235,
+            "p95": 4.729,
+            "p99": 10.904
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 1431890,
-          "requests_per_second": 446.96,
-          "cpu_s_per_1000": 2.031,
-          "rss_mib": 85.98,
+          "elapsed_us": 1311453,
+          "requests_per_second": 488.01,
+          "cpu_s_per_1000": 1.844,
+          "rss_mib": 86.01,
           "elapsed_ms": {
-            "p50": 17.722,
-            "p95": 20.205,
-            "p99": 23.218
+            "p50": 16.008,
+            "p95": 18.79,
+            "p99": 20.13
           },
           "sse_first_event_ms": {
-            "p50": 14.811,
-            "p95": 18.058,
-            "p99": 19.865
+            "p50": 13.602,
+            "p95": 17.042,
+            "p99": 18.412
           }
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 1,
+      "mode": "egress",
+      "image_id": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 223036,
+          "requests_per_second": 717.37,
+          "cpu_s_per_1000": 0.875,
+          "rss_mib": 81.73,
+          "elapsed_ms": {
+            "p50": 3.471,
+            "p95": 6.24,
+            "p99": 7.093
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 374276,
+          "requests_per_second": 427.49,
+          "cpu_s_per_1000": 2.0,
+          "rss_mib": 81.76,
+          "elapsed_ms": {
+            "p50": 9.271,
+            "p95": 11.306,
+            "p99": 12.426
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 664080,
+          "requests_per_second": 3083.97,
+          "cpu_s_per_1000": 0.293,
+          "rss_mib": 81.78,
+          "elapsed_ms": {
+            "p50": 1.151,
+            "p95": 2.047,
+            "p99": 2.41
+          },
+          "mib_per_second": 1541.98
         }
       ]
     },
@@ -605,38 +964,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 841464,
-          "requests_per_second": 190.14,
-          "cpu_s_per_1000": 2.188,
-          "rss_mib": 85.98,
+          "elapsed_us": 1139386,
+          "requests_per_second": 140.43,
+          "cpu_s_per_1000": 2.437,
+          "rss_mib": 84.79,
           "elapsed_ms": {
-            "p50": 5.318,
-            "p95": 7.334,
-            "p99": 10.492
+            "p50": 6.934,
+            "p95": 11.169,
+            "p99": 16.632
           },
           "sse_first_event_ms": {
-            "p50": 3.211,
-            "p95": 4.226,
-            "p99": 8.211
+            "p50": 3.753,
+            "p95": 7.854,
+            "p99": 11.319
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 1321269,
-          "requests_per_second": 484.38,
-          "cpu_s_per_1000": 1.859,
-          "rss_mib": 85.98,
+          "elapsed_us": 1391561,
+          "requests_per_second": 459.92,
+          "cpu_s_per_1000": 1.922,
+          "rss_mib": 86.45,
           "elapsed_ms": {
-            "p50": 16.125,
-            "p95": 18.777,
-            "p99": 21.6
+            "p50": 16.748,
+            "p95": 21.338,
+            "p99": 25.924
           },
           "sse_first_event_ms": {
-            "p50": 13.791,
-            "p95": 16.956,
-            "p99": 18.856
+            "p50": 14.32,
+            "p95": 19.495,
+            "p99": 25.343
           }
         }
       ]
@@ -656,39 +1015,97 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 845585,
-          "requests_per_second": 189.22,
-          "cpu_s_per_1000": 2.125,
-          "rss_mib": 85.98,
+          "elapsed_us": 874118,
+          "requests_per_second": 183.04,
+          "cpu_s_per_1000": 2.25,
+          "rss_mib": 86.01,
           "elapsed_ms": {
-            "p50": 6.125,
-            "p95": 7.789,
-            "p99": 9.626
+            "p50": 6.259,
+            "p95": 8.189,
+            "p99": 13.587
           },
           "sse_first_event_ms": {
-            "p50": 3.137,
-            "p95": 4.4,
-            "p99": 11.952
+            "p50": 3.286,
+            "p95": 5.036,
+            "p99": 12.233
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 1289282,
-          "requests_per_second": 496.4,
-          "cpu_s_per_1000": 1.812,
-          "rss_mib": 86.25,
+          "elapsed_us": 1345177,
+          "requests_per_second": 475.77,
+          "cpu_s_per_1000": 1.906,
+          "rss_mib": 86.01,
           "elapsed_ms": {
-            "p50": 15.689,
-            "p95": 18.747,
-            "p99": 20.886
+            "p50": 16.255,
+            "p95": 20.997,
+            "p99": 23.652
           },
           "sse_first_event_ms": {
-            "p50": 14.415,
-            "p95": 17.519,
-            "p99": 18.567
+            "p50": 13.323,
+            "p95": 17.786,
+            "p99": 20.328
           }
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 2,
+      "mode": "egress",
+      "image_id": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "denied",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 232792,
+          "requests_per_second": 687.31,
+          "cpu_s_per_1000": 0.875,
+          "rss_mib": 81.77,
+          "elapsed_ms": {
+            "p50": 3.147,
+            "p95": 6.332,
+            "p99": 11.751
+          }
+        },
+        {
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 385252,
+          "requests_per_second": 415.31,
+          "cpu_s_per_1000": 2.063,
+          "rss_mib": 81.8,
+          "elapsed_ms": {
+            "p50": 9.248,
+            "p95": 11.939,
+            "p99": 18.414
+          }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 680336,
+          "requests_per_second": 3010.28,
+          "cpu_s_per_1000": 0.298,
+          "rss_mib": 81.82,
+          "elapsed_ms": {
+            "p50": 1.184,
+            "p95": 2.102,
+            "p99": 2.759
+          },
+          "mib_per_second": 1505.14
         }
       ]
     },
@@ -707,38 +1124,89 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 856667,
-          "requests_per_second": 186.77,
+          "elapsed_us": 842805,
+          "requests_per_second": 189.84,
+          "cpu_s_per_1000": 2.125,
+          "rss_mib": 86.0,
+          "elapsed_ms": {
+            "p50": 6.203,
+            "p95": 7.447,
+            "p99": 9.293
+          },
+          "sse_first_event_ms": {
+            "p50": 3.191,
+            "p95": 4.383,
+            "p99": 8.36
+          }
+        },
+        {
+          "scenario": "concurrent",
+          "requests": 640,
+          "concurrency": 8,
+          "elapsed_us": 1349072,
+          "requests_per_second": 474.4,
+          "cpu_s_per_1000": 1.906,
+          "rss_mib": 86.98,
+          "elapsed_ms": {
+            "p50": 16.217,
+            "p95": 19.896,
+            "p99": 33.551
+          },
+          "sse_first_event_ms": {
+            "p50": 13.91,
+            "p95": 17.56,
+            "p99": 32.169
+          }
+        }
+      ]
+    },
+    {
+      "arm": "python",
+      "round": 3,
+      "mode": "cloud",
+      "image_id": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
+      "architecture": "arm64",
+      "relay_cpus": 2,
+      "relay_memory_mib": 256,
+      "docker_version": "29.9.1",
+      "fixture_go": "go version go1.26.3 darwin/arm64",
+      "measurements": [
+        {
+          "scenario": "serial",
+          "requests": 160,
+          "concurrency": 1,
+          "elapsed_us": 833930,
+          "requests_per_second": 191.86,
           "cpu_s_per_1000": 2.125,
           "rss_mib": 85.97,
           "elapsed_ms": {
-            "p50": 6.305,
-            "p95": 7.395,
-            "p99": 9.353
+            "p50": 6.292,
+            "p95": 7.402,
+            "p99": 10.007
           },
           "sse_first_event_ms": {
-            "p50": 3.266,
-            "p95": 4.49,
-            "p99": 10.476
+            "p50": 3.17,
+            "p95": 4.059,
+            "p99": 6.714
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 1387936,
-          "requests_per_second": 461.12,
-          "cpu_s_per_1000": 1.953,
-          "rss_mib": 86.02,
+          "elapsed_us": 1340180,
+          "requests_per_second": 477.55,
+          "cpu_s_per_1000": 1.906,
+          "rss_mib": 86.09,
           "elapsed_ms": {
-            "p50": 16.76,
-            "p95": 21.357,
-            "p99": 24.935
+            "p50": 16.461,
+            "p95": 19.15,
+            "p99": 21.173
           },
           "sse_first_event_ms": {
-            "p50": 14.807,
-            "p95": 19.746,
-            "p99": 21.796
+            "p50": 14.649,
+            "p95": 17.357,
+            "p99": 19.006
           }
         }
       ]
@@ -746,51 +1214,58 @@
     {
       "arm": "python",
       "round": 3,
-      "mode": "cloud",
+      "mode": "egress",
       "image_id": "sha256:538336afbac90b54c19eef4362f34c9dc2619745aa7d4f28b46eb27efd2cbf13",
       "architecture": "arm64",
       "relay_cpus": 2,
       "relay_memory_mib": 256,
+      "service_cpuset": "4,5",
+      "fixture_cpuset": "2,3",
       "docker_version": "29.9.1",
       "fixture_go": "go version go1.26.3 darwin/arm64",
       "measurements": [
         {
-          "scenario": "serial",
+          "scenario": "denied",
           "requests": 160,
-          "concurrency": 1,
-          "elapsed_us": 892003,
-          "requests_per_second": 179.37,
-          "cpu_s_per_1000": 2.375,
-          "rss_mib": 86.0,
+          "concurrency": 4,
+          "elapsed_us": 235790,
+          "requests_per_second": 678.57,
+          "cpu_s_per_1000": 1.0,
+          "rss_mib": 81.75,
           "elapsed_ms": {
-            "p50": 6.29,
-            "p95": 7.835,
-            "p99": 8.989
-          },
-          "sse_first_event_ms": {
-            "p50": 3.483,
-            "p95": 4.853,
-            "p99": 6.033
+            "p50": 3.051,
+            "p95": 7.023,
+            "p99": 8.352
           }
         },
         {
-          "scenario": "concurrent",
-          "requests": 640,
-          "concurrency": 8,
-          "elapsed_us": 1393518,
-          "requests_per_second": 459.27,
-          "cpu_s_per_1000": 1.969,
-          "rss_mib": 86.0,
+          "scenario": "connect",
+          "requests": 160,
+          "concurrency": 4,
+          "elapsed_us": 400858,
+          "requests_per_second": 399.14,
+          "cpu_s_per_1000": 2.062,
+          "rss_mib": 81.78,
           "elapsed_ms": {
-            "p50": 16.92,
-            "p95": 21.103,
-            "p99": 23.424
-          },
-          "sse_first_event_ms": {
-            "p50": 14.599,
-            "p95": 19.051,
-            "p99": 22.063
+            "p50": 9.542,
+            "p95": 12.989,
+            "p99": 19.052
           }
+        },
+        {
+          "scenario": "transfer",
+          "requests": 2048,
+          "concurrency": 4,
+          "elapsed_us": 682636,
+          "requests_per_second": 3000.13,
+          "cpu_s_per_1000": 0.303,
+          "rss_mib": 81.8,
+          "elapsed_ms": {
+            "p50": 1.176,
+            "p95": 2.096,
+            "p99": 3.383
+          },
+          "mib_per_second": 1500.07
         }
       ]
     },
@@ -809,38 +1284,38 @@
           "scenario": "serial",
           "requests": 160,
           "concurrency": 1,
-          "elapsed_us": 899358,
-          "requests_per_second": 177.9,
-          "cpu_s_per_1000": 2.375,
-          "rss_mib": 86.02,
+          "elapsed_us": 1032931,
+          "requests_per_second": 154.9,
+          "cpu_s_per_1000": 2.938,
+          "rss_mib": 85.97,
           "elapsed_ms": {
-            "p50": 6.435,
-            "p95": 7.984,
-            "p99": 11.993
+            "p50": 6.602,
+            "p95": 11.28,
+            "p99": 26.498
           },
           "sse_first_event_ms": {
-            "p50": 3.475,
-            "p95": 4.395,
-            "p99": 8.838
+            "p50": 3.402,
+            "p95": 7.06,
+            "p99": 19.109
           }
         },
         {
           "scenario": "concurrent",
           "requests": 640,
           "concurrency": 8,
-          "elapsed_us": 1335788,
-          "requests_per_second": 479.12,
-          "cpu_s_per_1000": 1.906,
-          "rss_mib": 86.02,
+          "elapsed_us": 1402931,
+          "requests_per_second": 456.19,
+          "cpu_s_per_1000": 1.969,
+          "rss_mib": 86.25,
           "elapsed_ms": {
-            "p50": 16.243,
-            "p95": 19.009,
-            "p99": 21.333
+            "p50": 16.785,
+            "p95": 21.726,
+            "p99": 26.343
           },
           "sse_first_event_ms": {
-            "p50": 13.244,
-            "p95": 17.06,
-            "p99": 20.51
+            "p50": 14.515,
+            "p95": 20.0,
+            "p99": 23.321
           }
         }
       ]

@@ -13,7 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FIXTURE_IMAGE = "debian:bookworm-slim"
+FIXTURE_IMAGE = "debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251"
+NETWORK_SETUP_IMAGE = "alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6"
 KEY = "benchmark-only-worker-key-00000000000000"
 IDENTITY = "00000000-0000-4000-8000-000000000001"
 SCENARIOS = (("serial", 160, 1), ("concurrent", 640, 8))
@@ -113,6 +114,7 @@ def run_mode(args, directory, name, mode, image_id, metadata):
     )
     options = [
         *network,
+        *(["--cpuset-cpus", args.service_cpus] if args.service_cpus else []),
         "--cpus",
         "2",
         "--memory",
@@ -166,7 +168,7 @@ def run_mode(args, directory, name, mode, image_id, metadata):
             rounds = []
             evidence = args.out / f"{args.arm}-{args.round}-{mode}"
             with gzip.open(str(evidence) + ".jsonl.gz", "wt", encoding="utf-8") as file:
-                scenarios = (("denied", 160, 4), ("connect", 160, 4), ("transfer", 256, 4)) if egress else SCENARIOS
+                scenarios = (("denied", 160, 4), ("connect", 160, 4), ("transfer", 2048, 4)) if egress else SCENARIOS
                 for scenario, count, concurrent in scenarios:
                     before, _ = proc_snapshot(observer)
                     params = ["-requests", str(count), "-concurrency", str(concurrent)]
@@ -217,6 +219,8 @@ def main():
     parser.add_argument("--round", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--service", choices=("models", "egress"), default="models")
+    parser.add_argument("--service-cpus", help="pin the tested worker process to these Docker VM CPUs")
+    parser.add_argument("--fixture-cpus", help="pin the HTTPS fixture and client to these Docker VM CPUs")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     name = "logos-relay-bench-" + uuid.uuid4().hex[:12]
@@ -226,6 +230,8 @@ def main():
         "architecture": arch,
         "relay_cpus": 2,
         "relay_memory_mib": 256,
+        "service_cpuset": args.service_cpus,
+        "fixture_cpuset": args.fixture_cpus,
         "docker_version": docker("version", "-f", "{{.Server.Version}}"),
         "fixture_go": command("go", "version"),
     }
@@ -240,6 +246,7 @@ def main():
                 fixture,
                 "--network",
                 "none",
+                *(["--cpuset-cpus", args.fixture_cpus] if args.fixture_cpus else []),
                 "--cpus",
                 "2",
                 "--memory",
@@ -261,7 +268,7 @@ def main():
                     "ALL",
                     "--cap-add",
                     "NET_ADMIN",
-                    "alpine",
+                    NETWORK_SETUP_IMAGE,
                     "ip",
                     "address",
                     "add",
@@ -283,6 +290,7 @@ def main():
                 name,
                 "--network-alias",
                 "core",
+                *(["--cpuset-cpus", args.fixture_cpus] if args.fixture_cpus else []),
                 "--cpus",
                 "2",
                 "--memory",

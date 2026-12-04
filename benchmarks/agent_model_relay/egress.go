@@ -102,15 +102,17 @@ func transferClient(concurrency int) *http.Client {
 	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), MaxIdleConnsPerHost: concurrency}}
 }
 
-func transfer(client *http.Client, id int) (sample, error) {
+func transfer(client *http.Client, id int, data []byte) (sample, error) {
 	start := time.Now()
 	res, err := client.Get("https://" + fixtureAddress + "/object/" + strconv.Itoa(id))
 	if err != nil {
 		return sample{}, err
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil || res.StatusCode != 200 || !bytes.Equal(data, block) || res.Header.Get("Request-ID") != strconv.Itoa(id) {
+	n, err := io.ReadFull(res.Body, data)
+	var extra [1]byte
+	tail, end := res.Body.Read(extra[:])
+	if err != nil || n != len(data) || tail != 0 || end != io.EOF || res.StatusCode != 200 || !bytes.Equal(data, block) || res.Header.Get("Request-ID") != strconv.Itoa(id) {
 		return sample{}, fmt.Errorf("incorrect object %d, status %d, bytes %d", id, res.StatusCode, len(data))
 	}
 	elapsed := time.Since(start).Microseconds()

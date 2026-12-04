@@ -25,8 +25,11 @@ def main():
 
     report = {}
     regressions = []
-    for mode in ("local", "cloud"):
-        for scenario in ("serial", "concurrent"):
+    throughput_regressions = []
+    for mode in ("local", "cloud", "egress"):
+        scenarios = ("denied", "connect", "transfer") if mode == "egress" else ("serial", "concurrent")
+        time_fields = ("elapsed_ms",) if mode == "egress" else ("elapsed_ms", "sse_first_event_ms")
+        for scenario in scenarios:
             metrics = {}
             for arm in ("python", "go"):
                 pairs = sorted(
@@ -37,29 +40,39 @@ def main():
                     raise ValueError(f"{mode}/{arm} requires rounds 1, 2, 3")
                 rows = [next(m for m in r["measurements"] if m["scenario"] == scenario) for r in pairs]
                 metrics[arm] = {
-                    "elapsed_ms": {
-                        p: statistics.median(r["elapsed_ms"][p] for r in rows) for p in ("p50", "p95", "p99")
+                    **{
+                        field: {p: statistics.median(r[field][p] for r in rows) for p in ("p50", "p95", "p99")}
+                        for field in time_fields
                     },
-                    "sse_first_event_ms": {
-                        p: statistics.median(r["sse_first_event_ms"][p] for r in rows) for p in ("p50", "p95", "p99")
-                    },
+                    **(
+                        {"mib_per_second": statistics.median(r["mib_per_second"] for r in rows)}
+                        if scenario == "transfer"
+                        else {}
+                    ),
                     **{
                         k: statistics.median(r[k] for r in rows)
                         for k in ("requests_per_second", "cpu_s_per_1000", "rss_mib")
                     },
                 }
-            for field in ("elapsed_ms", "sse_first_event_ms"):
+            for field in time_fields:
                 for percentile in ("p95", "p99"):
                     baseline = metrics["python"][field][percentile]
                     candidate = metrics["go"][field][percentile]
                     if candidate > baseline * 1.10 and candidate > baseline + 1.0:
                         regressions.append(f"{mode}/{scenario}/{field}/{percentile}")
+            if metrics["go"]["requests_per_second"] < 0.9 * metrics["python"]["requests_per_second"]:
+                throughput_regressions.append(f"{mode}/{scenario}/requests_per_second")
             report[f"{mode}/{scenario}"] = metrics
 
-    result = {"median_of_rounds": report, "latency_regressions": regressions, "rounds": records}
+    result = {
+        "median_of_rounds": report,
+        "latency_regressions": regressions,
+        "throughput_regressions": throughput_regressions,
+        "rounds": records,
+    }
     (args.out / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
-    if regressions:
-        raise SystemExit("Latency regression: " + ", ".join(regressions))
+    if regressions or throughput_regressions:
+        raise SystemExit("Regression: " + ", ".join(regressions + throughput_regressions))
 
 
 if __name__ == "__main__":

@@ -159,11 +159,15 @@ func replay(mode, scenario string, requests, concurrency int, probe bool) error 
 	start := time.Now()
 	for worker := 0; worker < concurrency; worker++ {
 		group.Go(func() {
+			var data []byte
+			if scenario == "transfer" {
+				data = make([]byte, len(block))
+			}
 			for id := worker; id < requests; id += concurrency {
 				var err error
 				switch scenario {
 				case "transfer":
-					results[id], err = transfer(client, id)
+					results[id], err = transfer(client, id, data)
 				case "denied", "connect":
 					results[id], err = connectRequest(scenario, id)
 				default:

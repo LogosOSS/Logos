@@ -1,0 +1,52 @@
+# Dedicated agent-worker relay benchmark
+
+The two model listeners carry sandbox inference requests to the core over HTTPS. The egress proxy carries allowed HTTPS tunnels. This experiment drives the production entry points of each service in Linux containers with two CPUs and 256 MiB RAM per service. The test uses synthetic worker credentials, a freshly generated private CA, and local peers. It measures worker transport without model generation, WAN latency or the core's database.
+
+## Workloads
+
+- For each local and cloud relay, the client alternates JSON and server-sent events on POST requests. The local path uses Chat Completions, the cloud path uses Messages and a session grant. The core checks the route, worker identity, authorization, query and request body. The client verifies the complete response, request ID and content type. A separate probe makes the upstream withhold its final event until the client has received the first event through the relay. The serial workload uses 160 requests. The concurrent workload uses 640 requests with eight clients. Each service starts fresh and receives 64 additional warm-up requests. Each measured stream has a fixed 3 ms inter-event pause.
+- The egress proxy receives 160 denied CONNECTs across four clients, evenly split between missing authentication and authenticated sessions requesting an unlisted host. Next, 160 distinct sessions open allowed CONNECTs, each requiring a fresh grant from the synthetic HTTPS core. The transfer workload fetches and byte-checks 2,048 objects of 512 KiB using four clients over reusable CONNECT/TLS sessions, for 1 GiB per round. The 16 warm-up object transfers are excluded.
+- To exercise the proxy's public-address requirement, its client, proxy, grant service and TLS object server share a Docker `--network none` namespace. A short-lived setup process with `NET_ADMIN` adds the fixture address to that namespace's loopback interface. The harness verifies that there is no external IPv4 route. The proxy runs read-only as UID 65534 with all capabilities dropped. Model replay uses an internal Docker bridge so it can also exercise the worker's named listener.
+
+The original Python reference was built from commit `cfd5f149ea230b58c5611e14ed18e03e98bdb9b6`. Round zero captured its behavior before the first Go timing. Later paired comparisons alternate Python/Go, Go/Python and Python/Go. The JSON reports the median of three per-round values alongside each individual round, image IDs and limits. Latency uses nearest-rank percentiles. RSS is a post-workload process snapshot. CPU seconds per 1,000 requests are derived from Linux process user and system ticks, excluding the fixture. The transfer CPU cost is per 1,000 objects.
+
+The client records both completion time and time to the first complete response event in microseconds. The SSE first-event aggregate includes streaming responses only. Egress samples record completion time. Each case must return its expected status and body before the request is counted. The comparison command exits unsuccessfully if the median p95 or p99 in Go exceeds Python by both 10% and 1 ms. The gate also fails if requests per second drops by more than 10%. CPU and RSS are reported for each workload.
+
+## Measured results
+
+The initial integrated build regressed bulk egress p99 from 13.471 to 26.305 ms on 128 MiB transfer rounds. It delivered 816.37 MiB/s against Python's 949.20 MiB/s. The subsequent Go build uses Linux TCP splice. The final transfer replay increased each round to 1 GiB and reused a preallocated verification buffer in each client. The egress service used Docker VM cores 4–5 and the fixture cores 2–3. Each still had the same two-core quota. Model relay comparisons used the two-core quota without CPU affinity. [Initial comparison](results/initial-comparison.json) · [Initial samples](results/initial-samples.jsonl.gz)
+
+| Workload | Completion p95, Python → Go | Completion p99, Python → Go | Requests/s, Python → Go |
+| --- | ---: | ---: | ---: |
+| Local model, serial | 11.169 → 4.160 ms | 16.632 → 5.199 ms | 155 → 448 |
+| Local model, 8 clients | 21.338 → 4.593 ms | 26.343 → 4.846 ms | 460 → 1,945 |
+| Cloud model, serial | 7.504 → 4.139 ms | 11.933 → 4.639 ms | 188 → 447 |
+| Cloud model, 8 clients | 19.150 → 4.517 ms | 21.173 → 4.902 ms | 478 → 1,946 |
+| Denied CONNECT | 6.332 → 0.542 ms | 8.352 → 1.892 ms | 687 → 7,546 |
+| Fresh allowed CONNECT | 11.939 → 1.626 ms | 18.414 → 2.735 ms | 415 → 3,994 |
+| 512 KiB object on existing tunnel | 2.096 → 2.538 ms | 2.759 → 3.605 ms | 3,010 → 2,605 |
+
+**The throughput gate fails for sustained TLS transfers.** Python achieved 1,542, 1,505 and 1,500 MiB/s across the three rounds. Go achieved 1,230, 1,325 and 1,303 MiB/s, a 13.5% drop in the median. Go used 0.278 CPU seconds per 1,000 objects versus 0.298 for Python, and 14.54 MiB RSS versus 81.80 MiB. The result applies to this local four-tunnel workload. Every model response, tunnel admission and transferred object passed the contract checks. [Per-round and median results](results/comparison.json) · [Individual request timings](results/samples.jsonl.gz)
+
+## Reproduction
+
+Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.
+
+```sh
+scratch=$(mktemp -d)
+git worktree add --detach "$scratch/reference" cfd5f149ea230b58c5611e14ed18e03e98bdb9b6
+docker build -t logos-relay-python:reference -f "$scratch/reference/logos-agent/Dockerfile" "$scratch/reference"
+docker build -t logos-relay-go:candidate -f logos-agent/model-relay/Dockerfile logos-agent/model-relay
+bench=benchmarks/agent_model_relay
+for pair in 'python 0' 'python 1' 'go 1' 'go 2' 'python 2' 'python 3' 'go 3'; do
+  set -- $pair
+  image=logos-relay-python:reference
+  if [ "$1" = go ]; then image=logos-relay-go:candidate; fi
+  python3 "$bench/measure.py" --service models --arm "$1" --image "$image" --round "$2" --out "$scratch/rounds" || exit 1
+  python3 "$bench/measure.py" --service egress --arm "$1" --image "$image" --round "$2" --out "$scratch/rounds" \
+    --service-cpus 4,5 --fixture-cpus 2,3 || exit 1
+done
+python3 "$bench/summarize.py" "$scratch/rounds" "$scratch/report"
+```
+
+For a machine with fewer than six logical CPUs, choose two disjoint native CPU sets. The stored initial Python baseline used the shorter workload and no affinity. The benchmark uses Docker permissions to create and remove uniquely named disposable containers and networks. Each run removes its fixtures on exit.
