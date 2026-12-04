@@ -44,13 +44,20 @@ func credential(r *http.Request) (identity, error) {
 	if subtle.ConstantTimeCompare([]byte(digest), []byte(hex.EncodeToString(hash[:]))) != 1 {
 		return identity{}, unauth
 	}
-	raw := strings.Trim(strings.TrimPrefix(r.Header.Get("X-Logos-Installation"), "urn:uuid:"), "{}")
-	id, err := hex.DecodeString(strings.ReplaceAll(raw, "-", ""))
-	if err != nil || len(id) != 16 {
+	installation, ok := canonicalUUID(r.Header.Get("X-Logos-Installation"))
+	if !ok {
 		return identity{}, errors.New("Invalid worker installation")
 	}
-	installation := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 	return identity{name, env, installation}, nil
+}
+
+func canonicalUUID(value string) (string, bool) {
+	raw := strings.Trim(strings.TrimPrefix(value, "urn:uuid:"), "{}")
+	id, err := hex.DecodeString(strings.ReplaceAll(raw, "-", ""))
+	if err != nil || len(id) != 16 {
+		return "", false
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), true
 }
 
 func sessionID(raw json.RawMessage) (int64, error) {

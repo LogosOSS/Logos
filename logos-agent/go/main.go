@@ -23,16 +23,24 @@ import (
 )
 
 type store interface {
+	session(context.Context, int64) (sessionRef, error)
+	workerReady(context.Context, string) (bool, error)
+	events(context.Context, int64, int64, int64) ([]event, error)
+	role(context.Context, string) (string, error)
 	PingContext(context.Context) error
 	registered(context.Context, string, string, string) (bool, error)
 	grant(context.Context, string, int64) (egressGrant, error)
 	pendingVolumes(context.Context) ([]volumeCleanup, error)
 	removeVolume(context.Context, int64) error
+	heartbeat(context.Context, identity, heartbeat) (time.Time, error)
 }
 
 type agentAPI struct {
-	store  store
-	models map[string]*http.Transport
+	auth     operatorAuth
+	store    store
+	models   map[string]*http.Transport
+	commands workerCommands
+	contact  contactLog
 }
 
 func setting(name, fallback string) string {
@@ -43,6 +51,9 @@ func setting(name, fallback string) string {
 }
 
 func serve(ctx context.Context, listener net.Listener) error {
+	if enabled("LOGOS_AGENT_AUTH_DISABLED") && !enabled("LOGOS_AGENT_DEV_MODE") {
+		return errors.New("LOGOS_AGENT_AUTH_DISABLED requires LOGOS_AGENT_DEV_MODE")
+	}
 	address := net.JoinHostPort(setting("DB_HOST", "logos-db"), setting("DB_PORT", "5432"))
 	dsn := url.URL{Scheme: "postgres", Host: address, Path: "/" + setting("DB_NAME", "logosdb"),
 		User:     url.UserPassword(setting("DB_USER", "postgres"), os.Getenv("DB_PASSWORD")),
@@ -84,7 +95,7 @@ func newAPI(s store, sockets string) *agentAPI {
 			IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 64,
 		}
 	}
-	return &agentAPI{store: s, models: models}
+	return &agentAPI{store: s, models: models, commands: workerCommands{pending: make(map[string]*pendingCommand)}}
 }
 
 func (a *agentAPI) close() {
@@ -113,6 +124,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"database": ok, "status": status})
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/sessions/") {
+		a.sessions(w, r)
+		return
+	}
 	route, ok := strings.CutPrefix(r.URL.Path, "/worker/v1/")
 	if !ok {
 		reject(w, 404, "Not Found")
@@ -122,7 +137,9 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mode, path, hasVersion := strings.Cut(model, "/v1/")
 	modelRoute = modelRoute && hasVersion && mode != "" && !strings.Contains(mode, "/")
 	volumeKey, volumeRemoved := removedVolumeRoute(route)
-	if !modelRoute && route != "store/egress_grant" && route != "volumes/pending" && !volumeRemoved {
+	replyID, reply := strings.CutPrefix(route, "replies/")
+	reply = reply && replyID != "" && !strings.Contains(replyID, "/")
+	if !modelRoute && route != "store/egress_grant" && route != "volumes/pending" && route != "heartbeat" && !reply && !volumeRemoved {
 		reject(w, 404, "Not Found")
 		return
 	}
@@ -140,6 +157,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401, err.Error())
 		return
 	}
+	if route == "heartbeat" {
+		a.heartbeat(w, r, worker)
+		return
+	}
 	bound, err := a.store.registered(r.Context(), worker.name, worker.environment, worker.installation)
 	if err != nil {
 		http.Error(w, "Internal Server Error", 500)
@@ -152,6 +173,8 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case modelRoute:
 		a.model(w, r, worker.name, mode, path)
+	case reply:
+		a.commands.reply(w, r, worker.name, replyID)
 	case route == "store/egress_grant":
 		a.egress(w, r, worker.name)
 	case route == "volumes/pending":

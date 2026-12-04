@@ -6,6 +6,7 @@ COPY *.go ./
 RUN go test -mod=readonly ./... && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-api .
 
 FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /agent-api /usr/local/bin/logos-agent-api
 USER 65534:65534
 EXPOSE 8082

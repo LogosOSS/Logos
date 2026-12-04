@@ -26,6 +26,27 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) session(ctx context.Context, id int64) (sessionRef, error) {
+	if id != 7 && id != 8 {
+		return sessionRef{}, sql.ErrNoRows
+	}
+	owner := ""
+	if id == 8 {
+		owner = fixtureWorker
+	}
+	return sessionRef{owner, "running"}, s.check
+}
+func (s fixtureStore) workerReady(context.Context, string) (bool, error) { return true, s.check }
+func (s fixtureStore) events(ctx context.Context, id, after, limit int64) ([]event, error) {
+	return []event{}, s.check
+}
+
+func (s fixtureStore) role(context.Context, string) (string, error) { return "logos_admin", s.check }
+
+func (s fixtureStore) heartbeat(ctx context.Context, w identity, body heartbeat) (time.Time, error) {
+	return time.Unix(1600000000, 0).UTC(), s.check
+}
+
 func (s fixtureStore) pendingVolumes(context.Context) ([]volumeCleanup, error) {
 	return []volumeCleanup{{ID: 1, VolumeName: "logos_agent_ws_test", CacheName: "logos_agent_cache_test"}}, s.check
 }
@@ -238,14 +259,15 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 	// Temp tables share one connection and never modify the caller's schema.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
-	_, err = db.Exec(`CREATE TEMP TABLE agent_worker_registry(worker_id text, environment text, installation_id uuid);
+	_, err = db.Exec(`CREATE TEMP TABLE agent_worker_registry(worker_id text, environment text, installation_id uuid,
+		singleton bool PRIMARY KEY DEFAULT true, last_contact timestamptz, ready bool, resources jsonb);
 		CREATE TEMP TABLE agent_worker_cleanup(id bigint, volume_name text, cache_name text);
 		INSERT INTO agent_worker_cleanup SELECT id, 'logos_agent_ws_'||id, 'logos_agent_cache_'||id FROM generate_series(13,1,-1) AS id;
 		CREATE TEMP TABLE agent_sessions(id bigint, worker_id text, status text, egress_token_hash text,
 		    team_repository_id bigint, repo_slug text);
 		CREATE TEMP TABLE team_repositories(id bigint, agent_enabled bool, repo_slug text,
 		    agent_egress_hosts jsonb, agent_egress_unrestricted bool);
-		INSERT INTO agent_worker_registry VALUES ('worker','dev','11111111-2222-4333-8444-555555555555');
+		INSERT INTO agent_worker_registry(worker_id,environment,installation_id) VALUES ('worker','dev','11111111-2222-4333-8444-555555555555');
 		INSERT INTO team_repositories VALUES (1,true,'owner/project','["packages.example"]',true);
 		INSERT INTO agent_sessions VALUES (1,'worker','running','digest',1,'Owner/Project');`)
 	if err != nil {
@@ -267,6 +289,25 @@ func TestExistingDatabaseGrantsAndWorkerBinding(t *testing.T) {
 		t.Fatalf("acknowledged queue: %v %v", volumes, err)
 	}
 	id := "11111111-2222-4333-8444-555555555555"
+	ready := true
+	body := heartbeat{Ready: &ready, Resources: resources{CloudRelay: true}}
+	owner := identity{"worker", "dev", id}
+	if _, err := storage.heartbeat(ctx, identity{"other", "dev", id}, body); !errors.Is(err, errDifferentWorker) {
+		t.Fatalf("bound registry changed owner: %v", err)
+	}
+	if _, err := db.Exec("INSERT INTO agent_sessions(id,status) VALUES(2,'running')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storage.heartbeat(ctx, owner, body); !errors.Is(err, errLocalJobs) {
+		t.Fatalf("legacy session was not drained: %v", err)
+	}
+	if _, err := db.Exec("DELETE FROM agent_sessions WHERE id=2"); err != nil {
+		t.Fatal(err)
+	}
+	if contact, err := storage.heartbeat(ctx, owner, body); err != nil || contact.IsZero() {
+		t.Fatalf("register: %s %v", contact, err)
+	}
+	testSessionQueries(t, storage)
 	for _, step := range []struct {
 		worker, environment string
 		bound               bool
