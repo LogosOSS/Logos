@@ -119,8 +119,9 @@ func (p *egressProxy) fetchGrant(ctx context.Context, id int64) *egressGrant {
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil
 	}
+	bodyBytes, err := io.ReadAll(res.Body)
 	var grant *egressGrant
-	if err := json.NewDecoder(res.Body).Decode(&grant); err != nil {
+	if err != nil || json.Unmarshal(bodyBytes, &grant) != nil {
 		return nil
 	}
 	return grant
@@ -364,17 +365,29 @@ func copyTunnel(dst, src net.Conn, reader io.Reader) {
 	if closer, ok := dst.(interface{ CloseWrite() error }); ok {
 		defer closer.CloseWrite()
 	}
-	buffer := make([]byte, 65536)
+	if copyTCPStream(dst, src, reader, tunnelTimeout) {
+		return
+	}
+	// Arm once for the common case of an active tunnel. When the original
+	// deadline fires, any intervening progress moves it to the last read.
+	// This avoids resetting runtime timers for every TLS record.
+	lastRead := time.Now()
+	src.SetReadDeadline(lastRead.Add(tunnelTimeout))
+	buffer := make([]byte, 256*1024)
 	for {
-		src.SetReadDeadline(time.Now().Add(tunnelTimeout))
 		n, readErr := reader.Read(buffer)
 		if n > 0 {
-			dst.SetWriteDeadline(time.Now().Add(tunnelTimeout))
 			if _, err := dst.Write(buffer[:n]); err != nil {
 				return
 			}
+			lastRead = time.Now()
 		}
 		if readErr != nil {
+			deadline := lastRead.Add(tunnelTimeout)
+			if timeout, ok := readErr.(net.Error); ok && timeout.Timeout() && time.Until(deadline) > 0 {
+				src.SetReadDeadline(deadline)
+				continue
+			}
 			return
 		}
 	}
