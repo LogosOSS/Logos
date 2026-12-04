@@ -193,6 +193,9 @@ def test_infer_tool_call_parser() -> None:
     assert _infer_tool_call_parser("Qwen/Qwen3.8-27B") == "qwen3_coder"
     assert _infer_tool_call_parser("Qwen/Qwen3.6-35B-A3B") == "qwen3_coder"
     assert _infer_tool_call_parser("Qwen/Qwen3.5-122B-A10B") == "qwen3_coder"
+    # Qwen4 has its own dialect; the FP8 checkpoint shares it.
+    assert _infer_tool_call_parser("Qwen/Qwen4-35B-A3B") == "qwen4"
+    assert _infer_tool_call_parser("Qwen/Qwen4-35B-A3B-FP8") == "qwen4"
     assert _infer_tool_call_parser("RedHatAI/Qwen3.5-122B-A10B-NVFP4") == "qwen3_coder"
     # Dot-free Qwen3 stays on hermes, and Qwen2.5 must not match the dotted rule.
     assert _infer_tool_call_parser("Qwen/Qwen3-32B") == "hermes"
@@ -1802,7 +1805,7 @@ def test_infer_reasoning_parser() -> None:
     from logos_worker_node.vllm_compat import _infer_reasoning_parser
 
     # The production rule table registers only parsers shipping in
-    # vllm/reasoning/__init__.py: gemma4, openai_gptoss and qwen3. Other model
+    # vllm/reasoning/__init__.py: gemma4, openai_gptoss, qwen3 and qwen4. Other model
     # families return None — no flag emitted — until vLLM exposes a parser
     # for them.
     # Google Gemma 4
@@ -1815,6 +1818,9 @@ def test_infer_reasoning_parser() -> None:
     assert _infer_reasoning_parser("Qwen/Qwen3.8-27B") == "qwen3"
     assert _infer_reasoning_parser("Qwen/Qwen3.6-35B-A3B") == "qwen3"
     assert _infer_reasoning_parser("Qwen/Qwen3.5-4B") == "qwen3"
+    # Qwen4 has its own reasoning parser
+    assert _infer_reasoning_parser("Qwen/Qwen4-35B-A3B") == "qwen4"
+    assert _infer_reasoning_parser("Qwen/Qwen4-35B-A3B-FP8") == "qwen4"
     # Unknown / unsupported model families → None (no flag emitted)
     assert _infer_reasoning_parser("meta-llama/Llama-3.1-8B-Instruct") is None
     assert _infer_reasoning_parser("some/unknown-model") is None

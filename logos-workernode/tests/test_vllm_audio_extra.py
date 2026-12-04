@@ -33,9 +33,12 @@ WORKFLOW = _REPO / ".github" / "workflows" / "logos_update-vllm.yml"
 # specifier). Asserting the shape — not just that "audio" appears somewhere —
 # is what keeps the well-meant-but-unbuildable spelling out of the image.
 _PIN_RE = re.compile(
-    r'^ARG VLLM_PIP_SPEC="vllm(?P<extras>\[[^]]*\])?==(?P<version>v?[0-9][0-9a-z.]*)"$',
+    r'^ARG VLLM_PIP_SPEC="vllm(?P<extras>\[[^]]*\])?'
+    r'(?:==(?P<version>v?[0-9][0-9a-z.]*)| @ (?P<url>https://[^"\s]+\.whl))"$',
     re.M,
 )
+# A direct wheel pin ("vllm[audio] @ https://…/vllm-<version>-….whl") installs
+# a build PyPI does not carry; the lock then names that URL instead of a version.
 
 
 def _read(path: Path) -> str:
@@ -46,14 +49,19 @@ def _read(path: Path) -> str:
 def _extras_of_pin() -> str:
     match = _PIN_RE.search(_read(DOCKERFILE))
     assert match, (
-        "no parseable 'ARG VLLM_PIP_SPEC=\"vllm[extras]==<version>\"' default in the Dockerfile — "
-        "extras must precede the version specifier (PEP 508)"
+        "no parseable 'ARG VLLM_PIP_SPEC=\"vllm[extras]==<version>\"' (or 'vllm[extras] @ <wheel URL>') "
+        "default in the Dockerfile — extras must precede the version specifier (PEP 508)"
     )
     return match.group("extras") or ""
 
 
 def _locked_version(package: str) -> str | None:
     match = re.search(rf"^{re.escape(package)}==(\S+)", _read(LOCK), re.M)
+    return match.group(1) if match else None
+
+
+def _locked_url(package: str) -> str | None:
+    match = re.search(rf"^{re.escape(package)} @ (\S+)", _read(LOCK), re.M)
     return match.group(1) if match else None
 
 
@@ -113,7 +121,36 @@ def test_update_workflow_reads_the_version_past_any_extras() -> None:
     live = _PIN_RE.search(_read(DOCKERFILE))
     assert live is not None
     match = pattern.search(live.group(0))
-    assert match and match.group(group) == live.group("version").lstrip("v")
+    if live.group("url"):
+        assert match is None, "a direct wheel pin must not be read as a PyPI version"
+    else:
+        assert match and match.group(group) == live.group("version").lstrip("v")
+
+
+def test_update_workflow_keeps_a_direct_wheel_pin_until_pypi_catches_up() -> None:
+    """A direct wheel pin has no PyPI version to compare against.
+
+    Without its own check the workflow reads "no pin", and the hourly schedule
+    replaces the wheel with whatever PyPI release is latest, even an older one.
+    """
+    match = re.search(
+        r"WHEEL_BASE=\$\(sed -nE 's\|(?P<ere>[^|]+)\|\\(?P<group>\d+)\|p'",
+        _read(WORKFLOW),
+    )
+    assert match, "the update workflow no longer reads the release a direct wheel pin was built towards"
+    pattern, group = re.compile(match.group("ere")), int(match.group("group"))
+    cases = {
+        'ARG VLLM_PIP_SPEC="vllm[audio] @ https://example.org/w/vllm-0.35.0rc1.dev9+gabc1234-cp38-abi3-linux.whl"': (
+            "0.35.0"
+        ),
+        'ARG VLLM_PIP_SPEC="vllm @ https://example.org/vllm-0.36.1-cp38-abi3-linux.whl"': "0.36.1",
+    }
+    for line, expected in cases.items():
+        found = pattern.search(line)
+        assert found, f"wheel release not recognised in {line!r}"
+        assert found.group(group) == expected, f"read {found.group(group)!r} instead of {expected!r} from {line!r}"
+    assert pattern.search('ARG VLLM_PIP_SPEC="vllm[audio]==v0.29.0"') is None
+    assert "sort -V | tail -n1" in _read(WORKFLOW), "the wheel pin is no longer compared against the PyPI release"
 
 
 def test_update_workflow_preserves_extras_when_bumping_the_pin() -> None:
@@ -132,6 +169,7 @@ def test_update_workflow_preserves_extras_when_bumping_the_pin() -> None:
     cases = {
         'ARG VLLM_PIP_SPEC="vllm[audio]==v0.29.0"': "[audio]",
         'ARG VLLM_PIP_SPEC="vllm[audio,video]==v0.29.0"': "[audio,video]",
+        'ARG VLLM_PIP_SPEC="vllm[audio] @ https://example.org/vllm-0.35.0-cp38-abi3-linux.whl"': "[audio]",
     }
     for line, expected in cases.items():
         match = pattern.search(line)
@@ -148,9 +186,10 @@ def test_image_lock_pins_the_dockerfile_vllm_and_both_audio_backends() -> None:
     """The image installs only requirements.lock, so the pin and extra must be in it."""
     match = _PIN_RE.search(_read(DOCKERFILE))
     assert match
-    assert _locked_version("vllm") == match.group("version").lstrip("v"), (
-        "requirements.lock pins a different vLLM than VLLM_PIP_SPEC: "
-        "run scripts/lock-requirements.sh from the repository root"
-    )
+    stale = "requirements.lock pins a different vLLM than VLLM_PIP_SPEC: run scripts/lock-requirements.sh"
+    if match.group("url"):
+        assert _locked_url("vllm") == match.group("url"), stale
+    else:
+        assert _locked_version("vllm") == match.group("version").lstrip("v"), stale
     for backend in ("soundfile", "av"):
         assert _locked_version(backend), f"requirements.lock lacks {backend}, so the [audio] extra is not installed"

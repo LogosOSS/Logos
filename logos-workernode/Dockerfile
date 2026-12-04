@@ -76,7 +76,13 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # package is needed.) Extras must precede the version specifier (PEP 508):
 # vllm[audio]==vX.Y.Z parses, vllm==vX.Y.Z[audio] does not. The hourly
 # "Logos - Update vLLM" workflow carries the extra over when it bumps the pin.
-ARG VLLM_PIP_SPEC="vllm[audio]==v0.34.0"
+#
+# The pin is a direct wheel (PEP 508 "name[extras] @ URL") while no PyPI
+# release implements the qwen4_moe architecture: a build of the upstream
+# change that adds it, published as a release asset of this repository.
+# requirements.lock carries its SHA-256, and the update workflow replaces it
+# with the first PyPI release that is at least as new.
+ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3/vllm-0.35.0rc1.dev243%2Bgc427d05c3-cp38-abi3-manylinux_2_28_x86_64.whl"
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.

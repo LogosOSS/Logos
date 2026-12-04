@@ -71,6 +71,20 @@ jobs:
           # same "update" PR every hour.
           CURRENT=$(sed -nE 's/^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])?==v?([0-9][0-9a-z.]*)"$/\2/p' "$DOCKERFILE")
           echo "Current pin: v$CURRENT"
+          # A direct wheel pin (vllm[extras] @ https://…/vllm-<version>-….whl)
+          # holds a build PyPI does not carry. Only a PyPI release at least as
+          # new as the release that wheel was built towards replaces it; an
+          # older one would downgrade the image.
+          WHEEL_BASE=$(sed -nE 's|^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])? @ https://[^"]*/vllm-([0-9]+\.[0-9]+\.[0-9]+)[^"/]*\.whl"$|\2|p' "$DOCKERFILE")
+          if [ -n "$WHEEL_BASE" ]; then
+            echo "Current pin: direct wheel built towards v$WHEEL_BASE"
+            NEWEST=$(printf '%s\n%s\n' "$WHEEL_BASE" "$VERSION" | sort -V | tail -n1)
+            if [ "$NEWEST" != "$VERSION" ]; then
+              echo "PyPI v$VERSION is older than the pinned wheel — nothing to do."
+              echo "needed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ "$CURRENT" = "$VERSION" ]; then
             echo "Dockerfile already pins vllm==v$VERSION — nothing to do."
             echo "needed=false" >> "$GITHUB_OUTPUT"
@@ -92,7 +106,7 @@ jobs:
           # Rewriting the line as a bare "vllm==v<version>" would silently
           # uninstall the features that depend on them — the [audio] extra is
           # what makes /v1/audio/transcriptions able to decode uploads at all.
-          EXTRA=$(sed -nE 's/^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])?==.*"$/\1/p' "$DOCKERFILE")
+          EXTRA=$(sed -nE 's/^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])?(==| @ ).*"$/\1/p' "$DOCKERFILE")
           sed -i -E "s|^ARG VLLM_PIP_SPEC=.*$|ARG VLLM_PIP_SPEC=\"vllm${EXTRA}==v$VERSION\"|" "$DOCKERFILE"
           grep -F "vllm${EXTRA}==v$VERSION" "$DOCKERFILE" >/dev/null || {
             echo "::error::Failed to update VLLM_PIP_SPEC in $DOCKERFILE"
