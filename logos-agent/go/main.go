@@ -188,7 +188,7 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.egress(w, r, worker.name)
 		case receiptOperations[op]:
 			a.workerWrite(w, r, worker.name, op)
-		case workerReads[op].query != "":
+		case workerReads[op].query != "" || op == "next_queued_session":
 			a.readRPC(w, r, worker.name, op)
 		default:
 			reject(w, 404, "Unknown worker operation")

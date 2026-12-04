@@ -170,4 +170,6 @@ func testSessionQueries(t *testing.T, d database) {
 	testReceiptTransactions(t, d)
 	testWorkerReadSQL(t, d)
 	testSessionListSQL(t, d)
+	testLifecycleSQL(t, d)
+	testAdmissionSQL(t, d)
 }

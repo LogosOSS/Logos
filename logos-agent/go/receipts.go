@@ -169,7 +169,8 @@ func decodeWrite(body io.Reader, op string) (workerWrite, error) {
 	return workerWrite{key, op, fmt.Sprintf("%x", sha256.Sum256([]byte(encoded.String()))), issued, args}, nil
 }
 
-var receiptOperations = map[string]bool{"add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true}
+var receiptOperations = map[string]bool{"add_event": true, "update_session_usage": true, "record_reply_attempt": true, "abandon_reply": true,
+	"claim_session": true, "update_session": true, "transition_session": true, "record_memory_peaks": true}
 var eventKinds = map[string]bool{"log": true, "status": true, "pull_request": true, "deploy": true, "screenshot": true, "capacity": true, "error": true}
 
 func runMutation(ctx context.Context, tx *sql.Tx, worker string, call workerWrite) (int64, error) {
@@ -268,11 +269,10 @@ func (d database) write(ctx context.Context, worker string, call workerWrite) (j
 	if call.issued > now+300 {
 		return nil, 0, errWriteFuture
 	}
-	ring, err := runMutation(ctx, tx, worker, call)
+	result, ring, err := executeWrite(ctx, tx, worker, call)
 	if err != nil {
 		return nil, 0, err
 	}
-	result = json.RawMessage("null")
 	if _, err = tx.ExecContext(ctx, "INSERT INTO agent_worker_receipts(worker_id,request_id,request_digest,result) VALUES($1,$2,$3,$4::jsonb)", worker, call.id, call.digest, string(result)); err != nil {
 		return nil, 0, err
 	}
@@ -298,9 +298,11 @@ func (a *agentAPI) workerWrite(w http.ResponseWriter, r *http.Request, worker, o
 			reject(w, 409, err.Error())
 		case errWriteFuture, errReceiptConflict:
 			reject(w, 409, err.Error())
+		case errStaleWorker:
+			reject(w, 503, err.Error())
 		case errNotAssigned:
 			reject(w, 404, err.Error())
-		case errArguments:
+		case errArguments, errPatchFields, errTransitionFields:
 			reject(w, 422, err.Error())
 		default:
 			http.Error(w, "Internal Server Error", 500)
