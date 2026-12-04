@@ -54,6 +54,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--before", dest="reference_only", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--decision", action="store_true", help="exercise the calibrated SystemOne decision profile")
     parser.add_argument(
         "--structured", action="store_true", help="exercise reranking, embedding and native vLLM operations"
     )
@@ -96,7 +97,12 @@ def main():
         rounds = run(
             args,
             scratch,
-            workload=HERE / ("structured_client.py" if args.structured else "native_client.py"),
+            workload=HERE
+            / (
+                "decision_client.py"
+                if args.decision
+                else "structured_client.py" if args.structured else "native_client.py"
+            ),
             native_protocols=True,
         )
         fixtures = {

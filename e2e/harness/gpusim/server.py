@@ -408,6 +408,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, {"error": {"message": "engine is sleeping", "type": "service_unavailable"}})
             return
 
+        if path == "/v1/completions" and body.get("model") == "jev-decision":
+            from harness.fake_vllm import structured
+
+            self._send(200, structured.decision_completion(body))
+            return
+
         if lane.timing:
             return lane.timing.complete(self, lane, path, body)
 

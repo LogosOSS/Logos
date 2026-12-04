@@ -41,3 +41,17 @@ def reply(path, body):
             "data": [{"index": 0, "label": "question" if body["input"].endswith("?") else "statement"}],
         }
     raise ValueError(f"unknown structured operation {path}")
+
+
+def decision_completion(body):
+    """Emit first-token logprobs only for the simulated decision adapter."""
+    ids = body["allowed_token_ids"]
+    assert ids in ([3721, 1802], [32, 33], [15, 16, 17])
+    assert body["logprobs"] == len(ids) and body["max_tokens"] == 1
+    assert body["return_tokens_as_token_ids"] and body["prompt"].endswith("[decision]:")
+    return {
+        "object": "text_completion",
+        "model": body["model"],
+        "choices": [{"logprobs": {"top_logprobs": [{f"token_id:{token}": -(i + 0.1) for i, token in enumerate(ids)}]}}],
+        "usage": {"prompt_tokens": 13, "completion_tokens": 1, "total_tokens": 14},
+    }
