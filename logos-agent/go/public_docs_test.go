@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -38,6 +40,31 @@ func TestCorePublicDocumentationAndMountedRedirects(t *testing.T) {
 		api.ServeHTTP(w, r)
 		if w.Header().Get("Location") != target || target != "" && w.Code != 307 || strings.Contains(w.Header().Get("Location"), r.Host) {
 			t.Fatal(path, w.Code, w.Header())
+		}
+	}
+}
+
+func TestCorePublicDocumentationPinsExternalAssets(t *testing.T) {
+	assets := regexp.MustCompile(`<[^>]+(?:src="https://|rel="stylesheet")[^>]*>`)
+	version := regexp.MustCompile(`@[0-9]+\.[0-9]+\.[0-9]+/`)
+	integrity := regexp.MustCompile(`integrity="sha384-([A-Za-z0-9+/=]+)"`)
+	api := setup(t, fixtureStore{}, "/unused")
+	for path, want := range map[string]int{"/docs": 2, "/redoc": 1, "/docs/oauth2-redirect": 0} {
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		links := assets.FindAllString(w.Body.String(), -1)
+		if w.Code != 200 || len(links) != want {
+			t.Fatalf("%s exposed %d external scripts/styles, wanted %d: status %d", path, len(links), want, w.Code)
+		}
+		for _, tag := range links {
+			digest := integrity.FindStringSubmatch(tag)
+			if !version.MatchString(tag) || len(digest) != 2 || !strings.Contains(tag, `crossorigin="anonymous"`) {
+				t.Fatalf("%s contains an unpinned asset: %s", path, tag)
+			}
+			hash, err := base64.StdEncoding.DecodeString(digest[1])
+			if err != nil || len(hash) != 48 {
+				t.Fatalf("%s contains an invalid SHA-384 digest: %s", path, tag)
+			}
 		}
 	}
 }
