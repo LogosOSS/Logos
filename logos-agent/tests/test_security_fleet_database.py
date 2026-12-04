@@ -2009,7 +2009,9 @@ async def test_notes_beyond_the_task_cap_are_left_out_largest_first(database, fl
 
 
 async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(database, monkeypatch):
-    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG), ok("b.example.org")], images=scanned(IMG)), "t")
+    await security_fleet.ingest_inventory(
+        snapshot([ok("a.example.org", IMG), ok("b.example.org")], images=scanned(IMG)), "t"
+    )
     first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 40), "admin")
     await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
     # The budget shrinks below what a.example.org already holds.
