@@ -84,3 +84,9 @@ Run the streaming replay with `--native-orchestrator "$GO_ORCHESTRATOR_IMAGE"` t
 The named local model was already loaded. The measurements cover transport, warm-lane admission and database accounting. [Per-round results and image digests](results/native-stream/results.json) · [Per-request measurements](results/native-stream/samples.json.gz)
 
 The scoped agent credential sees models on unreserved local workers. An extra replay compared a model with no developer grant, toggled the provider reservation and revoked the credential's backing identity after issuance. All six stacks passed, with 2,400 measured developer catalog reads at p95 30.69 → 6.54 ms. [Per-round results](results/agent-grants/results.json) · [Samples](results/agent-grants/samples.json.gz)
+
+## Orchestrator Batch API
+
+Run `--batch-gateway "$GATEWAY_IMAGE"` with the orchestrator and database arguments above. The workload requires no GPU worker. On the Go arm the orchestrator authenticates ordinary and batch-scoped credentials and relays the original request to the same gateway batch implementation used by the public endpoint. Both arms include the same gateway, CPU affinity, database schema and seed. The gateway and orchestrator share two CPUs. The client uses a separate pair.
+
+Before the timed reads, the client checks file and batch ownership under all four API prefixes and verifies rejection of another owner's object. Three paired rounds each read 400 owned objects per arm through alternating file and batch lists, eight requests at a time. Median p95/p99 was 37.26/52.39 → 4.85/13.36 ms and throughput was 249 → 1,576 requests/s. [Initial Python measurement](results/batch/before/results.json) · [Paired results](results/batch/paired/results.json) · [Timing samples](results/batch/paired/samples.json.gz)
