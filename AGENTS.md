@@ -13,7 +13,7 @@
 | `logos-gateway/` | Go | Public inference API for `/v1`, `/v2`, `/openai`, `/jobs` and native inference endpoints, including cloud admission, relay and billing. |
 | `logos-ui/` | Angular 22, npm | Web application for teams, keys, models, stats. See its own `AGENTS.md`. |
 | `logos-workernode/` | Go (Linux container), Python (vLLM and native macOS worker) | GPU worker-node control plane: vLLM lane lifecycle, calibration, websocket bridge to the orchestrator. See its own `AGENTS.md`. |
-| `logos-agent/` | Python, FastAPI, Go | Runs coding agents in isolated containers on spare serving capacity. Go serves their dedicated worker model relays. See its own `AGENTS.md` and `README.md`. |
+| `logos-agent/` | Go, Python | Runs coding agents in isolated containers on spare serving capacity. Go serves the Core APIs, repository pollers and model relays. See its own `AGENTS.md` and `README.md`. |
 | `logos-node-manager/` | Go | Handles GPU worker node deployments. See its own `AGENTS.md` and `README.md`. |
 | `e2e/` | pytest, Playwright | GPU-less end-to-end suite. See its own `AGENTS.md` and `README.md`. |
 | `agent-gateway/`, `rate-limit-gateway/` | nginx | Edge proxies around the agent runner and the orchestrator. |
