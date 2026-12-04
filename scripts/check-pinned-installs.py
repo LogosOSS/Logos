@@ -49,6 +49,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("logos-workernode/scripts/install-macos.sh", "brew"): "error messages naming the Homebrew prerequisites",
     ("logos-workernode/MACOS.md", "brew"): "documents the Homebrew prerequisites of the macOS worker",
     ("logos-workernode/QUICKSTART.md", "brew"): "documents the Homebrew prerequisites of the macOS worker",
+    # The GPU driver and its kernel module package belong to the worker host's
+    # operating system: their version follows the host's kernel and
+    # distribution archive, not this repository.
+    ("docs/admin/operations.md", "apt"): "host GPU driver packages follow the host's kernel and archive",
 }
 
 SUFFIXES = {".sh", ".yml", ".yaml", ".md", ".mdx"}

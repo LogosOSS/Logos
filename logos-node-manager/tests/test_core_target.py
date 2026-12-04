@@ -49,6 +49,7 @@ class FakeProject:
         ]
         self.service_names = list(SERVICES)
         self.replica_count = 1
+        self.gateway_count = 1
         self.pull_error: str | None = None
         self.up_error: str | None = None
         # What ``up`` does to the containers. None: replace the two Logos services. A function can do anything else.
@@ -82,8 +83,10 @@ class FakeProject:
         self.on_up()
         return CommandResult(("up",), 0)
 
-    def replicas(self) -> int:
-        return self.replica_count
+    def replicas(self, service: str | None = None) -> int:
+        if service in (None, "logos-webservice"):
+            return self.replica_count
+        return self.gateway_count if service == "logos-gateway" else 1
 
     def services(self) -> list[str]:
         return list(self.service_names)
@@ -217,6 +220,16 @@ def test_the_record_notes_the_containers_that_ran_before(make_core):
 
     assert record.previous_container_ids == ["old-orch", "old-web", "old-db"]
     assert record.events[0]["note"] == "3 of 3 container(s) run now; deploying tag v2"
+
+
+def test_core_deployment_waits_for_every_inference_gateway(make_core, project):
+    project.gateway_count = 2
+    project.service_names.append("logos-gateway")
+    project.on_up = lambda: project.containers.append(ProjectContainer("logos-gateway", container("only-gateway")))
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert "logos-gateway runs 1 of 2 ready copies" in record.message
 
 
 def test_the_replica_count_is_passed_to_the_scaled_service(make_core, project):
@@ -396,22 +409,19 @@ def test_the_images_stay_after_a_failure(make_core, project):
     assert not [call for call in project.calls if call[0] == "pull_image"]
 
 
-def test_the_agent_image_is_pulled_after_the_prune(core_settings, make_core, project):
-    core_settings.env_file.write_text('COMPOSE_PROFILES="agent"\nREGISTRY="registry.example/logos"\n', encoding="utf-8")
-
+def test_a_legacy_core_runner_keeps_its_configured_workspace_image(make_core, project):
+    reference = "registry.example/logos/logos-agent-workspace:v2"
+    project.on_up = lambda: project.containers.append(
+        ProjectContainer("logos-agent", container("legacy-runner", workspace_image=reference))
+    )
     run(make_core)
-
-    assert project.calls[-2:] == [
-        ("prune_images",),
-        ("pull_image", "registry.example/logos/logos-agent-workspace:v2"),
-    ]
+    assert project.calls[-2:] == [("prune_images",), ("pull_image", reference)]
 
 
-def test_no_agent_image_is_pulled_without_the_agent_profile(core_settings, make_core, project):
-    core_settings.env_file.write_text("COMPOSE_PROFILES=monitoring\n", encoding="utf-8")
-
+def test_a_dedicated_worker_environment_needs_no_core_workspace_pull(core_settings, make_core, project):
+    core_settings.env_file.write_text("COMPOSE_PROFILES=agent\n", encoding="utf-8")
+    project.on_up = lambda: project.containers.append(ProjectContainer("logos-agent", container("relay")))
     run(make_core)
-
     assert not [call for call in project.calls if call[0] == "pull_image"]
 
 

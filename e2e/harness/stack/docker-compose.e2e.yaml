@@ -110,6 +110,7 @@ services:
       # exposure), so re-enabling the endpoint map is safe and matches the
       # dev compose.
       LOGOS_DOCS_ENABLED: "1"
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
       LOGOSNODE_INFER_TIMEOUT_SECONDS: "120"
       LOGOSNODE_STREAM_TIMEOUT_SECONDS: "120"
@@ -136,7 +137,7 @@ services:
       - "traefik.http.routers.orch-scheduler-state.service=orch-svc"
       - "traefik.http.routers.orch-scheduler-state.middlewares=strip-api"
       - "traefik.http.routers.orch-scheduler-state.priority=201"
-      # Public /v1|/openai go through logos-webservice (inference gateway).
+      # Public /v1|/openai go through logos-gateway.
       - "traefik.http.services.orch-svc.loadbalancer.server.port=8080"
     networks: [e2e]
 
@@ -237,6 +238,31 @@ services:
       retries: 60
     networks: [e2e]
 
+  logos-gateway:
+    build: ../../../logos-gateway
+    ports:
+      - "127.0.0.1::8081"
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      logos-redis:
+        condition: service_healthy
+    environment:
+      DB_HOST: logos-db
+      DB_PASSWORD: root
+      REDIS_HOST: logos-redis
+      LOGOS_INTERNAL_SECRET: logos-e2e-internal-secret
+      LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
+      LOGOS_CORS_ALLOWED_ORIGINS: "http://localhost:${E2E_UI_PORT:-18091}"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.gw-svc.loadbalancer.server.port=8081"
+      - "traefik.http.routers.inference.rule=PathPrefix(`/v1`) || PathPrefix(`/v2`) || PathPrefix(`/openai`) || PathPrefix(`/jobs`) || Path(`/pooling`) || Path(`/score`) || Path(`/rerank`) || Path(`/classify`) || Path(`/tokenize`) || Path(`/detokenize`)"
+      - "traefik.http.routers.inference.entrypoints=web8080"
+      - "traefik.http.routers.inference.service=gw-svc"
+      - "traefik.http.routers.inference.priority=100"
+    networks: [e2e]
+
   logos-webservice:
     profiles: [ui]
     build:
@@ -250,6 +276,7 @@ services:
       logos-redis:
         condition: service_healthy
     environment:
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -259,7 +286,6 @@ services:
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
-      LOGOS_GATEWAY_ENABLED: "true"
       JDK_JAVA_OPTIONS: "-XX:MaxRAMPercentage=70.0"
       KEYCLOAK_ISSUER_URI: "http://localhost:${E2E_KEYCLOAK_PORT:-18095}/realms/tum"
       KEYCLOAK_JWKS_URI: "http://keycloak:8080/realms/tum/protocol/openid-connect/certs"
@@ -278,10 +304,6 @@ services:
       - "8081"
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.ws-v1.rule=PathPrefix(`/v1`) || PathPrefix(`/openai`) || PathPrefix(`/jobs`)"
-      - "traefik.http.routers.ws-v1.entrypoints=web8080"
-      - "traefik.http.routers.ws-v1.service=ws-svc"
-      - "traefik.http.routers.ws-v1.priority=100"
       - "traefik.http.routers.ws-identity.rule=PathPrefix(`/api/me`) || PathPrefix(`/api/users`) || PathPrefix(`/api/teams`) || Path(`/api/info`)"
       - "traefik.http.routers.ws-identity.entrypoints=web8080"
       - "traefik.http.routers.ws-identity.service=ws-svc"

@@ -136,8 +136,8 @@ expect_equal "the manager image carries the label of the deploy workflows" "node
   "$(docker image inspect --format '{{ index .Config.Labels "io.logos.component" }}' "$MANAGER_IMAGE")"
 expect_equal "the manager image says that it carries the compose files" "1" \
   "$(docker image inspect --format '{{ index .Config.Labels "io.logos.compose-bundle" }}' "$MANAGER_IMAGE")"
-expect_equal "and it carries the files of the core, of the core deployer and of the worker" \
-  "core.yaml deployer.yml worker.yml" \
+expect_equal "and it carries the core, GPU worker, agent worker and deployer definitions" \
+  "agent-worker-deployer.yml agent-worker.yaml core.yaml deployer.yml worker.yml" \
   "$(docker run --rm --entrypoint ls "$MANAGER_IMAGE" /compose | tr '\n' ' ' | sed 's/ $//')"
 
 # The service of the manager names its image by tag, as the compose file of a host does.

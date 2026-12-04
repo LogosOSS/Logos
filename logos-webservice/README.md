@@ -8,7 +8,7 @@ Spring Boot service that handles all management REST APIs for the Logos LLM plat
 Browser / logos-ui / API clients
       │
   Traefik :8080
-      ├── /v1/*, /openai/*, /jobs/*             → logos-webservice gateway (priority 100; scaleable)
+      ├── /v1/*, /openai/*, /jobs/*             → logos-gateway (priority 100)
       │                                            cloud named-model → Azure/OpenAI directly
       │                                            local / mixed → reverse-proxy to orchestrator
       ├── /api/me, /api/users, /api/teams      → logos-webservice (priority 200, strip /api)

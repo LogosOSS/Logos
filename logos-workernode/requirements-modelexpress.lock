@@ -349,7 +349,6 @@ zstandard==0.25.0 \
 # idna
 # ijson
 # instanttensor
-# interegular
 # jinja2
 # jiter
 # jmespath
@@ -358,7 +357,6 @@ zstandard==0.25.0 \
 # lark
 # llguidance
 # llvmlite
-# lm-format-enforcer
 # loguru
 # markdown-it-py
 # markupsafe
@@ -423,6 +421,7 @@ zstandard==0.25.0 \
 # packaging
 # partial-json-parser
 # pillow
+# portalocker
 # prometheus-client
 # prometheus-fastapi-instrumentator
 # propcache

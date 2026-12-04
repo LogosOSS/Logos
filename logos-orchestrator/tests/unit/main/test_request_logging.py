@@ -44,6 +44,7 @@ def _make_dummy_db(cost_micro_cents=None):
             request_id=None,
             result_status=None,
             error_message=None,
+            image_tool=None,
         ):
             self.finalize_calls.append(
                 {
@@ -110,7 +111,7 @@ def _make_dummy_db(cost_micro_cents=None):
             self.metric_calls.append(kwargs)
 
         def get_usage_cost_micro_cents(
-            self, model_id, provider_id, usage, response_at, service_tier=None
+            self, model_id, provider_id, usage, response_at, service_tier=None, image_tool=None
         ):  # noqa: ARG002
             return cost_micro_cents
 

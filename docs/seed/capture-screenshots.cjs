@@ -803,11 +803,22 @@ const SHOTS = [
   { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
   { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
   {
+    file: "roles/logos-admin-deployer-agent-worker.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await button(p, "Add a deployer").click();
+      await p.selectOption("#deployer-kind", "agent_worker");
+      await p.fill("#deployer-name", "Docs agent host");
+    },
+  },
+  {
     file: "roles/logos-admin-deployer-key.png",
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);
-      await button(p, "Add a core deployer").click();
+      await button(p, "Add a deployer").click();
       await p.fill("#deployer-name", "Docs standby host");
       await button(p, "Make the deployer").click();
       await p.locator('[data-testid="deployer-key"]').waitFor();
@@ -816,6 +827,18 @@ const SHOTS = [
     after: async (p) => {
       await button(p, "I have copied the key").evaluate((b) => b.click());
       sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
+    },
+  },
+  {
+    file: "roles/logos-admin-cloud-billing-notifications.png",
+    user: ADMIN, full: true, noDb: true, needs: "seed/billing-notices.sql",
+    go: async (p) => {
+      await p.goto(BASE + "/billing");
+      await settle(p);
+      await p.getByRole("button", { name: /^Notifications,/ }).click();
+      const inbox = p.getByRole("dialog", { name: "Notifications" });
+      await inbox.getByText("Estimated charge booked", { exact: true }).first().waitFor();
+      await inbox.getByText("No charge could be calculated", { exact: true }).first().waitFor();
     },
   },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
@@ -1346,7 +1369,7 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (shot.user && !shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
+      if (shot.user && !shot.file.endsWith("benchmark-notification.png") && !shot.file.endsWith("cloud-billing-notifications.png")) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {

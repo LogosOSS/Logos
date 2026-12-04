@@ -58,6 +58,19 @@ class Controls:
     session_memory_override: int | None = None
     updated_by: str = ""
 
+    # The operator API uses the last limits reported by the dedicated worker.
+    configured_parallel: int | None = None
+    configured_memory_mb: int | None = None
+    reported_budget: memory_budget.Budget | None = None
+
+    @property
+    def parallel_limit(self) -> int:
+        return settings.max_parallel_sessions if self.configured_parallel is None else self.configured_parallel
+
+    @property
+    def budget(self) -> memory_budget.Budget | None:
+        return self.reported_budget if self.configured_parallel is not None else memory_budget.current()
+
     @property
     def paused(self) -> bool:
         """Whether running sessions must be handed back to the platform."""
@@ -66,13 +79,14 @@ class Controls:
     @property
     def session_memory_mb(self) -> int:
         """The memory limit a session started now gets."""
-        return settings.session_memory_mb if self.session_memory_override is None else self.session_memory_override
+        default = self.configured_memory_mb or settings.session_memory_mb
+        return default if self.session_memory_override is None else self.session_memory_override
 
     @property
     def max_parallel_available(self) -> int:
         """The most sessions that may run at once: what the memory budget holds, within the configured cap."""
-        memory = memory_budget.ceiling(self.session_memory_mb)
-        return settings.max_parallel_sessions if memory is None else min(settings.max_parallel_sessions, memory)
+        budget = self.budget
+        return min(self.parallel_limit, budget.ceiling(self.session_memory_mb)) if budget else self.parallel_limit
 
     @property
     def max_parallel(self) -> int:
@@ -84,7 +98,7 @@ class Controls:
         """Use actual reserved memory to admit a heterogeneous manual session."""
         if memory_override_mb is None:
             return self.max_parallel
-        configured = settings.max_parallel_sessions
+        configured = self.parallel_limit
         return configured if self.max_parallel_override is None else min(configured, self.max_parallel_override)
 
     @property
@@ -98,7 +112,7 @@ class Controls:
         if self.mode == DRAINING:
             return f"the runner is draining: no new sessions{self._reason_suffix}"
         if self.parallel_for(memory_override_mb) <= 0:
-            budget = memory_budget.current()
+            budget = self.budget
             if (
                 memory_override_mb is None
                 and self.max_parallel_override != 0

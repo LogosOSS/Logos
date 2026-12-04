@@ -291,6 +291,12 @@
   margin-inline-end: 8px;
 }
 
+.item--billing .item__body {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .item > .item__link {
   grid-area: 2 / 2;
   align-self: start;

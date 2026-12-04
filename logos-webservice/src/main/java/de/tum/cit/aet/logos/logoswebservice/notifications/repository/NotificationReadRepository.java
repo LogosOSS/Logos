@@ -41,7 +41,9 @@ public interface NotificationReadRepository extends JpaRepository<NotificationRe
         INSERT INTO notification_reads (notification_id, user_id, read_at)
         SELECT n.id, :userId, now()
         FROM notifications n
-        WHERE NOT EXISTS (
+        WHERE (n.event_key IS DISTINCT FROM ('webservice:billing-resolved:' || n.id)
+               OR n.type NOT IN ('cloud_billing_fallback', 'cloud_billing_unknown'))
+          AND NOT EXISTS (
                 SELECT 1 FROM notification_reads rd
                 WHERE rd.notification_id = n.id AND rd.user_id = :userId)
           AND EXISTS (

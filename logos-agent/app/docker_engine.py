@@ -17,14 +17,14 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from . import worker_runtime
 from .config import settings
 
 # The Engine API is versioned; pin low enough to work with older daemons but
 # high enough for the fields used here (PidsLimit, NanoCPUs, ReadonlyRootfs).
-_API_VERSION = "v1.43"
-_BASE = f"http://docker/{_API_VERSION}"  # NOSONAR - sent over the local Docker Unix socket, never a network
-# VolumeOptions.Subpath requires Engine API 1.45 (Docker Engine 26).
-_VERIFIER_BASE = "http://docker/v1.45"  # NOSONAR - same Docker Unix socket
+# Docker Engine 26 supports the verifier's volume subpaths. Using the same
+# API for all operations also works on engines that have retired API 1.43.
+_BASE = "http://docker/v1.45"  # NOSONAR - local Docker Unix socket
 VERIFIER_SLOT_PATTERN = re.compile(r"verifier-[0-9a-f]{32}")
 
 
@@ -40,9 +40,9 @@ def _client(timeout: float = 30.0) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=transport, base_url=_BASE, timeout=timeout)
 
 
-async def _request(method: str, path: str, *, verifier_subpath: bool = False, **kwargs: Any) -> httpx.Response:
+async def _request(method: str, path: str, **kwargs: Any) -> httpx.Response:
     async with _client() as client:
-        response = await client.request(method, f"{_VERIFIER_BASE}{path}" if verifier_subpath else path, **kwargs)
+        response = await client.request(method, path, **kwargs)
     if response.status_code >= 400:
         try:
             message = response.json().get("message", response.text)
@@ -323,6 +323,7 @@ async def create_session_container(
             "logos.agent.session": str(session_id),
             "logos.agent.managed": "true",
             **(labels or {}),
+            **worker_runtime.container_labels(),
         },
         "WorkingDir": "/tmp" if trust_only else "/workspace",  # NOSONAR - the container's own private tmpfs
         "HostConfig": host_config,
@@ -339,7 +340,6 @@ async def create_session_container(
         "/containers/create",
         params={"name": name},
         json=payload,
-        **({"verifier_subpath": True} if verifying else {}),
     )
     return response.json()["Id"]
 
@@ -395,6 +395,7 @@ async def create_screenshot_container(
         "Labels": {
             "logos.agent.session": str(session_id),
             "logos.agent.screenshot": "true",
+            **worker_runtime.container_labels(),
             "logos.agent.managed": "true",
         },
         "WorkingDir": "/tmp",  # NOSONAR - the container's own private tmpfs
@@ -624,6 +625,7 @@ async def list_managed_containers(*, all_states: bool = True) -> list[dict[str, 
     Used on startup to reconcile: a restart of the runner must not orphan
     running sessions, and must not leave dead ones marked running.
     """
-    filters = json.dumps({"label": ["logos.agent.managed=true"]})
+    labels = {"logos.agent.managed": "true", **worker_runtime.container_labels()}
+    filters = json.dumps({"label": [f"{key}={value}" for key, value in labels.items()]})
     response = await _request("GET", "/containers/json", params={"all": str(all_states).lower(), "filters": filters})
     return response.json()

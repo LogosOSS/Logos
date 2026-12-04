@@ -87,7 +87,7 @@ describe('NotificationBell', () => {
     expect(bell.items()[0].read).toBe(true);
   });
 
-  for (const selector of ['.item__body', '.item__meta', '.item__icon', '.item__chevron']) {
+  for (const selector of ['strong.item__title', '.item__body', '.item__meta', '.item__icon', '.item__chevron']) {
     it(`opens the detail and marks the card read from ${selector}`, async () => {
       service.list.mockResolvedValue({ content: [{ ...item(1), body: 'Job completed' }], last: true });
       await bell.toggle();
@@ -137,6 +137,21 @@ describe('NotificationBell', () => {
     expect(fixture.nativeElement.querySelector('a.item__link')).toBeNull();
     fixture.nativeElement.querySelector('button.item__read').click();
     expect(bell.items()[0].read).toBe(true);
+  });
+
+  it.each(['cloud_billing_unknown', 'cloud_billing_fallback'])('marks %s read through its visible prices link', async type => {
+    vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    service.list.mockResolvedValue({ content: [{ ...item(9), type, payload: { model_id: 7 } }], last: true });
+    await bell.toggle();
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector('.item--billing');
+    expect(card.querySelector('strong.item__title')).toBeTruthy();
+    const link = card.querySelector('a');
+    expect(link.textContent.trim()).toBe('View prices');
+    expect(link.getAttribute('href')).toBe('/models/7/details?tab=prices');
+    link.click();
+    await fixture.whenStable();
+    expect(service.markRead).toHaveBeenCalledOnce();
   });
 
   for (const read of [false, true]) {
@@ -294,6 +309,14 @@ describe('NotificationBell', () => {
 
     expect(service.list).toHaveBeenLastCalledWith({ unreadOnly: true, page: 0, size: 15 });
     expect(bell.items().map((n) => n.id)).not.toContain(100);
+  });
+
+  it('updates an obsolete notification in the open inbox without adding another card', async () => {
+    await bell.toggle();
+    service.latest.set({ ...bell.items()[0], read: true });
+    fixture.detectChanges();
+    expect(bell.items().map(n => [n.id, n.read])).toEqual([[2, true], [1, true]]);
+    expect(service.markRead).not.toHaveBeenCalled();
   });
 
   it('prepends a pushed item once', async () => {

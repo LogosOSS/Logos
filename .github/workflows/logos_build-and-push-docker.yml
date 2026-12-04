@@ -224,6 +224,21 @@ jobs:
       cache-mode: max
       image: logos-orchestrator
 
+  build-inference-gateway:
+    name: Build Logos Inference Gateway
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: ${{ github.actor != 'dependabot[bot]' }}
+      context: ./logos-gateway
+      file: ./logos-gateway/Dockerfile
+      cache: true
+      cache-scope: logos-gateway
+      image: logos-gateway
+
   build-webservice-pr:
     name: Build Logos Webservice
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}

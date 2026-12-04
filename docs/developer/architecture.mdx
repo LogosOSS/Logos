@@ -20,25 +20,25 @@ and the backend.
 
 ## Subsystem Decomposition
 
-Logos has two kinds of machine and one optional add-on:
+A Logos environment can use these hosts:
 
 - A **core node** is one machine that runs the core stack below. Clients
   connect only to this machine.
 - A **worker node** is a separate GPU machine that serves local models and
   connects *out* to the core node. Logos can have any number of worker nodes.
-- The optional **agent stack** is a set of services on the core node. These
-  services run coding agents on spare serving capacity.
+- An optional **agent worker** connects to Core over HTTPS and runs coding sessions on its own Docker engine.
 
 ### Core Stack (One Machine)
 
 | Subsystem | Directory | What it is |
 |---|---|---|
-| **Web service** | `logos-webservice/` | Spring Boot service for identity (users, teams, roles), billing, statistics, and admin endpoints (`/api/*`). It also owns the **public inference gateway** (`/v1`, `/openai`, `/jobs`). The gateway does Logos API-key authentication and approximate budget checks. It sends pure-cloud named-model traffic directly to the cloud provider. It sends local and mixed traffic through a reverse proxy to the orchestrator. Deploy more than one replica. Traefik balances the load between the replicas. Schema migrations use the Liquibase database lock, so concurrent starts are safe. |
-| **Orchestrator** | `logos-orchestrator/` | FastAPI service (single instance). It classifies and schedules **local** (logosnode) and mixed requests. It holds the registry of connected worker nodes. It sends each request to the chosen provider. In the default gateway path, pure-cloud named-model traffic does not enter the orchestrator. |
+| **Web service** | `logos-webservice/` | Spring Boot service for identity, billing, statistics, management APIs and Liquibase schema migrations. |
+| **Inference gateway** | `logos-gateway/` | Go service for `/v1`, `/openai` and `/jobs`. It authenticates API keys, checks budgets and sends named cloud requests to their providers. The orchestrator handles automatic model selection and local GPU deployments. Traefik balances traffic across gateway replicas. |
+| **Orchestrator** | `logos-orchestrator/` | FastAPI service (single instance). It selects models for automatic routing and schedules **local** (logosnode) work. It holds the registry of connected worker nodes. It sends each request to the chosen provider. The Go gateway handles requests that name a model and use a cloud deployment. |
 | **UI** | `logos-ui/` | The Angular admin frontend. The same Traefik instance that serves the API also serves the UI. |
 | **Database** | `db/` | PostgreSQL 17 plus `pg_cron`. The Liquibase changelogs of the web service are the source of truth for the schema. |
 | **Keycloak** | `keycloak/` | The OpenID Connect provider for login. The development stack includes its own Keycloak. A production deployment uses the existing identity provider of the organisation. |
-| **Traefik** | (compose file) | The reverse proxy in front of all other services. It does TLS (Let's Encrypt in production) and path-based routing, which puts the UI and the API on one domain. Inference paths (`/v1`, `/openai`, `/jobs`) and admin API paths go to the web service. Worker control routes that need the live registry stay on the orchestrator. |
+| **Traefik** | (compose file) | The reverse proxy in front of all other services. It does TLS (Let's Encrypt in production) and path-based routing, which puts the UI and the API on one domain. Inference paths (`/v1`, `/openai`, `/jobs`) go to the Go gateway. Management API paths go to the web service. Worker control routes that need the live registry stay on the orchestrator. |
 | **Rate-limit gateway** | `rate-limit-gateway/` | An nginx front door in front of Traefik. It enforces request budgets for each IP address. This is the first layer of the two-layer rate limiting (per IP address here, per service in Traefik; see [deployment](../deployment.md#security--rate-limiting)). |
 
 ### Worker Node (Separate Machine)
@@ -48,12 +48,18 @@ Logos has two kinds of machine and one optional add-on:
 | **Worker node** | `logos-workernode/` | The outbound worker for local inference. It runs one **lane** (a `vllm serve` process) for each configured model. It keeps a WebSocket session open to the orchestrator. It reports the runtime state, so that the orchestrator can schedule against warm and cold capacity. It also calibrates the model memory profiles automatically. |
 | **Node manager** | `logos-node-manager/` | An optional service on a worker host. It replaces the worker container with a new image and checks the new container. If the new container does not become healthy, it starts the previous version again. On a worker that drains, it first asks the orchestrator to cordon the worker, so that the requests that run on it finish. |
 
-### Agent Stack (Optional, Core Node)
+<a id="agent-stack-optional-core-node" />
 
-| Subsystem | Directory | What it is |
+### Optional agent worker
+
+| Host | Component | Responsibility |
 |---|---|---|
-| **Agent runner** | `logos-agent/` | Runs coding agents in isolated containers with a resource cap. The containers use serving capacity that Logos does not use for other work. The agent runner releases this capacity when a user needs it. |
-| **Agent gateway** | `agent-gateway/` | An nginx bridge. It gives the agent session containers access to *only* the `/v1` model surface of the orchestrator. The model credential is in the agent gateway. |
+| Core | Agent API | Accepts new jobs, assigns sessions and records status in PostgreSQL. |
+| Core | Model gateways | Authenticate model requests and forward them to the inference gateway. |
+| Dedicated worker | Agent runner | Runs sandbox and verifier containers with local CPU and RAM limits. The worker stores workspaces and artifacts. |
+| Dedicated worker | Model and egress proxies | Connect each isolated sandbox to its permitted model and network destinations. |
+
+The [worker runbook](../admin/agent-worker.md) covers the connection and the transfer of existing sessions.
 
 These internal engineering references are optional. You do not need them to use Logos:
 the
@@ -64,12 +70,11 @@ and the [worker node guide](https://github.com/LogosOSS/Logos/blob/main/logos-wo
 ## Request Routing and Replication
 
 The structural diagrams (top-level, deployment, data model, inference paths)
-are on [System Design](./system-design). The diagram below shows how a request
-goes through the gateway to the replicas of `logos-webservice`:
+are on [System Design](./system-design). The diagram shows how Traefik routes inference and management requests to separate services.
 
 <img
   src={useBaseUrl('/img/architecture.svg')}
-  alt="Request routing: clients, gateway, load-balanced logos-webservice replicas with Valkey, cloud provider, logos-orchestrator and GPU worker nodes"
+  alt="Traefik routes inference to Go gateway replicas and management traffic to the web service. Each gateway can call a cloud provider or the orchestrator."
   style={{width: '100%', height: 'auto'}}
 />
 
@@ -79,23 +84,12 @@ This design has three properties:
   It does not need an inbound port, so a worker behind a NAT or a firewall
   works without a change. All control messages (sleep, wake, calibrate, lane
   changes) use this connection.
-- **The client sees one domain.** Traefik routes by path on the default HTTPS
-  port. Public inference (`/v1`, `/openai`, `/jobs`) and admin API (`/api`, …)
-  go to the web service. A small set of logosnode control routes need the live
-  worker registry, so they stay on the orchestrator. The UI serves all other
-  paths.
-- **Replicated deployments give more resilience.** Logos can run more than one
-  replica of `logos-webservice`. Traefik balances the requests between the
-  replicas. If a replica stops, or if a deployment replaces it, then the other
-  replicas accept the new requests. The replicas need Valkey (`logos-redis`), because
-  they share the cloud RPM and TPM limits there. The web service sends a cloud
-  request directly to the cloud provider. The orchestrator is not in this
-  path. Thus the cloud models stay available when a replica fails. A stream
-  that is open on the failed replica stops. The web service sends local and
-  mixed requests through a proxy to `logos-orchestrator`. Keep one instance of
-  the orchestrator. To set the number of replicas, use
-  `LOGOS_WEBSERVICE_REPLICAS` in the `.env` file of the core node (see
-  [inference gateway replicas](../deployment.md#inference-gateway-replicas)).
+- **The client sees one domain.** Traefik routes `/v1`, `/openai` and `/jobs` to the inference gateway.
+  Management requests go to the web service. Worker control routes that need the live registry go to the orchestrator.
+- **Inference replicas share traffic.** Traefik distributes requests across `logos-gateway` replicas.
+  The replicas share their cloud rate limits in Valkey. If a replica stops, its open streams end.
+  The remaining replicas accept new requests. Set `LOGOS_GATEWAY_REPLICAS` in the core node's `.env` file.
+  See [inference gateway replicas](../deployment.md#inference-gateway-replicas).
 
 ## Glossary
 
@@ -109,7 +103,7 @@ This design has three properties:
 | **Policy** | An optional routing profile selected on a request. It can further restrict eligible deployments or set scheduling preferences. |
 | **Team** | A group of users. API keys and budgets belong to teams. The team privacy setting bounds all model and provider grants for every key. |
 | **API key** | A secret that a client uses to call the Logos API. An API key belongs to a team. By default, it has the model permissions of the team. An API key with custom permissions has its own model permissions, and these can include models that the team permissions do not include. An API key can have a fixed queue priority. |
-| **Inference gateway** | The web service path that ends `/v1`, `/openai`, and `/jobs`. It does authentication and budget checks. Then it sends the request directly to the cloud or through a proxy to the orchestrator. |
+| **Inference gateway** | The Go service that receives public inference requests. It checks API keys and sends requests to a cloud provider or the orchestrator. |
 | **Batch** | An OpenAI Batch API job (`/v1/batches`). It is many requests in one `.jsonl` upload. These requests can wait for the result. See [batch processing](../batch-processing.md). |
 | **Agent session** | One run of a coding agent in an isolated container. The agent runner starts the run from a task (usually a GitHub issue or pull request). |
 | **Calibration** | The measurement by the worker of the GPU memory that each model needs when it is loaded and when it sleeps. The capacity planner uses the profiles. |

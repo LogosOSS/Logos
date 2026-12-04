@@ -8,8 +8,9 @@
 
 | Directory | Stack | Role |
 |-----------|-------|------|
-| `logos-orchestrator/` | Python 3.13, FastAPI, `uv` | Core proxy: auth, classification, scheduling, provider routing, request logging. See its own `AGENTS.md`. |
-| `logos-webservice/` | Java 25, Spring Boot, Maven | Admin/management REST API **and** public inference gateway (`/v1`, `/openai`, `/jobs`). **Owns the Postgres schema** via Liquibase. See its own `AGENTS.md`. |
+| `logos-orchestrator/` | Python 3.13, FastAPI, `uv` | Local GPU scheduling, automatic model selection, worker routing and request logging. See its own `AGENTS.md`. |
+| `logos-webservice/` | Java 25, Spring Boot, Maven | Admin/management REST API. **Owns the Postgres schema** via Liquibase. See its own `AGENTS.md`. |
+| `logos-gateway/` | Go | Public inference API for `/v1`, `/v2`, `/openai`, `/jobs` and native inference endpoints, including cloud admission, relay and billing. |
 | `logos-ui/` | Angular 22, npm | Web application for teams, keys, models, stats. See its own `AGENTS.md`. |
 | `logos-workernode/` | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, websocket bridge to the orchestrator. See its own `AGENTS.md`. |
 | `logos-agent/` | Python, FastAPI | Runs coding agents in isolated containers on spare serving capacity. See its own `AGENTS.md` and `README.md`. |
@@ -30,7 +31,7 @@ The Postgres schema is owned by `logos-webservice` and migrated via Liquibase ch
 
 ### Cloud requests stay in the gateway
 
-Cloud named-model requests are served by the `logos-webservice` gateway, never via the orchestrator (deliberate architecture decision). Implement cloud-specific needs in the gateway; do not add orchestrator routes for cloud traffic.
+An explicitly named cloud model must work with the orchestrator stopped. The public Go gateway owns the cloud request, including provider selection among authorized deployments, spend limits, forwarding, streaming and settlement. The orchestrator owns local GPU scheduling. When the caller leaves the model unspecified or requests a virtual `logos-v*` model, the orchestrator may select and invoke a cloud deployment. This is the deliberate exception. It checks admission for that specific provider only on selection. An idle orchestrator and local inference must not poll cloud limits.
 
 ### Entity hierarchy
 
@@ -73,6 +74,12 @@ This section is a behavioral rule, not a technical control — the repository ca
 - Keep comments, docstrings, and test names focused on current behavior and implementation constraints; leave out issue and PR history.
 - Never disclose real provider or worker names, hostnames, aliases, or deployment IDs in source, comments, tests, documentation, commits, screenshots, or GitHub issue and PR text or discussions. Use synthetic labels and IDs, including in performance examples.
 - Pre-commit hooks (autoflake, isort, black 120 cols, flake8) gate Python code — see `README.md` for setup and manual runs.
+
+### Notifications
+
+- Use a bold title for every notification. Keep the inbox preview under three lines, including its title, and keep destination links visible. Put longer explanations in the details.
+- Clicking anywhere on a notification marks it as read for the current user. This includes the title, icon, body, whitespace and destination link. Preserve keyboard access and normal link navigation.
+- Keep notifications in the inbox history. Do not offer a cancel or dismiss action. When the underlying condition is resolved, automatically mark the obsolete notification as read for every affected recipient, including users who were offline. For role-bound tasks, completion by one person resolves the task for the role. Opening a notification alone only marks it read for that person.
 
 ### Dependencies
 

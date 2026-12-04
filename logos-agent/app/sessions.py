@@ -48,6 +48,7 @@ from . import (
     repository_context,
     upstream,
     verification_scratch,
+    worker_runtime,
 )
 from .artifacts import read_artifact_text
 from .asyncio_tasks import cancel_and_wait
@@ -60,6 +61,7 @@ from .config import (
     REVIEWED_SHA_FILE,
     settings,
 )
+from .db import cache_volume_for
 from .schemas import TERMINAL_STATUSES, EventKind, SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -291,9 +293,13 @@ def _memory_of(session: dict[str, Any] | None) -> int:
     return int((session or {}).get("memory_mb") or settings.session_memory_mb)
 
 
+def held_memory_mb() -> int:
+    return sum(_held_memory.values())
+
+
 async def reserved_memory_mb() -> int:
     """The memory live sessions and the held containers of finished ones reserve."""
-    return await db.reserved_memory_mb(settings.session_memory_mb) + sum(_held_memory.values())
+    return await db.reserved_memory_mb(settings.session_memory_mb) + held_memory_mb()
 
 
 async def memory_admission_block(control: controls.Controls, *, override_mb: int | None = None) -> str:
@@ -343,11 +349,6 @@ async def _session_memory_mb(session_id: int) -> int | None:
     if value:
         _session_memory[session_id] = int(value)
     return value
-
-
-def cache_volume_for(workspace: dict[str, Any]) -> str:
-    """The workspace's cache volume: toolchains and downloads kept between its sessions."""
-    return f"logos_agent_cache_{workspace['name']}"
 
 
 def _proxy_url(base: str, session_id: int, token: str) -> str:
@@ -656,6 +657,7 @@ class SessionManager:
     # --- lifecycle --------------------------------------------------------
 
     async def start(self) -> None:
+        await worker_runtime.bind_engine()
         # The session network is internal: no external egress at all, so the
         # only peer an agent container can reach is the model gateway that
         # sits on the same network. The egress network exists for the
@@ -679,9 +681,17 @@ class SessionManager:
         await cancel_and_wait(self._memory_task)
         await cancel_and_wait(self._maintenance_task)
         await cancel_and_wait(self._github_broker_task)
-        await self._stand_down()
-        for task in list(self._supervisors.values()):
+        passes = list(self._requested_passes)
+        for task in passes:
             task.cancel()
+        await asyncio.gather(*passes, return_exceptions=True)
+        await self._stand_down()
+        supervisors = list(self._supervisors.values())
+        for task in supervisors:
+            task.cancel()
+        # The next worker may acquire the installation lock as soon as stop
+        # returns. Finish removing interrupted helpers before that handover.
+        await asyncio.gather(*supervisors, return_exceptions=True)
         await db.dispose()
 
     async def _stand_down(self) -> None:
@@ -807,10 +817,21 @@ class SessionManager:
             else:
                 await self._remove_recovered_leftover(container["Id"], active_session=sid in active_ids)
 
+        unstarted = []
         for status, session in occupying:
             sid = session["id"]
             container = live.pop(sid, None)
             if container is None:
+                if (
+                    status is SessionStatus.STARTING
+                    and worker_runtime.active()
+                    and not (state_dir(sid) / "agent-create-intent").exists()
+                ):
+                    # The claim can commit before the worker receives its reply.
+                    # Only preparation may have run. Recover the same assignment
+                    # after adopting all the other containers on this engine.
+                    unstarted.append(session)
+                    continue
                 if status is SessionStatus.FINALIZING:
                     # The agent already exited cleanly — finalizing is only
                     # ever claimed on a clean exit — and the restart killed
@@ -908,6 +929,12 @@ class SessionManager:
                 # finalizing edge.
                 _, exit_code = await docker_engine.container_state(container_id)
                 await self._settle(sid, exit_code=exit_code, error=None)
+
+        if any(not inference_settings.is_remote(session) for session in unstarted):
+            # A fresh worker process has no cached local model policy yet.
+            await model_policy.refresh()
+        for session in unstarted:
+            await self._launch(session)
 
     @staticmethod
     async def _remove_recovered_leftover(container_id: str, *, active_session: bool) -> None:
@@ -1866,6 +1893,11 @@ class SessionManager:
                 grant_env = {"inference_grant": grant}
                 network = {"network": inference_settings.remote_network()}
 
+            if worker_runtime.active():
+                # Recovery may replay an interrupted checkout, but once Docker
+                # could have run the agent a missing container is ambiguous.
+                # Preserve this runner-owned marker across worker restarts.
+                worker_runtime.mark_agent_creation(state_dir(sid))
             container_id = await docker_engine.create_session_container(
                 name=container_name(sid),
                 image=settings.workspace_image,
@@ -2454,9 +2486,12 @@ class SessionManager:
         if no_checkout:
             pass
         elif is_analysis and team_repo_id is not None:
-            from . import repo_credentials
+            from . import repo_credentials, worker_rpc
 
-            pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
+            if worker_rpc.enabled:
+                pem = await repo_credentials.analysis_checkout_key(int(session["id"]))
+            else:
+                pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
             if pem:
                 env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
                 key_runner_path = state_dir(int(session["id"])) / "deploy_key"
@@ -3246,7 +3281,9 @@ class SessionManager:
             # that blinked, which the next pass tries again.
             await self._checks_settled(int(session["id"]))
 
-    async def take_up_again(self, session: dict[str, Any], *, by: str = "the runner", note: str = "") -> int | None:
+    async def take_up_again(
+        self, session: dict[str, Any], *, by: str = "the runner", note: str = "", wake_scheduler: bool = True
+    ) -> int | None:
         """Queue this session's work once more, from where it came from.
 
         The same task, workspace, branch, thread and urgency; a new row, so
@@ -3256,6 +3293,12 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
+        from . import worker_rpc
+
+        if worker_rpc.enabled:
+            from .worker_store import retry_session
+
+            return await retry_session(int(session["id"]), note)
         if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
@@ -3304,7 +3347,8 @@ class SessionManager:
             return None
         await db.add_event(new_id, EventKind.STATUS, {"status": "queued", "retry_of": session.get("id")})
         logger.info("session %s queued as another attempt at %s", new_id, ref or session.get("id"))
-        self.request_scheduler_pass()
+        if wake_scheduler:
+            self.request_scheduler_pass()
         return new_id
 
     async def _react(self, session: dict[str, Any] | None, content: str) -> None:
@@ -3537,6 +3581,12 @@ class SessionManager:
         for workspace in disposable:
             name, volume = workspace.get("name"), workspace.get("volume_name")
             if await self._still_wanted(workspace):
+                continue
+            if worker_runtime.active():
+                # Core retires this exact volume generation under the queue
+                # lock. The worker's cleanup loop retries its removal.
+                if await db.archive_workspace(int(workspace["id"]), expected_volume=volume):
+                    logger.info("retired finished workspace '%s' and queued its volumes for removal", name)
                 continue
             # The volume goes first, the row is retired second: a failure in
             # between leaves the workspace un-archived, so the next sweep

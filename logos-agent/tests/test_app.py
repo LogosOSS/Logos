@@ -8,9 +8,9 @@ tests import the app and inspect what it built.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from app import main
@@ -72,6 +72,14 @@ def test_openapi_schema_generates(routes):
     assert "/sessions" in schema["paths"]
 
 
+def _worker(monkeypatch, budget=8192, *, healthy=True):
+    from app.worker_control import Resources, Status
+
+    resources = Resources(max_parallel=2, session_memory_mb=2048, budget_mb=budget, host_mb=8192)
+    status = Status("dev-runner", datetime.now(timezone.utc), healthy, resources)
+    monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=status))
+
+
 class TestScreenshotContainment:
     """What the screenshot route may hand out.
 
@@ -89,6 +97,7 @@ class TestScreenshotContainment:
         from app import sessions
 
         monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
+        monkeypatch.setattr(main.db, "get_session", AsyncMock(return_value={"id": 7, "worker_id": None}))
 
     @staticmethod
     async def _body(response) -> bytes:
@@ -279,7 +288,10 @@ class TestTheEndpointsThatCombineModules:
         monkeypatch.setattr(model_policy, "_current", await policy())
         monkeypatch.setattr(capacity, "read_load", reading)
 
+        _worker(monkeypatch)
+        monkeypatch.setattr(db, "reserved_memory_mb", AsyncMock(return_value=2048))
         state = await main.get_capacity()
+        assert "dev-runner online, last contact" in state.reason
 
         assert state.sessions_running == 1 and state.sessions_queued == 2
         assert state.may_start is True
@@ -382,10 +394,8 @@ class TestRunningWorkAgain:
         assert created[0]["priority"] == 80
 
     async def test_a_manual_override_is_kept_when_an_operator_retries(self, monkeypatch):
-        from app import memory_budget
-
         created = self.install(monkeypatch, memory_override_mb=6144)
-        monkeypatch.setattr(memory_budget, "current", lambda: memory_budget.Budget(8192, 16384, "test"))
+        _worker(monkeypatch)
         await main.retry_session(20, principal=_principal())
         assert created[0]["memory_override_mb"] == 6144
 
@@ -540,91 +550,34 @@ class TestWhatEverySessionIsTold:
         assert written[0][0] == ""
 
 
-class TestTheSchedulerPassAnEndpointStarts:
-    """Changing the controls or creating a session runs a pass right away.
+@pytest.mark.parametrize("no_push", [False, True])
+async def test_core_accepts_new_sessions_into_an_offline_queue(monkeypatch, no_push):
+    from app import db, model_policy, sessions
+    from app.schemas import SessionCreate
 
-    The pass runs in the background, and the manager holds its task until it
-    finishes: the event loop keeps only a weak reference to a task.
-    """
-
-    def install(self, monkeypatch):
-        from app import sessions
-
-        passes: list[asyncio.Task] = []
-        release = asyncio.Event()
-
-        async def scheduler_pass():
-            passes.append(asyncio.current_task())
-            await release.wait()
-
-        monkeypatch.setattr(sessions.manager, "scheduler_pass", scheduler_pass)
-        return passes, release
-
-    async def assert_one_held_pass(self, passes, release):
-        from app import sessions
-
-        await asyncio.sleep(0)
-        assert len(passes) == 1
-        assert passes[0] in sessions.manager._requested_passes
-        release.set()
-        await passes[0]
-        assert passes[0] not in sessions.manager._requested_passes
-
-    async def test_changing_the_controls_runs_a_pass(self, monkeypatch):
-        from app import controls
-        from app.schemas import ControlUpdate
-
-        passes, release = self.install(monkeypatch)
-
-        async def current():
-            return controls.Controls()
-
-        monkeypatch.setattr(controls, "current", current)
-
-        await main.update_controls(ControlUpdate(), principal=_principal())
-
-        await self.assert_one_held_pass(passes, release)
-
-    @pytest.mark.parametrize("no_push", [False, True])
-    async def test_creating_a_session_runs_a_pass(self, monkeypatch, no_push):
-        from app import db, memory_budget, model_policy
-        from app.schemas import SessionCreate
-
-        passes, release = self.install(monkeypatch)
-
-        async def get_workspace(_workspace_id):
-            return {"id": 3}
-
-        async def refresh():
-            return SimpleNamespace(allows=lambda _model: True)
-
-        async def create_session(**kwargs):
-            assert kwargs["no_push"] is no_push
-            assert kwargs["memory_override_mb"] == 6144
-            return 21
-
-        async def get_session(session_id):
-            return {**TestRunningWorkAgain.ROW, "id": session_id, "status": "queued"}
-
-        monkeypatch.setattr(db, "get_workspace", get_workspace)
-        monkeypatch.setattr(model_policy, "refresh", refresh)
-        monkeypatch.setattr(db, "create_session", create_session)
-        monkeypatch.setattr(db, "get_session", get_session)
-        monkeypatch.setattr(main, "_summary_fields", lambda row: dict(row))
-
-        monkeypatch.setattr(memory_budget, "current", lambda: memory_budget.Budget(8192, 8192, "test"))
-        await main.create_session(
-            SessionCreate(
-                workspace_id=3,
-                task="Check the flaky test",
-                no_push=no_push,
-                open_pull_request=not no_push,
-                memory_override_mb=6144,
-            ),
-            principal=_principal(),
-        )
-
-        await self.assert_one_held_pass(passes, release)
+    monkeypatch.setattr(main.worker_control, "status", AsyncMock(return_value=None))
+    create = AsyncMock(return_value=21)
+    scheduler = AsyncMock()
+    row = {**TestRunningWorkAgain.ROW, "id": 21, "status": "queued"}
+    monkeypatch.setattr(db, "get_workspace", AsyncMock(return_value={"id": 3}))
+    monkeypatch.setattr(model_policy, "refresh", AsyncMock(return_value=SimpleNamespace(allows=lambda _: True)))
+    monkeypatch.setattr(db, "create_session", create)
+    monkeypatch.setattr(db, "get_session", AsyncMock(return_value=row))
+    monkeypatch.setattr(sessions.manager, "scheduler_pass", scheduler)
+    result = await main.create_session(
+        SessionCreate(
+            workspace_id=3,
+            task="Check the flaky test",
+            no_push=no_push,
+            open_pull_request=not no_push,
+            memory_override_mb=4096,
+        ),
+        principal=_principal(),
+    )
+    assert result.status == "queued" and result.worker_id is None
+    assert create.call_args.kwargs["no_push"] is no_push
+    assert create.call_args.kwargs["memory_override_mb"] == 4096
+    scheduler.assert_not_called()
 
 
 @pytest.mark.parametrize("option,value", [("open_pull_request", True), ("screenshot_paths", ["/models"])])
@@ -660,7 +613,6 @@ async def test_legacy_deploy_flag_is_rejected_only_when_true(monkeypatch):
     monkeypatch.setattr(main.db, "get_session", AsyncMock(return_value=row))
     monkeypatch.setattr(main.model_policy, "refresh", AsyncMock(return_value=SimpleNamespace(allows=lambda _: True)))
     monkeypatch.setattr(main, "_summary_fields", dict)
-    monkeypatch.setattr(main.manager, "request_scheduler_pass", lambda: None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
         body = {"workspace_id": 3, "task": "Check the existing module", "screenshot_paths": ["/models"]}
         refused = await client.post("/sessions", json={**body, "deploy_to_dev": True})
@@ -715,17 +667,13 @@ def test_rejects_invalid_manual_memory_values(value):
         SessionCreate(workspace_id=3, task="Fix the flaky test", memory_override_mb=value)
 
 
-@pytest.mark.parametrize(("budget", "status_code"), [(None, 409), (4096, 422)])
-async def test_cannot_queue_manual_memory_without_a_sufficient_budget(monkeypatch, budget, status_code):
-    from app import memory_budget
+async def test_manual_memory_must_fit_the_connected_worker(monkeypatch):
     from app.schemas import SessionCreate
 
-    monkeypatch.setattr(
-        memory_budget, "current", lambda: None if budget is None else memory_budget.Budget(budget, 8192, "test")
-    )
+    _worker(monkeypatch, 4096)
     with pytest.raises(HTTPException) as exc:
         await main.create_session(
             SessionCreate(workspace_id=3, task="Fix the flaky test", memory_override_mb=6144),
             principal=_principal(),
         )
-    assert exc.value.status_code == status_code
+    assert exc.value.status_code == 422

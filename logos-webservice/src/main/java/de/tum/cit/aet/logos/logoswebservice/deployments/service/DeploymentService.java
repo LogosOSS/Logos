@@ -202,11 +202,16 @@ public class DeploymentService {
         if (all.stream().noneMatch(deployer -> deployer.getKind() == DeployerKind.core)) {
             return "No core deployer is set up yet. The core deployer goes first.";
         }
+        if (all.stream().noneMatch(deployer -> deployer.getKind() == DeployerKind.agent_worker)
+                && (properties.agentWorkerRequired() || deployers.hasRegisteredAgentWorker())) {
+            return "The dedicated agent worker requires an agent-worker deployer. Add it on the Deployments page.";
+        }
         for (Deployer deployer : all) {
-            if (deployer.getKind() == DeployerKind.core && !deployers.isOnline(deployer, now)) {
+            if (deployer.getKind() != DeployerKind.worker && !deployers.isOnline(deployer, now)) {
+                String role = deployer.getKind() == DeployerKind.core ? "core" : "agent-worker";
                 return deployer.getLastSeenAt() == null
-                    ? "The core deployer " + deployer.getName() + " has not connected yet."
-                    : "The core deployer " + deployer.getName() + " was last seen "
+                    ? "The " + role + " deployer " + deployer.getName() + " has not connected yet."
+                    : "The " + role + " deployer " + deployer.getName() + " was last seen "
                         + minutesSince(deployer.getLastSeenAt(), now) + " min ago.";
             }
         }

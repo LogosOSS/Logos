@@ -121,9 +121,15 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
+  - package-ecosystem: "cargo"
+    directory: "/benchmarks/aisim"
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-dependencies
+
   - package-ecosystem: "docker"
     directories:
       - "/agent-gateway"
+      - "/benchmarks/aisim"
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"

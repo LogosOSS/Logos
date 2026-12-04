@@ -137,9 +137,13 @@ dir="$WORK/modelexpress"
 mkdir -p "$dir"
 cp "$WORKERNODE/requirements-modelexpress.txt" "$dir/"
 cat "$WORK/image/image.in" "$WORK/image/requirements.txt" > "$dir/worker-inputs.txt"
-sed -nE '/^protobuf==/!s/^([a-zA-Z0-9._-]+==[^ ]+) .*/\1/p' "$WORK/image/out.lock" > "$dir/base-constraints.txt"
+awk '
+  /^protobuf(==| @ )/ { next }
+  /^[a-zA-Z0-9._-]+==/ { print $1 }
+  /^[a-zA-Z0-9._-]+ @ / { print $1, $2, $3 }
+' "$WORK/image/out.lock" > "$dir/base-constraints.txt"
 omit_base=()
-while IFS= read -r pin; do
+while read -r pin _; do
   omit_base+=(--no-emit-package "${pin%%==*}")
 done < "$dir/base-constraints.txt"
 compile "$WORKERNODE/requirements-modelexpress.lock" "$dir" \
