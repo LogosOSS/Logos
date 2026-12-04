@@ -283,3 +283,19 @@ func TestGuideLLMScenarioKeepsTLSAndWorkerAffinityOnOneOrigin(t *testing.T) {
 		t.Fatal("incorrect private cloud transport")
 	}
 }
+
+func TestBenchmarkFailurePreservesOnlyExplicitNightlyCapacityDenials(t *testing.T) {
+	for _, tc := range []struct {
+		cause error
+		want  any
+	}{
+		{fmt.Errorf("configure lane: %w", refused{"nightly_gpu_budget", "node capacity unavailable"}), "nightly_gpu_budget"},
+		{refused{"invalid_request", "invalid setting"}, nil},
+		{errors.New("nightly_gpu_budget"), nil},
+	} {
+		failure := benchmarkFailure("model", "automatic", data{}, "safe diagnostic", tc.cause)
+		if failure["reason_code"] != tc.want || failure["details"] != "safe diagnostic" {
+			t.Fatal(failure)
+		}
+	}
+}

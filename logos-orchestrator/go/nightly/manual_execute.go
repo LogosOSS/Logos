@@ -288,11 +288,20 @@ func (a *API) executeBenchmark(id int64, req runRequest, j *manualJob) {
 			backend = "Worker automatic selection"
 		}
 		out["stage"] = "failed"
-		out["failure"] = data{"model": j.target.Name, "attention_backend": backend, "settings": safeObject(settings), "details": message}
+		out["failure"] = benchmarkFailure(j.target.Name, backend, settings, message, e)
 		raw, _ := json.Marshal(out)
 		_, _ = a.DB.ExecContext(cleanup, `UPDATE jobs SET status='failed',error_message=$2,result_payload=$3::jsonb,updated_at=now() WHERE id=$1 AND environment='model-provider-benchmark' AND status IN('pending','running')`, id, message, string(raw))
 	}
 }
+func benchmarkFailure(model, backend string, settings data, message string, cause error) data {
+	failure := data{"model": model, "attention_backend": backend, "settings": safeObject(settings), "details": message}
+	var denial refused
+	if errors.As(cause, &denial) && denial.reason == "nightly_gpu_budget" {
+		failure["reason_code"] = denial.reason
+	}
+	return failure
+}
+
 func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runSettings, base string, h http.Header, progress data, final bool) error {
 	if e := a.setStage(ctx, id, "preparing_worker", progress, s.Samples); e != nil {
 		return e
@@ -557,6 +566,9 @@ func (a *API) prepareBenchmark(ctx context.Context, j *manualJob, s runSettings,
 		return e
 	}
 	if !frame.Success {
+		if j.baseline != nil && frame.Reason == "nightly_gpu_budget" {
+			return refused{frame.Reason, frame.Error}
+		}
 		return errors.New("Worker refused the requested vLLM configuration")
 	}
 	var result data
