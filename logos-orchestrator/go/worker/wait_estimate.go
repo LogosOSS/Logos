@@ -3,6 +3,7 @@ package worker
 import (
 	"math"
 	"slices"
+	"time"
 )
 
 type Readiness struct {
@@ -23,7 +24,7 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 	}
 	var parallel, queued, running, accepted, service float64
 	for _, l := range s.warm.lanes {
-		if l.model != model {
+		if l.model != model || s.residency.blocked(l.id) {
 			continue
 		}
 		parallel += l.parallel
@@ -54,7 +55,20 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 	}
 	p := s.coldPlan(model)
 	if p == nil {
-		return Readiness{}, false
+		proposal := r.reclaim(s, model, time.Now(), true)
+		if proposal == nil {
+			return Readiness{}, false
+		}
+		seconds, tier, warmth := 48., "cold_reclaim", -1
+		for _, l := range s.residency.rows {
+			if l.Model == model && l.Sleep == "sleeping" {
+				seconds, tier, warmth = 5.5, "sleeping_reclaim", 0
+			}
+		}
+		if l, ok := s.residency.lane(proposal.lane); ok && busyLane(s, l) {
+			seconds += 27
+		}
+		return Readiness{seconds + 3*float64(depth), tier, warmth}, true
 	}
 	estimate := Readiness{45, "cold", -1}
 	if p.action == "wake_lane" {

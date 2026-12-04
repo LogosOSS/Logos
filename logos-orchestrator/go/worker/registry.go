@@ -45,6 +45,8 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	planner                      residencyPolicy
+	demand                       map[string]*modelDemand
 	prefix                       prefixCache
 	hints                        map[string]warmHint
 	tracked                      map[string]*ScheduledRequest
@@ -72,6 +74,8 @@ type Registry struct {
 }
 
 type session struct {
+	extra         *coldProposal
+	residency     residencyState
 	cold          *coldProposal
 	coldCache     coldCache
 	warm          warmState
@@ -121,6 +125,7 @@ type Frame struct {
 func NewRegistry(stale time.Duration) *Registry {
 	r := &Registry{StreamLimits: DefaultStreamLimits(), tickets: make(map[string]ticket), sessions: make(map[int64]*session), stale: stale}
 	r.configureCold()
+	r.planner = newResidencyPolicy()
 	r.prefix.disabled = prefixDisabled()
 	return r
 }
@@ -247,6 +252,9 @@ func (r *Registry) Serve(ctx context.Context, conn *websocket.Conn, a Admission)
 		return err
 	}
 	defer r.detach(s)
+	if r.ColdGuards != nil && !r.coldDisabled {
+		go r.residencyLoop(s)
+	}
 	if r.Profiles != nil {
 		go r.pushUpdates(s)
 		go r.storeUpdates(s)
@@ -327,6 +335,7 @@ func (r *Registry) receive(s *session, f Frame) error {
 			s.HasStatus = true
 			s.statuses++
 			s.warm.observe(s.Runtime)
+			s.residency.observe(s, time.Now())
 			for model := range r.hints {
 				r.considerHintLocked(model)
 			}

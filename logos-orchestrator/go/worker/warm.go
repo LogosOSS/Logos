@@ -146,7 +146,7 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 			continue
 		}
 		for _, l := range s.warm.lanes {
-			if l.model != model || s.cold != nil && s.cold.lane == l.id {
+			if l.model != model || s.cold != nil && s.cold.lane == l.id || s.residency.blocked(l.id) {
 				continue
 			}
 			fresh := s.warm.fresh[l.id]
@@ -179,6 +179,7 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	chosen.warm.turns[best.lane] = turn
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
+	r.recordUseLocked(chosen, best.lane, model, time.Now())
 	return &WarmLease{Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
 }
 

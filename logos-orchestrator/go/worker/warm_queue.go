@@ -24,6 +24,7 @@ func (p QueuePriority) before(other QueuePriority) bool {
 }
 
 type warmWaiter struct {
+	arrived   time.Time
 	preferred int64
 	ctx       context.Context
 	providers []int64
@@ -90,7 +91,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 			return lease, nil
 		}
 	}
-	w := &warmWaiter{ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
+	w := &warmWaiter{arrived: time.Now(), ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
 	r.enqueueWarm(model, w)
 	for {
 		r.dispatchWarm(model)

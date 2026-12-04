@@ -15,6 +15,9 @@ type coldProposal struct {
 }
 
 type coldProfile struct {
+	SleepL1      *float64 `json:"sleep_l1_transient_host_ram_mb"`
+	SleepL2      *float64 `json:"sleep_l2_transient_host_ram_mb"`
+	HostResidual float64  `json:"host_ram_residual_mb"`
 	Source       string   `json:"residency_source"`
 	Engine       string   `json:"engine"`
 	Base         float64  `json:"base_residency_mb"`
@@ -51,6 +54,11 @@ type coldGPU struct {
 	headroom, free float64
 }
 type coldLane struct {
+	VRAM         float64        `json:"effective_vram_mb"`
+	Host         float64        `json:"host_ram_mb"`
+	SleepEnabled bool           `json:"sleep_mode_enabled"`
+	Static       bool           `json:"is_static"`
+	Config       map[string]any `json:"lane_config"`
 	laneTelemetry
 	GPUs      string `json:"gpu_devices"`
 	Effective string `json:"effective_gpu_devices"`
@@ -65,7 +73,9 @@ type coldDevices struct {
 
 // Plan only non-disruptive actions. Other models' residents, changing GPU
 // allocations and failed lanes keep their existing placement and lane IDs.
-func planCold(s *session, model string) *coldProposal {
+func planCold(s *session, model string) *coldProposal { return planPlacement(s, model, false) }
+
+func planPlacement(s *session, model string, replica bool) *coldProposal {
 	if !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) {
 		return nil
 	}
@@ -99,10 +109,51 @@ func planCold(s *session, model string) *coldProposal {
 	if json.Unmarshal(s.Runtime["devices"], &summary) != nil || summary.Mode != "nvidia" || summary.Telemetry != nil && !*summary.Telemetry || len(summary.Devices) == 0 {
 		return nil
 	}
-	if len(rows) > 0 {
-		return summary.wakePlan(model, rows, profile, mem)
+	return availablePlacement(s.Runtime, summary, rows, model, profile, mem, replica)
+}
+
+func availablePlacement(runtime map[string]json.RawMessage, summary coldDevices, rows []coldLane, model string, profile coldProfile, mem float64, replica bool) *coldProposal {
+	same := false
+	var targets []coldLane
+	for _, l := range rows {
+		if l.Model == model && replica && l.Sleep != "sleeping" && !l.Cold && l.Transition == "" && (l.State == "loaded" || l.State == "running") {
+			same = true
+			continue
+		}
+		if l.Model == model {
+			targets = append(targets, l)
+			continue
+		}
+		// Without a known placement or during a transition the snapshot cannot
+		// prove that adding a neighbour is safe.
+		if l.ID == "" || l.Model == "" || l.Transition != "" || l.State == "starting" || cmp.Or(l.Occupied, l.Effective, l.GPUs) == "" {
+			return nil
+		}
 	}
-	return summary.loadPlan(s.Runtime, model, profile, mem)
+	if len(targets) > 0 {
+		return summary.wakePlan(model, targets, profile, mem)
+	}
+	var limit int
+	_ = json.Unmarshal(runtime["max_lanes"], &limit)
+	if limit > 0 && len(rows) >= limit {
+		return nil
+	}
+	p := summary.loadPlan(runtime, model, profile, mem)
+	if p != nil && replica && same {
+		base := p.lane
+		for i := 2; ; i++ {
+			id := base + "-" + strconv.Itoa(i)
+			if !slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == id }) {
+				p.lane = id
+				p.params["lane_id"] = id
+				return p
+			}
+		}
+	}
+	if p != nil && slices.ContainsFunc(rows, func(l coldLane) bool { return l.ID == p.lane }) {
+		return nil
+	}
+	return p
 }
 
 func (summary coldDevices) wakePlan(model string, rows []coldLane, profile coldProfile, mem float64) *coldProposal {
@@ -228,7 +279,7 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, model st
 	for i, id := range ids {
 		devices[i] = strconv.Itoa(id)
 	}
-	id := "planner-" + strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(model)
+	id := "planner-" + laneIDSuffix(model)
 	return &coldProposal{"add_lane", model, id, map[string]any{"model": model, "lane_id": id, "vllm": true, "gpu_devices": strings.Join(devices, ","), "vllm_config": kv}}
 }
 
@@ -320,4 +371,8 @@ func (p coldProfile) kvConfig(available float64) (map[string]any, bool) {
 		result["max_model_len"] = best.Context
 	}
 	return result, true
+}
+
+func laneIDSuffix(model string) string {
+	return strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(model)
 }

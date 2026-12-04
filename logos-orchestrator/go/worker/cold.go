@@ -72,7 +72,7 @@ func (r *Registry) startColdLocked(model string, w *warmWaiter) {
 	var chosen *session
 	for _, id := range w.providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.cold != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
+		if err != nil || !s.HasStatus || s.cold != nil || s.residency.action != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
 			continue
 		}
 		p := s.coldPlan(model)
@@ -100,6 +100,9 @@ func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
 	if r.sessions[s.Provider] != s || s.cold != p || s.calibrating || !slices.Contains(s.Capabilities, p.model) || r.cordonedLocked(s.Provider) || !s.warm.healthy {
 		return false
 	}
+	if s.extra == p {
+		return r.stillWantsReplica(s, p)
+	}
 	if !r.hintWantsLocked(p, s.Provider) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
 		return false
 	}
@@ -117,6 +120,9 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 			return
 		}
 		s.cold = nil
+		if s.extra == p {
+			s.extra = nil
+		}
 		if fail && r.sessions[s.Provider] == s {
 			cool := r.coldLoadDelay
 			if p.action == "wake_lane" {
@@ -140,9 +146,24 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 	action, params := p.action, p.params
 	if action == "add_lane" && r.coldApply {
 		action = "apply_lanes"
-		params = map[string]any{"lanes": []any{p.params}}
+		r.mu.Lock()
+		rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+		r.mu.Unlock()
+		if !valid {
+			fail = true
+			return
+		}
+		params = map[string]any{"lanes": rows}
 	}
-	reply, err := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool { return r.stillNeedsCold(s, p) })
+	reply, err := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool {
+		if action == "apply_lanes" {
+			rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+			if !valid || !reflect.DeepEqual(rows, params["lanes"]) {
+				return false
+			}
+		}
+		return r.stillNeedsCold(s, p)
+	})
 	if errors.Is(err, errColdSuperseded) {
 		return
 	}
@@ -187,7 +208,11 @@ func coldSeconds(key string, fallback time.Duration) time.Duration {
 	if err != nil || !(v > 0) || v > float64((1<<63-1)/time.Second) {
 		return fallback
 	}
-	return time.Duration(v * float64(time.Second))
+	value := time.Duration(v * float64(time.Second))
+	if value <= 0 {
+		return fallback
+	}
+	return value
 }
 func (r *Registry) configureCold() {
 	enable, present := os.LookupEnv("LOGOS_CAPACITY_PLANNER_ENABLED")
