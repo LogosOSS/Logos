@@ -62,33 +62,8 @@ func retryAnalysis(ctx context.Context, tx *sql.Tx, p retryParent, fromWorker bo
 			return 0, false, sessionRejection{409, "the workflow analysis scope changed"}
 		}
 		if auto {
-			days, err := strconv.Atoi(setting("LOGOS_AGENT_ANALYSIS_REFRESH_DAYS", "30"))
-			if err != nil || days < 1 || days > 36500 {
-				days = 30
-			}
-			var cycle string
-			var lastSHA *string
-			var due bool
-			err = tx.QueryRowContext(ctx, `SELECT id::text,commit_sha,coalesce(finished_at<=now()-make_interval(days=>$2),false) FROM ai_workflow_analyses WHERE team_repository_id=$1 AND status='succeeded' ORDER BY finished_at DESC NULLS LAST,id DESC LIMIT 1`, p.Team, days).Scan(&cycle, &lastSHA, &due)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && cycle != ref[4] {
-				return 0, false, sessionRejection{409, "the latest successful workflow analysis changed"}
-			}
-			if err != nil {
+			if err := validateAnalysisCycle(ctx, tx, *p.Team, ref); err != nil {
 				return 0, false, err
-			}
-			eligible := lastSHA != nil && *lastSHA != ref[2] && due
-			if ref[3] == "release" {
-				if err := tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM ai_workflow_analyses WHERE team_repository_id=$1 AND status='succeeded' AND commit_sha=$2)", p.Team, ref[2]).Scan(&eligible); err != nil {
-					return 0, false, err
-				}
-			}
-			var attempts int
-			err = tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_workflow_analyses a JOIN agent_sessions s ON s.id=a.agent_session_id WHERE a.team_repository_id=$1 AND a.automatically_queued AND s.trigger_ref LIKE 'workflow-analysis:%' AND split_part(s.trigger_ref,':',4)=$2 AND split_part(s.trigger_ref,':',3)=$3 AND ($4='release' OR (split_part(s.trigger_ref,':',5)='branch' AND split_part(s.trigger_ref,':',6)=$5))`, p.Team, ref[2], ref[1], ref[3], ref[4]).Scan(&attempts)
-			if err != nil {
-				return 0, false, err
-			}
-			if !eligible || attempts >= 3 {
-				return 0, false, sessionRejection{409, "this workflow analysis target is already covered, not due, or out of attempts"}
 			}
 		}
 	}
@@ -248,4 +223,42 @@ func scopeDigest(slug, branch string, paths []byte) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(data.String()))), nil
+}
+
+func analysisRefreshDays() int {
+	days, err := strconv.Atoi(setting("LOGOS_AGENT_ANALYSIS_REFRESH_DAYS", "30"))
+	if err != nil || days < 1 || days > 36500 {
+		return 30
+	}
+	return days
+}
+
+// Lock the linked repository before validating the GitHub observation.
+func validateAnalysisCycle(ctx context.Context, tx *sql.Tx, repo int64, ref []string) error {
+	days := analysisRefreshDays()
+	var cycle string
+	var lastSHA *string
+	var due bool
+	err := tx.QueryRowContext(ctx, `SELECT id::text,commit_sha,coalesce(finished_at<=now()-make_interval(days=>$2),false) FROM ai_workflow_analyses WHERE team_repository_id=$1 AND status='succeeded' ORDER BY finished_at DESC NULLS LAST,id DESC LIMIT 1`, repo, days).Scan(&cycle, &lastSHA, &due)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && cycle != ref[4] {
+		return sessionRejection{409, "the latest successful workflow analysis changed"}
+	}
+	if err != nil {
+		return err
+	}
+	eligible := lastSHA != nil && *lastSHA != ref[2] && due
+	if ref[3] == "release" {
+		if err := tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM ai_workflow_analyses WHERE team_repository_id=$1 AND status='succeeded' AND commit_sha=$2)", repo, ref[2]).Scan(&eligible); err != nil {
+			return err
+		}
+	}
+	var attempts int
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_workflow_analyses a JOIN agent_sessions s ON s.id=a.agent_session_id WHERE a.team_repository_id=$1 AND a.automatically_queued AND s.trigger_ref LIKE 'workflow-analysis:%' AND split_part(s.trigger_ref,':',4)=$2 AND split_part(s.trigger_ref,':',3)=$3 AND ($4='release' OR (split_part(s.trigger_ref,':',5)='branch' AND split_part(s.trigger_ref,':',6)=$5))`, repo, ref[2], ref[1], ref[3], ref[4]).Scan(&attempts)
+	if err != nil {
+		return err
+	}
+	if !eligible || attempts >= 3 {
+		return sessionRejection{409, "this workflow analysis target is already covered, not due, or out of attempts"}
+	}
+	return nil
 }

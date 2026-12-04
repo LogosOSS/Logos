@@ -25,6 +25,10 @@ func (g *gitHubClient) get(ctx context.Context, path, token string, dest any) er
 	if token == "" {
 		return errors.New("GitHub token is not configured")
 	}
+	return g.read(ctx, path, token, dest)
+}
+
+func (g *gitHubClient) read(ctx context.Context, path, token string, dest any) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com"+path, nil)
@@ -32,7 +36,9 @@ func (g *gitHubClient) get(ctx context.Context, path, token string, dest any) er
 		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("Authorization", "Bearer "+token)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	response, err := g.client.Do(req)
 	if err != nil {

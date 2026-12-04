@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	activeTriggers(context.Context) (int, error)
 	operatorRetry(context.Context, int64, string) (int64, error)
 	queueManual(context.Context, manualSession, string) (int64, error)
 	moveSession(context.Context, int64, string, string) error
@@ -56,6 +57,7 @@ type store interface {
 }
 
 type agentAPI struct {
+	triggers         pollState
 	github           gitHubClient
 	controlsCache    operatorControls
 	instructionCache instructionCache
@@ -99,6 +101,8 @@ func serve(ctx context.Context, listener net.Listener) error {
 	if !policy.OK {
 		log.Printf("Local sessions cannot start until the model policy is satisfied: %s", policy.Detail)
 	}
+	stopBackground := api.background(ctx, database{db})
+	defer stopBackground()
 	server := http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 5 * time.Second}
 	serving := make(chan error, 1)
 	go func() { serving <- server.Serve(listener) }()
@@ -157,6 +161,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = "ok"
 		}
 		respond(w, 200, map[string]any{"database": ok, "status": status})
+		return
+	}
+	if r.URL.Path == "/triggers" {
+		a.triggerStatus(w, r)
 		return
 	}
 	if r.URL.Path == "/capacity" {

@@ -138,7 +138,7 @@ func nonempty(s *string, fallback string) string {
 func (repo manualRepository) task(input string) string {
 	return fmt.Sprintf("%s\n\n%s\n\nRepository: %s\nBase branch: %s\nBuild and test command: %s\n\nRepository instructions:\n%s", strings.TrimSpace(input), strings.TrimSpace(repositoryEnvironment), nonempty(repo.Slug, ""), nonempty(repo.Branch, "main"), nonempty(repo.Verify, "(not configured)"), nonempty(repo.Instructions, "(follow the repository documentation)"))
 }
-func compatiblePin(ctx context.Context, tx *sql.Tx, s selection, repo *int64) (bool, error) {
+func compatiblePin(ctx context.Context, tx *sql.Tx, s selection, repo *int64, workflowAnalysis bool) (bool, error) {
 	if !remoteConfigured() || s.base == nil || !validProviderURL(*s.base) {
 		return false, nil
 	}
@@ -146,7 +146,7 @@ func compatiblePin(ctx context.Context, tx *sql.Tx, s selection, repo *int64) (b
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+cloudCatalogSQL+`) options(pid,provider,mid,model,url)
  WHERE options.pid=$1 AND options.mid=$2 AND options.model=$3 AND options.url=$4 AND
  ($5::bigint IS NULL OR EXISTS (SELECT 1 FROM team_repositories tr JOIN team_privacy_providers allowed ON tr.team_id=allowed.team_id
- WHERE tr.id=$5 AND tr.agent_enabled AND allowed.provider_id=options.pid)))`, s.ProviderID, s.ModelID, s.Model, s.base, repo).Scan(&allowed)
+ WHERE tr.id=$5 AND (CASE WHEN $6 THEN tr.automatic_workflow_analysis ELSE tr.agent_enabled END) AND allowed.provider_id=options.pid)))`, s.ProviderID, s.ModelID, s.Model, s.base, repo, workflowAnalysis).Scan(&allowed)
 	return allowed, err
 }
 func (d database) queueManual(ctx context.Context, in manualSession, actor string) (int64, error) {
@@ -215,7 +215,7 @@ func (d database) queueManual(ctx context.Context, in manualSession, actor strin
 		return 0, sessionRejection{409, "The Agent inference selection changed; retry with the new settings"}
 	}
 	if current.Mode == "cloud" {
-		ok, err := compatiblePin(ctx, tx, current, in.Repository)
+		ok, err := compatiblePin(ctx, tx, current, in.Repository, false)
 		if err != nil {
 			return 0, err
 		}
