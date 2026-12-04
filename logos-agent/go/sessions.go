@@ -68,7 +68,11 @@ var errUnsafeArtifact = errors.New("artifact cannot be safely read")
 // Pin each directory and match its inode to the non-symlink entry. A rename
 // between look-up and open must never redirect an operator to another session.
 func readArtifact(id int64, directories []string, name string, limit int64) ([]byte, error) {
-	root, err := os.OpenRoot(setting("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts"))
+	return readArtifactAt(setting("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts"), id, directories, name, limit)
+}
+
+func readArtifactAt(directory string, id int64, directories []string, name string, limit int64) ([]byte, error) {
+	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
 	}
