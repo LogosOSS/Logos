@@ -162,7 +162,9 @@ def healthy_worker(relay_image=RELAY_IMAGE):
     runner = f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"
     workspace = f"{REGISTRY}/logos-agent-workspace@sha256:{WORKSPACE_DIGEST}"
     items = [
-        ProjectContainer(name, container(name, health="healthy", image_ref=relay_image if name in MODEL_RELAYS else runner))
+        ProjectContainer(
+            name, container(name, health="healthy", image_ref=relay_image if name in MODEL_RELAYS else runner)
+        )
         for name in sorted(WORKER_SERVICES)
     ]
     items.append(ProjectContainer(WORKSPACE, container("init", image_ref=workspace, running=False, status="exited")))
