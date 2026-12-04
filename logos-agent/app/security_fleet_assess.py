@@ -228,14 +228,14 @@ def _fits(checkout: str | None, claims: list[tuple[int, dict]]) -> bool:
     return len(_task(checkout, claims).encode()) <= TASK_LIMIT
 
 
-def _shown(checkout: str | None, evidence: dict) -> dict | None:
+def _shown(checkout: str | None, assessment_id: int, evidence: dict) -> dict | None:
     """The evidence as the session task carries it, or None when the pair is too large even without notes.
 
     Standing facts are bounded per host, not per pair: an image on many hosts can collect more than
     the task holds. Then the largest notes are left out, counted in "omitted_notes", instead of
     failing the pair. Only the task changes; the pair keeps the fingerprint of its whole evidence.
     """
-    if _fits(checkout, [(0, evidence)]):
+    if _fits(checkout, [(assessment_id, evidence)]):
         return evidence
     notes = evidence.get("notes", [])
     by_size = sorted(notes, key=lambda note: (len(note["fact"].encode()), note["id"]))
@@ -250,11 +250,11 @@ def _shown(checkout: str | None, evidence: dict) -> dict | None:
 
     # Keeping fewer notes only shrinks the task, so search for the most that still fit.
     low, high = 0, len(notes) - 1
-    if not _fits(checkout, [(0, keeping(0))]):
+    if not _fits(checkout, [(assessment_id, keeping(0))]):
         return None
     while low < high:
         middle = (low + high + 1) // 2
-        if _fits(checkout, [(0, keeping(middle))]):
+        if _fits(checkout, [(assessment_id, keeping(middle))]):
             low = middle
         else:
             high = middle - 1
@@ -307,7 +307,7 @@ async def queue_batch(batch: dict) -> None:
             evidence = await pair_evidence(conn, row["advisory_id"], row["package"], row["installed_version"])
             if not evidence["subjects"]:
                 continue
-            fitted = _shown(checkout, evidence)
+            fitted = _shown(checkout, row["id"], evidence)
             if fitted is None:
                 too_large.append(row["id"])
             elif _fits(checkout, [*shown, (row["id"], fitted)]):

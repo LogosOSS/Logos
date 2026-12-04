@@ -191,3 +191,28 @@ def test_task_keeps_non_ascii_text_unescaped_and_names_only_partial_note_hosts()
     assert "Größere Änderungen" in task
     assessment = json.loads(task.split(SNAPSHOT)[1])["assessments"][0]
     assert assessment["notes"] == [{"id": 1, "hosts": ["a.example.org"]}, {"id": 2}]
+
+
+def test_trimmed_notes_fit_with_the_real_assessment_id(monkeypatch):
+    from app import security_fleet_assess
+    from app.security_fleet_assess import _fits, _shown, _task
+
+    host = {"key": "a.example.org", "kind": "vm", "groups": {}, "os": {}, "kernel": None, "containers": []}
+    evidence = {
+        "advisory_id": "CVE-2026-0001",
+        "package": "libc",
+        "installed_version": "1.0",
+        "known_exploited": False,
+        "advisory": {"title": None, "description": None},
+        "answers": [],
+        "notes": [{"id": i, "fact": FACT + " " + "x" * (10 * i), "scope": {}, "hosts": [host["key"]]} for i in (1, 2)],
+        "subjects": [{"kind": "host", "key": host["key"], "findings": [], "hosts": [host]}],
+    }
+    one_note = {**evidence, "notes": evidence["notes"][:1], "omitted_notes": 1}
+    # Exactly the size of the task with one note under ID 0; the real ID appears twice and is longer.
+    monkeypatch.setattr(security_fleet_assess, "TASK_LIMIT", len(_task(None, [(0, one_note)]).encode()))
+    measured_with_zero = _shown(None, 0, evidence)
+    assert measured_with_zero["omitted_notes"] == 1 and not _fits(None, [(123456, measured_with_zero)])
+    shown = _shown(None, 123456, evidence)
+    assert shown is not None and shown["omitted_notes"] == 2
+    assert _fits(None, [(123456, shown)])
