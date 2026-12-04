@@ -84,6 +84,12 @@ func auditJSON(raw json.RawMessage) any {
 
 func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
+	var apiKey, benchmarkID any = key.ID, nil
+	if t, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
+		apiKey = nil
+		benchmarkID = t.Job
+		rec.level = "FULL"
+	}
 	var input, headers, addr any
 	if rec.level == "FULL" {
 		input = auditJSON(payload)
@@ -110,9 +116,9 @@ func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request,
 	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
 		timeoutSeconds = clientTimeout.Seconds()
 	}
-	err := l.db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s)
- VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision)
- RETURNING id,request_id`, at, key.ID, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds).Scan(&rec.id, &rec.request)
+	err := l.db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id)
+ VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11)
+ RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID).Scan(&rec.id, &rec.request)
 	return rec, err
 }
 

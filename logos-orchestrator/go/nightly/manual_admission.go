@@ -1,0 +1,275 @@
+package nightly
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"logos.local/orchestrator/worker"
+)
+
+const targetQuery = `SELECT mp.id,m.id,m.name,p.id,coalesce(p.provider_type::text,''),p.name,coalesce(nullif(mp.endpoint,''),p.base_url,''),coalesce(nullif(mp.api_key,''),p.api_key,'') FROM model_provider mp JOIN models m ON m.id=mp.model_id JOIN providers p ON p.id=mp.provider_id WHERE mp.id=$1`
+
+type rowGetter interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func exactTarget(ctx context.Context, db rowGetter, pair int64) (t benchmarkTarget, e error) {
+	e = db.QueryRowContext(ctx, targetQuery, pair).Scan(&t.Pair, &t.Model, &t.Name, &t.Provider, &t.Kind, &t.ProviderName, &t.Endpoint, &t.Credential)
+	if errors.Is(e, sql.ErrNoRows) {
+		return t, maintenanceError{404, "Provider-model pair not found"}
+	}
+	t.Kind = strings.ToLower(strings.ReplaceAll(t.Kind, "_", ""))
+	t.Endpoint = strings.TrimSpace(t.Endpoint)
+	t.Credential = strings.TrimSpace(t.Credential)
+	return t, e
+}
+
+func secureTarget(raw string) (*url.URL, bool) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
+		return nil, false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return u, u.Scheme == "https" || u.Scheme == "http" && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
+func (a *API) checkCloudSpend(ctx context.Context, id int64) error {
+	base := strings.TrimRight(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), "/")
+	u, e := url.Parse(base)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || a.Secret == "" {
+		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + "/internal/provider-spend/status"
+	q := url.Values{}
+	q.Set("provider_id", strconv.FormatInt(id, 10))
+	u.RawQuery = q.Encode()
+	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	req, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	if e != nil {
+		return e
+	}
+	req.Header.Set("Authorization", "Bearer "+a.Secret)
+	resp, e := benchmarkClient.Do(req)
+	if e != nil {
+		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 402 {
+		return maintenanceError{402, "Provider monthly spend limit reached"}
+	}
+	if resp.StatusCode != 204 {
+		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
+	}
+	return nil
+}
+
+func (a *API) checkDatasets(ctx context.Context, configs []runSettings) error {
+	cached := map[datasetSelection][]string{}
+	r, e := http.NewRequestWithContext(ctx, "GET", "http://localhost", nil)
+	if e != nil {
+		return e
+	}
+	for _, s := range configs {
+		if s.Workload != nil {
+			continue
+		}
+		sel := datasetSelection{s.Dataset, s.Subset, s.Split}
+		columns, ok := cached[sel]
+		if !ok {
+			meta, problem := a.datasetInfo(r, sel)
+			if problem != nil {
+				return maintenanceError{problem.status, problem.message}
+			}
+			columns, _ = meta["text_columns"].([]string)
+			cached[sel] = columns
+		}
+		if !slices.Contains(columns, s.TextColumn) {
+			return maintenanceError{400, "Select a valid text column for the dataset."}
+		}
+	}
+	return nil
+}
+
+func (a *API) submitBenchmark(ctx context.Context, req runRequest, kind string, parent *worker.BenchmarkReservation, baseline data) (int64, <-chan struct{}, error) {
+	configs, _ := req.configs()
+	if kind == "" {
+		if e := req.manualAllowed(); e != nil {
+			return 0, nil, maintenanceError{400, e.Error()}
+		}
+	} else if parent == nil || parent.Lane() == "" || !parent.Current() {
+		return 0, nil, busy("Nightly benchmark no longer owns its pinned lane")
+	}
+	if e := a.checkDatasets(ctx, configs); e != nil {
+		return 0, nil, e
+	}
+	t, e := exactTarget(ctx, a.DB, req.Pair)
+	if e != nil {
+		return 0, nil, e
+	}
+	if t.Kind == "cloud" {
+		if e := a.checkCloudSpend(ctx, t.Provider); e != nil {
+			return 0, nil, e
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stopping {
+		return 0, nil, busy("Benchmark service is stopping")
+	}
+	if kind == "" && a.Registry != nil && len(a.Registry.CalibratingProviders()) > 0 {
+		return 0, nil, busy("Calibration has priority over benchmarks")
+	}
+	if kind != "" {
+		ready, e := a.canStart(ctx, time.Now())
+		if e != nil {
+			return 0, nil, e
+		}
+		if !ready {
+			return 0, nil, busy("window_closed")
+		}
+	}
+	tx, e := a.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return 0, nil, e
+	}
+	defer tx.Rollback()
+	cur, e := exactTarget(ctx, tx, req.Pair)
+	if e != nil {
+		return 0, nil, e
+	}
+	if cur != t {
+		return 0, nil, busy("Benchmark target changed during admission. Retry the request.")
+	}
+	if kind == "" {
+		limit, e := nodeLimit()
+		if e != nil {
+			return 0, nil, e
+		}
+		var admitted bool
+		e = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1) AND NOT EXISTS(SELECT FROM nightly_benchmarks WHERE recovery IS NOT NULL) AND NOT EXISTS(SELECT FROM maintenance_calibration) AND NOT EXISTS(SELECT FROM maintenance_benchmark WHERE provider_id=$2 OR provider_id IS NULL) AND NOT EXISTS(SELECT FROM jobs WHERE environment='model-provider-benchmark' AND status IN('pending','running') AND request_payload->>'provider_id'=$3) AND (SELECT count(*) FROM (SELECT id FROM jobs WHERE environment='model-provider-benchmark' AND status IN('pending','running') UNION SELECT job_id FROM maintenance_benchmark) active)<$4`, clusterLockID, t.Provider, strconv.FormatInt(t.Provider, 10), limit).Scan(&admitted)
+		if e != nil {
+			return 0, nil, e
+		}
+		if !admitted {
+			return 0, nil, busy("Maintenance capacity or the selected worker is reserved")
+		}
+	}
+	job := &manualJob{target: t, done: make(chan struct{}), baseline: baseline}
+	var sessionID any
+	rt := data{}
+	laneID := ""
+	if t.Kind == "logosnode" {
+		if a.Registry == nil || a.Registry.ColdGuards == nil {
+			return 0, nil, maintenanceError{503, "Benchmark lane preparation is unavailable"}
+		}
+		s, e := a.Registry.Snapshot(t.Provider)
+		if e != nil {
+			return 0, nil, maintenanceError{503, fmt.Sprintf("Provider %s is offline", t.ProviderName)}
+		}
+		if !s.HasStatus {
+			return 0, nil, maintenanceError{503, "Provider has not sent its first status yet"}
+		}
+		rt = runtimeData(s)
+		sessionID = s.ID
+		if parent != nil {
+			laneID = parent.Lane()
+		}
+	} else {
+		u, secure := secureTarget(t.Endpoint)
+		if u == nil || u.Scheme != "https" && u.Scheme != "http" {
+			return 0, nil, busy("Provider-model pair has no valid endpoint")
+		}
+		if t.Credential != "" && !secure {
+			return 0, nil, busy("Provider credentials require HTTPS (plain HTTP is allowed only on loopback)")
+		}
+	}
+	limits, e := workerLimits(rt, t.Name, laneID, baseline)
+	if e != nil {
+		return 0, nil, busy(e.Error())
+	}
+	for _, s := range configs {
+		if s.Workload != nil {
+			if t.Kind != "logosnode" {
+				return 0, nil, maintenanceError{400, "Request replay requires a Logos worker"}
+			}
+			work, _, e := a.loadSnapshot(ctx, *s.Workload, t.Model)
+			if e != nil {
+				return 0, nil, e
+			}
+			if s.Samples != work.Count {
+				return 0, nil, maintenanceError{400, "Sample size must equal the frozen request count"}
+			}
+		}
+		if len(s.Overrides) > 0 && t.Kind != "logosnode" {
+			return 0, nil, maintenanceError{400, "Serving overrides require a Logos worker with capacity planning"}
+		}
+		if e := validateWorkerOverrides(s.Overrides, limits, kind != ""); e != nil {
+			return 0, nil, maintenanceError{400, e.Error()}
+		}
+	}
+	var active bool
+	e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM jobs WHERE environment='model-provider-benchmark' AND status IN('pending','running') AND request_payload->>'provider_id'=$1)`, strconv.FormatInt(t.Provider, 10)).Scan(&active)
+	if e != nil {
+		return 0, nil, e
+	}
+	if active {
+		return 0, nil, busy("A benchmark is already running on " + t.ProviderName)
+	}
+	raw, e := json.Marshal(req)
+	if e != nil {
+		return 0, nil, e
+	}
+	var payload data
+	if e = decode(raw, &payload); e != nil {
+		return 0, nil, e
+	}
+	payload["nightly"], payload["model_id"], payload["model_name"], payload["provider_id"], payload["provider_name"], payload["provider_session_id"] = kind != "", t.Model, t.Name, t.Provider, t.ProviderName, sessionID
+	raw, e = json.Marshal(payload)
+	if e != nil {
+		return 0, nil, e
+	}
+	var id int64
+	e = tx.QueryRowContext(ctx, `INSERT INTO jobs(status,request_payload,environment) VALUES('pending',$1::jsonb,'model-provider-benchmark') RETURNING id`, string(raw)).Scan(&id)
+	if e != nil {
+		return 0, nil, e
+	}
+	if kind != "" {
+		e = journalJob(ctx, tx, req.Pair, id, kind)
+	} else {
+		_, e = tx.ExecContext(ctx, "INSERT INTO maintenance_benchmark(job_id,provider_id) VALUES($1,$2)", id, t.Provider)
+	}
+	if e != nil {
+		return 0, nil, e
+	}
+	if t.Kind == "logosnode" {
+		job.hold, e = a.Registry.ReserveBenchmark(t.Provider, sessionID.(string), t.Name, id, parent)
+		if e != nil {
+			return 0, nil, busy(e.Error())
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		if job.hold != nil {
+			job.hold.Release()
+		}
+		return 0, nil, e
+	}
+	job.ctx, job.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	if a.jobs == nil {
+		a.jobs = map[int64]*manualJob{}
+	}
+	a.jobs[id] = job
+	go a.executeBenchmark(id, req, job)
+	return id, job.done, nil
+}

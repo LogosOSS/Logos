@@ -190,6 +190,9 @@ const candidatesSQL = identity.EffectiveDeploymentsSQL + `SELECT m.id,m.name,p.i
  AND coalesce(nullif(j.request_payload->>'model',''),m.name)=m.name) ORDER BY m.id,p.id`
 
 func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, model string, payload map[string]any, requiredKind string) ([]deployment, *fault) {
+	if benchmark, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
+		return a.benchmarkDeployment(ctx, benchmark, model)
+	}
 	db := a.DB
 	pin, bad := handoff(h)
 	if bad != nil {

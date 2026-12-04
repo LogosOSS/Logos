@@ -135,30 +135,39 @@ func previewValue(raw json.RawMessage) (*string, error) {
 	s, e := pythonjson.Format(raw, false)
 	return &s, e
 }
+
+type datasetSelection struct {
+	Dataset string `json:"dataset"`
+	Subset  string `json:"subset"`
+	Split   string `json:"split"`
+}
+
 func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
-	var p struct {
-		Dataset string `json:"dataset"`
-		Subset  string `json:"subset"`
-		Split   string `json:"split"`
-	}
+	var p datasetSelection
 	if !receive(w, r, &p) {
 		return
 	}
-	if !datasetID.MatchString(p.Dataset) || utf8.RuneCountInString(p.Dataset) > 200 || utf8.RuneCountInString(p.Subset) > 200 || utf8.RuneCountInString(p.Split) > 100 {
-		fail(w, 422, "Invalid dataset or split")
+	info, f := a.datasetInfo(r, p)
+	if f != nil {
+		fail(w, f.status, f.message)
 		return
+	}
+	reply(w, 200, info)
+}
+
+func (a *API) datasetInfo(r *http.Request, p datasetSelection) (data, *datasetFailure) {
+	if !datasetID.MatchString(p.Dataset) || utf8.RuneCountInString(p.Dataset) > 200 || utf8.RuneCountInString(p.Subset) > 200 || utf8.RuneCountInString(p.Split) > 100 {
+		return nil, &datasetFailure{422, "Invalid dataset or split"}
 	}
 	var listing struct {
 		Splits []struct{ Config, Split string }
 	}
 	_, f := a.getDataset(r, viewerAPI+"/splits", url.Values{"dataset": {p.Dataset}}, &listing)
 	if f != nil {
-		fail(w, f.status, f.message)
-		return
+		return nil, f
 	}
 	if len(listing.Splits) == 0 {
-		fail(w, 400, "No dataset splits are available yet. Try another dataset.")
-		return
+		return nil, &datasetFailure{400, "No dataset splits are available yet. Try another dataset."}
 	}
 	splits := []data{}
 	for _, s := range listing.Splits {
@@ -186,8 +195,7 @@ func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !slices.Contains(available, p.Split) {
-		fail(w, 400, "The selected dataset configuration or split does not exist.")
-		return
+		return nil, &datasetFailure{400, "The selected dataset configuration or split does not exist."}
 	}
 	var preview struct {
 		Features []struct {
@@ -198,8 +206,7 @@ func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	_, f = a.getDataset(r, viewerAPI+"/first-rows", url.Values{"dataset": {p.Dataset}, "config": {p.Subset}, "split": {p.Split}}, &preview)
 	if f != nil {
-		fail(w, f.status, f.message)
-		return
+		return nil, f
 	}
 	columns, selected := []string{}, []string{}
 	refs := strings.Fields("answer answers response completion output target solution label")
@@ -214,8 +221,7 @@ func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(columns) == 0 {
-		fail(w, 400, "This dataset has no text columns. Select a dataset with a plain-text prompt column.")
-		return
+		return nil, &datasetFailure{400, "This dataset has no text columns. Select a dataset with a plain-text prompt column."}
 	}
 	formatted := []data{}
 	for i, row := range preview.Rows[:min(5, len(preview.Rows))] {
@@ -224,8 +230,7 @@ func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 		for _, key := range selected {
 			val, err := previewValue(row.Cells[key])
 			if err != nil {
-				fail(w, 503, "Could not load Hugging Face metadata. Try again.")
-				return
+				return nil, &datasetFailure{503, "Could not load Hugging Face metadata. Try again."}
 			}
 			cut := slices.Contains(row.Truncated, key)
 			if val != nil && utf8.RuneCountInString(*val) > 2000 {
@@ -244,5 +249,5 @@ func (a *API) datasetMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		formatted = append(formatted, data{"row_index": index, "cells": cells, "truncated_columns": truncated})
 	}
-	reply(w, 200, data{"dataset": p.Dataset, "subset": p.Subset, "split": p.Split, "splits": splits, "text_columns": columns, "preview_columns": selected, "preview_rows": formatted})
+	return data{"dataset": p.Dataset, "subset": p.Subset, "split": p.Split, "splits": splits, "text_columns": columns, "preview_columns": selected, "preview_rows": formatted}, nil
 }
