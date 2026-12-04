@@ -8,15 +8,23 @@ FROM maven:3-eclipse-temurin-26@sha256:69a6c37f0a91fca2c9d0cdd684c9c0ea7b1bc00d4
 COPY install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
-# Allow cold CI builds more time to recover from transient Maven Central
-# throttling. Resolver honors Retry-After and still fails when retries run out.
-ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=5"
+# A CI runner starts with an empty Maven cache and fetches every artifact from
+# Central, which answers bursts from shared runner addresses with HTTP 429.
+# Fewer parallel requests keep a cold build under that limit; the retries wait
+# longer (Resolver honors Retry-After) and still fail when they run out.
+ENV MAVEN_ARGS="-Daether.connector.basic.downstreamThreads=2 \
+ -Daether.dependencyCollector.bf.threads=2 \
+ -Daether.metadataResolver.threads=2 \
+ -Daether.transport.http.retryHandler.count=8 \
+ -Daether.transport.http.retryHandler.interval=10000 \
+ -Daether.transport.http.retryHandler.intervalMax=120000"
 WORKDIR /build
 COPY pom.xml .
 
-# Maven caches missing releases. Recheck Central once if resolution failed.
+# Maven caches missing releases. Recheck Central once, after a pause that lets
+# its rate limit recover, if resolution failed.
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline \
-    || { sleep 5 && mvn -B -q -U dependency:go-offline; }
+    || { sleep 60 && mvn -B -q -U dependency:go-offline; }
 
 FROM maven-project AS e2e-jdbc
 # Reuse the service's resolved dependencies when building the migration image.
