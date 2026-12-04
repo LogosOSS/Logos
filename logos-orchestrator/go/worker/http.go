@@ -55,6 +55,7 @@ type API struct {
 }
 
 func (a *API) Routes(m *http.ServeMux) {
+	a.maintenanceRoutes(m)
 	for _, op := range []struct {
 		path, action string
 		timeout      time.Duration
