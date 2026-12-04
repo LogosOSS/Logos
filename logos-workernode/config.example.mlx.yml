@@ -24,9 +24,8 @@ worker:
   lane_port_end: 11499
   name: logos-workernode-mlx
 
-  # Reboot-on-stuck-GPU is CUDA-only and force-disabled on Metal regardless of
-  # this value: a killed process releases its unified memory to the kernel, so
-  # the wedged-driver state that path exists for cannot occur.
+  # macOS disables both host reboot paths, including when LOGOS_WORKER_BACKEND
+  # selects CUDA. On Metal, exiting the lane process releases its unified memory.
   auto_reboot_on_stuck_gpu: false
 
   # Persistent root for weights and caches. MUST be set on macOS — the default

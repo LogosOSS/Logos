@@ -78,6 +78,11 @@ def is_metal_backend() -> bool:
     return sys.platform == "darwin"
 
 
+def supports_gpu_host_reboot() -> bool:
+    """Only Linux CUDA workers can recover the GPU by rebooting the host."""
+    return sys.platform == "linux" and not is_metal_backend()
+
+
 def _run(cmd: list[str], timeout: int = _SUBPROCESS_TIMEOUT) -> str | None:
     """Run a command, returning stdout or None on any failure."""
     try:

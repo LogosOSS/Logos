@@ -721,7 +721,7 @@ expanded worker node.
 |---|---|---|
 | **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
 | **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
-| **Node care** | `auto_reboot_on_stuck_gpu` | Restarts the host if all lanes failed and a GPU holds unused memory. The worker uses a new value after the next start. |
+| **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
 | **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). |
 
 An empty field keeps the value of the `config.yml` file of the worker.

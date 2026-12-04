@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,17 @@ from logos_worker_node.models import (
     VllmEngineConfig,
     WorkerConfig,
 )
+
+
+@pytest.fixture(autouse=True)
+def _cache_root_in_tmp(monkeypatch, tmp_path) -> None:
+    """Keep engine environments off the default model store.
+
+    Building a lane's environment creates the HuggingFace cache under the cache
+    root, which defaults to the worker's model store. On a host where that path
+    is writable, a test here would create it for every test file that follows.
+    """
+    monkeypatch.setenv("LOGOS_WORKER_CACHE_ROOT", str(tmp_path / "cache"))
 
 
 def test_port_allocator_skips_reserved_and_used_ports(monkeypatch) -> None:
@@ -3364,53 +3376,130 @@ async def test_circuit_breaker_stops_restart_after_max_retries(monkeypatch) -> N
     ), "Circuit breaker must not increment count beyond _MAX_CRASH_RESTARTS"
 
 
-@pytest.mark.asyncio
-async def test_stuck_vram_skips_restart(monkeypatch) -> None:
-    """When has_stuck_vram is True, _recover_dead_lanes must skip the restart attempt."""
-    lane_id = "test-lane"
-    lane_config = LaneConfig(lane_id=lane_id, model="some-model", vllm=True, vllm_config=VllmConfig())
-    manager = LaneManager(WorkerConfig(), lane_port_start=15000, lane_port_end=15010)
-    restart_calls: list[str] = []
-
-    class StuckVramHandle:
-        def __init__(self) -> None:
-            self.lane_id = lane_id
-            self.port = 15000
-            self.lane_config = lane_config
-            self.has_stuck_vram = True
-            self.has_fatal_cuda_errors = False
-
-        def status(self) -> ProcessStatus:
-            return ProcessStatus(state=ProcessState.STOPPED, pid=1, return_code=1)
-
-        async def destroy(self) -> None:
-            pass
-
-        async def close(self) -> None:
-            pass
-
-    def _fake_create_handle(lid: str, port: int, _gc, _vec, _lc, **_kwargs) -> Any:
-        restart_calls.append("spawn")
-        raise AssertionError("should not be called")
-
-    manager._handles[lane_id] = StuckVramHandle()  # noqa: SLF001
-    manager._port_alloc._used[lane_id] = 15000  # noqa: SLF001
-    monkeypatch.setattr("logos_worker_node.lane_manager._create_handle", _fake_create_handle)
-
-    status = LaneStatus(
-        lane_id=lane_id,
-        lane_uid=f"vllm:{lane_id}",
-        model=lane_config.model,
-        port=15000,
-        vllm=True,
-        process=ProcessStatus(state=ProcessState.STOPPED, pid=1, return_code=1),
-        runtime_state="stopped",
-        lane_config=lane_config,
+def _register_recovery_lane(manager, lane_id, runtime_state="stopped", *, stuck=False):
+    lane = LaneConfig(lane_id=lane_id, model="some-model", vllm=True, vllm_config=VllmConfig())
+    process = ProcessStatus(state=ProcessState(runtime_state))
+    manager._handles[lane_id] = SimpleNamespace(lane_config=lane, has_stuck_vram=stuck, status=lambda: process)
+    return LaneStatus(
+        lane_id=lane_id, model=lane.model, port=15000, process=process, runtime_state=runtime_state, lane_config=lane
     )
-    manager._last_crash_restart_attempt_at[lane_id] = 0.0  # bypass cooldown  # noqa: SLF001
-    await manager._recover_dead_lanes([status])  # noqa: SLF001
 
-    assert not restart_calls, "Restart must be suppressed when VRAM is stuck"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "backend", "opt_in", "expect_reboot"),
+    [
+        ("linux", "cuda", None, False),
+        ("linux", "cuda", False, False),
+        ("linux", "cuda", True, True),
+        ("linux", "metal", True, False),
+        ("darwin", "metal", True, False),
+        ("darwin", "cuda", True, False),
+    ],
+)
+async def test_stuck_vram_skips_restart_and_only_requests_reboot_on_enabled_cuda_hosts(
+    monkeypatch, platform, backend, opt_in, expect_reboot
+) -> None:
+    monkeypatch.setattr("sys.platform", platform)
+    monkeypatch.setenv("LOGOS_WORKER_BACKEND", backend)
+    options = {} if opt_in is None else {"auto_reboot_on_stuck_gpu": opt_in}
+    manager = LaneManager(WorkerConfig(), **options)
+    restart, reboot = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(manager, "_restart_lane_unlocked", restart)
+    monkeypatch.setattr(manager, "_initiate_reboot", reboot)
+    status = _register_recovery_lane(manager, "stuck", stuck=True)
+
+    await manager._recover_dead_lanes([status])
+
+    restart.assert_not_awaited()
+    assert reboot.await_count == int(expect_reboot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other_lane", ["running", "retry_pending", "added_since_snapshot", "restarted_since_snapshot"])
+async def test_stuck_vram_preserves_lanes_that_can_still_serve_or_recover(monkeypatch, other_lane) -> None:
+    monkeypatch.setattr("logos_worker_node.lane_manager.supports_gpu_host_reboot", lambda: True)
+    manager = LaneManager(WorkerConfig(), auto_reboot_on_stuck_gpu=True)
+    reboot = AsyncMock()
+    monkeypatch.setattr(manager, "_initiate_reboot", reboot)
+    statuses = [_register_recovery_lane(manager, "stuck", stuck=True)]
+    state = "stopped" if other_lane == "retry_pending" else "running"
+    other = _register_recovery_lane(manager, "other", state)
+    manager._last_crash_restart_attempt_at["other"] = asyncio.get_running_loop().time()
+    if other_lane != "added_since_snapshot":
+        statuses.append(other)
+    if other_lane == "restarted_since_snapshot":
+        # Recovery sees the old, stopped status for a handle that is serving again.
+        statuses[-1] = other.model_copy(
+            update={"runtime_state": "stopped", "process": ProcessStatus(state=ProcessState.STOPPED)}
+        )
+        manager._handles["other"].has_stuck_vram = True
+
+    await manager._recover_dead_lanes(statuses)
+
+    reboot.assert_not_awaited()
+
+
+@pytest.fixture
+def reboot_host(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr("logos_worker_node.lane_manager.supports_gpu_host_reboot", lambda: True)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    sentinel = tmp_path / "reboot-requested"
+    return LaneManager(WorkerConfig(), auto_reboot_on_stuck_gpu=True, reboot_sentinel_path=str(sentinel)), sentinel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [0, 1])
+async def test_reboot_uses_noninteractive_sudo_and_writes_sentinel_on_failure(reboot_host, tmp_path, exit_code) -> None:
+    manager, sentinel = reboot_host
+    sudo = tmp_path / "sudo"
+    sudo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\nexit {exit_code}\n')
+    sudo.chmod(0o700)
+
+    await manager._initiate_reboot()
+
+    assert (tmp_path / "sudo.args").read_text().splitlines() == ["-n", "reboot"]
+    if exit_code:
+        assert sentinel.read_text() == "reboot-requested\n"
+    else:
+        assert not sentinel.exists()
+
+
+@pytest.mark.asyncio
+async def test_reboot_command_timeout_writes_sentinel(reboot_host, monkeypatch) -> None:
+    manager, sentinel = reboot_host
+    run = MagicMock(side_effect=subprocess.TimeoutExpired("sudo", 10))
+    monkeypatch.setattr(subprocess, "run", run)
+
+    await manager._initiate_reboot()
+
+    run.assert_called_once_with(
+        ["sudo", "-n", "reboot"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+        check=True,
+    )
+    assert sentinel.read_text() == "reboot-requested\n"
+
+
+@pytest.mark.asyncio
+async def test_reboot_request_leaves_macos_lanes_and_sentinel_untouched(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setenv("LOGOS_WORKER_BACKEND", "cuda")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    sentinel = tmp_path / "reboot-requested"
+    manager = LaneManager(WorkerConfig(), auto_reboot_on_stuck_gpu=True, reboot_sentinel_path=str(sentinel))
+    handle = SimpleNamespace(destroy=AsyncMock())
+    manager._handles["serving"] = handle
+
+    await manager._initiate_reboot()
+
+    handle.destroy.assert_not_awaited()
+    assert not sentinel.exists()
 
 
 @pytest.mark.asyncio
