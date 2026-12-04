@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"logos.local/orchestrator/internal/pythonjson"
 	"math"
 	"os"
 	"reflect"
@@ -89,7 +90,7 @@ func TestPythonPromptTokensAndCalibratedAnswers(t *testing.T) {
 }
 
 func TestChoiceOrderUnicodeAndPythonJSONNumbers(t *testing.T) {
-	got, e := pythonJSON(json.RawMessage(`{"b":0e0,"a":[1.25,1e15,1e16,0.0000999,-0,1e-3,"ä<&\u2028\n"]}`))
+	got, e := pythonjson.Format(json.RawMessage(`{"b":0e0,"a":[1.25,1e15,1e16,0.0000999,-0,1e-3,"ä<&\u2028\n"]}`), false)
 	if e != nil || got != "{\"b\": 0.0, \"a\": [1.25, 1000000000000000.0, 1e+16, 9.99e-05, 0, 0.001, \"ä<&\u2028\\n\"]}" {
 		t.Fatal(got, e)
 	}

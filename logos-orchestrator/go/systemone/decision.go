@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"logos.local/orchestrator/internal/pythonjson"
 	"math"
 	"strconv"
 	"strings"
@@ -54,32 +55,32 @@ func invalid(msg string) *Failure { return &Failure{Status: 422, Message: msg} }
 
 func compile(name, state string, data json.RawMessage) (question, *Failure) {
 	q := question{name: name}
-	o, err := members(data)
+	o, err := pythonjson.Members(data)
 	if err != nil {
 		return q, invalid("A question must be an object")
 	}
-	_ = json.Unmarshal(o.values["type"], &q.kind)
+	_ = json.Unmarshal(o.Values["type"], &q.kind)
 	bounds, ok := jev.Slots[q.kind]
 	if !ok {
 		return q, invalid("Question type must be noul, choice or score")
 	}
-	instructions, err := text(o.values["instructions"], false)
+	instructions, err := text(o.Values["instructions"], false)
 	if err != nil {
 		return q, invalid("Invalid question instructions")
 	}
-	criteria := o.values["criteria"]
+	criteria := o.Values["criteria"]
 	var lines []string
 	switch q.kind {
 	case "noul":
 		q.keys = []string{"false", "true"}
 		lines = q.keys
 		if len(criteria) != 0 && string(criteria) != "null" {
-			c, err := members(criteria)
+			c, err := pythonjson.Members(criteria)
 			if err != nil {
 				return q, invalid("noul criteria must be an object")
 			}
 			for _, k := range []string{"true", "false"} {
-				if desc := c.values[k]; len(desc) > 0 && string(desc) != "null" {
+				if desc := c.Values[k]; len(desc) > 0 && string(desc) != "null" {
 					v, err := text(desc, false)
 					if err != nil {
 						return q, invalid("Invalid noul criterion")
@@ -87,22 +88,22 @@ func compile(name, state string, data json.RawMessage) (question, *Failure) {
 					instructions += "\n" + k + ": " + v
 				}
 			}
-			if c.values["true"] != nil || c.values["false"] != nil {
+			if c.Values["true"] != nil || c.Values["false"] != nil {
 				instructions = strings.TrimSpace(instructions)
 			}
 		}
 	case "choice":
-		c, err := members(criteria)
+		c, err := pythonjson.Members(criteria)
 		if err != nil {
 			return q, invalid("choice criteria must be an object")
 		}
-		if size := len(c.keys); size < 2 || size > bounds[1]-bounds[0] {
+		if size := len(c.Keys); size < 2 || size > bounds[1]-bounds[0] {
 			return q, invalid(fmt.Sprintf("choice questions need 2-%d criteria, got %d", bounds[1]-bounds[0], size))
 		}
-		q.keys = c.keys
+		q.keys = c.Keys
 		for i, k := range q.keys {
 			line := string(rune('A'+i)) + ") " + k
-			if raw := c.values[k]; string(raw) != "null" {
+			if raw := c.Values[k]; string(raw) != "null" {
 				s, err := text(raw, false)
 				if err != nil {
 					return q, invalid("Invalid choice criterion")
@@ -242,21 +243,21 @@ func Answer(ctx context.Context, model string, raw []byte, turn Turn) (map[strin
 	if !Recognizes(model) {
 		return nil, &Failure{Status: 400, Message: "Model has no decision profile"}
 	}
-	doc, e := members(raw)
-	if e != nil || doc.values["state"] == nil {
+	doc, e := pythonjson.Members(raw)
+	if e != nil || doc.Values["state"] == nil {
 		return nil, invalid("Field required: state")
 	}
-	state, e := text(doc.values["state"], true)
+	state, e := text(doc.Values["state"], true)
 	if e != nil {
 		return nil, invalid("Invalid state")
 	}
-	qs, e := members(doc.values["questions"])
-	if e != nil || len(qs.keys) < 1 || len(qs.keys) > 32 {
+	qs, e := pythonjson.Members(doc.Values["questions"])
+	if e != nil || len(qs.Keys) < 1 || len(qs.Keys) > 32 {
 		return nil, invalid("questions must contain between 1 and 32 entries")
 	}
-	compiled := make([]question, 0, len(qs.keys))
-	for _, k := range qs.keys {
-		q, f := compile(k, state, qs.values[k])
+	compiled := make([]question, 0, len(qs.Keys))
+	for _, k := range qs.Keys {
+		q, f := compile(k, state, qs.Values[k])
 		if f != nil {
 			return nil, f
 		}

@@ -1,0 +1,7 @@
+# Nightly operator API replay
+
+The workload calls the same authenticated HTTP endpoints as the management service. Four independent clients read the maintenance window and store an immutable workload from a successful synthetic FULL inference. Each arm uses a fresh database and verifies a stale edit returns 409, reverts a successful edit, and checks that every repeated snapshot returns the same metadata and creates exactly one database row. No real GPU deployment is used.
+
+The original Python service at `cfd5f149e` produced 1,776 window reads/s at 3.43 ms p95 and 1,043 snapshot writes/s at 5.97 ms p95 in the initial run. The report's `settled` count includes 256 measured operations and 12 warm-ups. It counts operator requests. The single synthetic inference that provides the input is outside the timings.
+
+Run `python3 benchmarks/orchestrator_nightly/measure.py --help` for the shared replay options. Supply the immutable worker fixture, original orchestrator image, disposable integration network and database container, and simulator executable. Use `--before` for the original-only reference, then supply the candidate orchestrator image and Go worker binary to run three alternating pairs. Each report includes immutable image and fixture hashes, raw nanosecond samples, CPU assignments and per-arm throughput and percentiles. The snapshot golden can be regenerated with `golden.py --source <reference>/logos-orchestrator/src --output logos-orchestrator/go/nightly/testdata/workload.json` using the reference service's Python environment.

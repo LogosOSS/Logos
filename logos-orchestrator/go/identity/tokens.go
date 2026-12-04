@@ -53,16 +53,23 @@ func detail(w http.ResponseWriter, code int, s string) {
 
 // AuthorizeInternal checks the service-to-service credential before reading any state.
 func AuthorizeInternal(w http.ResponseWriter, r *http.Request, secret, disabled string) bool {
-	if secret == "" {
-		detail(w, 403, disabled)
-		return false
-	}
-	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if !hmac.Equal([]byte(token), []byte(secret)) {
-		detail(w, 401, "Invalid or missing internal secret")
+	if code, message := InternalAccess(r, secret, disabled); code != 0 {
+		detail(w, code, message)
 		return false
 	}
 	return true
+}
+
+// InternalAccess validates the shared secret for endpoints with their own error envelope.
+func InternalAccess(r *http.Request, secret, disabled string) (int, string) {
+	if secret == "" {
+		return 403, disabled
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if !hmac.Equal([]byte(token), []byte(secret)) {
+		return 401, "Invalid or missing internal secret"
+	}
+	return 0, ""
 }
 func (i *Issuer) agent(w http.ResponseWriter, r *http.Request) {
 	if !AuthorizeInternal(w, r, i.Secret, "Internal agent credentials disabled") {
