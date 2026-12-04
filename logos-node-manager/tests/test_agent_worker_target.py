@@ -164,7 +164,7 @@ def test_heartbeat_and_recovery_may_take_longer_than_the_initial_health_retries(
     record.agent_image_env = IMAGE_ENV
     assert d.process(record).outcome is Outcome.SUCCEEDED
     assert any("agent-worker" in event["note"] and "waiting" in event["note"] for event in record.events)
-    assert [call[0] for call in project.calls] == ["pull_project", "up_project"]
+    assert [call[0] for call in project.calls] == ["pull_project", "missing_bind_sources", "up_project"]
 
 
 def test_a_partial_start_is_retried_with_the_requested_build(agent_settings, clock):
@@ -217,3 +217,28 @@ def test_all_relays_and_the_completed_workspace_job_must_match_the_release(agent
     assert d.process(record).outcome is Outcome.FAILED
     assert service in record.message
     assert ("service_logs", (service,)) in project.calls
+
+
+def test_a_failed_agent_worker_keeps_no_images_and_does_not_roll_back(agent_settings, clock):
+    # The worker pins its images by digest, so a rollback under the local tag would start the failed build again.
+    project = FakeProject()
+    project.up_error = "port is already allocated"
+    store = StateStore(agent_settings.state_dir)
+    d = Deployer(
+        agent_settings,
+        None,
+        store,
+        target_factory=lambda d: AgentWorkerTarget(d, project),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    record = queued(store, "release")
+    record.agent_image_env = IMAGE_ENV
+
+    record = d.process(record)
+
+    assert record.outcome is Outcome.FAILED
+    assert not record.rollback_images_kept
+    assert not [call for call in project.calls if call[0] == "keep_for_rollback"]
+    assert len([call for call in project.calls if call[0] == "up_project"]) >= 1
+    assert all(call[1] == "release" for call in project.calls if call[0] == "up_project")

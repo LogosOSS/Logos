@@ -473,9 +473,17 @@ download does not change the worker that runs. Then stage 2 is shorter. The core
 and the node manager of the worker need a version that can do this. If one of
 them is older, the worker downloads the image in stage 2.
 
-If the core fails, the workers do not start. A core deployment has no automatic
-rollback. The new web service changes the database structure when it starts. The
-previous version may not work with the new structure. After a failure, fix the
+Before the core deployer replaces anything, it checks that the host has every
+directory the new services mount and that Docker does not create on its own. If
+one is missing, the deployment fails and names it, and the running services stay
+as they are. Create the directory and deploy again.
+
+If the new core services do not start or do not become ready, the core deployer
+starts the version that ran before again. The result is `rolled_back`, and the
+workers do not start. A rollback is not a restore: the new web service may
+already have changed the database structure, and the previous version runs on it
+only if it accepts the added structure. If the previous version does not start
+either, or the deployer could not keep it, the result is `failed`. Then fix the
 cause and deploy again, or restore a backup.
 
 A Logos that you install from the installation guide has no deployers. Its page

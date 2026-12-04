@@ -3,7 +3,8 @@
 A deployment moves through the same phases everywhere (see ``Phase``): queued, pulling, draining, swapping, verifying
 and, if the new version does not come up, rolling back. What a phase does depends on the host. A worker host replaces
 one container, drains its node first and returns to the previous container on a failure (``WorkerTarget``). A core host
-replaces the services of the whole Logos compose project and has no previous version to return to (``CoreTarget``).
+replaces the services of the whole Logos compose project and returns to the images and compose file that ran before
+(``CoreTarget``). An agent worker pins its images by digest and has no rollback (``AgentWorkerTarget``).
 
 The deployer keeps what is the same on both: the loop over the phases, the record, the time limits and the reports. A
 target does the work of one phase and moves the record on with the helpers of the deployer.
