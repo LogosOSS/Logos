@@ -40,5 +40,26 @@ def extract(architecture, destination):
                 (destination / target).write_bytes(wheel.read(source))
 
 
+def fetch_graph(destination):
+    repository = (
+        "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/"
+        "resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/"
+    )
+    destination.mkdir(parents=True, exist_ok=True)
+    for source, target, digest in [
+        ("onnx/model_O2.onnx", "encoder.onnx", "1de3905029190b398c7d300b530e320cf4b5e7d3dfb9af1429ebd73fd9a16faf"),
+        ("vocab.txt", "vocab.txt", "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"),
+    ]:
+        with urllib.request.urlopen(repository + source + "?download=true", timeout=60) as response:
+            with (destination / target).open("w+b") as output:
+                shutil.copyfileobj(response, output)
+                output.seek(0)
+                if hashlib.file_digest(output, "sha256").hexdigest() != digest:
+                    raise ValueError(f"{target} does not match the pinned model revision")
+
+
 if __name__ == "__main__":
-    extract(sys.argv[1], Path(sys.argv[2]))
+    if sys.argv[1] == "graph":
+        fetch_graph(Path(sys.argv[2]))
+    else:
+        extract(sys.argv[1], Path(sys.argv[2]))

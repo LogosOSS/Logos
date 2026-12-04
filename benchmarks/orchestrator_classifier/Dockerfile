@@ -1,11 +1,15 @@
-FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS native-library
-ARG TARGETARCH
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS download
 COPY benchmarks/orchestrator_classifier/fetch_runtime.py /fetch.py
+
+FROM download AS native-library
+ARG TARGETARCH
 RUN python /fetch.py "$TARGETARCH" /opt/encoder
 
+FROM download AS fetch-graph
+RUN python /fetch.py graph /opt/graph
+
 FROM scratch AS graph
-ADD --chmod=0444 --checksum=sha256:1de3905029190b398c7d300b530e320cf4b5e7d3dfb9af1429ebd73fd9a16faf https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/onnx/model_O2.onnx?download=true /encoder.onnx
-ADD --chmod=0444 --checksum=sha256:07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/vocab.txt /vocab.txt
+COPY --from=fetch-graph /opt/graph/ /
 COPY logos-gateway/licenses/Apache-2.0.txt /LICENSE-model
 
 FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build

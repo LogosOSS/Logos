@@ -1,0 +1,43 @@
+# Streaming inference on a warm GPU worker
+
+The experiment changes the GPU worker control process. Both arms run the reference Python orchestrator, its scheduling and billing code, PostgreSQL, the same Rust AISim lane executable and the same four-token request. Each round creates a new database from a common Liquibase-migrated template. Through the public API, every request must deliver four content tokens, a usage record and the terminal SSE event. After streaming, the client queries PostgreSQL and requires a successful, cost-finalized entry against the expected caller, model and provider for every Logos request, including warm-ups.
+
+Each arm runs three times in Python/Go, Go/Python, Python/Go order. The client warms each route with 50 serial requests and then alternates four batches of 100 routed requests and 50 direct calls to the very same lane. Latency starts when the client sends the request. First content ignores headers and empty role deltas. Completion includes the final stream event and the end of the HTTP body. Per-round throughput uses each measured block's elapsed time. The gate flags p95 or p99 first-content or completion latency rising by both 10% and 1 ms, or serial routed throughput falling by more than 10%. Each comparison uses the median of three rounds. Direct measurements and per-round differences document simulator variability.
+
+## Results
+
+In three matched pairs, 2,700 routed streams (including warm-ups) settled under the expected key, provider and model. All quality gates passed. The direct serial throughput of the simulator was 101.68 requests/s in the Python arm and 100.62 in the Go arm.
+
+| Routed measurement | Python worker | Go worker |
+| --- | ---: | ---: |
+| First content, p50 | 17.81 ms | 16.14 ms |
+| First content, p95 | 29.09 ms | 22.89 ms |
+| First content, p99 | 47.26 ms | 28.75 ms |
+| Completion, p95 | 39.58 ms | 31.04 ms |
+| Completion, p99 | 59.33 ms | 37.90 ms |
+| Serial throughput | 37.65 requests/s | 43.48 requests/s |
+| Added first-content time over direct, p50 / p95 | 10.98 / 21.34 ms | 9.53 / 15.35 ms |
+
+[Runs and artifact digests](results/results.json) · [Per-request measurements](results/samples.json.gz)
+
+## Reproduction
+
+Build the reference worker simulator, native worker and isolated E2E database using the instructions in the [worker benchmark](../README.md) and [orchestrator replay](../../orchestrator_worker_session/README.md). Use a PostgreSQL container reachable as `logos-db` and the baseline orchestrator's E2E image. The benchmark mounts the original orchestrator application from the named Git revision. To build the Linux simulator executable, export the repository's scratch AISim image. With the reference database migrated and seeded, prepare the template once.
+
+```sh
+docker build --output "type=local,dest=$scratch/aisim" benchmarks/aisim
+docker exec "$DB_CONTAINER" createdb -U postgres --template logosdb logos_migration_inference
+docker run --rm --network "$INTERNAL_NETWORK" \
+  -e LOGOS_DB_URL=postgresql://postgres:root@logos-db:5432/logos_migration_inference \
+  -e PYTHONPATH=/app/src:/fixture -v "$PWD/e2e:/fixture:ro" \
+  -v "$PWD/benchmarks/gpu_worker/warm_inference/seed.py:/seed.py:ro" \
+  --entrypoint python "$ORCHESTRATOR_IMAGE" /seed.py
+python3 benchmarks/gpu_worker/warm_inference/measure.py \
+  --base cfd5f149ea230b58c5611e14ed18e03e98bdb9b6 --network "$INTERNAL_NETWORK" \
+  --db-container "$DB_CONTAINER" --worker-image "$REFERENCE_WORKER_IMAGE" \
+  --orchestrator-image "$ORCHESTRATOR_IMAGE" --candidate "$scratch/worker" \
+  --aisim "$scratch/aisim/logos-aisim-lane" --output "$scratch/results" \
+  --controller-cpus 12,13 --worker-cpus 6,7 --client-cpus 8,9
+```
+
+Choose three disjoint CPU pairs available in your Docker engine. Worker and simulator share the worker pair. Add `--smoke` to validate the native arm using six routed requests before the full run. Each run removes its own transient containers and database. These results cover a warmed, simulated lane and serial streaming requests.
