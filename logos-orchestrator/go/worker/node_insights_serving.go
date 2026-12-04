@@ -162,7 +162,11 @@ func PublicServingSettings(lane map[string]any) map[string]any {
 		}
 	}
 	if bm, ok := lane["backend_metrics"].(map[string]any); ok {
-		if v, ok := bm["pipeline_parallel_size"].(float64); ok && v > 0 && v == float64(int(v)) {
+		if n, ok := bm["pipeline_parallel_size"].(json.Number); ok {
+			if v, err := n.Int64(); err == nil && v > 0 {
+				out["pipeline_parallel_size"] = v
+			}
+		} else if v, ok := bm["pipeline_parallel_size"].(float64); ok && v > 0 && v == float64(int(v)) {
 			out["pipeline_parallel_size"] = v
 		}
 	}
