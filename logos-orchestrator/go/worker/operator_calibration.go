@@ -325,6 +325,20 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 	}
 	ids := slices.Sorted(maps.Keys(r.sessions))
 	r.mu.Unlock()
+	if r.CalibrationDB != nil {
+		claims, err := loadCalibrationClaims(ctx, r.CalibrationDB)
+		if err != nil {
+			return true, err
+		}
+		c.owned = map[int64]*session{}
+		for _, claim := range claims {
+			if claim.Automatic {
+				if s, _ := r.sessionCalibration(claim.Provider); s != nil {
+					c.owned[claim.Provider] = s
+				}
+			}
+		}
+	}
 	if !inWindow {
 		for id, s := range c.owned {
 			call, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -367,11 +381,11 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 			continue
 		}
 		call, stop := context.WithTimeout(ctx, 30*time.Second)
-		frame, e := r.commandGuarded(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
+		frame, e := r.calibrationCommand(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
 			return !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && !s.calibrating && s.cold == nil && s.residency.action == nil && !calibrationBusy(s)
-		})
+		}, true, limit)
 		stop()
-		if e == nil {
+		if e == nil && frame.Reason != "maintenance_busy" {
 			c.attempted[id] = true
 			if frame.Success {
 				c.owned[id] = s

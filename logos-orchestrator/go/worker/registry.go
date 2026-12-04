@@ -4,6 +4,7 @@ package worker
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -45,6 +46,7 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	CalibrationDB                *sql.DB
 	journalHolds                 map[int64]JournalHold
 	manualLoads                  map[coldKey]*manualLoad
 	calibrationTickMu            sync.Mutex
@@ -410,6 +412,9 @@ func (r *Registry) command(ctx context.Context, provider int64, action string, p
 }
 
 func (r *Registry) commandGuarded(ctx context.Context, provider int64, action string, params map[string]any, expected *session, allow func() bool) (Frame, error) {
+	if action == "start_calibration_session" || action == "stop_calibration_session" {
+		return r.calibrationCommand(ctx, provider, action, params, expected, allow, false, 0)
+	}
 	return r.commandObserved(ctx, provider, action, params, expected, allow, nil)
 }
 

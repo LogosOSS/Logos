@@ -38,6 +38,7 @@ const operatorNode = "POST /internal/logosnode/"
 
 func (o Operations) Routes(m *http.ServeMux) {
 	o.rootNodeRoutes(m)
+	m.HandleFunc("POST /internal/maintenance/calibration/release", o.releaseCalibrationClaim)
 	m.HandleFunc(operatorNode+"node_config/insights", o.nodeInsights)
 	for path, check := range map[string]bool{"add": false, "load_status": true} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })

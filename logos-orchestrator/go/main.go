@@ -109,6 +109,7 @@ func run(ctx context.Context) error {
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
 	api.Registry.ColdGuards = pg
+	api.Registry.CalibrationDB = db
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {
 		key   string
