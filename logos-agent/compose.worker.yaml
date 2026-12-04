@@ -137,8 +137,8 @@ services:
         aliases: [sandbox-model-listener]
 
   logos-agent-egress-proxy:
-    <<: *model-relay
-    command: [egress]
+    <<: *worker-service
+    command: [python, -m, app.egress_proxy, --worker]
     healthcheck:
       test: [CMD, /usr/local/bin/logos-model-relay, egress-healthcheck]
       interval: 10s

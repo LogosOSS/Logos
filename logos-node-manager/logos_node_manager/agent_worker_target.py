@@ -7,7 +7,8 @@ from logos_node_manager.docker_ops import ProjectContainer
 from logos_node_manager.state import Deployment, FailureKind, Phase
 
 WORKSPACE = "workspace-image"
-RELAYS = {"logos-agent-gateway", "logos-agent-remote-gateway", "logos-agent-egress-proxy"}
+MODEL_RELAYS = {"logos-agent-gateway", "logos-agent-remote-gateway"}
+RELAYS = MODEL_RELAYS | {"logos-agent-egress-proxy"}
 WORKER_SERVICES = {"agent-worker"} | RELAYS
 
 
@@ -40,8 +41,8 @@ class AgentWorkerTarget(CoreTarget):
         runner = f"{images['REGISTRY']}/logos-agent@sha256:{images['LOGOS_AGENT_IMAGE_SHA256']}"
         workspace = f"{images['REGISTRY']}/logos-agent-workspace@sha256:{images['LOGOS_AGENT_WORKSPACE_IMAGE_SHA256']}"
         relay = images.get("LOGOS_AGENT_MODEL_RELAY_IMAGE", runner)
-        expected = dict.fromkeys(RELAYS, relay)
-        expected.update({"agent-worker": runner, WORKSPACE: workspace})
+        expected = dict.fromkeys(MODEL_RELAYS, relay)
+        expected.update({"agent-worker": runner, "logos-agent-egress-proxy": runner, WORKSPACE: workspace})
         by_service: dict[str, list[ProjectContainer]] = {}
         for container in self.docker.project_containers():
             by_service.setdefault(container.service, []).append(container)

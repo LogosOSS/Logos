@@ -147,8 +147,12 @@ esac`)
 	t.Setenv("NODE_MANAGER_KIND", "agent_worker")
 	e := configuredEngine(false)
 	e.pins = map[string]string{"REGISTRY": "example", "LOGOS_AGENT_IMAGE_SHA256": "one", "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": "two", "LOGOS_AGENT_MODEL_RELAY_IMAGE": "example/relay@sha256:three"}
+	pins := e.expectedAgentImages()
+	if pins["logos-agent-egress-proxy"] != pins["agent-worker"] || pins["logos-agent-gateway"] != e.pins["LOGOS_AGENT_MODEL_RELAY_IMAGE"] {
+		t.Fatal("wrong release image for worker relays", pins)
+	}
 	var items []containerInfo
-	for svc, image := range e.expectedAgentImages() {
+	for svc, image := range pins {
 		info := containerInfo{ID: svc}
 		info.Config.Labels = map[string]string{serviceLabel: svc}
 		info.Config.Image = image

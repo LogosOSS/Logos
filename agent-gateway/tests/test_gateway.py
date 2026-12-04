@@ -351,13 +351,15 @@ def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose(standa
     for service, mode in (
         ("logos-agent-gateway", "local"),
         ("logos-agent-remote-gateway", "cloud"),
-        ("logos-agent-egress-proxy", "egress"),
     ):
         assert services[service]["image"] == (relay_image if standalone else services["agent-worker"]["image"])
         assert services[service]["entrypoint"] == ["/usr/local/bin/logos-model-relay"]
         assert services[service]["command"] == [mode]
-        healthcheck = "egress-healthcheck" if mode == "egress" else "healthcheck"
-        assert services[service]["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", healthcheck]
+        assert services[service]["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "healthcheck"]
+    egress = services["logos-agent-egress-proxy"]
+    assert egress["image"] == services["agent-worker"]["image"]
+    assert egress["command"] == ["python", "-m", "app.egress_proxy", "--worker"]
+    assert egress["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "egress-healthcheck"]
     assert set(services["agent-worker"]["networks"]) == {"control"}
     assert set(services["logos-agent-egress-proxy"]["networks"]) == {"control", "agent", "agent-remote"}
     for name, service in services.items():

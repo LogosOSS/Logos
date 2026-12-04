@@ -64,7 +64,7 @@ func (e engine) expectedAgentImages() map[string]string {
 	return map[string]string{
 		"agent-worker":        runner,
 		"workspace-image":     prefix + "logos-agent-workspace@sha256:" + e.pins["LOGOS_AGENT_WORKSPACE_IMAGE_SHA256"],
-		"logos-agent-gateway": relay, "logos-agent-remote-gateway": relay, "logos-agent-egress-proxy": relay,
+		"logos-agent-gateway": relay, "logos-agent-remote-gateway": relay, "logos-agent-egress-proxy": runner,
 	}
 }
 

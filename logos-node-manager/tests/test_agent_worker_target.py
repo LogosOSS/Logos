@@ -10,7 +10,7 @@ from conftest import FakeEngine, queued
 from test_core_target import FakeProject, container
 from test_docker_ops import FakeRunner, failed, ok
 
-from logos_node_manager.agent_worker_target import RELAYS, WORKER_SERVICES, WORKSPACE, AgentWorkerTarget
+from logos_node_manager.agent_worker_target import MODEL_RELAYS, WORKER_SERVICES, WORKSPACE, AgentWorkerTarget
 from logos_node_manager.compose_source import ComposeSource
 from logos_node_manager.config import AGENT_WORKER, Settings
 from logos_node_manager.deployer import Deployer
@@ -162,7 +162,7 @@ def healthy_worker(relay_image=RELAY_IMAGE):
     runner = f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"
     workspace = f"{REGISTRY}/logos-agent-workspace@sha256:{WORKSPACE_DIGEST}"
     items = [
-        ProjectContainer(name, container(name, health="healthy", image_ref=relay_image if name in RELAYS else runner))
+        ProjectContainer(name, container(name, health="healthy", image_ref=relay_image if name in MODEL_RELAYS else runner))
         for name in sorted(WORKER_SERVICES)
     ]
     items.append(ProjectContainer(WORKSPACE, container("init", image_ref=workspace, running=False, status="exited")))
@@ -223,7 +223,7 @@ def test_a_partial_start_is_retried_with_the_requested_build(agent_settings, clo
     [
         ("agent-worker", {"image_ref": "old:runner"}),
         ("logos-agent-gateway", {"health": None}),
-        ("logos-agent-egress-proxy", {"image_ref": f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"}),
+        ("logos-agent-egress-proxy", {"image_ref": RELAY_IMAGE}),
         ("logos-agent-remote-gateway", {"image_ref": f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"}),
         (WORKSPACE, {"exit_code": 2}),
         (WORKSPACE, {"status": "running", "running": True}),

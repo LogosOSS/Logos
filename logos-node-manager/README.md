@@ -432,7 +432,7 @@ Once the deployer is online, start the deployment in Logos. After the core step 
 step, pulls `logos-agent`, `logos-agent-workspace` and `logos-agent-model-relay` for the selected build, and records
 their distribution digests before updating containers. Older bundles use the runner image for their relays. On the first
 upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order pins the
-separate relay image. Every attempt for the same order uses those immutable image references and its saved Compose
+separate image for the local and cloud model relays. The egress proxy uses the runner image. Every attempt for the same order uses those immutable image references and its saved Compose
 bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
 The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
 presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.
