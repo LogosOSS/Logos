@@ -606,12 +606,12 @@ async def test_automatic_work_can_fill_but_not_exceed_the_shared_ceiling(databas
 async def test_worker_profile_is_rechecked_when_the_claim_commits(database):
     unrelated = await _queued_job(database, automatic=True)
     job = await _queued_job(database)
-    assert (await REAL_NEXT_QUEUED(platform_manual_only=True))["id"] == job
+    assert (await REAL_NEXT_QUEUED(manual_jobs_only=True))["id"] == job
     async with database.begin() as conn:
         await conn.execute(text("UPDATE agent_sessions SET reply_target='issue-5' WHERE id=:id"), {"id": job})
-    assert await REAL_NEXT_QUEUED(platform_manual_only=True) is None
-    assert await db.claim_session(job, platform_manual_only=True) is None
-    assert await db.claim_session(unrelated, platform_manual_only=True) is None
+    assert await REAL_NEXT_QUEUED(manual_jobs_only=True) is None
+    assert await db.claim_session(job, manual_jobs_only=True) is None
+    assert await db.claim_session(unrelated, manual_jobs_only=True) is None
     assert (await db.get_session(job))["status"] == "queued"
     assert (await db.claim_session(job))["status"] == "starting"
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,14 @@ import (
 )
 
 func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		linked bool
+	}{{"platform", false}, {"linked repository", true}} {
+		t.Run(tt.name, func(t *testing.T) { checkManualLaunch(t, tt.linked) })
+	}
+}
+func checkManualLaunch(t *testing.T, linkedRepo bool) {
 	root := t.TempDir()
 	t.Setenv("LOGOS_AGENT_SESSION_UID", strconv.Itoa(os.Getuid()))
 	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "fixture-checkout")
@@ -27,7 +36,11 @@ func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) 
 	}
 	c := &coreClient{base: u, keyFile: key, identity: identity{Installation: "owner"}, http: &http.Client{}, contact: make(chan struct{})}
 	row := record{"id": 1, "workspace_id": 4, "status": "starting", "no_push": true, "memory_mb": 128, "model": "test", "task": "Describe the fixture"}
+	if linkedRepo {
+		row["team_repository_id"], row["repo_slug"], row["repo_url"] = 42, "example/project", "https://github.com/example/project.git"
+	}
 	var states []string
+	var grantHash string
 	c.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
 		var args record
 		if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
@@ -36,6 +49,16 @@ func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) 
 		switch filepath.Base(req.URL.Path) {
 		case "get_workspace":
 			return response(200, record{"id": 4, "name": "fixture", "base_branch": "main", "volume_name": "logos_agent_ws_test"}), nil
+		case "sandbox_permissions":
+			if !linkedRepo || int(args["link_id"].(float64)) != 42 || args["repo_slug"] != "example/project" {
+				return nil, fmt.Errorf("wrong repository grant: %v", args)
+			}
+			return response(200, record{"agent_egress_hosts": []string{"packages.example.invalid"}, "agent_may_comment": false}), nil
+		case "published_checkout_fork":
+			if !linkedRepo || args["repo_slug"] != "example/project" || args["branch"] != "main" {
+				return nil, fmt.Errorf("wrong published checkout: %v", args)
+			}
+			return response(200, "bot/project"), nil
 		case "last_session_branch", "get_instructions":
 			return response(200, nil), nil
 		case "get_session":
@@ -44,6 +67,11 @@ func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) 
 			return response(200, 2), nil
 		case "reachable_deployments":
 			return response(200, []record{{"model_name": "test", "provider_type": "node", "provider_id": 1, "model_id": 4}}), nil
+		case "update_session":
+			if h := stringAt(args, "egress_token_hash"); h != "" {
+				grantHash = h
+			}
+			return response(200, nil), nil
 		case "add_event":
 			return response(200, nil), nil
 		case "transition_session":
@@ -99,6 +127,35 @@ func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) 
 			}
 			if phase == "agent" && (payload.HostConfig.NetworkMode != "internal" || hasToken || !slices.Contains(payload.Env, "ANTHROPIC_MODEL=test")) {
 				return nil, fmt.Errorf("invalid agent")
+			}
+			if linkedRepo {
+				switch phase {
+				case "prepare":
+					if !slices.Contains(payload.Env, "LOGOS_CHECKOUT_FORK_URL=https://github.com/bot/project.git") || !slices.Contains(payload.Env, "LOGOS_REPO_URL=https://github.com/example/project.git") {
+						return nil, fmt.Errorf("checkout did not use linked repository and recorded fork")
+					}
+				case "agent":
+					if !slices.Contains(payload.HostConfig.Binds, "logos_agent_cache_test:/cache") {
+						return nil, fmt.Errorf("repository cache missing")
+					}
+					var proxy, notes string
+					for _, v := range payload.Env {
+						if s, ok := strings.CutPrefix(v, "HTTPS_PROXY="); ok {
+							proxy = s
+						}
+						if s, ok := strings.CutPrefix(v, "LOGOS_SESSION_ENVIRONMENT_NOTES="); ok {
+							notes = s
+						}
+					}
+					u, err := url.Parse(proxy)
+					if err != nil || u.User == nil || u.User.Username() != "session-1" || !strings.Contains(notes, "packages.example.invalid") || strings.Contains(notes, proxy) {
+						return nil, fmt.Errorf("invalid session proxy or notes")
+					}
+					token, _ := u.User.Password()
+					if len(token) < 40 || fmt.Sprintf("%x", sha256.Sum256([]byte(token))) != grantHash {
+						return nil, fmt.Errorf("session proxy credential is not bound to the recorded hash")
+					}
+				}
 			}
 			phases[phase] = true
 			return response(201, record{"Id": phase}), nil

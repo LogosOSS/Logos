@@ -325,7 +325,7 @@ func (s *sessionManager) schedule(ctx context.Context) error {
 }
 func (s *sessionManager) claim(ctx context.Context, control record, p policy, running, paused []record, cloud bool) (bool, error) {
 	var candidate record
-	args := record{"platform_manual_only": true}
+	args := record{"manual_jobs_only": true}
 	if cloud {
 		args["remote"] = true
 	}
@@ -366,7 +366,7 @@ func (s *sessionManager) claim(ctx context.Context, control record, p policy, ru
 	}
 	var row record
 	id := idAt(candidate, "id")
-	if err := s.w.core.store(ctx, "claim_session", record{"platform_manual_only": true, "session_id": id, "max_active": ceiling, "memory_mb": mb, "memory_budget_mb": budget, "legacy_default_mb": s.w.cfg.defaultMB}, true, &row); err != nil || row == nil {
+	if err := s.w.core.store(ctx, "claim_session", record{"manual_jobs_only": true, "session_id": id, "max_active": ceiling, "memory_mb": mb, "memory_budget_mb": budget, "legacy_default_mb": s.w.cfg.defaultMB}, true, &row); err != nil || row == nil {
 		return false, err
 	}
 	if !cloud {

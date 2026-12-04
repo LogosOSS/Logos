@@ -14,6 +14,7 @@ COPY logos-agent/worker/go.mod ./
 COPY logos-agent/worker/cmd/worker ./cmd/worker
 COPY logos-agent/go/go.mod ../go/go.mod
 COPY logos-agent/go/capacity ../go/capacity
+COPY logos-agent/go/prompts ../go/prompts
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /worker ./cmd/worker
 
 FROM scratch AS go-worker

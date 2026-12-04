@@ -67,17 +67,17 @@ func testAdmissionSQL(t *testing.T, d database) {
 	if err != nil || !strings.Contains(string(peek), `"workspace_id":`) {
 		t.Fatal(string(peek), err)
 	}
-	if _, err := d.Exec("UPDATE agent_sessions SET no_push=true WHERE id=30; UPDATE agent_sessions SET screenshot_paths='[\"/review\"]'::jsonb WHERE id=32"); err != nil {
+	if _, err := d.Exec("UPDATE agent_sessions SET no_push=true WHERE id=30; UPDATE agent_sessions SET trigger_kind='review' WHERE id=32"); err != nil {
 		t.Fatal(err)
 	}
-	peek, err = d.peek(ctx, map[string]any{"platform_manual_only": true})
+	peek, err = d.peek(ctx, map[string]any{"manual_jobs_only": true})
 	if err != nil || !strings.Contains(string(peek), `"id":30`) {
-		t.Fatal("private manual queue", string(peek), err)
+		t.Fatal("manual queue", string(peek), err)
 	}
 	if _, err := d.Exec("UPDATE agent_sessions SET reply_target='issue-5' WHERE id=30"); err != nil {
 		t.Fatal(err)
 	}
-	if r, _, err := take("worker", 30, `,"platform_manual_only":true`); err != nil || string(r) != "null" {
+	if r, _, err := take("worker", 30, `,"manual_jobs_only":true`); err != nil || string(r) != "null" {
 		t.Fatal("changed session profile claimed", string(r), err)
 	}
 	if _, err := d.Exec("UPDATE agent_sessions SET reply_target=NULL WHERE id=30"); err != nil {

@@ -14,6 +14,9 @@ import (
 // The agent can write artifacts. Only data produced after it exited, by the
 // trusted snapshot or publisher, can authorize an update to a workspace branch.
 func (s *sessionManager) finishRepository(ctx context.Context, row record) (record, error) {
+	if row["team_repository_id"] != nil && !validLinkedURL(checkoutURL(row), stringAt(row, "repo_slug")) {
+		return nil, errors.New("linked checkout URL does not match the authorized GitHub repository")
+	}
 	j, err := s.files(ctx, row)
 	if err != nil {
 		return nil, err
@@ -25,27 +28,19 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 		return nil, errors.New("missing trusted checkout baseline; start a new session before publishing")
 	}
 	login := env("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent")
-	model := strings.Map(func(c rune) rune {
-		if strings.ContainsRune("`<>\r\n", c) {
-			return -1
-		}
-		return c
-	}, strings.TrimSpace(stringAt(row, "model")))
-	if model == "" {
-		model = "unknown model"
-	}
-	runes := []rune(model)
-	model = string(runes[:min(200, len(runes))])
 	environment := map[string]string{
 		"LOGOS_SESSION_ID": fmt.Sprint(j.id), "LOGOS_SESSION_BRANCH": j.branch, "LOGOS_SESSION_BASE_BRANCH": stringAt(j.workspace, "base_branch"),
 		"LOGOS_SESSION_TASK": stringAt(row, "task"), "LOGOS_SESSION_OPEN_PR": "0", "LOGOS_SESSION_CLOSES": "",
-		"LOGOS_SESSION_PR_REVIEWERS": env("LOGOS_AGENT_PR_REVIEWERS", "Claudia-Anthropica"), "LOGOS_REPO_URL": env("LOGOS_AGENT_REPO_URL", "https://github.com/LogosOSS/Logos.git"),
-		"LOGOS_REPO_SLUG": env("LOGOS_AGENT_REPO_SLUG", "LogosOSS/Logos"), "LOGOS_ARTIFACT_DIR": "/artifacts", "LOGOS_AGENT_GITHUB_LOGIN": login,
-		"LOGOS_AGENT_WORKFLOW_CHANGES": "allow", "LOGOS_SESSION_DISCLOSURE": fmt.Sprintf("<sub>🤖 Written by %s with the model `%s` · Logos agent session %d</sub>", login, model, j.id),
+		"LOGOS_SESSION_PR_REVIEWERS": env("LOGOS_AGENT_PR_REVIEWERS", "Claudia-Anthropica"), "LOGOS_REPO_URL": checkoutURL(row),
+		"LOGOS_REPO_SLUG": defaultSlug(row), "LOGOS_ARTIFACT_DIR": "/artifacts", "LOGOS_AGENT_GITHUB_LOGIN": login,
+		"LOGOS_AGENT_WORKFLOW_CHANGES": "allow", "LOGOS_SESSION_DISCLOSURE": disclosure(row),
 		"LOGOS_SESSION_CHECKOUT_SHA": before, "LOGOS_SESSION_BRANCH_SHA": tip, "LOGOS_SESSION_COMPARISON_SHA": comparison, "LOGOS_SESSION_PR_BASE_BRANCH": base,
 	}
 	if row["open_pull_request"] == true {
 		environment["LOGOS_SESSION_OPEN_PR"] = "1"
+	}
+	if err = s.refreshPublication(ctx, row, j.artDir, environment); err != nil {
+		return nil, err
 	}
 	if credential := sessionCredential(); credential != "" {
 		environment["GH_TOKEN"], environment["GITHUB_TOKEN"] = credential, credential
@@ -104,7 +99,12 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 		return nil, err
 	}
 	verdict, detail, code := "passed", "", 0
-	if err = next("verify", map[string]string{"LOGOS_VERIFICATION_PATHS": string(b), "LOGOS_VERIFICATION_TREE": tree}); err != nil {
+	verifyEnvironment := map[string]string{"LOGOS_VERIFICATION_PATHS": string(b), "LOGOS_VERIFICATION_TREE": tree}
+	if linked(row) {
+		verifyEnvironment["LOGOS_VERIFICATION_MODE"] = "repository"
+		verifyEnvironment["LOGOS_VERIFICATION_COMMAND"] = stringAt(row, "verification_command")
+	}
+	if err = next("verify", verifyEnvironment); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -123,7 +123,11 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 		return nil, errors.Join(publishErr, err)
 	}
 	sha := stringAt(result, "pushed_sha")
-	if commitHash.MatchString(sha) && stringAt(result, "published_tree") == tree && stringAt(result, "pr_base_branch") == base {
+	proven := commitHash.MatchString(sha) && stringAt(result, "published_tree") == tree && stringAt(result, "pr_base_branch") == base
+	if !proven && (sha != "" || stringAt(result, "pr_url") != "") {
+		return nil, errors.Join(publishErr, errors.New("finalizer returned an unverified publication"))
+	}
+	if proven {
 		workspaceID := idAt(row, "workspace_id")
 		dir := filepath.Join(s.w.cfg.state, "workspaces", fmt.Sprint(workspaceID))
 		if err = os.MkdirAll(dir, 0755); err != nil {

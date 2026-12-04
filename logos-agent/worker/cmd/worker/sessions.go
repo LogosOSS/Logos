@@ -42,6 +42,8 @@ type sessionManager struct {
 	admission    sync.Mutex
 	yield        sync.Mutex
 	capacityMu   sync.Mutex
+	brokerMu     sync.Mutex
+	github       gitHub
 	jobs         map[int64]*job
 	spent        map[string]capacity.Marker
 	quietSamples map[string]capacity.Marker
@@ -53,7 +55,7 @@ type job struct {
 }
 
 func newSessionManager(w *worker) *sessionManager {
-	return &sessionManager{w: w, reserved: map[string]int{}, jobs: map[int64]*job{}, spent: map[string]capacity.Marker{}}
+	return &sessionManager{w: w, github: newGitHub(), reserved: map[string]int{}, jobs: map[int64]*job{}, spent: map[string]capacity.Marker{}}
 }
 func (s *sessionManager) held() int {
 	s.mu.Lock()
@@ -182,6 +184,7 @@ func (s *sessionManager) start(ctx context.Context) error {
 	s.tasks.Go(func() { runEvery(s.ctx, s.w.cfg.scheduler, s.schedule) })
 	s.tasks.Go(func() { runEvery(s.ctx, s.w.cfg.scheduler, s.watchCapacity) })
 	s.tasks.Go(func() { runEvery(s.ctx, 15*time.Second, s.maintain) })
+	s.tasks.Go(func() { runEvery(s.ctx, 3*time.Second, s.brokerPass) })
 	return nil
 }
 func (s *sessionManager) stop() {
@@ -203,7 +206,7 @@ func (s *sessionManager) stop() {
 			continue
 		}
 		row, err := s.get(ctx, id)
-		if err == nil && platformManual(row) && stringAt(row, "status") == "running" {
+		if err == nil && manualJob(row) && stringAt(row, "status") == "running" {
 			err = s.freeze(ctx, row, "the runner is restarting")
 		}
 		if err != nil {
@@ -223,7 +226,7 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 			return err
 		}
 		for _, r := range rows {
-			if !platformManual(r) {
+			if !manualJob(r) {
 				return fmt.Errorf("assigned session %d requires repository workflows; keeping its containers intact", idAt(r, "id"))
 			}
 			active[idAt(r, "id")] = r

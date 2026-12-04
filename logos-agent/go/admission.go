@@ -38,15 +38,14 @@ const workerSessionProjection = `SELECT s.id, s.workspace_id, w.name AS workspac
       JOIN agent_workspaces w ON w.id = s.workspace_id
       LEFT JOIN team_repositories tr ON tr.id = s.team_repository_id
       LEFT JOIN teams t ON t.id = tr.team_id`
-const platformManual = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL
- AND s.reply_target IS NULL AND s.reaction_target IS NULL AND s.team_repository_id IS NULL
- AND s.repo_url IS NULL AND s.repo_slug IS NULL AND COALESCE(s.screenshot_paths, '[]'::jsonb) = '[]'::jsonb`
+const manualJob = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL
+ AND ((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL) OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))`
 
 const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.workspace_id, s.memory_override_mb,
        s.inference_provider_id, s.inference_model_id
   FROM agent_sessions s
  WHERE s.status = 'queued'
-   AND (NOT $3 OR (` + platformManual + `))
+   AND (NOT $3 OR (` + manualJob + `))
    AND (s.inference_provider_id IS NOT NULL OR s.inference_model_id IS NOT NULL) = $2
    AND ($1 OR s.trigger_ref IS NULL)
    AND NOT EXISTS (
@@ -66,7 +65,7 @@ const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.wo
 const claimQueue = `SELECT s.id FROM agent_sessions s
  WHERE s.id = $1
    AND s.status = 'queued'
-   AND (NOT $6 OR (` + platformManual + `))
+   AND (NOT $6 OR (` + manualJob + `))
    AND NOT EXISTS (
          SELECT 1 FROM agent_sessions busy
           WHERE busy.workspace_id = s.workspace_id
@@ -131,14 +130,14 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		return nil, 0, errStaleWorker
 	}
 	for key := range args {
-		if !slices.Contains([]string{"session_id", "max_active", "memory_budget_mb", "memory_mb", "legacy_default_mb", "platform_manual_only"}, key) {
+		if !slices.Contains([]string{"session_id", "max_active", "memory_budget_mb", "memory_mb", "legacy_default_mb", "manual_jobs_only"}, key) {
 			return nil, 0, errArguments
 		}
 	}
-	private := false
-	if raw, present := args["platform_manual_only"]; present {
+	manual := false
+	if raw, exists := args["manual_jobs_only"]; exists {
 		var ok bool
-		if private, ok = boolArg(raw); !ok {
+		if manual, ok = boolArg(raw); !ok {
 			return nil, 0, errArguments
 		}
 	}
@@ -171,7 +170,7 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 		}
 	}
 	var chosen int64
-	err = tx.QueryRowContext(ctx, claimQueue, id, max, budget, mem, legacy, private).Scan(&chosen)
+	err = tx.QueryRowContext(ctx, claimQueue, id, max, budget, mem, legacy, manual).Scan(&chosen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), 0, nil
 	}
@@ -192,7 +191,7 @@ func claim(ctx context.Context, tx *sql.Tx, worker string, args map[string]any) 
 }
 
 func (d database) peek(ctx context.Context, args map[string]any) (json.RawMessage, error) {
-	triggered, remote, private := true, false, false
+	triggered, remote, manual := true, false, false
 	for key, value := range args {
 		flag, ok := boolArg(value)
 		if !ok {
@@ -203,14 +202,14 @@ func (d database) peek(ctx context.Context, args map[string]any) (json.RawMessag
 			triggered = flag
 		case "remote":
 			remote = flag
-		case "platform_manual_only":
-			private = flag
+		case "manual_jobs_only":
+			manual = flag
 		default:
 			return nil, errArguments
 		}
 	}
 	var row json.RawMessage
-	err := d.QueryRowContext(ctx, peekQueue, triggered, remote, private).Scan(&row)
+	err := d.QueryRowContext(ctx, peekQueue, triggered, remote, manual).Scan(&row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return json.RawMessage("null"), nil
 	}

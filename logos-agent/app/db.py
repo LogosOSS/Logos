@@ -1696,16 +1696,16 @@ async def has_waiting_remote_sessions() -> bool:
             """)))
 
 
-_PLATFORM_MANUAL = """
-    s.trigger_kind IS NULL AND s.trigger_ref IS NULL
-    AND s.reply_target IS NULL AND s.reaction_target IS NULL AND s.team_repository_id IS NULL
-    AND s.repo_url IS NULL AND s.repo_slug IS NULL AND COALESCE(s.screenshot_paths, '[]'::jsonb) = '[]'::jsonb
+_MANUAL = """
+    s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL
+    AND ((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL)
+         OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))
 """
 
 
 @worker_rpc.read
 async def next_queued_session(
-    *, include_triggered: bool = True, remote: bool = False, platform_manual_only: bool = False
+    *, include_triggered: bool = True, remote: bool = False, manual_jobs_only: bool = False
 ) -> dict[str, Any] | None:
     """The session a claim would take next, without taking it.
 
@@ -1724,7 +1724,7 @@ async def next_queued_session(
                            s.inference_provider_id, s.inference_model_id
                       FROM agent_sessions s
                      WHERE s.status = 'queued'
-                       AND (NOT :platform_manual_only OR ({_PLATFORM_MANUAL}))
+                       AND (NOT :manual_jobs_only OR ({_MANUAL}))
                        AND (s.inference_provider_id IS NOT NULL OR s.inference_model_id IS NOT NULL) = :remote
                        AND (:include_triggered OR s.trigger_ref IS NULL)
                        AND NOT EXISTS (
@@ -1751,7 +1751,7 @@ async def next_queued_session(
                     """),
                     {
                         "include_triggered": include_triggered,
-                        "platform_manual_only": platform_manual_only,
+                        "manual_jobs_only": manual_jobs_only,
                         "remote": remote,
                         "occupying": [
                             SessionStatus.STARTING.value,
@@ -1776,7 +1776,7 @@ async def claim_session(
     memory_mb: int | None = None,
     memory_budget_mb: int | None = None,
     legacy_default_mb: int | None = None,
-    platform_manual_only: bool = False,
+    manual_jobs_only: bool = False,
 ) -> dict[str, Any] | None:
     """Take this exact queued session, or nothing.
 
@@ -1826,7 +1826,7 @@ async def claim_session(
                     SELECT s.id FROM agent_sessions s
                      WHERE s.id = :session_id
                        AND s.status = 'queued'
-                       AND (NOT :platform_manual_only OR ({_PLATFORM_MANUAL}))
+                       AND (NOT :manual_jobs_only OR ({_MANUAL}))
                        AND NOT EXISTS (
                              SELECT 1 FROM agent_sessions busy
                               WHERE busy.workspace_id = s.workspace_id
@@ -1884,7 +1884,7 @@ async def claim_session(
                     "memory_mb": memory_mb,
                     "memory_budget_mb": memory_budget_mb,
                     "legacy_default_mb": legacy_default_mb,
-                    "platform_manual_only": platform_manual_only,
+                    "manual_jobs_only": manual_jobs_only,
                     "occupying": [
                         SessionStatus.STARTING.value,
                         SessionStatus.RUNNING.value,

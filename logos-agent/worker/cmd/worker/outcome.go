@@ -6,33 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
 
-// Unlinked platform sessions have no linked-repository broker,
-// screenshot capture or follow-up delivery. The same predicate is applied by
-// Core under the admission lock and checked here before recovering an old row.
-func platformManual(row record) bool {
-	_, ok := row["no_push"].(bool)
-	if !ok {
+// A linked repository may keep its URL after it is unlinked. Such a row
+// cannot inherit the platform repository's checkout or token scope.
+func manualJob(row record) bool {
+	if _, ok := row["no_push"].(bool); !ok {
 		return false
 	}
-	for _, key := range []string{"trigger_kind", "trigger_ref", "reply_target", "reaction_target", "team_repository_id", "repo_url", "repo_slug"} {
+	for _, key := range []string{"trigger_kind", "trigger_ref", "reply_target", "reaction_target"} {
 		if row[key] != nil {
 			return false
 		}
 	}
-	switch paths := row["screenshot_paths"].(type) {
-	case nil:
-		return true
-	case []any:
-		return len(paths) == 0
-	case []string:
-		return len(paths) == 0
-	default:
-		return false
+	if row["team_repository_id"] != nil {
+		return row["repo_slug"] != nil
 	}
+	return row["repo_slug"] == nil && row["repo_url"] == nil
 }
 
 func (s *sessionManager) settle(ctx context.Context, row record, code int, failure string) {
@@ -46,7 +39,7 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	if err != nil || row == nil {
 		return err
 	}
-	if !platformManual(row) {
+	if !manualJob(row) {
 		return errors.New("assigned session requires repository workflows")
 	}
 	state := stringAt(row, "status")
@@ -62,6 +55,11 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	case "starting", "running", "finalizing":
 	default:
 		return fmt.Errorf("cannot settle session in %q", state)
+	}
+	if state == "running" && linked(row) {
+		if err := s.serveRequests(ctx, row); err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 	s.collectActivity(ctx, id, row)
 	success := code == 0 && failure == ""
@@ -134,6 +132,9 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 		switch stringAt(latest, "status") {
 		case "succeeded", "failed", "cancelled":
 		default:
+			s.mu.Lock()
+			delete(s.reserved, cid)
+			s.mu.Unlock()
 			return nil
 		}
 	}
@@ -150,6 +151,9 @@ func (s *sessionManager) recordOutcome(ctx context.Context, id int64, code int, 
 	s.mu.Lock()
 	delete(s.reserved, cid)
 	s.mu.Unlock()
+	if ok && success {
+		eventErr = errors.Join(eventErr, s.capture(ctx, row))
+	}
 	return eventErr
 }
 
@@ -163,10 +167,27 @@ func (s *sessionManager) handleMaintenance(ctx context.Context, operation string
 		for _, name := range strings.Split(env("LOGOS_AGENT_PROTECTED_BRANCHES", "main,develop"), ",") {
 			protected = protected || branch == strings.TrimSpace(name)
 		}
-		// A checkout with possible unpublished or active PR work must be kept
-		// until the repository worker can establish its precise state.
 		if !protected {
-			return nil
+			slug := defaultSlug(row)
+			head := stringAt(row, "push_repo_slug")
+			if head == "" {
+				head = slug
+			}
+			if !validSlug(slug) || !validSlug(head) {
+				return errors.New("invalid repository on disposable workspace")
+			}
+			owner, _, _ := strings.Cut(head, "/")
+			var open []record
+			err := s.github.get(ctx, slug, "/pulls", url.Values{"head": {owner + ":" + branch}, "state": {"open"}, "per_page": {"1"}}, &open)
+			if err != nil {
+				return err
+			}
+			if open == nil {
+				return errors.New("expected an array of open pull requests")
+			}
+			if len(open) > 0 {
+				return nil
+			}
 		}
 	}
 	name := stringAt(row, "volume_name")

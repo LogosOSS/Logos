@@ -60,10 +60,10 @@ func readDoc(dir, name string, limit int64) (record, error) {
 }
 
 type jobFiles struct {
-	id                                                             int64
-	branch, checkout, volume, artDir, stateDir, artBind, stateBind string
-	mb                                                             int
-	workspace                                                      record
+	id                                                          int64
+	branch, cache, volume, artDir, stateDir, artBind, stateBind string
+	mb                                                          int
+	workspace                                                   record
 }
 
 func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error) {
@@ -87,6 +87,11 @@ func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error
 	}
 	if _, err := s.w.engine.volume(ctx, j.volume, map[string]string{"logos.agent.workspace": stringAt(j.workspace, "name")}); err != nil {
 		return j, err
+	}
+	if linked(row) {
+		if err := ensureCache(ctx, s.w.engine, &j); err != nil {
+			return j, err
+		}
 	}
 	art, err := s.w.engine.volume(ctx, s.w.cfg.artVolume, map[string]string{"logos.agent": "artifacts"})
 	if err != nil {
@@ -132,6 +137,9 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 	payload := record{"Image": cfg.workspace, "Labels": labels, "WorkingDir": "/workspace", "User": "agent", "Tty": false, "OpenStdin": false, "HostConfig": host}
 	if phase == "agent" {
 		binds = append(binds, j.stateBind+":/logos/state:ro")
+		if j.cache != "" {
+			binds = append(binds, j.cache+":/cache")
+		}
 		if network != cfg.localNet && network != cfg.cloudNet {
 			return "", errors.New("untrusted session needs an internal network")
 		}
@@ -146,6 +154,17 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 		}
 		name = "logos-agent-" + phase + "-" + id + "-" + random[:8]
 		switch phase {
+		case "screenshot":
+			if network != cfg.egressNet || scratch != nil {
+				return "", errors.New("invalid screenshot network")
+			}
+			delete(labels, "logos.agent.helper")
+			labels["logos.agent.screenshot"] = "true"
+			payload["WorkingDir"] = "/tmp"
+			payload["Entrypoint"] = []string{"node", "/usr/local/lib/screenshot.js"}
+			payload["Cmd"] = []string{environment["page"], environment["output"]}
+			environment = map[string]string{"HOME": "/tmp", "PLAYWRIGHT_BROWSERS_PATH": "/opt/playwright"}
+			binds = []string{j.artBind + ":/artifacts"}
 		case "ssh-trust", "prepare", "snapshot", "finalize":
 			if network != cfg.egressNet {
 				return "", errors.New("incorrect helper network")
@@ -176,6 +195,9 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 				}
 			}
 			binds = []string{j.volume + ":/workspace:ro", j.artBind + ":/artifacts:ro"}
+			if j.cache != "" {
+				binds = append(binds, j.cache+":/cache:ro")
+			}
 			labels[scratchLabel] = "true"
 			payload["Entrypoint"] = []string{"python3", "/usr/local/lib/verify_checkout.py"}
 			host["LogConfig"] = record{"Type": "local", "Config": record{"max-size": "10m", "max-file": "2"}}
@@ -194,6 +216,9 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 			return "", errors.New("verification scratch is restricted to the verifier")
 		}
 		host["Tmpfs"] = record{"/tmp": "rw,exec,nosuid,size=2g", "/home/agent/.cache": "rw,nosuid,size=2g"}
+		if phase == "screenshot" {
+			host["Tmpfs"] = record{"/tmp": "rw,nosuid,size=2g"}
+		}
 	}
 	keys := slices.Sorted(maps.Keys(environment))
 	vars := make([]string, 0, len(keys))
@@ -248,7 +273,13 @@ func (s *sessionManager) helper(ctx context.Context, j jobFiles, environment map
 const sshCommand = "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UpdateHostKeys=no -o UserKnownHostsFile=/logos/ssh_known_hosts -o GlobalKnownHostsFile=/dev/null"
 
 func sshURL(value string) bool {
-	return strings.HasPrefix(value, "ssh://") || strings.HasPrefix(value, "git@")
+	for _, prefix := range []string{"ssh://", "git+ssh://", "ssh+git://"} {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	host, path, ok := strings.Cut(value, ":")
+	return ok && host != "" && path != "" && !strings.Contains(value, "://") && !strings.Contains(host, "/")
 }
 
 func (s *sessionManager) runHelper(ctx context.Context, j jobFiles, environment map[string]string, network string, scratch *scratchSpace) error {
@@ -294,10 +325,7 @@ func (s *sessionManager) runHelper(ctx context.Context, j jobFiles, environment 
 }
 func (s *sessionManager) prepare(ctx context.Context, j jobFiles, row record, continuing bool) error {
 	base := stringAt(j.workspace, "base_branch")
-	repo := stringAt(row, "repo_url")
-	if repo == "" {
-		repo = env("LOGOS_AGENT_REPO_URL", "https://github.com/LogosOSS/Logos.git")
-	}
+	repo := checkoutURL(row)
 	proofDir := filepath.Join(s.w.cfg.state, "workspaces", fmt.Sprint(idAt(row, "workspace_id")))
 	publication, proofErr := readDoc(proofDir, "publication.json", 64<<10)
 	if proofErr != nil && !errors.Is(proofErr, os.ErrNotExist) {
@@ -319,7 +347,10 @@ func (s *sessionManager) prepare(ctx context.Context, j jobFiles, row record, co
 		vars["LOGOS_SESSION_CONTINUE"] = "1"
 	}
 	vars["LOGOS_AGENT_GITHUB_LOGIN"] = env("LOGOS_AGENT_GITHUB_LOGIN", "LogosOSSAgent")
-	vars["LOGOS_REPO_SLUG"] = env("LOGOS_AGENT_REPO_SLUG", "LogosOSS/Logos")
+	vars["LOGOS_REPO_SLUG"] = defaultSlug(row)
+	if err := s.repoCheckout(ctx, row, j.branch, base, publication, vars); err != nil {
+		return err
+	}
 	if token := sessionCredential(); token != "" {
 		vars["GITHUB_TOKEN"] = token
 	}
@@ -363,8 +394,11 @@ func (s *sessionManager) launch(ctx context.Context, row record) {
 	}
 }
 func (s *sessionManager) launchJob(ctx context.Context, row record) error {
-	if !platformManual(row) {
+	if !manualJob(row) {
 		return errors.New("session requires repository workflows")
+	}
+	if row["team_repository_id"] != nil && !validLinkedURL(checkoutURL(row), stringAt(row, "repo_slug")) {
+		return errors.New("linked checkout URL does not match the authorized GitHub repository")
 	}
 	j, err := s.files(ctx, row)
 	if err != nil {
@@ -376,6 +410,11 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	}
 	continuing := previous != nil && *previous == j.branch
 	current, err := s.get(ctx, j.id)
+	if err != nil || stringAt(current, "status") != "starting" {
+		return err
+	}
+	images := s.attachments(ctx, j, stringAt(row, "task"))
+	current, err = s.get(ctx, j.id)
 	if err != nil || stringAt(current, "status") != "starting" {
 		return err
 	}
@@ -409,15 +448,12 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 	if continuing {
 		vars["LOGOS_SESSION_CONTINUE"] = "1"
 	}
+	vars["LOGOS_SESSION_IMAGES"] = strings.Join(images, ",")
 	for _, k := range []string{"ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"} {
 		vars[k] = model
 	}
-	var instructions record
-	if err = s.w.core.store(ctx, "get_instructions", record{}, false, &instructions); err != nil {
+	if err = s.sessionNotes(ctx, row, vars); err != nil {
 		return err
-	}
-	if instructions["environment_notes"] != nil {
-		vars["LOGOS_SESSION_ENVIRONMENT_NOTES"] = stringAt(instructions, "environment_notes")
 	}
 	intent, err := os.OpenFile(filepath.Join(j.stateDir, "agent-create-intent"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
