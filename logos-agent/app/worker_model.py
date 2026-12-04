@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ipaddress
+import os
 import re
+import sys
 from typing import Literal
 
 import httpx
@@ -16,6 +18,12 @@ from pydantic import BaseModel
 from . import capacity, upstream
 from .config import settings
 from .worker_auth import require_worker
+
+if __name__ == "__main__":
+    # Installed worker Compose files may still select the relay through its original module.
+    if sys.argv[1:] not in (["local"], ["cloud"]):
+        raise SystemExit("usage: python -m app.worker_model {local|cloud}")
+    os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", sys.argv[1])
 
 _MODE = Literal["local", "cloud"]
 _METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]

@@ -156,7 +156,7 @@ class Settings:
     # injects the model credential — the container sends none of its own.
     # The default is the compose service name of that gateway.
     session_model_url: str = os.getenv("LOGOS_AGENT_SESSION_MODEL_URL", "http://logos-agent-gateway")
-    # The allowlisting HTTPS proxy on the session network (app/egress_proxy).
+    # The allowlisting HTTPS proxy on the session network.
     # Sessions of a linked repository reach the hosts an administrator
     # allowed for it through this address; empty turns the route off.
     egress_proxy_url: str = os.getenv("LOGOS_AGENT_EGRESS_PROXY_URL", "http://logos-agent-egress-proxy:3128")
