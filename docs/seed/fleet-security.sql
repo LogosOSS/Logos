@@ -167,4 +167,29 @@ VALUES
    'The report job runs once a night and reads only files from the internal share.',
    'docs-role-screenshots', 'docs-role-screenshots');
 
+-- The security ingest team with its configuration repository. Run the documentation logos-agent with
+-- LOGOS_AGENT_SECURITY_INGEST_TEAM_ID set to the ID of the team "Fleet intake" so that the fleet page
+-- names the repository. The deploy key is a placeholder: nothing decrypts or clones it here.
+INSERT INTO teams (
+    name,
+    default_cloud_rpm_limit, default_cloud_tpm_limit,
+    default_local_rpm_limit, default_local_tpm_limit,
+    default_monthly_budget_micro_cents, team_monthly_budget_micro_cents,
+    show_on_public_stats, public_category, privacy_scope
+)
+SELECT 'Fleet intake', 0, 0, 0, 0, 0, 0, FALSE, 'Research', 'LOCAL'
+WHERE NOT EXISTS (SELECT 1 FROM teams WHERE name = 'Fleet intake');
+
+INSERT INTO team_repositories (team_id, repo_url, repo_slug, branch, automatic_workflow_analysis)
+SELECT t.id, 'https://github.com/docs-example/fleet-config.git', 'docs-example/fleet-config', 'main', FALSE
+FROM teams t
+WHERE t.name = 'Fleet intake'
+  AND NOT EXISTS (SELECT 1 FROM team_repositories tr WHERE tr.team_id = t.id);
+
+INSERT INTO team_repository_credentials (team_repository_id, encrypted_private_key)
+SELECT tr.id, 'docs-placeholder-not-a-key'
+FROM team_repositories tr JOIN teams t ON t.id = tr.team_id
+WHERE t.name = 'Fleet intake'
+  AND NOT EXISTS (SELECT 1 FROM team_repository_credentials c WHERE c.team_repository_id = tr.id);
+
 COMMIT;

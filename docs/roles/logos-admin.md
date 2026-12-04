@@ -1220,7 +1220,7 @@ The page answers one question: which hosts are critically vulnerable now? The fl
 list of hosts and the Trivy findings of all severities. The model rates each important finding for this
 fleet. A Trivy severity alone does not show if a finding matters on your hosts.
 
-![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+![Fleet security with the configuration repository, host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
 
 ### Host classes
 
