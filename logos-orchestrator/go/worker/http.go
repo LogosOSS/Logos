@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -41,6 +40,8 @@ func (p Postgres) IsAdmin(ctx context.Context, key string) (bool, error) {
 }
 
 type API struct {
+	NodeConfig     NodeConfigStore
+	NodeSettings   NodeSettingsStore
 	Registrar      Registrar
 	Registry       *Registry
 	Identities     Identities
@@ -50,7 +51,12 @@ type API struct {
 }
 
 func (a *API) Routes(m *http.ServeMux) {
+	m.HandleFunc("POST "+nodePath+"node-config/get", a.adminNodeConfig)
+	m.HandleFunc("POST "+nodePath+"node-config", func(w http.ResponseWriter, r *http.Request) { a.nodeConfig(w, r, false) })
+	m.HandleFunc("POST "+nodePath+"node-config/import", func(w http.ResponseWriter, r *http.Request) { a.nodeConfig(w, r, true) })
 	m.HandleFunc("POST "+nodePath+"register", a.register)
+	m.HandleFunc("POST "+nodePath+"node-settings", func(w http.ResponseWriter, r *http.Request) { a.nodeSettings(w, r, false) })
+	m.HandleFunc("POST "+nodePath+"node-settings/import", func(w http.ResponseWriter, r *http.Request) { a.nodeSettings(w, r, true) })
 	m.HandleFunc("POST "+nodePath+"auth", a.auth)
 	m.HandleFunc("GET "+nodePath+"session", a.socket)
 	for _, path := range []string{"status", "lanes", "devices"} {
@@ -101,13 +107,8 @@ func (a *API) auth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid worker authentication request"})
 		return
 	}
-	aData, err := a.Identities.Provider(r.Context(), *input.Key)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, 404, map[string]string{"detail": "Provider not found for this API key"})
-		return
-	}
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"detail": "Provider database unavailable"})
+	aData, ok := a.workerIdentity(w, r, *input.Key)
+	if !ok {
 		return
 	}
 	aData.Capabilities = input.Capabilities
@@ -147,6 +148,19 @@ func (a *API) socket(w http.ResponseWriter, r *http.Request) {
 	_ = a.Registry.Serve(r.Context(), conn, t)
 }
 
+func (a *API) requireAdmin(w http.ResponseWriter, r *http.Request, key string) bool {
+	admin, err := a.Identities.IsAdmin(r.Context(), key)
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"detail": "Provider database unavailable"})
+		return false
+	}
+	if !admin {
+		writeJSON(w, 403, map[string]string{"detail": "Logos Admin access required"})
+		return false
+	}
+	return true
+}
+
 func (a *API) status(w http.ResponseWriter, r *http.Request, kind string) {
 	var input struct {
 		Key      *string `json:"logos_key"`
@@ -156,13 +170,7 @@ func (a *API) status(w http.ResponseWriter, r *http.Request, kind string) {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid provider status request"})
 		return
 	}
-	admin, err := a.Identities.IsAdmin(r.Context(), *input.Key)
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"detail": "Provider database unavailable"})
-		return
-	}
-	if !admin {
-		writeJSON(w, 403, map[string]string{"detail": "Logos Admin access required"})
+	if !a.requireAdmin(w, r, *input.Key) {
 		return
 	}
 	snap, err := a.Registry.Snapshot(*input.Provider)

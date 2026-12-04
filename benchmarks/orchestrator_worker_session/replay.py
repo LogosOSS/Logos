@@ -60,6 +60,55 @@ async def check_registration(client):
                 raise ValueError("registration lost privacy or worker deployment inventory")
             authenticated = await client.post(PREFIX + "auth", json={"shared_key": provider["shared_key"]})
             authenticated.raise_for_status()
+            worker_key = {"shared_key": provider["shared_key"]}
+            entries = [
+                {
+                    "model_name": "fixture/probe",
+                    "capability": {"max_model_len": 512},
+                    "overrides": {"max_model_len": 1024},
+                },
+                {"model_name": "fixture/other", "capability": {}, "overrides": {}},
+            ]
+            virgin_config = await client.post(PREFIX + "node-config", json=worker_key)
+            if virgin_config.json() != {"revision": 0, "entries": [], "yaml_imported": False}:
+                raise ValueError("unexpected configuration on new node")
+            repeated = await asyncio.gather(
+                *[client.post(PREFIX + "node-config/import", json=worker_key | {"entries": entries}) for _ in range(4)]
+            )
+            claims = [reply.json() for reply in repeated]
+            if sum(item["imported"] for item in claims) != 1:
+                raise ValueError("concurrent model configuration imports need one winner")
+            warnings = [line for item in claims for line in item["warnings"]]
+            if warnings != ["fixture/probe: 'max_model_len' differs between capability (512) and overrides (1024)"]:
+                raise ValueError("configuration conflict warning missing")
+            config = await client.post(
+                PREFIX + "node-config/get", json=ADMIN | {"provider_id": provider["provider_id"]}
+            )
+            if config.json() != {
+                "provider_id": provider["provider_id"],
+                "revision": 1,
+                "yaml_imported": True,
+                "entries": entries,
+            }:
+                raise ValueError("operator config snapshot did not preserve the submitted models")
+            virgin = await client.post(PREFIX + "node-settings", json=worker_key)
+            virgin.raise_for_status()
+            if virgin.json() != {"revision": 0, "yaml_imported": False, "settings": {}}:
+                raise ValueError("unexpected settings on newly registered worker")
+            settings = {"gpu_devices": "0,1", "gpu_poll_interval": 2}
+            imports = await asyncio.gather(
+                *[
+                    client.post(
+                        PREFIX + "node-settings/import", json=worker_key | {"settings": settings | {"extra": "drop"}}
+                    )
+                    for _ in range(4)
+                ]
+            )
+            if sorted(response.json()["imported"] for response in imports) != [False, False, False, True]:
+                raise ValueError("concurrent YAML imports need a single winner")
+            stored = await client.post(PREFIX + "node-settings", json=worker_key)
+            if stored.json() != {"revision": 1, "yaml_imported": True, "settings": settings}:
+                raise ValueError("settings import altered worker configuration or revision")
             if authenticated.json()["worker_id"] != "migration-registration-fixture":
                 raise ValueError("registration issued an unusable shared key")
         finally:
