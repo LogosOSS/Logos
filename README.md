@@ -135,7 +135,7 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
 | [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
 | [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |
-| [`logos-agent/`](logos-agent) | Python, FastAPI | Runs coding agents in isolated containers |
+| [`logos-agent/`](logos-agent) | Go (Core, dedicated worker, workspace and model relays), Python (egress proxy) | Runs coding agents in isolated containers |
 | [`e2e/`](e2e) | pytest, Playwright | GPU-less end-to-end suite |
 | [`docs/`](docs) | Docusaurus | User, administrator and developer documentation |
 | `agent-gateway/`, `rate-limit-gateway/` | nginx | Edge proxies around the agent runner and the orchestrator |

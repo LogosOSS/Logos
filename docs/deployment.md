@@ -138,8 +138,8 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
-| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
+| `logos-agent-core`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-model-relay`, `logos-agent-workspace` | Dedicated agent worker, model relays and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |

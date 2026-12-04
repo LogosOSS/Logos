@@ -1,21 +1,21 @@
-"""Model traffic across the worker boundary. Each worker bridge has its own relay."""
+"""Forward authenticated worker model requests to the matching core gateway socket."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import ipaddress
+import os
 import re
 import sys
 from typing import Literal
 
 import httpx
-import uvicorn
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import capacity, upstream, worker_client
+from . import capacity, upstream
 from .config import settings
 from .worker_auth import require_worker
 
@@ -73,15 +73,12 @@ class _RelayResponse(StreamingResponse):
             await self.client.aclose()
 
 
-async def _forward(
-    request: Request, endpoint: str, path: str, headers: dict[str, str], *, gateway: _MODE | None = None
-):
+async def _forward(request: Request, mode: _MODE, path: str, headers: dict[str, str]):
     for name in _REQUEST_HEADERS:
         if name in request.headers:
             headers[name] = request.headers[name]
     client = httpx.AsyncClient(
-        verify=worker_client.ssl_context() if gateway is None else True,
-        transport=httpx.AsyncHTTPTransport(uds=f"/run/logos-agent-{gateway}/gateway.sock") if gateway else None,
+        transport=httpx.AsyncHTTPTransport(uds=f"/run/logos-agent-{mode}/gateway.sock"),
         timeout=_STREAM_TIMEOUT,
         trust_env=False,
     )
@@ -105,11 +102,12 @@ async def _forward(
     else:
         content = body()
     req = client.build_request(
-        request.method, endpoint, params=request.query_params.multi_items(), headers=headers, content=content
+        request.method,
+        f"http://localhost/v1/{path}",
+        params=request.query_params.multi_items(),
+        headers=headers,
+        content=content,
     )
-    # Only the path component comes from the session. The transport, scheme,
-    # authority and API prefix are selected by the installation.
-    req.url = req.url.copy_with(path=f"{req.url.path.rstrip('/')}/{path}")
     pending = asyncio.create_task(client.send(req, stream=True))
     peer = asyncio.create_task(disconnected())
     try:
@@ -130,30 +128,6 @@ async def _forward(
         await asyncio.gather(pending, peer, return_exceptions=True)
 
 
-def relay(mode: _MODE) -> FastAPI:
-    """Expose only the selected model surface to the sandbox network."""
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-
-    @app.get("/healthz")
-    async def health():
-        return {"ok": True}
-
-    @app.api_route("/v1/{path:path}", methods=_METHODS)
-    async def model(path: str, request: Request):
-        _allow(mode, path, request.method)
-        if request.client is None:
-            raise HTTPException(403)
-        # uvicorn runs with proxy_headers=False so the socket peer owns this
-        # address. Replace every credential and routing header from the client.
-        headers = worker_client.headers()
-        headers["X-Logos-Worker-Address"] = request.client.host
-        if mode == "cloud":
-            headers["X-Logos-Session-Grant"] = _grant(request, "authorization")
-        return await _forward(request, worker_client.url(f"model/{mode}/v1"), path, headers)
-
-    return app
-
-
 async def forward_model(mode: _MODE, path: str, request: Request, worker_id: str = Depends(require_worker)):
     _allow(mode, path, request.method)
     if not settings.internal_secret:
@@ -164,7 +138,7 @@ async def forward_model(mode: _MODE, path: str, request: Request, worker_id: str
     }
     if mode == "cloud":
         headers["Authorization"] = _grant(request, "x-logos-session-grant")
-    return await _forward(request, "http://localhost/v1", path, headers, gateway=mode)
+    return await _forward(request, mode, path, headers)
 
 
 for method in _METHODS:
@@ -191,6 +165,11 @@ async def scheduler_snapshot(_: str = Depends(require_worker)):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["local"], ["cloud"]):
-        raise SystemExit("usage: python -m app.worker_model {local|cloud}")
-    uvicorn.run(relay(sys.argv[1]), host="sandbox-model-listener", port=80, proxy_headers=False, access_log=False)
+    # Installed worker Compose files may still select the relay through its original module.
+    match sys.argv[1:]:
+        case ["local"]:
+            os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", "local")
+        case ["cloud"]:
+            os.execl("/usr/local/bin/logos-model-relay", "logos-model-relay", "cloud")
+        case _:
+            raise SystemExit("usage: python -m app.worker_model {local|cloud}")

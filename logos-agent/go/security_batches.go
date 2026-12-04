@@ -1,0 +1,245 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+
+	"github.com/lib/pq"
+	"logos.local/agent/prompts"
+)
+
+type secBatch struct {
+	kind, key string
+	ids       []int64
+}
+type secClaim struct {
+	id int64
+	e  secMap
+}
+type secGroupItem struct {
+	key string
+	v   any
+}
+
+func secGroups(items []secGroupItem, names, shared string) []secMap {
+	rows := []secMap{}
+	index := map[string]secMap{}
+	for _, it := range items {
+		k := secJSON(it.v)
+		entry := index[k]
+		if entry == nil {
+			entry = secMap{names: []string{}, shared: it.v}
+			index[k] = entry
+			rows = append(rows, entry)
+		}
+		entry[names] = append(entry[names].([]string), it.key)
+	}
+	return rows
+}
+func secAffected(ev secMap) []string {
+	keys := map[string]bool{}
+	for _, sub := range ev["subjects"].([]secMap) {
+		for _, h := range sub["hosts"].([]secMap) {
+			keys[secString(h["key"])] = true
+		}
+	}
+	return sortedSet(keys)
+}
+func secBatchTask(checkout any, claims []secClaim) string {
+	facts := map[string]secMap{}
+	items := []secMap{}
+	ids := []int64{}
+	for _, c := range claims {
+		ev := c.e
+		carriers := []secGroupItem{}
+		for _, sub := range ev["subjects"].([]secMap) {
+			ref := secString(sub["kind"]) + ":" + secString(sub["key"])
+			for _, h := range sub["hosts"].([]secMap) {
+				key := secString(h["key"])
+				fields := facts[key]
+				if fields == nil {
+					fields = secPick(h, "kind", "groups", "os", "kernel")
+					fields["containers"] = secMap{}
+					facts[key] = fields
+				}
+				if sub["kind"] == "image" {
+					secObj(fields["containers"])[ref] = h["containers"]
+				}
+			}
+			carriers = append(carriers, secGroupItem{ref, sub["findings"]})
+		}
+		m := secPick(ev, "advisory_id", "package", "installed_version", "known_exploited", "advisory", "answers")
+		m["assessment_id"] = c.id
+		m["subjects"] = secGroups(carriers, "refs", "findings")
+		m["hosts"] = secAffected(ev)
+		items = append(items, m)
+		ids = append(ids, c.id)
+	}
+	keys := make([]string, 0, len(facts))
+	for k := range facts {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	group := make([]secGroupItem, 0, len(keys))
+	for _, k := range keys {
+		group = append(group, secGroupItem{k, facts[k]})
+	}
+	return prompts.SecurityFleet + "\nEvidence snapshot:\n" + secJSON(secMap{"checkout": checkout, "assessment_ids": ids, "host_groups": secGroups(group, "hosts", "facts"), "assessments": items})
+}
+func (s *secTransaction) dueBatches() []secBatch {
+	n, err := strconv.Atoi(setting("LOGOS_AGENT_FLEET_MAX_ACTIVE", "2"))
+	if err != nil {
+		n = 2
+	}
+	count, _ := s.one(sqlCountFleetSessions, secMap{"kind": "security-fleet", "active": pq.Array(secActive)})["count"].(int64)
+	room := n - int(count)
+	var result []secBatch
+	if room <= 0 {
+		return result
+	}
+	current := -1
+	for _, row := range s.rows(sqlDueFleetBatches, nil) {
+		kind, key := secString(row["subject_kind"]), secString(row["subject_key"])
+		id := row["id"].(int64)
+		queued := row["status"] == "queued"
+		if queued && current >= 0 {
+			last := &result[current]
+			if last.kind == kind && last.key == key && len(last.ids) < 25 {
+				last.ids = append(last.ids, id)
+				continue
+			}
+		}
+		if len(result) == room {
+			continue
+		}
+		result = append(result, secBatch{kind, key, []int64{id}})
+		if queued {
+			current = len(result) - 1
+		}
+	}
+	return result
+}
+func (s *secTransaction) queueBatch(batch secBatch) {
+	rows := s.rows(sqlClaimBatch, secMap{"ids": pq.Array(batch.ids)})
+	var repo secMap
+	if batch.kind == "image" {
+		repo = s.one(sqlFleetBatchRepo, secMap{"image": batch.key})
+	}
+	checkout := repo["repo_slug"]
+	claims := []secClaim{}
+	for _, row := range rows {
+		k := pairOf(row)
+		answer := s.one(sqlFindAnswers, secMap{"a": k[0], "p": k[1], "v": k[2]})
+		e := s.evidence([]secPair{k}, map[secPair]any{k: answer["answers"]})[k]
+		if len(e["subjects"].([]secMap)) == 0 {
+			continue
+		}
+		c := secClaim{row["id"].(int64), e}
+		next := append(slices.Clone(claims), c)
+		if len(secBatchTask(checkout, next)) <= 100000 {
+			claims = next
+			continue
+		}
+		if len(secBatchTask(checkout, []secClaim{c})) <= 100000 {
+			break
+		}
+		const msg = "Evidence exceeds the session task limit"
+		s.exec(sqlFailBatch, secMap{"ids": pq.Array([]int64{c.id}), "error": msg})
+		s.event(true, c.id, "failed", securityAuthor, secMap{"error": msg})
+	}
+	if len(claims) == 0 {
+		return
+	}
+	sid := s.one(sqlAllocateFleetSession, nil)["nextval"]
+	name := fmt.Sprintf("security-fleet-%v", sid)
+	by := "LogosOSSAgent (security)"
+	work := s.one(sqlMakeFleetWorkspace, secMap{"name": name, "branch": secCO(repo["branch"], "main"), "volume": "logos_agent_ws_" + name, "by": by})
+	var link any
+	if slug := secString(checkout); slug != "" {
+		if _, e := secSlug(slug); e != nil {
+			s.err = e
+			return
+		}
+		link = "https://github.com/" + slug + ".git"
+	}
+	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, claims), "by": by, "kind": "security-fleet", "ref": fmt.Sprintf("security-fleet:%v:%v", claims[0].id, sid), "url": link, "slug": checkout, "verification_command": repo["verification_command"]})
+	for _, c := range claims {
+		s.exec(sqlAssignFleetSession, secMap{"id": c.id, "session": sid, "fp": secFingerprint(c.e), "hosts": secJSON(secAffected(c.e))})
+		s.event(true, c.id, "analyzing", securityAuthor, secMap{"session_id": sid})
+	}
+}
+func (a *agentAPI) queueFleet(ctx context.Context, d database) error {
+	v, e := d.secDo(ctx, func(s *secTransaction) any { return s.dueBatches() })
+	if e != nil {
+		return e
+	}
+	for _, b := range v.([]secBatch) {
+		_, e = d.secDo(ctx, func(s *secTransaction) any { s.queueBatch(b); return nil })
+		if e != nil {
+			log.Print("Could not queue fleet assessment batch")
+		}
+	}
+	return nil
+}
+func (a *agentAPI) reconcileFleet(ctx context.Context, d database) error {
+	sessions, e := d.secRead(ctx, sqlCompletedFleetSessions, nil)
+	if e != nil {
+		return e
+	}
+	for _, r := range sessions {
+		if slices.Contains(secActive, secString(r["session_status"])) {
+			continue
+		}
+		if e = a.reconcileBatch(ctx, d, r); e != nil {
+			log.Print("Could not reconcile fleet assessment session")
+		}
+	}
+	return nil
+}
+func (a *agentAPI) reconcileBatch(ctx context.Context, d database, r secMap) error {
+	sid := r["session_id"]
+	q := `SELECT id,claimed_hosts FROM security_fleet_assessments WHERE session_id=:session ORDER BY id`
+	if sid == nil {
+		q = `SELECT id,claimed_hosts FROM security_fleet_assessments WHERE session_id IS NULL AND status='analyzing' ORDER BY id`
+	}
+	members, e := d.secRead(ctx, q, secMap{"session": sid})
+	if e != nil {
+		return e
+	}
+	var report map[int64]secMap
+	problem := ""
+	if sid == nil || r["session_status"] != "succeeded" {
+		problem = secTruncate(secString(secCO(secEmptyNull(r["session_error"]), "Session ended or disappeared without a valid result")), 2000)
+	} else {
+		checkout := secString(r["repo_url"]) != ""
+		data, err := a.securityArtifact(ctx, sid.(int64), secString(r["worker_id"]), "fleet", checkout)
+		if err == nil {
+			report, err = validateFleetReport(data, members, checkout)
+		}
+		if err != nil {
+			problem = secTruncate("Invalid fleet assessment evidence: "+err.Error(), 2000)
+		}
+	}
+	_, e = d.secDo(ctx, func(s *secTransaction) any {
+		for _, member := range members {
+			id := member["id"].(int64)
+			status, query := "failed", sqlFailItem
+			detail := secMap{"session_id": sid, "error": problem}
+			params := secMap{"id": id, "session": sid, "error": problem}
+			if item := report[id]; problem == "" && item != nil {
+				status, query = "rated", sqlRateItem
+				params["rating"] = item["rating"]
+				params["report"] = secJSON(item)
+				detail = secMap{"session_id": sid, "rating": item["rating"]}
+			}
+			if s.one(query, params) != nil {
+				s.event(true, id, status, securityAuthor, detail)
+			}
+		}
+		return nil
+	})
+	return e
+}

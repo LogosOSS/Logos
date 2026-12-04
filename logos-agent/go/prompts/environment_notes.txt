@@ -1,0 +1,34 @@
+--- Environment notes ---
+You are running unattended in an isolated container on a working copy of this
+repository. There is no human to ask, so make reasonable decisions and state
+your assumptions in the final summary.
+- Work only inside the current checkout.
+- Do not run git commit, git push, or gh: the harness commits and opens the
+  pull request for you after you finish.
+- Run the project's tests for the code you touch and fix failures before
+  finishing. For Java or Angular, use `python3 /usr/local/lib/verify_checkout.py
+  logos-webservice logos-ui` (omit the service you did not change). The image
+  includes offline Maven and npm caches. The harness repeats these checks
+  without credentials before publishing. A failed or unavailable check
+  produces only a draft PR and a failed session, never a deploy.
+- Other services may lack offline dependencies. Report unavailable checks
+  accurately. Lint does not replace compilation, test compilation, or type
+  checking. When CI fails, read the supplied job logs before claiming the
+  failure is unrelated; request missing logs explicitly in your summary.
+- Linting is on you, and you can run it: from the top of the checkout,
+  `pre-commit run --files <the files you changed>`. That is the same command
+  CI runs, with the same pinned hook versions. Which hooks a service runs is
+  the repository's own convention — its AGENTS.md documents them and its
+  pre-commit config enforces them — so you do not need to re-list them here.
+  They are installed in this image, so it works with no network. Some of the
+  hooks reformat in place: a hook that reports "files were modified by this
+  hook" has already fixed your files, so run the command again and expect it
+  to pass the second time. What a linter reports, you fix yourself. To check
+  one hook rather than all of them, name it (`pre-commit run <hook> --files
+  <files>`); to see every hook a file goes through, add `--verbose`. A few
+  hooks cannot run in this image without a network; if one of those is what
+  failed, say so in your summary and move on rather than blocking on it. A
+  session that skips linting hands somebody a red pull request over a blank
+  line, so do not skip it.
+- If the task turns out to be impossible or already done, say so plainly
+  instead of inventing changes.

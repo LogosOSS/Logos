@@ -1,0 +1,296 @@
+package worker
+
+import (
+	"cmp"
+	"encoding/json"
+	"maps"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+type residencyPolicy struct {
+	mode                string
+	cycle, idle, tenure time.Duration
+	replicate           bool
+}
+
+func newResidencyPolicy() residencyPolicy {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_RESIDENCY_POLICY")))
+	if mode != "demand" && mode != "lru" {
+		mode = "simple"
+	}
+	replicate := true
+	switch strings.ToLower(os.Getenv("LOGOS_REPLICATE_ON_FREE_VRAM")) {
+	case "false", "no", "0":
+		replicate = false
+	}
+	return residencyPolicy{mode, coldSeconds("LOGOS_CAPACITY_CYCLE_S", 10*time.Second), coldSeconds("LOGOS_IDLE_SLEEP_L1_S", 30*time.Minute), coldSeconds("LOGOS_LANE_MIN_TENURE_S", 5*time.Second), replicate}
+}
+
+type modelDemand struct {
+	score   float64
+	updated time.Time
+	recent  []time.Time
+}
+
+func (d *modelDemand) value(now time.Time, cycle time.Duration) float64 {
+	if d == nil || cycle <= 0 {
+		return 0
+	}
+	return d.score * math.Pow(.7, float64(now.Sub(d.updated))/float64(cycle))
+}
+
+type laneAge struct {
+	model                       string
+	loaded, lastUse, sleepSince time.Time
+	level                       int
+}
+type residencyAction struct {
+	model, lane, target, command string
+	level                        int
+}
+type residencyState struct {
+	draining bool
+	rows     []coldLane
+	profiles map[string]coldProfile
+	ages     map[string]*laneAge
+	retry    map[string]time.Time
+	action   *residencyAction
+}
+
+func (s *residencyState) blocked(lane string) bool {
+	return s.draining && s.action != nil && s.action.lane == lane
+}
+func (s *residencyState) observe(owner *session, now time.Time) {
+	s.rows = nil
+	s.profiles = nil
+	_ = json.Unmarshal(owner.Runtime["lanes"], &s.rows)
+	_ = json.Unmarshal(owner.Runtime["model_profiles"], &s.profiles)
+	if s.ages == nil {
+		s.ages = map[string]*laneAge{}
+	}
+	live := map[string]bool{}
+	for _, l := range s.rows {
+		if l.ID == "" {
+			continue
+		}
+		live[l.ID] = true
+		a := s.ages[l.ID]
+		if a == nil || a.model != l.Model {
+			a = &laneAge{model: l.Model, loaded: now, lastUse: now}
+			s.ages[l.ID] = a
+		}
+		if busyLane(owner, l) {
+			a.lastUse = now
+		}
+		if l.Sleep == "sleeping" {
+			if a.sleepSince.IsZero() {
+				a.sleepSince = now
+				a.level = 1
+			}
+		} else if !a.sleepSince.IsZero() {
+			a.sleepSince = time.Time{}
+			a.level = 0
+			a.loaded = now
+			a.lastUse = now
+		}
+	}
+	maps.DeleteFunc(s.ages, func(id string, _ *laneAge) bool { return !live[id] })
+	maps.DeleteFunc(s.retry, func(id string, t time.Time) bool { return !live[id] || !now.Before(t) })
+}
+func busyLane(s *session, l coldLane) bool {
+	return s.warm.active[l.ID] > 0 || signalNumber(l.Active) > 0 || signalNumber(l.Backend.Running) > 0 || signalNumber(l.Backend.Waiting) > 0
+}
+func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) {
+	if a := s.residency.ages[id]; a != nil {
+		a.lastUse = now
+	}
+	if r.planner.mode == "simple" || r.planner.mode == "" {
+		return
+	}
+	if r.demand == nil {
+		r.demand = map[string]*modelDemand{}
+	}
+	d := r.demand[model]
+	if d == nil {
+		d = &modelDemand{}
+		r.demand[model] = d
+	}
+	score := d.value(now, r.planner.cycle)
+	d.recent = slices.DeleteFunc(d.recent, func(t time.Time) bool { return now.Sub(t) > 10*time.Second })
+	d.recent = append(d.recent, now)
+	if len(d.recent) > 5 {
+		d.recent = d.recent[len(d.recent)-5:]
+	}
+	increment := 1.
+	if len(d.recent) >= 5 {
+		increment = 1.5
+	}
+	d.score = score + increment
+	d.updated = now
+}
+func (s *residencyState) lane(id string) (coldLane, bool) {
+	for _, l := range s.rows {
+		if l.ID == id {
+			return l, true
+		}
+	}
+	return coldLane{}, false
+}
+func (r *Registry) waitingOn(provider int64, model string) (int, time.Time) {
+	var first time.Time
+	n := 0
+	for _, w := range r.warmQueue[model] {
+		if w.ctx.Err() != nil || !slices.Contains(w.providers, provider) {
+			continue
+		}
+		n++
+		if first.IsZero() || w.arrived.Before(first) {
+			first = w.arrived
+		}
+	}
+	return n, first
+}
+func (r *Registry) residencyLoop(s *session) {
+	tick := time.NewTicker(r.planner.cycle)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.life.Done():
+			return
+		case <-tick.C:
+		case <-s.restoreWake:
+		}
+		r.reconcileLockedLanes(s)
+		r.mu.Lock()
+		r.residencyCycle(s, time.Now())
+		r.mu.Unlock()
+	}
+}
+func (r *Registry) residencyCycle(s *session, now time.Time) {
+	if !r.canPlan(s) || s.cold != nil || s.residency.action != nil {
+		return
+	}
+	maps.DeleteFunc(r.demand, func(_ string, d *modelDemand) bool {
+		return now.Sub(d.updated) > time.Hour && d.value(now, r.planner.cycle) < .01
+	})
+	models := make([]string, 0, len(r.warmQueue))
+	for model := range r.warmQueue {
+		if !slices.Contains(s.Capabilities, model) {
+			continue
+		}
+		if n, _ := r.waitingOn(s.Provider, model); n > 0 {
+			models = append(models, model)
+		}
+	}
+	slices.SortFunc(models, func(a, b string) int {
+		qa, ta := r.waitingOn(s.Provider, a)
+		qb, tb := r.waitingOn(s.Provider, b)
+		if r.planner.mode != "simple" {
+			aa := float64(qa)*0.5 + r.demand[a].value(now, r.planner.cycle)
+			bb := float64(qb)*0.5 + r.demand[b].value(now, r.planner.cycle)
+			if c := cmp.Compare(bb, aa); c != 0 {
+				return c
+			}
+		}
+		return cmp.Or(ta.Compare(tb), cmp.Compare(a, b))
+	})
+	for _, model := range models {
+		if s.coldPlan(model) != nil {
+			r.wakeScheduler()
+			return
+		}
+		if a := r.reclaim(s, model, now, false); a != nil {
+			r.beginResidency(s, a)
+			return
+		}
+	}
+	if r.maybeReplicate(s, now) {
+		return
+	}
+	if a := r.idleSleep(s, now); a != nil {
+		r.beginResidency(s, a)
+	}
+}
+func (r *Registry) canPlan(s *session) bool {
+	active, err := r.active(s.Provider)
+	return err == nil && active == s && s.HasStatus && !s.calibrating && s.warm.healthy && !r.cordonedLocked(s.Provider) && r.ColdGuards != nil && !r.coldDisabled
+}
+func (r *Registry) idleSleep(s *session, now time.Time) *residencyAction {
+	if !s.actions["sleep_lane"] {
+		return nil
+	}
+	usable := 0
+	for _, l := range s.residency.rows {
+		if l.State != "stopped" && l.State != "error" && l.State != "cold" {
+			usable++
+		}
+	}
+	if usable <= 1 {
+		return nil
+	}
+	for _, l := range s.residency.rows {
+		a := s.residency.ages[l.ID]
+		queued, _ := r.waitingOn(s.Provider, l.Model)
+		if r.benchmarkHeldLocked(s.Provider, l.Model, l.ID) || a == nil || l.Cold || l.Transition != "" || !l.SleepEnabled || busyLane(s, l) || queued > 0 || now.Before(s.residency.retry[l.ID]) {
+			continue
+		}
+		level := 0
+		if l.Sleep == "sleeping" && a.level < 2 && !a.sleepSince.IsZero() && now.Sub(a.sleepSince) >= 24*time.Hour {
+			level = 2
+		} else if (l.State == "loaded" || l.State == "running") && (l.Sleep == "awake" || l.Sleep == "unknown") && now.Sub(a.lastUse) >= r.planner.idle {
+			level = 1
+		}
+		if level > 0 && canSleep(s, l, level) {
+			return &residencyAction{model: l.Model, lane: l.ID, command: "sleep_lane", level: level}
+		}
+	}
+	return nil
+}
+func canSleep(s *session, l coldLane, level int) bool {
+	var host struct {
+		Source    string  `json:"source"`
+		Available float64 `json:"available_mb"`
+	}
+	if json.Unmarshal(s.Runtime["host_memory"], &host) != nil || host.Source == "" || host.Source == "unavailable" {
+		return true
+	}
+	p := s.residency.profiles[l.Model]
+	var cost = 4096.
+	transient := p.SleepL1
+	if level == 2 {
+		transient = p.SleepL2
+		if p.Disk > 0 {
+			cost = float64(p.Disk) / (1 << 20)
+		}
+	}
+	if transient != nil {
+		cost = *transient
+	}
+	return host.Available >= 4096+max(cost, p.HostResidual-l.Host)
+}
+func desiredLaneSet(runtime map[string]json.RawMessage, remove string, add map[string]any) ([]any, bool) {
+	var lanes []coldLane
+	if json.Unmarshal(runtime["lanes"], &lanes) != nil {
+		return nil, false
+	}
+	out := make([]any, 0, len(lanes)+1)
+	for _, l := range lanes {
+		if l.ID == remove {
+			continue
+		}
+		if l.ID == "" || l.Config == nil {
+			return nil, false
+		}
+		c := maps.Clone(l.Config)
+		c["lane_id"] = l.ID
+		out = append(out, c)
+	}
+	if add != nil {
+		out = append(out, add)
+	}
+	return out, true
+}

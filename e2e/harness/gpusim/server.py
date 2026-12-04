@@ -1,7 +1,7 @@
 """Fake vLLM OpenAI server.
 
 Implements the surface ``VllmProcessHandle`` actually talks to — ``/health``,
-``/version``, ``/v1/models``, ``/v1/completions``, ``/v1/chat/completions``,
+``/version``, ``/v1/models``, ``/v1/completions``, ``/v1/chat/completions``, ``/v1/messages``, ``/v1/responses``,
 ``/metrics``, ``/sleep``, ``/wake_up``, ``/is_sleeping``, ``/reset_mm_cache`` —
 and nothing else.
 
@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from harness.fake_vllm import native
 from harness.fake_vllm.protocol import chat_completion_payload, models_payload
 from harness.gpusim import state as gpustate
 from harness.gpusim.performance import PerformanceTiming, record_event
@@ -315,6 +316,26 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_wake(lane)
         elif path == "/reset_mm_cache":
             self._send(200, {})
+        elif path in (
+            "/pooling",
+            "/score",
+            "/rerank",
+            "/classify",
+            "/tokenize",
+            "/detokenize",
+            "/v1/score",
+            "/v1/rerank",
+            "/v2/embed",
+            "/v2/rerank",
+        ):
+            from harness.fake_vllm import structured
+
+            if lane.sleeping:
+                self._send(503, {"error": "engine is sleeping"})
+            else:
+                self._send(200, structured.reply(path, self._read_json()))
+        elif path in ("/v1/messages", "/v1/responses"):
+            native.serve(self, lane, path, self._read_json())
         elif path in ("/v1/chat/completions", "/v1/completions"):
             self._completion(lane, path, self._read_json())
         else:
@@ -385,6 +406,12 @@ class Handler(BaseHTTPRequestHandler):
     def _completion(self, lane: Lane, path: str, body: dict[str, Any]) -> None:
         if lane.sleeping:
             self._send(503, {"error": {"message": "engine is sleeping", "type": "service_unavailable"}})
+            return
+
+        if path == "/v1/completions" and body.get("model") == "jev-decision":
+            from harness.fake_vllm import structured
+
+            self._send(200, structured.decision_completion(body))
             return
 
         if lane.timing:

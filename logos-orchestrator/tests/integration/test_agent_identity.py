@@ -50,23 +50,25 @@ def database():
                 CREATE TABLE model_aliases (model_id int, alias text);
                 CREATE TABLE api_key_provider_permissions (api_key_id int, provider_id int);
                 CREATE TABLE api_key_model_permissions (api_key_id int, model_id int);
-                CREATE TABLE team_provider_permissions (team_id int, provider_id int);
+                CREATE TABLE team_provider_permissions (
+                    team_id int, provider_id int, PRIMARY KEY(team_id, provider_id));
                 CREATE TABLE team_model_permissions (team_id int, model_id int);
                 INSERT INTO providers (id, name, provider_type) VALUES (1, 'local', 'logosnode'), (2, 'cloud', 'cloud');
                 INSERT INTO models VALUES (10, 'mixed', NULL), (20, 'cloud-only', NULL);
                 INSERT INTO model_provider VALUES (1, 10), (2, 10), (2, 20);
                 INSERT INTO model_aliases VALUES (10, 'alias');
             """))
-            migration = (
-                Path(__file__).resolve().parents[3]
-                / "logos-webservice/src/main/resources/liquibase/changelog/086_agent_service_identity.xml"
-            )
-            for sql in ElementTree.parse(migration).findall("{*}changeSet/{*}sql"):
-                conn.execute(text(sql.text))
-            privacy = migration.with_name("095_team_privacy.xml")
-            for change in ElementTree.parse(privacy).findall("{*}changeSet"):
-                if "contextFilter" not in change.attrib:
-                    conn.execute(text(change.find("{*}sql").text))
+            changes = Path(__file__).resolve().parents[3] / "logos-webservice/src/main/resources/liquibase/changelog"
+            for name in (
+                "086_agent_service_identity.xml",
+                "095_team_privacy.xml",
+                "107_azure_team_model_availability.xml",
+                "120_team_local_provider_access.xml",
+                "121_reserved_local_providers.xml",
+            ):
+                for change in ElementTree.parse(changes / name).findall("{*}changeSet"):
+                    if "contextFilter" not in change.attrib:
+                        conn.execute(text(change.find("{*}sql").text))
         db = DBManager.__new__(DBManager)
         db.session = Session(engine)
         try:
@@ -120,6 +122,12 @@ def test_normal_key_keeps_its_explicit_cloud_permissions(database):
     db.session.commit()
     assert [(d["provider_id"], d["model_id"]) for d in db.get_deployments_for_api_key(kid)] == [(2, 20)]
     assert db.get_api_key_by_value("normal")["id"] == kid
+    # Reuse the same PostgreSQL query plan across a committed revocation.
+    for _ in range(8):
+        assert db.get_auth_info_to_deployment(20, 2, kid)["provider_id"] == 2
+    db.session.execute(text("DELETE FROM api_key_provider_permissions WHERE api_key_id=:kid"), {"kid": kid})
+    db.session.commit()
+    assert db.get_auth_info_to_deployment(20, 2, kid) is None
 
 
 @pytest.mark.parametrize("scope", ["LOCAL", "EU"])

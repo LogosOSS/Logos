@@ -1,0 +1,34 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "median": {
+    "python": {
+      "p50_ms": 63.781604,
+      "p95_ms": 89.89492354999999,
+      "p99_ms": 136.60397999999998,
+      "requests_per_second": 109.72579247129482
+    }
+  },
+  "runs": [
+    {
+      "arm": "python",
+      "p50_ms": 63.781604,
+      "p95_ms": 89.89492354999999,
+      "p99_ms": 136.60397999999998,
+      "requests_per_second": 109.72579247129482,
+      "checked_requests": 400,
+      "unselected_model_succeeded": false
+    }
+  ],
+  "regressions": [],
+  "cpu_sets": {
+    "controller": "12,13",
+    "client": "8,9",
+    "cloud_peer": "6,7"
+  },
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:019f4dc6d2ed2aba6069c155e6063d1216703882921714d5ec7895c560e717c3",
+    "gateway": "sha256:23afa66f455e2e548e44d9052bab10caacc6c43e6f9553340218f561a8a45d7d"
+  },
+  "cloud_peer_sha256": "eb1b886bb2fa64899ea2695b0eaca5f33c11c2cee3f0a2b89beaeb95a9534413"
+}

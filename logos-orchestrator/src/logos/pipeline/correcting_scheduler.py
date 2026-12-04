@@ -904,7 +904,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     try:
                         with perf_trace.phase(request_id, "schedule.profiles.name"):
                             model_name = self._logosnode.get_model_name(model_id, provider_id)
-                        if model_name:
+                        # VRAM, KV and TP only affect cold-load, wake and reclaim estimates.
+                        if model_name and view.best_lane_state in ("cold", "starting", "sleeping"):
                             with perf_trace.phase(request_id, "schedule.profiles.fetch"):
                                 profiles = self._logosnode.get_model_profiles(provider_id)
                             if model_name in profiles:

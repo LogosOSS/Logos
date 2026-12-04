@@ -1,0 +1,485 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"logos.local/agent/capacity"
+)
+
+type policy struct {
+	allowed     bool
+	key         string
+	all         map[capacity.Deployment]bool
+	names       map[string]map[capacity.Deployment]bool
+	defaultName string
+}
+
+func (s *sessionManager) policy(ctx context.Context) (policy, error) {
+	p := policy{names: map[string]map[capacity.Deployment]bool{}, all: map[capacity.Deployment]bool{}}
+	var key *int64
+	if err := s.w.core.store(ctx, "agent_key_id", record{}, false, &key); err != nil || key == nil {
+		return p, err
+	}
+	p.key = fmt.Sprint(*key)
+	var rows []record
+	if err := s.w.core.store(ctx, "reachable_deployments", record{}, false, &rows); err != nil {
+		return p, err
+	}
+	primary := map[string]bool{}
+	for _, r := range rows {
+		name := strings.TrimSpace(stringAt(r, "model_name"))
+		if name == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(stringAt(r, "provider_type"))) {
+		case "node", "node_controller", "ollama", "logos_worker_node", "logos-workernode", "logosnode":
+		default:
+			return p, nil
+		}
+		primary[name] = true
+		pair := capacity.Deployment{Provider: fmt.Sprint(r["provider_id"]), Model: fmt.Sprint(r["model_id"])}
+		if r["provider_id"] == nil || r["model_id"] == nil {
+			continue
+		}
+		p.all[pair] = true
+		for _, alias := range append([]string{name}, strings.Split(stringAt(r, "aliases"), ",")...) {
+			v := strings.ToLower(strings.TrimSpace(alias))
+			if v == "" {
+				continue
+			}
+			if p.names[v] == nil {
+				p.names[v] = map[capacity.Deployment]bool{}
+			}
+			p.names[v][pair] = true
+		}
+	}
+	p.allowed = len(primary) > 0
+	if v := strings.TrimSpace(os.Getenv("LOGOS_AGENT_DEFAULT_MODEL")); v != "" {
+		if p.names[strings.ToLower(v)] != nil {
+			p.defaultName = v
+		}
+	} else if p.names["local-most-powerful"] != nil {
+		p.defaultName = "local-most-powerful"
+	} else if len(primary) == 1 {
+		for name := range primary {
+			p.defaultName = name
+		}
+	}
+	return p, nil
+}
+func (p policy) lane(model string) map[capacity.Deployment]bool {
+	if model == "" {
+		return p.all
+	}
+	if rows := p.names[strings.ToLower(strings.TrimSpace(model))]; rows != nil {
+		return rows
+	}
+	return map[capacity.Deployment]bool{}
+}
+func remote(row record) bool {
+	return row["inference_provider_id"] != nil || row["inference_model_id"] != nil
+}
+func (s *sessionManager) reading(ctx context.Context, p policy, lanes map[capacity.Deployment]bool, running []record, discount bool) capacity.Reading {
+	ctx, stop := context.WithTimeout(ctx, time.Duration(envFloat("LOGOS_AGENT_CAPACITY_TIMEOUT_S", 1)*float64(time.Second)))
+	defer stop()
+	var data json.RawMessage
+	if err := s.w.core.call(ctx, "capacity/snapshot", record{}, &data); err != nil {
+		return capacity.Unknown("worker capacity snapshot unavailable")
+	}
+	ours := map[string]int{}
+	for _, r := range running {
+		if !remote(r) {
+			ours[strings.ToLower(stringAt(r, "model"))]++
+		}
+	}
+	r, err := capacity.Parse(data, capacity.Options{Lane: lanes, OwnKey: p.key, OwnSessions: ours, DiscountOwn: discount, MaxAge: time.Duration(envFloat("LOGOS_AGENT_CAPACITY_METRIC_MAX_AGE_S", 30) * float64(time.Second)), Now: time.Now()})
+	if err != nil {
+		return capacity.Unknown("invalid worker capacity snapshot")
+	}
+	return r
+}
+func (s *sessionManager) available(r capacity.Reading, spent bool) bool {
+	if !r.Dynamic {
+		return true
+	}
+	changed := false
+	for _, m := range r.Samples {
+		if s.spent[m[0]] != m {
+			changed = true
+		}
+		if spent {
+			s.spent[m[0]] = m
+		}
+	}
+	return changed
+}
+func (s *sessionManager) observe(r capacity.Reading) {
+	s.capacityMu.Lock()
+	defer s.capacityMu.Unlock()
+	saturated, _ := r.Pause(s.w.cfg.pauseLoad)
+	if !r.OK || !r.Reclaimable || saturated {
+		s.quiet = time.Time{}
+		s.quietSamples = nil
+	} else if r.Dynamic && s.quiet.IsZero() {
+		s.quiet = time.Now()
+		s.quietSamples = map[string]capacity.Marker{}
+		for _, m := range r.Observations {
+			s.quietSamples[m[0]] = m
+		}
+	}
+}
+func (s *sessionManager) stable(r capacity.Reading) bool {
+	s.capacityMu.Lock()
+	defer s.capacityMu.Unlock()
+	if !r.Dynamic {
+		return true
+	}
+	if s.quiet.IsZero() || time.Since(s.quiet) < time.Duration(envFloat("LOGOS_AGENT_CAPACITY_RESUME_QUIET_S", 10)*float64(time.Second)) {
+		return false
+	}
+	for _, m := range r.Samples {
+		if s.quietSamples[m[0]] != m {
+			return true
+		}
+	}
+	return false
+}
+func (s *sessionManager) parallel(control, row record) (int, int) {
+	mb := int(idAt(row, "memory_override_mb"))
+	ceiling := s.w.cfg.maxParallel
+	if control["max_parallel"] != nil {
+		ceiling = min(ceiling, int(idAt(control, "max_parallel")))
+	}
+	if mb <= 0 {
+		mb = int(idAt(control, "session_memory_mb"))
+		if mb <= 0 {
+			mb = s.w.cfg.defaultMB
+		}
+		ceiling = min(ceiling, s.w.budgetMB/mb)
+	}
+	return ceiling, mb
+}
+func (s *sessionManager) capacityFor(ctx context.Context, p policy, running, paused []record) capacity.Reading {
+	watched := running
+	if len(watched) == 0 {
+		watched = paused
+	}
+	lanes := p.all
+	if len(watched) > 0 {
+		lanes = map[capacity.Deployment]bool{}
+		for _, row := range watched {
+			if !remote(row) {
+				for deployment := range p.lane(stringAt(row, "model")) {
+					lanes[deployment] = true
+				}
+			}
+		}
+	}
+	return s.reading(ctx, p, lanes, running, true)
+}
+
+// Pressure monitoring stays responsive while the admission pass waits for a slot
+// or a store write. Freeze rechecks ownership/state under the shared yield lock.
+func (s *sessionManager) watchCapacity(ctx context.Context) error {
+	p, err := s.policy(ctx)
+	if err != nil {
+		return err
+	}
+	var control record
+	if err := s.w.core.store(ctx, "get_controls", record{}, false, &control); err != nil {
+		return err
+	}
+	running, err := s.rows(ctx, "running")
+	if err != nil {
+		return err
+	}
+	var paused []record
+	if len(running) == 0 {
+		paused, err = s.rows(ctx, "paused")
+		if err != nil {
+			return err
+		}
+	}
+	reading := s.capacityFor(ctx, p, running, paused)
+	s.observe(reading)
+	pressure, why := reading.Pause(s.w.cfg.pauseLoad)
+	operator := stringAt(control, "mode") == "paused"
+	if operator {
+		why = "the runner is paused"
+	}
+	for _, row := range running {
+		if operator || (pressure && !remote(row)) {
+			if err := s.freeze(ctx, row, why); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *sessionManager) schedule(ctx context.Context) error {
+	s.admission.Lock()
+	defer s.admission.Unlock()
+	var control record
+	if err := s.w.core.store(ctx, "get_controls", record{}, false, &control); err != nil {
+		return err
+	}
+	running, err := s.rows(ctx, "running")
+	if err != nil {
+		return err
+	}
+	paused, err := s.rows(ctx, "paused")
+	if err != nil {
+		return err
+	}
+	for _, rows := range [][]record{running, paused} {
+		if err = s.honorCancel(ctx, rows); err != nil {
+			return err
+		}
+	}
+	for _, status := range []string{"starting", "finalizing"} {
+		rows, err := s.rows(ctx, status)
+		if err != nil {
+			return err
+		}
+		if err = s.honorCancel(ctx, rows); err != nil {
+			return err
+		}
+	}
+	p, err := s.policy(ctx)
+	if err != nil {
+		return err
+	}
+	reading := s.capacityFor(ctx, p, running, paused)
+	s.observe(reading)
+	pressure, reason := reading.Pause(s.w.cfg.pauseLoad)
+	mode := stringAt(control, "mode")
+	if mode == "paused" {
+		pressure, reason = true, "the runner is paused"
+	}
+	if pressure {
+		for _, row := range running {
+			if remote(row) && mode != "paused" {
+				continue
+			}
+			if err = s.freeze(ctx, row, reason); err != nil {
+				return err
+			}
+		}
+		if mode == "paused" {
+			return nil
+		}
+	}
+	for _, row := range paused {
+		ceiling, _ := s.parallel(control, row)
+		if len(running) >= ceiling {
+			continue
+		}
+		why := "remote inference does not occupy local GPUs"
+		if !remote(row) {
+			if !p.allowed || pressure {
+				continue
+			}
+			target := s.reading(ctx, p, p.lane(stringAt(row, "model")), running, true)
+			ok, reason := target.Resume(s.w.cfg.startLoad)
+			if !ok || !s.stable(target) || !s.available(target, false) {
+				continue
+			}
+			why = reason
+			if ok, err = s.resume(ctx, row, why); err != nil {
+				return err
+			} else if ok {
+				s.available(target, true)
+				return nil
+			}
+		} else {
+			if ok, err := s.resume(ctx, row, why); err != nil || ok {
+				return err
+			}
+		}
+	}
+	if mode == "draining" || mode == "paused" {
+		return nil
+	}
+	var waitingRemote bool
+	if err = s.w.core.store(ctx, "has_waiting_remote_sessions", record{}, false, &waitingRemote); err != nil {
+		return err
+	}
+	if waitingRemote && s.w.cfg.cloudRelay() {
+		if took, err := s.claim(ctx, control, p, running, paused, true); err != nil || took {
+			return err
+		}
+	}
+	if pressure || !p.allowed {
+		return nil
+	}
+	_, err = s.claim(ctx, control, p, running, paused, false)
+	return err
+}
+func (s *sessionManager) claim(ctx context.Context, control record, p policy, running, paused []record, cloud bool) (bool, error) {
+	var candidate record
+	args := record{"repository_jobs_only": true}
+	if cloud {
+		args["remote"] = true
+	}
+	if err := s.w.core.store(ctx, "next_queued_session", args, false, &candidate); err != nil || candidate == nil {
+		return false, err
+	}
+	if remote(candidate) != cloud {
+		return false, nil
+	}
+	ceiling, mb := s.parallel(control, candidate)
+	if mb <= 0 || mb > min(s.w.hostMB, s.w.budgetMB) || len(running)+len(paused) >= ceiling {
+		return false, nil
+	}
+	var reserved int
+	if err := s.w.core.store(ctx, "reserved_memory_mb", record{"default_mb": s.w.cfg.defaultMB}, false, &reserved); err != nil {
+		return false, err
+	}
+	budget := s.w.budgetMB - s.held()
+	if reserved+mb > budget {
+		return false, nil
+	}
+	reason := "pinned remote Agent inference"
+	var observation capacity.Reading
+	if !cloud {
+		model := stringAt(candidate, "model")
+		if model == "" {
+			model = p.defaultName
+		}
+		if model == "" || p.names[strings.ToLower(model)] == nil {
+			return false, nil
+		}
+		observation = s.reading(ctx, p, p.lane(model), running, false)
+		ok, why := observation.Start(len(running), len(paused), ceiling, s.w.cfg.startLoad)
+		if !ok || !s.available(observation, false) {
+			return false, nil
+		}
+		reason = why
+	}
+	var row record
+	id := idAt(candidate, "id")
+	if err := s.w.core.store(ctx, "claim_session", record{"repository_jobs_only": true, "session_id": id, "max_active": ceiling, "memory_mb": mb, "memory_budget_mb": budget, "legacy_default_mb": s.w.cfg.defaultMB}, true, &row); err != nil || row == nil {
+		return false, err
+	}
+	if !cloud {
+		s.available(observation, true)
+	}
+	row["memory_mb"] = mb
+	s.startJob(id, func(ctx context.Context) {
+		if err := s.event(ctx, id, "capacity", record{"decision": "start", "reason": reason}); err == nil {
+			s.launch(ctx, row)
+		}
+	})
+	return true, nil
+}
+func (s *sessionManager) owned(ctx context.Context, id int64, cid string) (containerRow, bool, error) {
+	rows, err := s.w.engine.containers(ctx, true)
+	if err != nil {
+		return containerRow{}, false, err
+	}
+	for _, c := range rows {
+		if c.ID == cid && c.Labels["logos.agent.session"] == fmt.Sprint(id) && c.Labels["logos.agent.helper"] == "" && c.Labels["logos.agent.screenshot"] == "" {
+			return c, true, nil
+		}
+	}
+	return containerRow{}, false, nil
+}
+func (s *sessionManager) freeze(ctx context.Context, row record, why string) error {
+	s.yield.Lock()
+	defer s.yield.Unlock()
+	id, cid := idAt(row, "id"), stringAt(row, "container_id")
+	r, ok, err := s.owned(ctx, id, cid)
+	if err != nil || !ok || r.State != "running" {
+		return err
+	}
+	if err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/pause", nil, nil); err != nil {
+		return err
+	}
+	net := s.w.cfg.localNet
+	if remote(row) {
+		net = s.w.cfg.cloudNet
+	}
+	var info struct {
+		NetworkSettings struct {
+			Networks map[string]struct{ IPAddress string }
+		}
+	}
+	_ = s.w.engine.request(ctx, "GET", "/containers/"+url.PathEscape(cid)+"/json", nil, &info)
+	_ = s.w.engine.request(ctx, "POST", "/networks/"+url.PathEscape(net)+"/disconnect", record{"Container": cid, "Force": true}, nil)
+	if remote(row) {
+		_ = s.w.core.store(ctx, "clear_agent_inference_client_tag", record{"session_id": id}, true, nil)
+	} else if ip := info.NetworkSettings.Networks[net].IPAddress; ip != "" {
+		_ = s.w.core.call(ctx, "model/cancel", record{"address": ip}, nil)
+	}
+	dir := filepath.Join(s.w.cfg.state, fmt.Sprint(id))
+	if os.MkdirAll(dir, 0755) == nil {
+		if f, err := os.OpenFile(filepath.Join(dir, "interruptions"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644); err == nil {
+			_, _ = fmt.Fprintln(f, clockString())
+			_ = f.Close()
+		}
+	}
+	_, err = s.transition(ctx, id, "paused", record{"expected_status": "running", "capacity_reason": why})
+	return err
+}
+func (s *sessionManager) resume(ctx context.Context, row record, why string) (bool, error) {
+	id, cid := idAt(row, "id"), stringAt(row, "container_id")
+	r, ok, err := s.owned(ctx, id, cid)
+	if err != nil {
+		return false, err
+	}
+	if !ok || r.State == "exited" {
+		return false, s.recoverJob(ctx, id, row, r)
+	}
+	if r.State != "paused" {
+		return false, nil
+	}
+	net := s.w.cfg.localNet
+	cloud := remote(row)
+	if cloud {
+		net = s.w.cfg.cloudNet
+		var allowed bool
+		if err = s.w.core.store(ctx, "assigned_pin_permitted", record{"session_id": id}, false, &allowed); err != nil || !allowed {
+			return false, err
+		}
+		if err = s.w.core.store(ctx, "clear_agent_inference_client_tag", record{"session_id": id}, true, nil); err != nil {
+			return false, err
+		}
+	}
+	var info struct {
+		NetworkSettings struct{ Networks map[string]any }
+	}
+	if err = s.w.engine.request(ctx, "GET", "/containers/"+url.PathEscape(cid)+"/json", nil, &info); err != nil {
+		return false, err
+	}
+	if _, ok := info.NetworkSettings.Networks[net]; !ok {
+		if err = s.w.engine.request(ctx, "POST", "/networks/"+url.PathEscape(net)+"/connect", record{"Container": cid}, nil); err != nil {
+			return false, err
+		}
+	}
+	if cloud {
+		ok, err = s.transition(ctx, id, "running", record{"capacity_reason": why})
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	s.publishActiveOrigin(id, time.Now(), row)
+	if err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/unpause", nil, nil); err != nil {
+		if cloud {
+			_, _ = s.transition(ctx, id, "paused", record{"capacity_reason": "Container could not resume"})
+			_ = s.w.engine.request(ctx, "POST", "/networks/"+url.PathEscape(net)+"/disconnect", record{"Container": cid, "Force": true}, nil)
+		}
+		return false, err
+	}
+	if cloud {
+		return true, nil
+	}
+	return s.transition(ctx, id, "running", record{"capacity_reason": why})
+}

@@ -3,6 +3,8 @@
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+import pytest
+
 from logos import LaneSchedulerSignals, ModelProfile, ModelSchedulerView
 from logos.logosnode_registry import AuthTicket, LogosNodeRuntimeRegistry
 from logos.queue import PriorityQueueManager
@@ -444,6 +446,7 @@ def test_get_model_profiles_reads_timing_fields_from_snapshot(monkeypatch):
 def test_get_model_profiles_empty_when_no_profiles(monkeypatch):
     """No model_profiles in snapshot → returns empty dict."""
     registry = _make_registry(lanes=[])
+    monkeypatch.setattr(registry, "peek_recent_samples", lambda *_: pytest.fail("no profiles require history"))
     facade = _build_facade(registry, 101, "llama3.3:latest", monkeypatch)
 
     profiles = facade.get_model_profiles(provider_id=12)

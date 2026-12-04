@@ -7,7 +7,9 @@ from logos_node_manager.docker_ops import ProjectContainer
 from logos_node_manager.state import Deployment, FailureKind, Phase
 
 WORKSPACE = "workspace-image"
-WORKER_SERVICES = {"agent-worker", "logos-agent-gateway", "logos-agent-remote-gateway", "logos-agent-egress-proxy"}
+MODEL_RELAYS = {"logos-agent-gateway", "logos-agent-remote-gateway"}
+RELAYS = MODEL_RELAYS | {"logos-agent-egress-proxy"}
+WORKER_SERVICES = {"agent-worker"} | RELAYS
 
 
 class AgentWorkerTarget(CoreTarget):
@@ -38,6 +40,9 @@ class AgentWorkerTarget(CoreTarget):
         images = deployment.agent_image_env
         runner = f"{images['REGISTRY']}/logos-agent@sha256:{images['LOGOS_AGENT_IMAGE_SHA256']}"
         workspace = f"{images['REGISTRY']}/logos-agent-workspace@sha256:{images['LOGOS_AGENT_WORKSPACE_IMAGE_SHA256']}"
+        relay = images.get("LOGOS_AGENT_MODEL_RELAY_IMAGE", runner)
+        expected = dict.fromkeys(MODEL_RELAYS, relay)
+        expected.update({"agent-worker": runner, "logos-agent-egress-proxy": runner, WORKSPACE: workspace})
         by_service: dict[str, list[ProjectContainer]] = {}
         for container in self.docker.project_containers():
             by_service.setdefault(container.service, []).append(container)
@@ -51,22 +56,24 @@ class AgentWorkerTarget(CoreTarget):
                 self._failing = [WORKSPACE]
                 return f"{WORKSPACE} exited with code {info.exit_code}", None
         self._failing = sorted(
-            service for service in services if not self._ready(service, by_service.get(service, []), runner, workspace)
+            service
+            for service in services
+            if not self._ready(service, by_service.get(service, []), expected.get(service))
         )
         if self._failing:
             return None, f"waiting for the selected images and service health: {', '.join(self._failing)}"
         return None, None
 
     @staticmethod
-    def _ready(service: str, containers: list[ProjectContainer], runner: str, workspace: str) -> bool:
+    def _ready(service: str, containers: list[ProjectContainer], image: str | None) -> bool:
         if len(containers) != 1:
             return False
         info = containers[0].info
+        if image and info.image_ref != image:
+            return False
         if service == WORKSPACE:
-            return info.image_ref == workspace and info.status == "exited" and info.exit_code == 0
-        return (
-            info.running and info.health == "healthy" and (service not in WORKER_SERVICES or info.image_ref == runner)
-        )
+            return info.status == "exited" and info.exit_code == 0
+        return info.running and info.health == "healthy"
 
     def clean_up(self, deployment: Deployment) -> None:
         """The workspace job holds the pinned image. Session containers and caches belong to the runner."""

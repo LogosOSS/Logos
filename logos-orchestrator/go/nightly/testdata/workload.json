@@ -1,0 +1,161 @@
+{
+  "input": [
+    {
+      "model": "demo",
+      "headers": {
+        "authorization": "private"
+      },
+      "stream": true,
+      "messages": [
+        {
+          "role": "user",
+          "content": "ö\n<test> "
+        }
+      ],
+      "temperature": 1.0,
+      "top_p": 9.99e-05
+    },
+    {
+      "model": "demo",
+      "api_key": "private",
+      "messages": [
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "a",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "result"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "f",
+            "parameters": {}
+          }
+        }
+      ]
+    }
+  ],
+  "snapshot": {
+    "id": "c3132ad152f2c340b07ae6dbc17b3e009f04371661909b802ffb6de94a74266b",
+    "name": "Workload",
+    "model_id": 7,
+    "provenance": "synthetic",
+    "requests": [
+      {
+        "source_log_id": 1,
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "ö\n<test> "
+            }
+          ],
+          "temperature": 1.0,
+          "top_p": 9.99e-05
+        }
+      },
+      {
+        "source_log_id": 2,
+        "body": {
+          "messages": [
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "a",
+                  "type": "function"
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "content": "result"
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "f",
+                "parameters": {}
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "model_name": "demo",
+    "request_count": 2
+  },
+  "native": {
+    "system": "greet",
+    "thinking": {
+      "type": "enabled"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "ok"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "f",
+        "input_schema": {}
+      }
+    ],
+    "authorization": "private"
+  },
+  "replayed": {
+    "operation": "messages",
+    "body": {
+      "system": "greet",
+      "thinking": {
+        "type": "enabled"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "ok"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "f",
+          "input_schema": {}
+        }
+      ]
+    }
+  }
+}

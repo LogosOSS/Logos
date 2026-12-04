@@ -22,7 +22,9 @@ services:
       test: [CMD, git, ls-remote, git://127.0.0.1/acceptance.git, HEAD]
       interval: 2s
       retries: 15
-    networks: [helper-egress]
+    networks:
+      helper-egress:
+        aliases: [api.github.com]
 networks:
   helper-egress:
     name: logos-agent-egress-net

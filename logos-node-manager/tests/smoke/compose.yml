@@ -35,6 +35,7 @@ services:
       - /tmp:size=16m
     environment:
       NODE_MANAGER_PROJECT_DIR: ${SMOKE_DIR}
+      GOCOVERDIR: ${SMOKE_DIR}/node-manager/coverage
       DOCKER_CONFIG: ${SMOKE_DIR}/.docker
       NODE_MANAGER_PROJECT_NAME: nm-smoke
       NODE_MANAGER_SERVICE: worker

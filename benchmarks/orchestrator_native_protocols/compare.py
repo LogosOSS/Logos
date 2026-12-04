@@ -1,0 +1,139 @@
+"""Run native Messages and Responses through the controller, WebSocket worker and private lane."""
+
+import argparse
+import gzip
+import hashlib
+import json
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "gpu_worker" / "warm_inference"))
+from measure import docker, quantile, run  # noqa: E402
+
+
+def summarize(rounds):
+    metrics = []
+    for row in rounds:
+        result = {"arm": row["arm"]}
+        for name, samples in row["samples_ns"].items():
+            for index, measure in ((0, "first_content"), (1, "completion")):
+                if index == 0 and not name.endswith("_sse"):
+                    continue
+                for p in (50, 95, 99):
+                    result[f"{name}_{measure}_p{p}_ms"] = quantile([s[index] for s in samples], p / 100)
+            result[f"{name}_rps"] = len(samples) * 1e9 / row["elapsed_ns"][name]
+        metrics.append(result)
+    medians = {
+        arm: {k: statistics.median(r[k] for r in metrics if r["arm"] == arm) for k in metrics[0] if k != "arm"}
+        for arm in sorted({r["arm"] for r in metrics})
+    }
+    failures = []
+    if len(medians) == 2:
+        for k, go in medians["go"].items():
+            py = medians["python"][k]
+            if (k.endswith(("p95_ms", "p99_ms")) and go > max(py * 1.1, py + 1)) or (
+                k.endswith("_rps") and go < py * 0.9
+            ):
+                failures.append(k)
+    return metrics, medians, failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("network", "db-container", "worker-image", "orchestrator-image"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--base", default="cfd5f149ea230b58c5611e14ed18e03e98bdb9b6")
+    parser.add_argument("--native-orchestrator")
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--aisim", type=Path, required=True)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--before", dest="reference_only", action="store_true")
+    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--decision", action="store_true", help="exercise the calibrated SystemOne decision profile")
+    parser.add_argument(
+        "--structured", action="store_true", help="exercise reranking, embedding and native vLLM operations"
+    )
+    parser.add_argument("--controller-cpus", default="12,13")
+    parser.add_argument("--worker-cpus", default="6,7")
+    parser.add_argument("--client-cpus", default="8,9")
+    parser.add_argument("--clients", type=int, default=4)
+    args = parser.parse_args()
+    if not args.reference_only and not (args.native_orchestrator and args.candidate):
+        parser.error("paired run needs --native-orchestrator and --candidate (native GPU worker)")
+    args.batch_gateway = args.inventory = args.catalog = args.resource = args.cold = False
+    args.reference_model = None
+
+    def revision(ref):
+        return subprocess.check_output(["git", "-C", HERE, "rev-parse", ref], text=True).strip()
+
+    args.base = revision(args.base + "^{commit}")
+    source_trees = {
+        source: revision(args.base + ":" + source)
+        for source in ("logos-orchestrator/src", "logos-workernode/logos_worker_node")
+    }
+    images = {}
+    for arg, label in (
+        ("worker_image", "worker_fixture"),
+        ("orchestrator_image", "python_controller"),
+        ("native_orchestrator", "go_controller"),
+    ):
+        tag = getattr(args, arg)
+        if tag and (arg != "native_orchestrator" or not args.reference_only):
+            images[label] = docker("image", "inspect", "-f", "{{.Id}}", tag)
+            setattr(args, arg, images[label])
+    binaries = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp)
+        for arg in (("aisim",) if args.reference_only else ("aisim", "candidate")):
+            snapshot = scratch / arg
+            shutil.copy2(getattr(args, arg), snapshot)
+            setattr(args, arg, snapshot)
+            binaries[arg] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        rounds = run(
+            args,
+            scratch,
+            workload=HERE
+            / (
+                "decision_client.py"
+                if args.decision
+                else "structured_client.py" if args.structured else "native_client.py"
+            ),
+            native_protocols=True,
+        )
+        fixtures = {
+            path.relative_to(scratch / "harness").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted((scratch / "harness").rglob("*.py"))
+        }
+    metrics, medians, failures = summarize(rounds)
+    if args.structured and any(r["arm"] == "go" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
+        failures.append("unstreamed job did not return its score")
+    args.output.mkdir(parents=True, exist_ok=True)
+    with gzip.open(args.output / "samples.json.gz", "wt") as f:
+        json.dump(rounds, f)
+    report = {
+        "base": args.base,
+        "rounds": metrics,
+        "median": medians,
+        "settled": sum(r["settled_requests"] for r in rounds),
+        "regressions": failures,
+        "images": images,
+        "reference_source_trees": source_trees,
+        "go_worker_sha256": binaries.get("candidate"),
+        "aisim_sha256": binaries["aisim"],
+        "lane_fixture_sha256": fixtures,
+        "cpu_sets": {k: getattr(args, k + "_cpus") for k in ("controller", "worker", "client")},
+        "concurrency": args.clients,
+    }
+    (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(medians))
+    if failures:
+        raise SystemExit("Regressions: " + ", ".join(failures))
+
+
+if __name__ == "__main__":
+    main()

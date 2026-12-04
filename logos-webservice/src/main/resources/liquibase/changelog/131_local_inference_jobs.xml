@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/129_local_inference_jobs.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="129-index-active-local-inference-jobs" author="LogosOSS" runInTransaction="false">
+        <preConditions onFail="MARK_RAN">
+            <sqlCheck expectedResult="0">SELECT count(*) FROM pg_index
+                WHERE indexrelid=to_regclass('idx_jobs_active_local_inference') AND indisvalid</sqlCheck>
+        </preConditions>
+        <sql>DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_active_local_inference</sql>
+        <sql>
+            CREATE INDEX CONCURRENTLY idx_jobs_active_local_inference ON jobs(status, id)
+            WHERE status IN ('pending', 'running') AND request_payload->>'executor'='logos-local-inference-v1'
+        </sql>
+        <rollback><sql>DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_active_local_inference</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

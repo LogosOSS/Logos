@@ -131,6 +131,8 @@ jobs:
             logos-workernode/requirements.txt \
             logos-workernode/requirements.lock \
             logos-workernode/logos_worker_node \
+            logos-workernode/control \
+            ':(exclude,glob)logos-workernode/control/**/*_test.go' \
             logos-workernode/tools \
             ':(exclude,glob)logos-workernode/tools/**/*.md' \
             .github/workflows/logos_build-and-push-docker.yml \
@@ -544,6 +546,32 @@ jobs:
       context: .
       file: logos-agent/Dockerfile
       image: logos-agent
+
+  build-agent-core:
+    name: Build Logos Agent Core
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: ${{ github.actor != 'dependabot[bot]' }}
+      context: ./logos-agent/go
+      file: logos-agent/go/Dockerfile
+      image: logos-agent-core
+
+  build-agent-model-relay:
+    name: Build Logos Agent Model Relay
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' }}
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: ${{ github.actor != 'dependabot[bot]' }}
+      context: ./logos-agent/model-relay
+      file: logos-agent/model-relay/Dockerfile
+      image: logos-agent-model-relay
 
   build-agent-gateway-pr:
     name: Build Logos Agent Gateway

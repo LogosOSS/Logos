@@ -96,6 +96,14 @@ ARG NCCL_PIP_SPEC=
 # ---------------------------------------------------------------------------
 FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
 
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY control/go.mod control/go.sum ./
+RUN go mod download
+COPY control/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /worker .
+
 # ---------------------------------------------------------------------------
 # Final image
 #
@@ -105,7 +113,7 @@ FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
 #   Python and fully supported by vLLM). All CUDA libraries, compilers and
 #   headers come from vLLM's pip dependency tree (see design notes above).
 # ---------------------------------------------------------------------------
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS python-worker
 
 # The apt packages come from the current Ubuntu archive without version pins:
 # the archive drops a superseded version from its indexes and its pool, and the
@@ -305,3 +313,11 @@ ENV NCCL_DEBUG=WARN
 EXPOSE ${WORKER_PORT:-80}
 
 CMD ["python3", "-m", "logos_worker_node.main"]
+
+
+# The native target uses the same vLLM installation and model mounts as the reference.
+FROM python-worker AS go-worker
+COPY --from=control-build /worker /usr/local/bin/logos-worker
+CMD ["/usr/local/bin/logos-worker"]
+
+FROM go-worker AS production

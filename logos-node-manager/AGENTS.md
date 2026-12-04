@@ -18,4 +18,4 @@ If the code does not align with what is written in `README.md`, check if there i
 
 ## Tests
 
-Tests are found in the `tests` folder. A special test is run by using real Docker, it needs a running Docker engine, the compose plugin, and a network connection. To run it, run the `run-smoke.sh` in `tests/smoke/`. The tests are safe to run, `tests/smoke/run-smoke.sh` creates and deletes only `nm-smoke*` things, and `KEEP=1` leaves them behind, they are not deleted automatically.
+The production binary and its race-tested unit tests are in `go/`. Run `go test -race ./...` there. The Python reference tests are in `tests/`. A special test is run by using real Docker, it needs a running Docker engine, the compose plugin, and a network connection. To run it, run the `run-smoke.sh` in `tests/smoke/`. The tests are safe to run, `tests/smoke/run-smoke.sh` creates and deletes only `nm-smoke*` things, and `KEEP=1` leaves them behind, they are not deleted automatically.

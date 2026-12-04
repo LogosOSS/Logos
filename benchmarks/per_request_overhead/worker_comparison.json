@@ -1,0 +1,127 @@
+{
+  "reference_commit": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "native_worker_sha256": "9d0ebeb801702da013a54c4bac0ed588d57a524cb4fdfc2e8e0c536c38a3f744",
+  "orchestrator": "Python, before the prepared query-plan optimization",
+  "cpus": "2-5",
+  "warmups_per_round": 50,
+  "invalid_rounds": [
+    {
+      "runtime": "Python",
+      "reason": "PostgreSQL closed connections during crash recovery; the third pair was rerun on an exclusive Docker host."
+    }
+  ],
+  "rounds": [
+    {
+      "runtime": "Python",
+      "p50_ms": 8.0573545,
+      "p95_ms": 15.202640249999986,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 507.051542,
+        "ok": true,
+        "overhead_p50_ns": 8057354.5
+      },
+      "gate_pass": true
+    },
+    {
+      "runtime": "Go",
+      "p50_ms": 8.995667,
+      "p95_ms": 17.454877749999987,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 501.546083,
+        "ok": true,
+        "overhead_p50_ns": 8995667.0
+      },
+      "gate_pass": true
+    },
+    {
+      "runtime": "Go",
+      "p50_ms": 8.911896,
+      "p95_ms": 13.23420715,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 506.401917,
+        "ok": true,
+        "overhead_p50_ns": 8911896.0
+      },
+      "gate_pass": true
+    },
+    {
+      "runtime": "Python",
+      "p50_ms": 7.447479,
+      "p95_ms": 11.05334275,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 507.388625,
+        "ok": true,
+        "overhead_p50_ns": 7447479.0
+      },
+      "gate_pass": true
+    },
+    {
+      "runtime": "Python",
+      "p50_ms": 9.6228745,
+      "p95_ms": 27.88954374999997,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 504.594917,
+        "ok": true,
+        "overhead_p50_ns": 9622874.5
+      },
+      "gate_pass": true
+    },
+    {
+      "runtime": "Go",
+      "p50_ms": 9.470792,
+      "p95_ms": 13.609323199999999,
+      "traces": 400,
+      "measured_logos": 400,
+      "measured_direct": 200,
+      "sleep_probe": {
+        "delay_ms": 500,
+        "hits_during_run": 0,
+        "limit_ns": 125000000,
+        "observed_probe_ms": 502.425042,
+        "ok": true,
+        "overhead_p50_ns": 9470792.0
+      },
+      "gate_pass": true
+    }
+  ],
+  "median": {
+    "Python": {
+      "p50_ms": 8.0573545,
+      "p95_ms": 15.202640249999986
+    },
+    "Go": {
+      "p50_ms": 8.995667,
+      "p95_ms": 13.609323199999999
+    }
+  }
+}

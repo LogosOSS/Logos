@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"logos.local/gateway/billingcounts"
 	"net/http"
 	"strings"
 	"sync"
@@ -384,7 +385,7 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 			reject(w, failure, http.StatusBadGateway)
 			return errors.New(failure)
 		}
-		rendered, media, renderErr := renderTranscript(raw, d.transcriptFormat)
+		rendered, media, renderErr := billingcounts.RenderTranscript(raw, d.transcriptFormat)
 		if renderErr != nil {
 			failure = "Invalid verbose transcription response"
 			reject(w, failure, http.StatusBadGateway)

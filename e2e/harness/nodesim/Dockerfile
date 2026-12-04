@@ -12,6 +12,18 @@
 # Build context is the `logos/` directory:
 #   docker build -f e2e/harness/nodesim/Dockerfile logos/
 
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
+ARG TARGETOS TARGETARCH
+ARG WORKER_COVERAGE=false
+WORKDIR /src
+COPY logos-workernode/control/go.mod logos-workernode/control/go.sum ./
+RUN go mod download
+COPY logos-workernode/control/ ./
+RUN set -eu; \
+    case "$WORKER_COVERAGE" in true) set -- -cover -covermode=atomic;; false) set --;; *) exit 2;; esac; \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath "$@" \
+    -ldflags="-s -w -X logos.local/worker/device.memInfoPath=/app/data/sim-meminfo" -o /worker .
+
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 WORKDIR /app
@@ -42,8 +54,10 @@ RUN uv pip install --system --no-cache --no-deps --require-hashes -r /tmp/requir
  && uv pip check --system \
  && rm /tmp/requirements.lock
 
+COPY --from=control-build /worker /usr/local/bin/logos-worker
 COPY logos-workernode/logos_worker_node/ /app/logos_worker_node/
 COPY e2e/harness/ /app/harness/
+RUN ln -s /app/harness/gpusim/bin/nvidia-smi /usr/bin/nvidia-smi
 
 # The shims resolve their own imports relative to this layout, so `harness` must
 # sit where `parents[3]` from harness/gpusim/bin/<tool> lands.

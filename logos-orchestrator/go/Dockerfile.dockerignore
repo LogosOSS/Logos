@@ -1,0 +1,11 @@
+**
+!logos-gateway/go.mod
+!logos-gateway/go.sum
+!logos-gateway/minilm/
+!logos-gateway/credentials/
+!logos-gateway/modelnames/
+!logos-gateway/billingcounts/
+!logos-orchestrator/go/
+logos-orchestrator/go/coverage/
+
+!logos-gateway/licenses/Apache-2.0.txt

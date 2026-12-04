@@ -1,0 +1,234 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"log"
+	"maps"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ColdGuardStore protects automatic mutations against operator lane/worker
+// locks and unfinished nightly recovery, including after a controller restart.
+type ColdGuardStore interface {
+	ColdAllowed(context.Context, int64, string, string, bool) (bool, error)
+}
+
+func (p Postgres) ColdAllowed(ctx context.Context, provider int64, model, lane string, replace bool) (bool, error) {
+	var allowed bool
+	err := p.DB.QueryRowContext(ctx, `SELECT NOT EXISTS (
+        SELECT FROM lane_locks WHERE provider_id=$1 AND locked AND lane_id IN ('*',$3)
+    ) AND NOT EXISTS (
+        SELECT FROM nightly_benchmarks WHERE recovery->>'provider_id'=$4
+          AND ($5 OR coalesce(recovery->>'model_scoped','false')!='true' OR coalesce(recovery->>'model','')=''
+               OR recovery->>'model'=$2 OR recovery->>'lane_id'=$3)
+    )`, provider, model, lane, strconv.FormatInt(provider, 10), replace).Scan(&allowed)
+	return allowed, err
+}
+
+type coldKey struct {
+	provider int64
+	model    string
+}
+type coldCache struct {
+	epoch int
+	plans map[string]*coldProposal
+}
+
+func (s *session) coldPlan(model string) *coldProposal {
+	if s.coldCache.epoch != s.statuses || s.coldCache.plans == nil {
+		s.coldCache = coldCache{s.statuses, map[string]*coldProposal{}}
+	}
+	if p, exists := s.coldCache.plans[model]; exists {
+		return p
+	}
+	p := planCold(s, model)
+	s.coldCache.plans[model] = p
+	return p
+}
+
+// A reservation is tied to one socket. A second request shares its pending
+// load, and a different model cannot spend the same idle GPU or host RAM.
+func (r *Registry) startColdLocked(model string, w *warmWaiter) {
+	if r.ColdGuards == nil || r.coldDisabled || w.ctx.Err() != nil {
+		return
+	}
+	for _, id := range w.providers {
+		s, err := r.active(id)
+		if err != nil || !s.HasStatus || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", benchmarkPermit(w.ctx)) {
+			continue
+		}
+		if s.cold != nil && s.cold.model == model || slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.model == model }) {
+			return
+		}
+	}
+	var best *coldProposal
+	var chosen *session
+	for _, id := range w.providers {
+		s, err := r.active(id)
+		if err != nil || !s.HasStatus || s.cold != nil || s.residency.action != nil || s.calibrating || !slices.Contains(s.Capabilities, model) || !s.warm.healthy || r.cordonedLocked(id) || time.Now().Before(r.coldCooldown[coldKey{id, model}]) {
+			continue
+		}
+		p := s.coldPlan(model)
+		if p == nil || !r.benchmarkAllows(s, model, p.lane, benchmarkPermit(w.ctx)) {
+			continue
+		}
+		action := p.action
+		if action == "add_lane" && r.coldApply {
+			action = "apply_lanes"
+		}
+		if !s.actions[action] {
+			continue
+		}
+		if best == nil || best.action != p.action && p.action == "wake_lane" || best.action == p.action && id < chosen.Provider {
+			best, chosen = p, s
+		}
+	}
+	if chosen != nil {
+		chosen.cold = best
+		go r.runCold(chosen, best)
+	}
+}
+
+func (r *Registry) stillNeedsCold(s *session, p *coldProposal) bool {
+	if r.sessions[s.Provider] != s || s.cold != p || s.calibrating || !slices.Contains(s.Capabilities, p.model) || r.cordonedLocked(s.Provider) || !s.warm.healthy {
+		return false
+	}
+	if s.extra == p {
+		return r.stillWantsReplica(s, p)
+	}
+	if !r.hintWantsLocked(p, s.Provider) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool { return w.ctx.Err() == nil && slices.Contains(w.providers, s.Provider) }) {
+		return false
+	}
+	if r.benchmarkHeldLocked(s.Provider, p.model, p.lane) && !slices.ContainsFunc(r.warmQueue[p.model], func(w *warmWaiter) bool {
+		return w.ctx.Err() == nil && r.benchmarkAllows(s, p.model, p.lane, benchmarkPermit(w.ctx))
+	}) {
+		return false
+	}
+	return reflect.DeepEqual(s.coldPlan(p.model), p)
+}
+
+func (r *Registry) runCold(s *session, p *coldProposal) {
+	ctx, cancel := context.WithTimeout(s.life, 30*time.Minute)
+	defer cancel()
+	fail := false
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if s.cold != p {
+			return
+		}
+		s.cold = nil
+		if s.extra == p {
+			s.extra = nil
+		}
+		if fail && r.sessions[s.Provider] == s {
+			cool := r.coldLoadDelay
+			if p.action == "wake_lane" {
+				cool = r.coldWakeDelay
+			}
+			if r.coldCooldown == nil {
+				r.coldCooldown = map[coldKey]time.Time{}
+			}
+			now := time.Now()
+			maps.DeleteFunc(r.coldCooldown, func(_ coldKey, until time.Time) bool { return !now.Before(until) })
+			r.coldCooldown[coldKey{s.Provider, p.model}] = now.Add(cool)
+			time.AfterFunc(cool, func() { r.mu.Lock(); defer r.mu.Unlock(); r.wakeScheduler() })
+		}
+		r.wakeScheduler()
+	}()
+	allowed, err := r.ColdGuards.ColdAllowed(ctx, s.Provider, p.model, p.lane, r.coldApply && p.action == "add_lane")
+	if err != nil || !allowed {
+		fail = true
+		return
+	}
+	action, params := p.action, p.params
+	if action == "add_lane" && r.coldApply {
+		action = "apply_lanes"
+		r.mu.Lock()
+		rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+		r.mu.Unlock()
+		if !valid {
+			fail = true
+			return
+		}
+		params = map[string]any{"lanes": rows}
+	}
+	reply, err := r.commandGuarded(ctx, s.Provider, action, params, s, func() bool {
+		if action == "apply_lanes" {
+			rows, valid := desiredLaneSet(s.Runtime, "", p.params)
+			if !valid || !reflect.DeepEqual(rows, params["lanes"]) {
+				return false
+			}
+		}
+		return r.stillNeedsCold(s, p)
+	})
+	if errors.Is(err, errColdSuperseded) {
+		return
+	}
+	if err != nil || !reply.Success {
+		fail = true
+		log.Printf("worker %d %s %s failed: %v %s", s.Provider, action, p.lane, err, reply.Error)
+		return
+	}
+	fail = r.waitForCold(ctx, s, p) != nil
+}
+func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal) error {
+	// The command reply can acknowledge a still-starting engine. Wait for a
+	// published, routable status on this socket before releasing the reservation.
+	for {
+		r.mu.Lock()
+		ready := slices.ContainsFunc(s.warm.lanes, func(l warmLane) bool { return l.id == p.lane && l.model == p.model })
+		closed := s.cold != p
+		l, exists := s.residency.lane(p.lane)
+		failed := exists && l.State == "error"
+		if r.warmChanged == nil {
+			r.warmChanged = make(chan struct{})
+		}
+		changed := r.warmChanged
+		r.mu.Unlock()
+		if ready {
+			return nil
+		}
+		if failed {
+			return errors.New("worker reported a failed lane")
+		}
+		if closed {
+			return errors.New("worker did not complete the lane load")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
+	}
+}
+
+var errColdSuperseded = errors.New("cold placement superseded")
+
+func coldSeconds(key string, fallback time.Duration) time.Duration {
+	v, err := strconv.ParseFloat(os.Getenv(key), 64)
+	if err != nil || !(v > 0) || v > float64((1<<63-1)/time.Second) {
+		return fallback
+	}
+	value := time.Duration(v * float64(time.Second))
+	if value <= 0 {
+		return fallback
+	}
+	return value
+}
+func (r *Registry) configureCold() {
+	enable, present := os.LookupEnv("LOGOS_CAPACITY_PLANNER_ENABLED")
+	r.coldDisabled = present && !strings.EqualFold(strings.TrimSpace(enable), "true")
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_USE_ADDITIVE_LOADS"))) {
+	case "false", "0", "off", "no":
+		r.coldApply = true
+	}
+	r.coldLoadDelay = coldSeconds("LOGOS_LOAD_FAILURE_COOLDOWN_S", 120*time.Second)
+	r.coldWakeDelay = coldSeconds("LOGOS_WAKE_FAILURE_COOLDOWN_S", 15*time.Second)
+}

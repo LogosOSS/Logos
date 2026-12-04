@@ -429,8 +429,10 @@ retain its `.env`, key directory, Compose project name `logos-agent-worker` and 
 the running worker in place. A fresh worker starts on its first deployment order.
 
 Once the deployer is online, start the deployment in Logos. After the core step succeeds, the worker takes its own
-step, pulls `logos-agent` and `logos-agent-workspace` for the selected build and records both distribution digests before
-updating containers. Every attempt for the same order uses those immutable image references and its saved Compose
+step, pulls `logos-agent`, `logos-agent-workspace` and `logos-agent-model-relay` for the selected build, and records
+their distribution digests before updating containers. Older bundles use the runner image for their relays. On the first
+upgrade, an older deployer starts the Go relays from the runner image and then updates itself. Its next order pins the
+separate image for the local and cloud model relays. The egress proxy uses the runner image. Every attempt for the same order uses those immutable image references and its saved Compose
 bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
 The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
 presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.
@@ -645,6 +647,15 @@ For people who change the code:
 
 ## Tests
 
+The production image runs the Go binary in `go/`. Its tests exercise the daemon, CLI, persisted records, Docker commands and HTTP protocols. Run them with a local Go toolchain:
+
+```bash
+cd logos-node-manager/go
+go test -race ./...
+```
+
+The Python reference suite checks the deployment and record formats used by older installations:
+
 ```bash
 cd logos-node-manager
 uv sync --locked --extra dev --no-install-project --python 3.13
@@ -664,6 +675,8 @@ runs afterwards, a worker that stays as it was, a helper that is gone), the way 
 image does not come up, and the update that follows a deployment on its own. The script builds the image of the manager
 from the root of the repository, like the build of the image. It needs a running Docker engine and network access to pull
 the base images.
+
+The [container benchmark](../benchmarks/node_manager/README.md) compares command latency, daemon startup and idle memory for both images.
 
 ## Limits of this version
 
