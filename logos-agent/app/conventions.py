@@ -123,18 +123,9 @@ def forget() -> None:
     _cached, _read_at = DEFAULTS, 0.0
 
 
-GENERIC_ENVIRONMENT_NOTES = """
-You are running unattended in an isolated container in this repository's checkout.
-Work only here. The runner commits, pushes and opens pull requests after you finish;
-you have no GitHub credentials, and no network access beyond what the environment
-notes of this session describe.
-Read this repository's documentation and instructions for its conventions and tools.
-Run its configured build and test command. Dependencies must be available offline;
-report unavailable tools or dependencies accurately. The runner repeats verification
-in a disposable copy without credentials. A failed check permits only a draft PR.
-Do not deploy. Write a concise English summary and the commit subject to
-$LOGOS_ARTIFACT_DIR/commit.txt (one imperative line, under sixty characters).
-""".strip()
+GENERIC_ENVIRONMENT_NOTES = (
+    (Path(__file__).with_name("prompts") / "repository_environment.txt").read_text(encoding="utf-8").strip()
+)
 
 
 def repository_environment_notes(

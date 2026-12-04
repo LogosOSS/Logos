@@ -26,6 +26,9 @@ const (
 
 type fixtureStore struct{ check error }
 
+func (s fixtureStore) queueManual(context.Context, manualSession, string) (int64, error) {
+	return 1, s.check
+}
 func (s fixtureStore) moveSession(context.Context, int64, string, string) error { return s.check }
 func (s fixtureStore) sessionCounts(context.Context) (map[string]int, error) {
 	return map[string]int{}, s.check

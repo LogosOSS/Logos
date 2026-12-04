@@ -89,6 +89,7 @@ type cloudChoice struct {
 	base         string
 }
 type selection struct {
+	present    bool
 	Mode       string  `json:"mode"`
 	Model      *string `json:"model"`
 	ProviderID *int    `json:"provider_id"`
@@ -204,11 +205,15 @@ func (d database) cloudChoices(ctx context.Context) ([]cloudChoice, error) {
 	return result, rows.Err()
 }
 func (d database) inferenceSelection(ctx context.Context) (selection, error) {
+	return loadSelection(ctx, d)
+}
+func loadSelection(ctx context.Context, conn queryRow) (selection, error) {
 	var s selection
-	err := d.QueryRowContext(ctx, "SELECT mode,model,provider_id,model_id,provider_base_url FROM agent_inference_settings WHERE id=1").Scan(&s.Mode, &s.Model, &s.ProviderID, &s.ModelID, &s.base)
+	err := conn.QueryRowContext(ctx, "SELECT mode,model,provider_id,model_id,provider_base_url FROM agent_inference_settings WHERE id=1").Scan(&s.Mode, &s.Model, &s.ProviderID, &s.ModelID, &s.base)
 	if errors.Is(err, sql.ErrNoRows) {
 		return selection{Mode: "local"}, nil
 	}
+	s.present = err == nil
 	return s, err
 }
 func (d database) saveSelection(ctx context.Context, s selection, by string) error {

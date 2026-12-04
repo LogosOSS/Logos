@@ -72,7 +72,7 @@ func (a *agentAPI) sessionList(w http.ResponseWriter, r *http.Request, id *int64
 	status := ""
 	if id == nil {
 		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
+			w.Header().Set("Allow", "GET, POST")
 			reject(w, 405, "Method Not Allowed")
 			return
 		}

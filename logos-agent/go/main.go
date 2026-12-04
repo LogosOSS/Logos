@@ -23,6 +23,7 @@ import (
 )
 
 type store interface {
+	queueManual(context.Context, manualSession, string) (int64, error)
 	moveSession(context.Context, int64, string, string) error
 	sessionCounts(context.Context) (map[string]int, error)
 	runner(context.Context) (*runnerStatus, error)
@@ -173,6 +174,10 @@ func (a *agentAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/sessions" {
+		if r.Method == http.MethodPost {
+			a.createSession(w, r)
+			return
+		}
 		a.sessionList(w, r, nil)
 		return
 	}
