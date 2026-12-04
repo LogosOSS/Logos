@@ -24,7 +24,7 @@ func (l *WarmLease) Recheck(ctx context.Context, model string, tokens int) (*War
 			return nil, errNoRetryLane
 		}
 	}
-	next := r.acquireWarmLocked([]int64{l.Provider}, model, tokens, l.Provider)
+	next := r.acquireWarmLocked([]int64{l.Provider}, model, tokens, l.Provider, benchmarkPermit(ctx))
 	if next == nil {
 		return nil, errNoRetryLane
 	}

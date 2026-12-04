@@ -122,6 +122,7 @@ func (a laneRank) compare(b laneRank) int {
 type WarmLease struct {
 	Provider int64
 	Lane     string
+	model    string
 	session  *session
 	registry *Registry
 	epoch    int
@@ -134,19 +135,19 @@ func (r *Registry) wakeScheduler() {
 		r.warmChanged = nil
 	}
 }
-func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64) *WarmLease {
+func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) *WarmLease {
 	var chosen *session
 	var best laneRank
 	for _, id := range providers {
 		s, err := r.active(id)
-		if err != nil || !s.HasStatus || s.calibrating || !s.warm.healthy || r.cordonedLocked(id) {
+		if err != nil || !s.HasStatus || s.calibrating || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", permit) {
 			continue
 		}
 		if len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model) {
 			continue
 		}
 		for _, l := range s.warm.lanes {
-			if l.model != model || s.cold != nil && s.cold.lane == l.id || s.residency.blocked(l.id) {
+			if l.model != model || s.cold != nil && s.cold.lane == l.id || s.residency.blocked(l.id) || !r.benchmarkAllows(s, model, l.id, permit) {
 				continue
 			}
 			fresh := s.warm.fresh[l.id]
@@ -177,10 +178,14 @@ func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int
 	turn := best.turn + 1
 	r.warmRound[model] = max(r.warmRound[model], turn)
 	chosen.warm.turns[best.lane] = turn
+	if chosen.bookedModels == nil {
+		chosen.bookedModels = map[string]int{}
+	}
+	chosen.bookedModels[model]++
 	chosen.warm.active[best.lane]++
 	chosen.warm.fresh[best.lane]++
 	r.recordUseLocked(chosen, best.lane, model, time.Now())
-	return &WarmLease{Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
+	return &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
 }
 
 func (l *WarmLease) Release() {
@@ -189,6 +194,11 @@ func (l *WarmLease) Release() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		s := l.session
+		if s.bookedModels[l.model] <= 1 {
+			delete(s.bookedModels, l.model)
+		} else {
+			s.bookedModels[l.model]--
+		}
 		if s.warm.active[l.Lane] <= 1 {
 			delete(s.warm.active, l.Lane)
 		} else {

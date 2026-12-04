@@ -53,7 +53,7 @@ func (r *Registry) dispatchWarm(model string) {
 		if w.ctx.Err() != nil {
 			return true
 		}
-		w.lease = r.acquireWarmLocked(w.providers, model, w.tokens, w.preferred)
+		w.lease = r.acquireWarmLocked(w.providers, model, w.tokens, w.preferred, benchmarkPermit(w.ctx))
 		if w.lease == nil {
 			return false
 		}
@@ -85,7 +85,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	r.mu.Lock()
 	preferred := r.prefix.lookup(keys, time.Now())
 	if len(r.warmQueue[model]) == 0 {
-		if lease := r.acquireWarmLocked(providers, model, tokens, preferred); lease != nil {
+		if lease := r.acquireWarmLocked(providers, model, tokens, preferred, benchmarkPermit(ctx)); lease != nil {
 			r.prefix.record(keys, lease.Provider, time.Now())
 			r.mu.Unlock()
 			return lease, nil

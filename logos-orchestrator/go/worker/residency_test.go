@@ -88,7 +88,7 @@ func TestDrainPolicyProtectsQueuesAndExistingBookings(t *testing.T) {
 	}
 	s.residency.action = a
 	s.residency.draining = true
-	if r.acquireWarmLocked([]int64{7}, "resident", 5, 0) != nil {
+	if r.acquireWarmLocked([]int64{7}, "resident", 5, 0, nil) != nil {
 		t.Fatal("granted new workload while draining")
 	}
 	r.warmQueue["resident"] = []*warmWaiter{{ctx: t.Context(), providers: []int64{7}}}
