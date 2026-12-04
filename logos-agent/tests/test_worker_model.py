@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from app import worker_model
+from app import egress_proxy, worker_client, worker_model
 from fastapi import FastAPI, HTTPException, Request
 
 
@@ -93,6 +93,17 @@ async def test_core_only_forwards_cloud_messages_with_a_session_grant(monkeypatc
         response = await c.request(method, path, headers={"x-logos-worker-address": "172.22.0.8"})
     assert response.status_code == status
     forward.assert_not_awaited()
+
+
+async def test_worker_egress_drops_grant_when_core_goes_away(monkeypatch):
+    proxy = egress_proxy.EgressProxy(worker=True)
+    grant = {"status": "running", "token_hash": egress_proxy.token_hash("s"), "hosts": ["example.org"]}
+    rpc = AsyncMock(side_effect=[grant, httpx.ConnectError("offline")])
+    monkeypatch.setattr(worker_client, "post", rpc)
+    clock = Mock(side_effect=[0, egress_proxy.GRANT_TTL_S + 1])
+    monkeypatch.setattr(egress_proxy, "time", Mock(monotonic=clock))
+    assert egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
+    assert not egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
 
 
 async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(monkeypatch):

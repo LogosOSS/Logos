@@ -19,7 +19,6 @@ each, so a slow session cannot hold up admission of the others.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -39,6 +38,7 @@ from . import (
     db,
     disclosure,
     docker_engine,
+    egress_proxy,
     github,
     github_broker,
     inference_settings,
@@ -1859,7 +1859,7 @@ class SessionManager:
                 # is stored; the proxy accepts it while the session runs and
                 # applies the repository's live host list.
                 egress_token = secrets.token_urlsafe(32)
-                await db.update_session(sid, egress_token_hash=hashlib.sha256(egress_token.encode()).hexdigest())
+                await db.update_session(sid, egress_token_hash=egress_proxy.token_hash(egress_token))
             notes = (
                 conventions.repository_environment_notes(
                     egress_hosts=permissions["agent_egress_hosts"] if egress_token else [],

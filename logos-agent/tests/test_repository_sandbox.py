@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import os
 import sys
@@ -10,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app import conventions, db, disclosure, docker_engine, github, github_broker, main, sessions
+from app import conventions, db, disclosure, docker_engine, egress_proxy, github, github_broker, main, sessions
 from app.auth import Principal
 from app.schemas import SessionCreate
 from fastapi import HTTPException
@@ -295,6 +297,256 @@ class TestTheCommandInTheSession:
             "body": "Claiming",
         }
         assert '"url": "u"' in capsys.readouterr().out
+
+
+# --- egress proxy -------------------------------------------------------------
+
+
+class TestEgressProxy:
+    def test_hosts_match_exactly_or_by_subdomain_wildcard(self):
+        allowed = ["github.com", "*.githubusercontent.com"]
+
+        assert egress_proxy.host_allowed("github.com", allowed)
+        assert egress_proxy.host_allowed("objects.githubusercontent.com", allowed)
+        assert not egress_proxy.host_allowed("githubusercontent.com", allowed)
+        assert not egress_proxy.host_allowed("api.github.com", allowed)
+        assert not egress_proxy.host_allowed("evilgithub.com", allowed)
+
+    async def test_names_resolving_to_private_addresses_are_refused(self):
+        assert await egress_proxy.public_addresses("localhost", 443) == []
+
+    @staticmethod
+    async def _ask(proxy, request: bytes) -> bytes:
+        reader = asyncio.StreamReader()
+        reader.feed_data(request)
+        reader.feed_eof()
+        written = bytearray()
+
+        class Writer:
+            def write(self, data):
+                written.extend(data)
+
+            async def drain(self):
+                return None
+
+            def close(self):
+                return None
+
+            def can_write_eof(self):
+                return False
+
+        await proxy.handle(reader, Writer())
+        return bytes(written)
+
+    @staticmethod
+    def _auth(user="session-7", password="tok") -> str:
+        return base64.b64encode(f"{user}:{password}".encode()).decode()
+
+    @pytest.fixture
+    def proxy(self, monkeypatch):
+        async def grant(session_id):
+            if session_id != 7:
+                return None
+            return {"status": "running", "token_hash": egress_proxy.token_hash("tok"), "hosts": ["github.com"]}
+
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        return egress_proxy.EgressProxy()
+
+    async def test_plain_http_is_refused(self, proxy):
+        answer = await self._ask(proxy, b"GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n")
+
+        assert answer.startswith(b"HTTP/1.1 405")
+
+    async def test_other_ports_are_refused(self, proxy):
+        answer = await self._ask(
+            proxy, f"CONNECT github.com:22 HTTP/1.1\r\nProxy-Authorization: Basic {self._auth()}\r\n\r\n".encode()
+        )
+
+        assert answer.startswith(b"HTTP/1.1 403")
+
+    async def test_a_wrong_token_is_refused(self, proxy):
+        wrong = self._auth(password="x")
+        answer = await self._ask(
+            proxy, f"CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {wrong}\r\n\r\n".encode()
+        )
+
+        assert answer.startswith(b"HTTP/1.1 407")
+
+    async def test_a_session_that_is_not_running_is_refused(self, proxy, monkeypatch):
+        async def grant(_session_id):
+            return {"status": "succeeded", "token_hash": egress_proxy.token_hash("tok"), "hosts": ["github.com"]}
+
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        answer = await self._ask(
+            proxy, f"CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {self._auth()}\r\n\r\n".encode()
+        )
+
+        assert answer.startswith(b"HTTP/1.1 407")
+
+    async def test_a_host_off_the_list_is_refused(self, proxy):
+        answer = await self._ask(
+            proxy, f"CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {self._auth()}\r\n\r\n".encode()
+        )
+
+        assert answer.startswith(b"HTTP/1.1 403")
+
+    async def test_an_allowed_host_is_connected_to_the_checked_address(self, proxy, monkeypatch):
+        tried: list = []
+
+        async def addresses(host, port):
+            return ["140.82.121.4"]
+
+        async def connect(candidates):
+            tried.extend(candidates)
+            upstream = asyncio.StreamReader()
+            upstream.feed_eof()
+
+            class Sink:
+                def write(self, data):
+                    pass
+
+                async def drain(self):
+                    pass
+
+                def close(self):
+                    pass
+
+                def can_write_eof(self):
+                    return False
+
+            return upstream, Sink()
+
+        monkeypatch.setattr(egress_proxy, "public_addresses", addresses)
+        monkeypatch.setattr(proxy, "_connect", connect)
+        answer = await self._ask(
+            proxy, f"CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {self._auth()}\r\n\r\n".encode()
+        )
+
+        assert answer.startswith(b"HTTP/1.1 200")
+        assert tried == ["140.82.121.4"]
+
+
+class TestUnrestrictedEgress:
+    @staticmethod
+    def _grant(**overrides):
+        grant = {"status": "running", "token_hash": egress_proxy.token_hash("tok"), "hosts": [], "unrestricted": True}
+        grant.update(overrides)
+        return grant
+
+    def test_an_unrestricted_grant_reaches_any_host(self):
+        assert egress_proxy.authorised(self._grant(), "tok", "example.com")
+        assert egress_proxy.authorised(self._grant(), "tok", "pypi.org")
+
+    def test_it_still_needs_the_sessions_token_and_a_running_session(self):
+        assert not egress_proxy.authorised(self._grant(), "other", "example.com")
+        assert not egress_proxy.authorised(self._grant(status="succeeded"), "tok", "example.com")
+        assert not egress_proxy.authorised(self._grant(token_hash=None), "tok", "example.com")
+
+    def test_only_an_explicit_opt_in_lifts_the_list(self):
+        assert not egress_proxy.authorised(self._grant(unrestricted="true"), "tok", "example.com")
+        assert not egress_proxy.authorised(self._grant(unrestricted=False), "tok", "example.com")
+        assert egress_proxy.authorised(self._grant(unrestricted=False, hosts=["example.com"]), "tok", "example.com")
+
+    @pytest.fixture
+    def proxy(self, monkeypatch):
+        async def grant(_session_id):
+            return self._grant()
+
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        return egress_proxy.EgressProxy()
+
+    @staticmethod
+    def _connect(host: str, port: int = 443) -> bytes:
+        auth = TestEgressProxy._auth()
+        return f"CONNECT {host}:{port} HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n".encode()
+
+    async def test_other_ports_stay_refused(self, proxy):
+        assert (await TestEgressProxy._ask(proxy, self._connect("example.com", 22))).startswith(b"HTTP/1.1 403")
+
+    async def test_plain_http_stays_refused(self, proxy):
+        answer = await TestEgressProxy._ask(proxy, b"GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+
+        assert answer.startswith(b"HTTP/1.1 405")
+
+    async def test_private_addresses_stay_refused(self, proxy, monkeypatch):
+        async def addresses(host, port):
+            return []
+
+        monkeypatch.setattr(egress_proxy, "public_addresses", addresses)
+
+        answer = await TestEgressProxy._ask(proxy, self._connect("internal.example.com"))
+
+        assert answer.startswith(b"HTTP/1.1 403")
+        assert b"public address" in answer
+
+    async def test_an_open_tunnel_closes_when_the_opt_in_is_withdrawn(self, monkeypatch):
+        proxy = egress_proxy.EgressProxy()
+        grants = [self._grant(), self._grant(unrestricted=False)]
+
+        async def grant(_session_id):
+            return grants[0] if len(grants) == 1 else grants.pop(0)
+
+        monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+
+        await asyncio.wait_for(proxy._watch(7, "tok", "example.com"), timeout=1)
+
+
+class TestEgressTunnels:
+    @staticmethod
+    def _grant_for(hosts):
+        return {"status": "running", "token_hash": egress_proxy.token_hash("tok"), "hosts": hosts}
+
+    async def test_a_burst_of_connects_cannot_exceed_the_limit(self, monkeypatch):
+        proxy = egress_proxy.EgressProxy()
+        started: list = []
+        release = asyncio.Event()
+
+        async def grant(_session_id):
+            return self._grant_for(["github.com"])
+
+        async def tunnel(*_args):
+            started.append(1)
+            await release.wait()
+
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(egress_proxy, "MAX_CONNECTIONS_PER_SESSION", 2)
+        monkeypatch.setattr(proxy, "_tunnel", tunnel)
+        auth = TestEgressProxy._auth()
+        request = f"CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n".encode()
+
+        burst = [asyncio.ensure_future(TestEgressProxy._ask(proxy, request)) for _ in range(5)]
+        await asyncio.sleep(0.05)
+        release.set()
+        answers = await asyncio.gather(*burst)
+
+        assert len(started) == 2
+        assert sum(answer.startswith(b"HTTP/1.1 429") for answer in answers) == 3
+        assert proxy._open[7] == 0
+
+    async def test_an_open_tunnel_closes_when_its_host_is_withdrawn(self, monkeypatch):
+        proxy = egress_proxy.EgressProxy()
+        grants = [self._grant_for(["github.com"]), self._grant_for([])]
+
+        async def grant(_session_id):
+            return grants[0] if len(grants) == 1 else grants.pop(0)
+
+        monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+
+        await asyncio.wait_for(proxy._watch(7, "tok", "github.com"), timeout=1)
+
+    async def test_an_open_tunnel_stays_while_its_grant_holds(self, monkeypatch):
+        proxy = egress_proxy.EgressProxy()
+
+        async def grant(_session_id):
+            return self._grant_for(["github.com"])
+
+        monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
+        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(proxy._watch(7, "tok", "github.com"), timeout=0.1)
 
 
 class TestSessionEnvironment:
