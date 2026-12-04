@@ -106,6 +106,9 @@ jobs:
               "buildx", "bake", "--file", `${process.env.RUNNER_TEMP}/e2e-ci-bake.json`, "--load",
               "--set", "logos-webservice.cache-from=type=gha,scope=logos-webservice",
               "--set", "migrate.cache-from=type=gha,scope=logos-webservice",
+              // The production image never builds the migration target's JDBC layer.
+              "--set", "migrate.cache-from+=type=gha,scope=logos-e2e-migrate",
+              "--set", "migrate.cache-to=type=gha,scope=logos-e2e-migrate,mode=max,ignore-error=true",
               "--set", "logos-gateway.cache-from=type=gha,scope=logos-gateway",
             ]);
 
