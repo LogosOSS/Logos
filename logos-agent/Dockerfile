@@ -6,6 +6,24 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /model-relay .
 COPY logos-agent/model-relay/cmd/agent-health ./cmd/agent-health
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-health ./cmd/agent-health
 
+# Candidate dedicated worker. The existing runner remains the default until
+# linked-repository and triggered sessions pass the same recovery contracts.
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS worker-build
+WORKDIR /src/worker
+COPY logos-agent/worker/go.mod ./
+COPY logos-agent/worker/cmd/worker ./cmd/worker
+COPY logos-agent/go/go.mod ../go/go.mod
+COPY logos-agent/go/capacity ../go/capacity
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /worker ./cmd/worker
+
+FROM scratch AS go-worker
+COPY --from=worker-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=worker-build /worker /usr/local/bin/logos-agent-worker
+COPY --from=model-relay /model-relay /usr/local/bin/logos-model-relay
+COPY --from=model-relay /agent-health /usr/local/bin/logos-agent-health
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 CMD ["/usr/local/bin/logos-agent-worker", "--healthcheck"]
+ENTRYPOINT ["/usr/local/bin/logos-agent-worker"]
+
 # ──────────────────────────────────────────────────────────
 # Stage 1: Builder – resolve dependencies into a virtual env
 # ──────────────────────────────────────────────────────────

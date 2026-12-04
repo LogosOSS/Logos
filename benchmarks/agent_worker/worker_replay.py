@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 
 ROOT = pathlib.Path("/tmp/worker-replay")
 KEY = "worker-replay-only-key-00000000000"
@@ -22,6 +23,12 @@ IMAGE = bytes(range(256)) * 256
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def read_body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
@@ -68,8 +75,13 @@ class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
 
+class CoreServer(http.server.ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 class Core(Handler):
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def do_POST(self):
         server = self.server
@@ -83,6 +95,10 @@ class Core(Handler):
             return
         uuid.UUID(self.headers["X-Logos-Installation"])
         body = self.read_body()
+        with server.state_lock:
+            server.calls[
+                path.split("/worker/v1/")[-1].split("/replies/")[0] if "/replies/" not in path else "replies"
+            ] += 1
         if path.endswith("/heartbeat"):
             report = json.loads(body)
             resources = report["resources"]
@@ -117,13 +133,15 @@ class Core(Handler):
                 if len(server.samples) == 8 * server.max_batches:
                     server.done.set()
             self.respond(None)
+        elif path.endswith("/capacity/snapshot"):
+            self.respond({"worker_stats": [], "models": []})
         elif path.endswith("/volumes/pending"):
             self.respond([])
         elif "/store/" in path:
             operation = path.rsplit("/", 1)[1]
             if operation in ("has_waiting_remote_sessions", "claim_session"):
                 self.respond(False if operation.startswith("has_") else None)
-            elif operation in ("agent_key_id", "get_control", "get_model_policy", "agent_inference_settings"):
+            elif operation in ("agent_key_id", "get_controls", "next_queued_session"):
                 self.respond(None)
             else:
                 self.respond([])
@@ -173,15 +191,15 @@ def main():
     (artifacts / "1/screenshots").mkdir(parents=True)
     (artifacts / "1/messages.json").write_bytes(MESSAGES)
     (artifacts / "1/screenshots/sample.png").write_bytes(IMAGE)
-    with Daemon(str(sock), Engine) as engine, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Core) as core:
+    with Daemon(str(sock), Engine) as engine, CoreServer(("127.0.0.1", 0), Core) as core:
         engine.volumes = {}
-        core.request_queue_size = 64
         core.batches = 0
         core.max_batches = args.batches
         core.samples = []
         core.stopped = False
         core.registered = core.ready = None
         core.sent = {}
+        core.calls = Counter()
         core.done = threading.Event()
         core.state_lock = threading.Lock()
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -235,6 +253,7 @@ def main():
                     "ready_ms": (core.ready - start) / 1e6,
                     "shutdown_ms": (time.monotonic_ns() - shutdown) / 1e6,
                     "cpu_s": cpu_s,
+                    "peer_calls": dict(core.calls),
                     **status,
                 }
             )

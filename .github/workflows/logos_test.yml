@@ -139,7 +139,7 @@ jobs:
               go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
             '
           docker build --build-arg WORKER_COVERAGE=true -f e2e/harness/nodesim/Dockerfile -t worker-control:integration .
-          docker buildx build --load --target go-worker --build-context python-worker=docker-image://worker-control:integration \
+          docker buildx build --load --build-context python-worker=docker-image://worker-control:integration \
             -t worker-control:release-stage -f logos-workernode/Dockerfile logos-workernode
           python3 benchmarks/gpu_worker/release_smoke.py --image worker-control:release-stage
           for suite in runtime calibration; do
@@ -302,16 +302,18 @@ jobs:
           sed 's|^logos\.local/agent-model-relay/|logos-agent/model-relay/|' "$RUNNER_TEMP/model-relay-coverage/model-relay.out" \
             > logos-agent/model-relay/coverage/unit.out
 
-      - name: Verify native agent workspace and Git publication contracts
+      - name: Verify native agent worker and workspace contracts
         run: |
           mkdir -p "$RUNNER_TEMP/agent-worker-coverage/runtime" logos-agent/worker/coverage
           chmod 0777 "$RUNNER_TEMP/agent-worker-coverage/runtime"
-          docker run --rm --network none -e GOTOOLCHAIN=local -v "$PWD/logos-agent/worker:/src:ro" -w /src \
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$PWD/logos-agent:/agent:ro" -w /agent/worker \
+            -v /var/lib/logos-agent/verification-scratch -e LOGOS_TEST_MOUNTED_VERIFIER=1 \
             -v "$RUNNER_TEMP/agent-worker-coverage:/out" \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...
               go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
               CGO_ENABLED=0 go build -cover -covermode=atomic -mod=readonly -trimpath -o /out/workspace ./cmd/workspace
+              CGO_ENABLED=0 go build -cover -covermode=atomic -coverpkg=./cmd/worker -mod=readonly -trimpath -o /out/worker ./cmd/worker
             '
           workspace_fixture() {
             docker run --rm --network none --add-host api.github.com:127.0.0.1 --read-only --cap-drop=ALL \
@@ -324,6 +326,12 @@ jobs:
           }
           workspace_fixture /bench/workspace_contracts.py /workspace-go
           workspace_fixture /bench/workspace_replay.py --command /workspace-go --rounds 1 --label go
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:mode=1777 --tmpfs /run/logos-agent-worker:mode=1777 \
+            -v "$PWD/benchmarks/agent_worker:/bench:ro" -e GOCOVERDIR=/cov \
+            -v "$RUNNER_TEMP/agent-worker-coverage/runtime:/cov" -v "$RUNNER_TEMP/agent-worker-coverage/worker:/worker:ro" \
+            --entrypoint python3 mcr.microsoft.com/playwright:v1.65.0-noble@sha256:6e3fb709361521eb27161606e6da6d2674e5e89fa16516cb37d6fdd91372273d \
+            /bench/worker_replay.py --command /worker --batches 2 --label go
           docker run --rm --network none -e GOTOOLCHAIN=local -v "$RUNNER_TEMP/agent-worker-coverage:/out" \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
             go tool covdata textfmt -i=/out/runtime -o=/out/contracts.out

@@ -28,6 +28,9 @@
 !logos-agent/model-relay/cmd/agent-health/*.go
 !logos-agent/worker/go.mod
 !logos-agent/worker/cmd/workspace
+!logos-agent/worker/cmd/worker
+!logos-agent/go/capacity
+!logos-agent/go/go.mod
 !logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
 !logos-agent/workspace/package.json

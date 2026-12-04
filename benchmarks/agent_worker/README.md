@@ -50,3 +50,22 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C logos-agent/worker build -trimpath -
 python3 benchmarks/agent_worker/compare_workspace.py --reference "$src/logos-agent/workspace" \
   --candidate "$src/workspace-go" --cpus 12,13 --rounds 35
 ```
+
+## Dedicated worker control connection
+
+The revised pre-port baseline includes each authenticated store call, capacity read and cleanup poll. A loopback HTTPS fixture serves both implementations on an idle engine. Three alternating pairs each issued five batches of eight operator commands and checked every returned byte. The fixture accepts requests with a queue of 64 and flushes each response without a delayed ACK. The table shows medians of the three run-level measurements. The paired gate uses the same p95, p99 and throughput limits as the workspace replay.
+
+| Operation | Python p95, ms | Go p95, ms | Python p99, ms | Go p99, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Messages | 34.92 | 2.79 | 35.56 | 3.04 |
+| Screenshot, 64 KiB | 27.08 | 2.98 | 33.66 | 3.18 |
+
+Median batch throughput increased from 354 to 3,680 replies/s. Time from process start to registration fell from 1,358 to 7.69 ms. The first ready heartbeat arrived at 6,369 and 13.06 ms respectively. The Python worker waits for its next five-second heartbeat after startup. The Go worker reports readiness immediately after owner binding and recovery. Each process runs its own background loops, so readiness timing also affects total CPU across the replay. The observed process CPU was 1.72 and 0.03 seconds, and peak RSS was 89.3 and 12.6 MiB respectively. All latency and throughput gates passed. The measured workload includes an idle scheduler, heartbeat, operator commands and shutdown. It excludes repository compilation, GPU inference and the runtime of a job. [Final report](results/worker-comparison.json) · [Raw samples](results/worker-samples.jsonl.gz) · [Earlier candidate](results/worker-initial-comparison.json) · [Earlier samples](results/worker-initial-samples.jsonl.gz) · [Pre-port baseline](results/worker-protocol-baseline.jsonl)
+
+The native worker can be built with `docker build --target go-worker -f logos-agent/Dockerfile .`. The current worker deployment continues to use Python. The candidate accepts manually queued platform-repository sessions, including private sessions and trusted publication through a disk-backed verifier. Core rechecks the requested session profile inside the claim transaction. Linked repositories, triggered work and requested screenshot capture still need end-to-end equivalence before the standard worker entrypoint can change. Workspace phase timing and its production entrypoint are independent of this candidate.
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go -C logos-agent/worker build -trimpath -o "$src/worker-go" ./cmd/worker
+python3 benchmarks/agent_worker/compare_worker.py --candidate "$src/worker-go" \
+  --image logos-worker-python:reference --cpus 12,13 --batches 5
+```
