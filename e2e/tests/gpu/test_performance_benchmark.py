@@ -34,6 +34,17 @@ def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     assert qwen["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
+def test_burst_keeps_long_measured_completions_inside_the_served_context():
+    profile = load_timing_profile()
+    schedule = build_schedule("burst", 25, 47404519186, 0.3, profile)
+    phi = schedule[16]
+    assert phi["model"] == "microsoft/Phi-4-reasoning"
+    assert phi["output_tokens"] == phi["body"]["max_tokens"] == 32483
+    assert phi["prompt_tokens"] in profile["models"][phi["model"]]["prompt_token_samples"]
+    assert len(phi["body"]["messages"][0]["content"].split()) == phi["prompt_tokens"]
+    assert phi["prompt_tokens"] + phi["output_tokens"] <= 32768
+
+
 def test_failed_requests_do_not_become_success_latency_samples():
     results = [
         dict(ok=True, ttft_s=2, ttlt_s=5, time_to_outcome_s=6, arrival_lag_s=0),
