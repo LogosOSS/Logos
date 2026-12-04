@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -157,6 +158,11 @@ func (s *sessionManager) supervise(ctx context.Context, id int64, cid string) {
 			return
 		}
 		now := time.Now()
+		if status.State.Status == "running" {
+			if since, err := time.Parse(time.RFC3339Nano, stringAt(row, "active_since")); err == nil {
+				s.publishActiveOrigin(id, since, row)
+			}
+		}
 		if remaining > 0 && status.State.Status != "paused" {
 			remaining -= now.Sub(last)
 			if remaining <= 0 {
@@ -302,5 +308,35 @@ func (s *sessionManager) collectActivity(ctx context.Context, id int64, row reco
 	}
 	if args["reported"] != nil || args["count"] != nil {
 		_ = s.w.core.store(ctx, "record_session_activity", args, true, nil)
+	}
+}
+
+// The read-only clock inside the workspace advances only during running intervals.
+func (s *sessionManager) publishActiveOrigin(id int64, since time.Time, row record) {
+	var elapsed float64
+	switch n := row["active_seconds"].(type) {
+	case json.Number:
+		var err error
+		elapsed, err = n.Float64()
+		if err != nil {
+			return
+		}
+	case float64:
+		elapsed = n
+	case int:
+		elapsed = float64(n)
+	default:
+		return
+	}
+	if elapsed < 0 {
+		return
+	}
+	path := filepath.Join(s.w.cfg.state, fmt.Sprint(id), "active-origin")
+	value := []byte(strconv.FormatFloat(float64(since.UnixMicro())/1e6-elapsed, 'f', 6, 64))
+	if previous, err := os.ReadFile(path); err == nil && bytes.Equal(value, previous) {
+		return
+	}
+	if err := writeAtomic(path, value, 0644); err != nil {
+		log.Printf("cannot publish session %d active clock: %v", id, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -304,5 +305,39 @@ func TestWorkspaceRetirementPreservesOpenOrUnknownForkPullRequest(t *testing.T) 
 	}
 	if err := s.handleMaintenance(t.Context(), "disposable_workspaces", row); err != nil || archives != 1 {
 		t.Fatal(err, archives)
+	}
+}
+
+func TestAdvisoryEvidenceAndPatchHaveDistinctAuthority(t *testing.T) {
+	base := record{"trigger_kind": "security-analysis", "trigger_ref": "security:7:1", "repo_slug": "example/project", "repo_url": "https://github.com/example/project.git", "no_push": true}
+	if !supportedJob(base) || repositoryFollowup(base) {
+		t.Fatal("offline evidence profile")
+	}
+	for k, v := range (record{"no_push": false, "open_pull_request": true, "deploy_to_dev": true, "screenshot_paths": []string{"/test"}, "reply_target": "issue:4", "reaction_target": "issue:4", "repo_url": "https://example.invalid/repo"}) {
+		row := maps.Clone(base)
+		row[k] = v
+		if supportedJob(row) {
+			t.Fatalf("evidence allowed %s", k)
+		}
+	}
+	patch := maps.Clone(base)
+	patch["trigger_kind"] = "security-fix"
+	patch["open_pull_request"] = true
+	patch["no_push"] = false
+	if !supportedJob(patch) || repositoryFollowup(patch) {
+		t.Fatal("verified patch profile")
+	}
+	patch["open_pull_request"] = false
+	if supportedJob(patch) {
+		t.Fatal("patch without review")
+	}
+	delete(base, "repo_url")
+	delete(base, "repo_slug")
+	if supportedJob(base) {
+		t.Fatal("incident assessment without a registered repository")
+	}
+	base["trigger_kind"] = "security-fleet"
+	if !supportedJob(base) {
+		t.Fatal("fleet-only local evidence refused")
 	}
 }

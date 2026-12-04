@@ -15,15 +15,16 @@ import (
 	"testing"
 )
 
-func TestManualLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		linked bool
-	}{{"platform", false}, {"linked repository", true}} {
-		t.Run(tt.name, func(t *testing.T) { checkManualLaunch(t, tt.linked) })
+func TestLaunchCrossesTrustedCheckoutAndInternalAgentPhases(t *testing.T) {
+	for _, profile := range []string{"platform", "linked", "offline evidence", "registered evidence", "registered patch"} {
+		t.Run(profile, func(t *testing.T) { checkLaunch(t, profile) })
 	}
 }
-func checkManualLaunch(t *testing.T, linkedRepo bool) {
+func checkLaunch(t *testing.T, profile string) {
+	linkedRepo := profile == "linked"
+	emptyRepo := profile == "offline evidence"
+	registered := profile == "registered evidence" || profile == "registered patch"
+	patch := profile == "registered patch"
 	root := t.TempDir()
 	t.Setenv("LOGOS_AGENT_SESSION_UID", strconv.Itoa(os.Getuid()))
 	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "fixture-checkout")
@@ -38,6 +39,16 @@ func checkManualLaunch(t *testing.T, linkedRepo bool) {
 	row := record{"id": 1, "workspace_id": 4, "status": "starting", "no_push": true, "memory_mb": 128, "model": "test", "task": "Describe the fixture"}
 	if linkedRepo {
 		row["team_repository_id"], row["repo_slug"], row["repo_url"] = 42, "example/project", "https://github.com/example/project.git"
+	}
+	if emptyRepo || registered {
+		row["trigger_kind"], row["trigger_ref"] = "security-fleet", "security-fleet:4:1"
+		if registered {
+			row["repo_slug"], row["repo_url"] = "example/project", "https://github.com/example/project.git"
+		}
+	}
+	if patch {
+		row["trigger_kind"], row["no_push"], row["open_pull_request"] = "security-fix", false, true
+		row["verification_command"] = "go test ./..."
 	}
 	var states []string
 	var grantHash string
@@ -78,7 +89,10 @@ func checkManualLaunch(t *testing.T, linkedRepo bool) {
 			row["status"] = args["target"]
 			states = append(states, stringAt(args, "target"))
 			if args["container_id"] != nil {
-				row["container_id"] = args["container_id"]
+				row["container_id"], row["branch_name"] = args["container_id"], args["branch_name"]
+			}
+			if args["pr_url"] != nil {
+				return nil, fmt.Errorf("unconfirmed PR from an agent-writable artifact")
 			}
 			return response(200, true), nil
 		default:
@@ -122,7 +136,17 @@ func checkManualLaunch(t *testing.T, linkedRepo bool) {
 				}
 			}
 			hasToken := slices.Contains(payload.Env, "GITHUB_TOKEN=fixture-checkout")
-			if phase == "prepare" && (payload.HostConfig.NetworkMode != "helper" || !hasToken) {
+			if phase == "snapshot" {
+				if !patch || payload.HostConfig.NetworkMode != "helper" || !hasToken || !slices.Contains(payload.Env, "LOGOS_SESSION_OPEN_PR=1") || !slices.Contains(payload.Env, "LOGOS_SESSION_CHECKOUT_SHA="+strings.Repeat("a", 40)) || !slices.Contains(payload.Env, "LOGOS_SESSION_PR_REVIEWERS=") {
+					return nil, fmt.Errorf("incorrect authority for registered repository patch snapshot")
+				}
+			}
+			if phase == "prepare" && emptyRepo {
+				if payload.HostConfig.NetworkMode != "none" || hasToken || !slices.Contains(payload.Env, "LOGOS_SESSION_NO_CHECKOUT=1") || !slices.Contains(payload.Env, "LOGOS_REPO_URL=") {
+					return nil, fmt.Errorf("offline inventory received checkout or network")
+				}
+			}
+			if phase == "prepare" && !emptyRepo && (payload.HostConfig.NetworkMode != "helper" || !hasToken) {
 				return nil, fmt.Errorf("invalid checkout helper")
 			}
 			if phase == "agent" && (payload.HostConfig.NetworkMode != "internal" || hasToken || !slices.Contains(payload.Env, "ANTHROPIC_MODEL=test")) {
@@ -169,11 +193,17 @@ func checkManualLaunch(t *testing.T, linkedRepo bool) {
 			if _, err := os.Stat(filepath.Join(cfg.state, "1", "agent-create-intent")); err != nil {
 				return nil, err
 			}
-			b := []byte(`{"tokens_in":3,"tokens_out":1,"cost_usd":0.1}`)
+			b := []byte(`{"tokens_in":3,"tokens_out":1,"cost_usd":0.1,"candidate_tree":"untrusted","pr_url":"https://example.invalid/unconfirmed"}`)
 			return response(204, nil), os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), b, 0644)
-		case path == "containers/prepare/json" || path == "containers/agent/json":
+		case path == "containers/snapshot/start":
+			data, err := json.Marshal(record{"candidate_tree": strings.Repeat("b", 40), "candidate_paths": []string{}, "comparison_tree": strings.Repeat("b", 40)})
+			if err == nil {
+				err = os.WriteFile(filepath.Join(cfg.artifacts, "1", "result.json"), data, 0644)
+			}
+			return response(204, nil), err
+		case path == "containers/prepare/json" || path == "containers/agent/json" || path == "containers/snapshot/json":
 			return response(200, record{"State": record{"Status": "exited", "ExitCode": 0}}), nil
-		case path == "containers/prepare" && req.Method == "DELETE", path == "containers/agent/logs":
+		case (path == "containers/snapshot" || path == "containers/prepare") && req.Method == "DELETE", path == "containers/agent/logs":
 			return response(204, nil), nil
 		case path == "containers/json":
 			return response(200, []any{}), nil
@@ -185,7 +215,73 @@ func checkManualLaunch(t *testing.T, linkedRepo bool) {
 	if err := s.launchJob(context.Background(), row); err != nil {
 		t.Fatal(err)
 	}
+	if patch {
+		proof, err := readDoc(filepath.Join(cfg.state, "1"), "verification.json", 65536)
+		if err != nil || proof["status"] != "skipped" || proof["tree"] != strings.Repeat("b", 40) || !phases["snapshot"] || phases["finalize"] {
+			t.Fatal("no-change patch did not use trusted snapshot", proof, err, phases)
+		}
+	}
 	if !slices.Equal(states, []string{"running", "finalizing", "succeeded"}) || !phases["agent"] || !phases["prepare"] {
 		t.Fatal(states, phases)
+	}
+}
+
+func TestRecoveryCancelsARepositoryUnlinkedDuringDowntime(t *testing.T) {
+	u, _ := url.Parse("https://core.invalid/api")
+	key := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(key, []byte(strings.Repeat("x", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	row := record{"id": 7, "status": "running", "no_push": false, "repo_slug": "example/project", "repo_url": "https://github.com/example/project.git", "error": "cancel_requested: repository link removed or retargeted"}
+	if supportedJob(row) {
+		t.Fatal("unlinked job still has checkout authority")
+	}
+	c := &coreClient{base: u, keyFile: key, contact: make(chan struct{}), http: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		var args record
+		if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+			return nil, err
+		}
+		switch filepath.Base(req.URL.Path) {
+		case "sessions_in_status":
+			if args["status"] == row["status"] {
+				return response(200, []record{row}), nil
+			}
+			return response(200, []record{}), nil
+		case "get_session":
+			return response(200, row), nil
+		case "transition_session":
+			if args["target"] != "cancelled" || args["expected_status"] != "running" {
+				return nil, fmt.Errorf("unexpected transition %v", args)
+			}
+			row["status"] = "cancelled"
+			return response(200, true), nil
+		case "add_event":
+			return response(200, nil), nil
+		}
+		return nil, fmt.Errorf("unexpected call %s", req.URL)
+	})}}
+	stopped, removed := false, false
+	e := &engine{owner: "owner", http: &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/v1.45/containers/json":
+			return response(200, []record{{"Id": "former", "State": "running", "Labels": record{ownerLabel: "owner", "logos.agent.managed": "true", "logos.agent.session": "7"}}}), nil
+		case "/v1.45/containers/former/stop":
+			if stopped {
+				return nil, fmt.Errorf("duplicate stop")
+			}
+			stopped = true
+			return response(204, nil), nil
+		case "/v1.45/containers/former":
+			if !stopped || removed || req.Method != "DELETE" {
+				return nil, fmt.Errorf("incorrect removal")
+			}
+			removed = true
+			return response(204, nil), nil
+		}
+		return nil, fmt.Errorf("unexpected Docker request %s", req.URL)
+	})}}
+	s := newSessionManager(&worker{core: c, engine: e})
+	if err := s.reconcile(t.Context()); err != nil || row["status"] != "cancelled" || !removed || len(s.jobs) != 0 {
+		t.Fatal(row, removed, err)
 	}
 }

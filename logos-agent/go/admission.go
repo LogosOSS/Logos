@@ -41,7 +41,17 @@ const workerSessionProjection = `SELECT s.id, s.workspace_id, w.name AS workspac
 const repositorySource = `((s.team_repository_id IS NULL AND s.repo_url IS NULL AND s.repo_slug IS NULL)
     OR (s.team_repository_id IS NOT NULL AND s.repo_slug IS NOT NULL))`
 const manualJob = `s.trigger_kind IS NULL AND s.trigger_ref IS NULL AND s.reply_target IS NULL AND s.reaction_target IS NULL AND ` + repositorySource
-const repositoryJobs = `(` + manualJob + `) OR (s.trigger_kind='analysis' AND s.no_push IS TRUE AND s.reply_target IS NULL AND s.reaction_target IS NULL) OR (s.trigger_kind IN ('issue','comment','review','review-request','takeover')
+const advisoryJob = `(s.team_repository_id IS NULL AND NULLIF(s.trigger_ref,'') IS NOT NULL AND s.reply_target IS NULL
+    AND s.reaction_target IS NULL AND NOT coalesce(s.deploy_to_dev,false)
+    AND coalesce(s.screenshot_paths,'[]'::jsonb)='[]'::jsonb
+    AND ((s.trigger_kind IN ('security-fleet','security-analysis') AND s.no_push IS TRUE
+          AND NOT coalesce(s.open_pull_request,false))
+         OR (s.trigger_kind='security-fix' AND s.no_push IS FALSE AND s.open_pull_request IS TRUE))
+    AND ((s.repo_slug ~ '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+          AND split_part(s.repo_slug,'/',1) NOT IN ('.','..') AND split_part(s.repo_slug,'/',2) NOT IN ('.','..')
+          AND lower(s.repo_url)=lower('https://github.com/' || s.repo_slug || '.git')) OR
+         (s.trigger_kind='security-fleet' AND NULLIF(s.repo_slug,'') IS NULL AND NULLIF(s.repo_url,'') IS NULL)))`
+const repositoryJobs = `(` + manualJob + `) OR ` + advisoryJob + ` OR (s.trigger_kind='analysis' AND s.no_push IS TRUE AND s.reply_target IS NULL AND s.reaction_target IS NULL) OR (s.trigger_kind IN ('issue','comment','review','review-request','takeover')
     AND NULLIF(s.trigger_ref,'') IS NOT NULL AND ` + repositorySource + `)`
 
 const peekQueue = `SELECT row_to_json(selected) FROM (SELECT s.id, s.model, s.workspace_id, s.memory_override_mb,

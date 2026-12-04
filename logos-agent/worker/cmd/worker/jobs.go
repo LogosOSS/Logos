@@ -167,7 +167,12 @@ func (s *sessionManager) container(ctx context.Context, j jobFiles, phase, netwo
 			environment = map[string]string{"HOME": "/tmp", "PLAYWRIGHT_BROWSERS_PATH": "/opt/playwright"}
 			binds = []string{j.artBind + ":/artifacts"}
 		case "ssh-trust", "prepare", "snapshot", "finalize":
-			if network != cfg.egressNet {
+			emptyCheckout := phase == "prepare" && environment["LOGOS_SESSION_NO_CHECKOUT"] == "1"
+			if emptyCheckout {
+				if network != "none" || environment["GITHUB_TOKEN"] != "" || environment["GIT_SSH_COMMAND"] != "" || environment["LOGOS_REPO_URL"] != "" || environment["LOGOS_REPO_SLUG"] != "" {
+					return "", errors.New("evidence-only checkout requires an isolated empty repository")
+				}
+			} else if network != cfg.egressNet {
 				return "", errors.New("incorrect helper network")
 			}
 			if environment["GIT_SSH_COMMAND"] != "" {
@@ -256,6 +261,9 @@ func (s *sessionManager) helper(ctx context.Context, j jobFiles, environment map
 		return s.w.engine.withScratch(ctx, func(ctx context.Context, scratch *scratchSpace) error {
 			return s.runHelper(ctx, j, environment, "none", scratch)
 		})
+	}
+	if phase == "prepare" && environment["LOGOS_SESSION_NO_CHECKOUT"] == "1" {
+		return s.runHelper(ctx, j, environment, "none", nil)
 	}
 	if sshURL(environment["LOGOS_REPO_URL"]) {
 		trust := filepath.Join(s.w.cfg.state, "ssh_known_hosts")
@@ -447,7 +455,7 @@ func (s *sessionManager) launchJob(ctx context.Context, row record) error {
 		return err
 	}
 	var images []string
-	if stringAt(row, "trigger_kind") != "analysis" {
+	if stringAt(row, "trigger_kind") != "analysis" && !advisoryJob(row) {
 		images = s.attachments(ctx, j, stringAt(row, "task"))
 	}
 	current, err = s.get(ctx, j.id)

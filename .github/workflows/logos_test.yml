@@ -319,14 +319,15 @@ jobs:
             docker run --rm --network none --add-host api.github.com:127.0.0.1 --read-only --cap-drop=ALL \
             --security-opt no-new-privileges --user 10001:10001 --memory 512m --tmpfs /tmp:exec,mode=1777 \
             --tmpfs /opt/logos-workspace-tools/node_modules/.bin:exec,mode=1777 \
-            --tmpfs /workspace:mode=1777 --tmpfs /logos:mode=1777 -v "$PWD/benchmarks/agent_worker:/bench:ro" \
+            --tmpfs /run/logos-agent-worker:mode=1777 --tmpfs /workspace:mode=1777 --tmpfs /logos:mode=1777 -v "$PWD/benchmarks/agent_worker:/bench:ro" \
             -e GOCOVERDIR=/cov -v "$RUNNER_TEMP/agent-worker-coverage/runtime:/cov" \
-            -v "$RUNNER_TEMP/agent-worker-coverage/workspace:/workspace-go:ro" --entrypoint python3 \
+            -v "$RUNNER_TEMP/agent-worker-coverage/worker:/worker-go:ro" -v "$RUNNER_TEMP/agent-worker-coverage/workspace:/workspace-go:ro" --entrypoint python3 \
             mcr.microsoft.com/playwright:v1.65.0-noble@sha256:6e3fb709361521eb27161606e6da6d2674e5e89fa16516cb37d6fdd91372273d \
             "$@"
           }
           workspace_fixture /bench/workspace_contracts.py /workspace-go
           workspace_fixture /bench/workspace_replay.py --command /workspace-go --rounds 1 --label go
+          workspace_fixture /bench/release_recovery.py /worker-go /workspace-go
           docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
             --tmpfs /tmp:mode=1777 --tmpfs /run/logos-agent-worker:mode=1777 \
             -v "$PWD/benchmarks/agent_worker:/bench:ro" -e GOCOVERDIR=/cov \

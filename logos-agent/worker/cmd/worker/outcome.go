@@ -11,11 +11,42 @@ import (
 	"strings"
 )
 
-// A linked repository may keep its URL after it is unlinked. Such a row
-// cannot inherit the platform repository's checkout or token scope.
+func advisoryJob(row record) bool {
+	switch stringAt(row, "trigger_kind") {
+	case "security-analysis", "security-fleet", "security-fix":
+		return true
+	}
+	return false
+}
+
+// Core creates these rows for offline advisory evidence or a verified patch PR.
+// Their isolated agent cannot request network grants or repository broker writes.
+func validAdvisoryJob(row record) bool {
+	kind := stringAt(row, "trigger_kind")
+	if !advisoryJob(row) || stringAt(row, "trigger_ref") == "" || row["team_repository_id"] != nil || row["reaction_target"] != nil || row["reply_target"] != nil || row["deploy_to_dev"] == true || len(readStrings(row["screenshot_paths"])) != 0 {
+		return false
+	}
+	if kind == "security-fix" {
+		if row["no_push"] != false || row["open_pull_request"] != true {
+			return false
+		}
+	} else if row["no_push"] != true || row["open_pull_request"] == true {
+		return false
+	}
+	raw, slug := stringAt(row, "repo_url"), stringAt(row, "repo_slug")
+	if raw == "" {
+		return kind == "security-fleet" && slug == ""
+	}
+	return validSlug(slug) && strings.EqualFold(raw, "https://github.com/"+slug+".git")
+}
+
+// Unlinked repositories cannot inherit the platform checkout or its token scope.
 func supportedJob(row record) bool {
 	if _, ok := row["no_push"].(bool); !ok {
 		return false
+	}
+	if advisoryJob(row) {
+		return validAdvisoryJob(row)
 	}
 	if stringAt(row, "trigger_kind") == "analysis" {
 		return row["no_push"] == true && row["reply_target"] == nil && row["reaction_target"] == nil

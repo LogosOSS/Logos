@@ -54,7 +54,7 @@ services:
 
   agent-worker:
     <<: *worker-service
-    command: [python, -m, app.worker]
+    command: [/usr/local/bin/logos-agent-worker]
     stop_grace_period: 60s
     user: '0:0'
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

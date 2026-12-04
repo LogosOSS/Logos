@@ -14,6 +14,16 @@ import (
 )
 
 func (s *sessionManager) prepareRepository(ctx context.Context, j jobFiles, row record, base string, proof record, vars map[string]string) error {
+	if advisoryJob(row) {
+		if !validAdvisoryJob(row) {
+			return errors.New("invalid advisory session")
+		}
+		if stringAt(row, "trigger_kind") == "security-fleet" && stringAt(row, "repo_url") == "" {
+			vars["LOGOS_SESSION_NO_CHECKOUT"] = "1"
+			vars["LOGOS_REPO_URL"], vars["LOGOS_REPO_SLUG"] = "", ""
+			return s.helper(ctx, j, vars)
+		}
+	}
 	if err := s.repoCheckout(ctx, row, j.branch, base, proof, vars); err != nil {
 		return err
 	}

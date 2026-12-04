@@ -102,7 +102,7 @@ func (s *sessionManager) finishRepository(ctx context.Context, row record) (reco
 	var report helperReport
 	j.verification = &report
 	verifyEnvironment := map[string]string{"LOGOS_VERIFICATION_PATHS": string(b), "LOGOS_VERIFICATION_TREE": tree}
-	if linked(row) {
+	if stringAt(row, "repo_slug") != "" {
 		verifyEnvironment["LOGOS_VERIFICATION_MODE"] = "repository"
 		verifyEnvironment["LOGOS_VERIFICATION_COMMAND"] = stringAt(row, "verification_command")
 	}

@@ -221,12 +221,22 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 		return err
 	}
 	active := map[int64]record{}
+	cancelled := map[int64]bool{}
 	for _, status := range []string{"starting", "running", "paused", "finalizing"} {
 		rows, err := s.rows(ctx, status)
 		if err != nil {
 			return err
 		}
 		for _, r := range rows {
+			id := idAt(r, "id")
+			if strings.HasPrefix(stringAt(r, "error"), "cancel_requested:") {
+				stopped, err := s.cancel(ctx, id)
+				if err != nil {
+					return err
+				}
+				cancelled[id] = stopped
+				continue
+			}
 			if !supportedJob(r) {
 				return fmt.Errorf("assigned session %d requires repository workflows; keeping its containers intact", idAt(r, "id"))
 			}
@@ -236,6 +246,9 @@ func (s *sessionManager) reconcile(ctx context.Context) error {
 	live := map[int64]containerRow{}
 	for _, r := range containers {
 		id, _ := strconv.ParseInt(r.Labels["logos.agent.session"], 10, 64)
+		if cancelled[id] {
+			continue
+		}
 		if active[id] == nil || r.Labels["logos.agent.helper"] != "" || r.Labels["logos.agent.screenshot"] != "" {
 			if err := s.stopContainer(ctx, r); err != nil {
 				return err

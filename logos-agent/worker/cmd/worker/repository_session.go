@@ -92,7 +92,9 @@ func readStrings(items any) []string {
 func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[string]string) error {
 	sid := idAt(row, "id")
 	var notes string
-	if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
+	if advisoryJob(row) && stringAt(row, "repo_slug") != "" {
+		notes = prompts.RepositoryNotes(nil, false, false, false)
+	} else if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
 		var grant struct {
 			Hosts        []string `json:"agent_egress_hosts"`
 			Unrestricted bool     `json:"agent_egress_unrestricted"`
@@ -144,6 +146,7 @@ func (s *sessionManager) sessionNotes(ctx context.Context, row record, vars map[
 	return s.w.core.store(ctx, "update_session", record{"session_id": sid, "environment_notes": notes}, true, nil)
 }
 
+var referenceSubject = regexp.MustCompile(`^(issue|pr|thread)-([0-9]+)`)
 var claimedNumber = regexp.MustCompile(`\b[0-9]{1,9}\b`)
 
 func (s *sessionManager) claimedIssues(ctx context.Context, row record, art string) []string {
@@ -175,7 +178,7 @@ func (s *sessionManager) claimedIssues(ctx context.Context, row record, art stri
 }
 func (s *sessionManager) refreshPublication(ctx context.Context, row record, art string, vars map[string]string) error {
 	ref := localReference(row)
-	m := regexp.MustCompile(`^(issue|pr|thread)-([0-9]+)`).FindStringSubmatch(ref)
+	m := referenceSubject.FindStringSubmatch(ref)
 	if len(m) == 3 {
 		switch m[1] {
 		case "issue":
@@ -195,10 +198,12 @@ func (s *sessionManager) refreshPublication(ctx context.Context, row record, art
 		closes = append(closes, m[2])
 	}
 	vars["LOGOS_SESSION_CLOSES"] = strings.Join(closes, ",")
+	if stringAt(row, "repo_slug") != "" {
+		vars["LOGOS_SESSION_PR_REVIEWERS"] = ""
+	}
 	if !linked(row) {
 		return nil
 	}
-	vars["LOGOS_SESSION_PR_REVIEWERS"] = ""
 	if row["open_pull_request"] == true {
 		for _, n := range s.claimedIssues(ctx, row, art) {
 			if !slices.Contains(closes, n) {

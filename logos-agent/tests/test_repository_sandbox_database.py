@@ -632,6 +632,30 @@ async def test_ordinary_repository_worker_claim_rechecks_the_job_kind(database):
     assert (await db.claim_session(job, repository_jobs_only=True))["id"] == job
 
 
+@pytest.mark.parametrize("kind", ["security-fleet", "security-analysis", "security-fix"])
+async def test_registered_audit_profiles_keep_their_publication_boundaries(database, kind):
+    job = await _queued_job(database, automatic=True)
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""UPDATE agent_sessions SET trigger_kind=:kind, no_push=:read_only, open_pull_request=:publish,
+                repo_slug='example/project', repo_url='https://github.com/example/project.git' WHERE id=:id"""),
+            {"id": job, "kind": kind, "read_only": kind != "security-fix", "publish": kind == "security-fix"},
+        )
+    assert (await REAL_NEXT_QUEUED(repository_jobs_only=True))["id"] == job
+    async with database.begin() as conn:
+        await conn.execute(
+            text("UPDATE agent_sessions SET repo_url='https://github.com/other/project.git' WHERE id=:id"), {"id": job}
+        )
+    assert await REAL_NEXT_QUEUED(repository_jobs_only=True) is None
+    async with database.begin() as conn:
+        await conn.execute(
+            text("""UPDATE agent_sessions SET repo_url='https://github.com/example/project.git',
+                   deploy_to_dev=true WHERE id=:id"""),
+            {"id": job},
+        )
+    assert await db.claim_session(job, repository_jobs_only=True) is None
+
+
 async def test_a_manual_arrival_wins_the_next_free_slot_without_displacing_running_work(database):
     first = await _queued_job(database, automatic=True, priority=100)
     assert await db.claim_session(first, max_active=2)

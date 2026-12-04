@@ -470,10 +470,7 @@ func (s *sessionManager) resume(ctx context.Context, row record, why string) (bo
 			return false, err
 		}
 	}
-	if row["active_seconds"] != nil {
-		origin := time.Now().Unix() - idAt(row, "active_seconds")
-		_ = writeAtomic(filepath.Join(s.w.cfg.state, fmt.Sprint(id), "active-origin"), []byte(fmt.Sprint(origin)), 0644)
-	}
+	s.publishActiveOrigin(id, time.Now(), row)
 	if err = s.w.engine.request(ctx, "POST", "/containers/"+url.PathEscape(cid)+"/unpause", nil, nil); err != nil {
 		if cloud {
 			_, _ = s.transition(ctx, id, "paused", record{"capacity_reason": "Container could not resume"})
