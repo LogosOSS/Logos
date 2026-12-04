@@ -26,6 +26,7 @@ import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddProviderRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CalibrateUncalibratedRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RetryCalibrationRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceNodeSettingsRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CloudProviderOrderDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ConnectModelProviderRequestDTO;
@@ -257,6 +258,33 @@ public class ProviderController {
         if (req.settings() == null) return missing("settings");
         return relay(() -> workerAdminClient.replaceNodeSettings(
             req.providerId(), auth.userId(), req.expectedRevision(), req.settings()));
+    }
+
+    /**
+     * Drops a node's unsupported verdict for one model and calibrates the model
+     * again, for a verdict that no longer holds (for example after a vLLM upgrade).
+     * Recorded in the audit trail.
+     */
+    @PostMapping("/node_config/retry_calibration")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> retryCalibration(@RequestBody RetryCalibrationRequestDTO req) {
+        if (req == null || req.providerId() == null) return missing("provider_id");
+        if (req.model() == null || req.model().isBlank()) return missing("model");
+        ResponseEntity<Map> response;
+        try {
+            response = workerAdminClient.retryCalibration(req.providerId(), req.model());
+        } catch (RestClientResponseException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
+        } catch (Exception e) {
+            return ResponseEntity.status(503).body(errorBody(e));
+        }
+        if (response.getStatusCode().is2xxSuccessful()) {
+            Map<String, Object> after = new HashMap<>();
+            after.put("calibration_unsupported", null);
+            auditLog.record("provider.calibration_verdict_cleared", "provider", req.providerId(), null,
+                Map.of("model", req.model(), "calibration_unsupported", true), after);
+        }
+        return response;
     }
 
     @PostMapping("/node_config/insights")

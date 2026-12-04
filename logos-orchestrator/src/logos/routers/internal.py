@@ -69,6 +69,7 @@ from logos.dbutils.dbrequest import (
     InternalNodeSettingsReplaceRequest,
     InternalReleaseCalibrationClaimRequest,
     InternalReleaseRecoveryRequest,
+    InternalRetryCalibrationRequest,
     InternalSleepLaneRequest,
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
@@ -106,7 +107,13 @@ from logos.model_profile_store import effective_profile
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import _load_node_config, _load_node_settings, save_node_config, save_node_settings
+from logos.routers.logosnode import (
+    _load_node_config,
+    _load_node_settings,
+    clear_unsupported_verdict,
+    save_node_config,
+    save_node_settings,
+)
 
 logger = logging.getLogger("LogosLogger")
 
@@ -1206,11 +1213,7 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
     if not snap.get("first_status_received"):
         return admin_error_response(503, "Worker has not sent its first status yet")
     models = _find_uncalibrated_models_on_provider(data.provider_id)
-    skip_models = (
-        sorted(_main._calibration_orchestrator._capacity_skip_models(data.provider_id))
-        if _main._calibration_orchestrator is not None
-        else []
-    )
+    skip_models = _capacity_skip_models(data.provider_id)
     if data.model:
         reason = _why_not_calibrated(data.model, snap, models, skip_models)
         if reason:
@@ -1218,18 +1221,29 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         models = [data.model]
     if not models:
         return {"message": "No uncalibrated models on this worker", "count": 0, "models": []}
+    return await _start_calibration_session(data.provider_id, models, skip_models, only_these=bool(data.model))
+
+
+def _capacity_skip_models(provider_id: int) -> list[str]:
+    if _main._calibration_orchestrator is None:
+        return []
+    return sorted(_main._calibration_orchestrator._capacity_skip_models(provider_id))
+
+
+async def _start_calibration_session(provider_id: int, models: List[str], skip_models: List[str], *, only_these: bool):
+    """Ask the worker to calibrate; with only_these, exactly ``models``, otherwise whatever needs it."""
     sleep_level = (
         _main._calibration_orchestrator._config.sleep_level if _main._calibration_orchestrator is not None else 1
     )
-    pname = _resolve_provider_name(data.provider_id)
+    pname = _resolve_provider_name(provider_id)
     try:
         await _main._logosnode_registry.send_command(
-            data.provider_id,
+            provider_id,
             "start_calibration_session",
             params={
                 "sleep_level": sleep_level,
                 "skip_models": skip_models,
-                **({"models": models} if data.model else {}),
+                **({"models": models} if only_these else {}),
             },
             timeout_seconds=30,
         )
@@ -1249,6 +1263,43 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         "count": len(models),
         "models": models,
     }
+
+
+@router.post("/internal/logosnode/retry_calibration", tags=["admin"])
+async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationRequest, request: Request):
+    """Drop a node's unsupported verdict for one model and calibrate the model again.
+
+    For a verdict that no longer holds, such as an architecture that a newer
+    vLLM build implements. The node's runtime snapshot keeps the verdict until
+    its next status, so a separate calibrate request right after the clear would
+    still be refused: this endpoint starts the calibration itself.
+    """
+    _require_internal_secret(request)
+    if benchmark_reservations.is_nightly_reserved(data.provider_id):
+        raise HTTPException(status_code=409, detail="Worker is reserved for nightly benchmarks")
+    snap = _main._logosnode_registry.peek_runtime_snapshot(data.provider_id)
+    if snap is None:
+        return admin_error_response(503, "Worker not connected")
+    if not snap.get("first_status_received"):
+        return admin_error_response(503, "Worker has not sent its first status yet")
+    revision = await clear_unsupported_verdict(data.provider_id, data.model)
+    if revision is None:
+        return admin_error_response(404, f"{data.model} is not marked unsupported on this worker")
+    logger.info(
+        "Internal retry-calibration: cleared the unsupported verdict of %s on provider=%s",
+        data.model,
+        _resolve_provider_name(data.provider_id),
+    )
+    skip_models = _capacity_skip_models(data.provider_id)
+    if data.model in skip_models:
+        return {
+            "message": (
+                f"{data.model} needs more memory than this node is known to have, so it cannot be calibrated here."
+            ),
+            "count": 0,
+            "models": [],
+        }
+    return await _start_calibration_session(data.provider_id, [data.model], skip_models, only_these=True)
 
 
 @router.post("/internal/logosnode/stop_calibration", tags=["admin"])

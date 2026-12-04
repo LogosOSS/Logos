@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import logos as main_mod
-from logos.dbutils.dbrequest import InternalCalibrateRequest
+from logos.dbutils.dbrequest import InternalCalibrateRequest, InternalRetryCalibrationRequest
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError
 from logos.routers import internal as internal_mod
 
@@ -129,3 +129,81 @@ async def test_an_offline_worker_is_a_503_and_a_refusal_a_409(monkeypatch):
     )
 
     assert (offline.status_code, refused.status_code) == (503, 409)
+
+
+def _retry_node(monkeypatch, cleared_revision=7, send=None):
+    registry = _node(monkeypatch, send=send)
+    cleared: list = []
+
+    async def _clear(provider_id, model):
+        cleared.append((provider_id, model))
+        return cleared_revision
+
+    monkeypatch.setattr(internal_mod, "clear_unsupported_verdict", _clear)
+    return registry, cleared
+
+
+@pytest.mark.asyncio
+async def test_retry_clears_the_verdict_and_calibrates_only_that_model(monkeypatch):
+    registry, cleared = _retry_node(monkeypatch)
+
+    result = await internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/new-arch"), _request()
+    )
+
+    assert cleared == [(1, "org/new-arch")]
+    assert result["models"] == ["org/new-arch"]
+    # The runtime snapshot still carries the verdict, so the request must not depend on it.
+    assert registry.send_command.call_args.kwargs["params"]["models"] == ["org/new-arch"]
+
+
+@pytest.mark.asyncio
+async def test_retry_of_a_model_without_a_verdict_answers_404_and_starts_nothing(monkeypatch):
+    registry, _ = _retry_node(monkeypatch, cleared_revision=None)
+
+    response = await internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/a"), _request()
+    )
+
+    assert response.status_code == 404
+    registry.send_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_retry_on_an_offline_worker_clears_nothing(monkeypatch):
+    _, cleared = _retry_node(monkeypatch)
+    main_mod._logosnode_registry.peek_runtime_snapshot = lambda pid: None
+
+    response = await internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/a"), _request()
+    )
+
+    assert response.status_code == 503
+    assert cleared == []
+
+
+@pytest.mark.asyncio
+async def test_retry_reports_a_busy_worker(monkeypatch):
+    _retry_node(monkeypatch, send=AsyncMock(side_effect=LogosNodeCommandError("session already running")))
+
+    response = await internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/a"), _request()
+    )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_retry_of_a_model_too_large_for_the_node_starts_nothing(monkeypatch):
+    registry, _ = _retry_node(monkeypatch)
+    orchestrator = MagicMock()
+    orchestrator._capacity_skip_models = lambda pid: frozenset({"org/huge"})
+    monkeypatch.setattr(main_mod, "_calibration_orchestrator", orchestrator)
+
+    result = await internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/huge"), _request()
+    )
+
+    assert result["count"] == 0
+    assert "needs more memory" in result["message"]
+    registry.send_command.assert_not_called()
