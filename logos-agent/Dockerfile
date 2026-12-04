@@ -5,18 +5,12 @@ FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefee
 
 WORKDIR /build
 
-# apt installs exact versions from a fixed Debian archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together.
-ARG APT_SNAPSHOT=20261123T000000Z
-RUN sed -i -E \
-      -e "s#https?://deb\.debian\.org/debian-security/?#https://snapshot.debian.org/archive/debian-security/${APT_SNAPSHOT}/#g" \
-      -e "s#https?://deb\.debian\.org/debian/?#https://snapshot.debian.org/archive/debian/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/debian.sources \
-  && ! grep -q deb.debian.org /etc/apt/sources.list.d/debian.sources
-
-RUN apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=3 update \
-  && apt-get install -y --no-install-recommends gcc=4:14.2.0-1 build-essential=12.12 \
+# System packages come from the current Debian archive without version pins:
+# Debian drops superseded versions from its archive, so exact pins only resolve
+# through snapshot.debian.org, and snapshot services failed builds for hours.
+# The base image stays pinned by digest; apt verifies the archive's signatures.
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+  && apt-get install -y --no-install-recommends gcc build-essential \
   && rm -rf /var/lib/apt/lists/*
 
 # Pinned like the orchestrator's build, so a uv release cannot change what
