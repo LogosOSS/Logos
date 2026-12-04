@@ -13,9 +13,10 @@ class TagPolicyTest {
 
     /** Prod. */
     private final TagPolicy protectedLogos =
-        new TagPolicy(new DeploymentProperties(true, null, null, null, null, null, false));
+        new TagPolicy(new DeploymentProperties(true, null, null, null, null, null, false, null));
     /** Dev and Test. */
-    private final TagPolicy open = new TagPolicy(new DeploymentProperties(false, null, null, null, null, null, false));
+    private final TagPolicy open =
+        new TagPolicy(new DeploymentProperties(false, null, null, null, null, null, false, null));
 
     @ParameterizedTest
     @ValueSource(strings = {
@@ -77,7 +78,8 @@ class TagPolicyTest {
 
     @Test
     void theRestrictedPatternCanBeSet() {
-        TagPolicy custom = new TagPolicy(new DeploymentProperties(true, "stable-[0-9]+", null, null, null, null, false));
+        TagPolicy custom =
+            new TagPolicy(new DeploymentProperties(true, "stable-[0-9]+", null, null, null, null, false, null));
 
         assertThatCode(() -> custom.check("stable-4")).doesNotThrowAnyException();
         assertThatThrownBy(() -> custom.check("latest")).isInstanceOf(IllegalArgumentException.class);

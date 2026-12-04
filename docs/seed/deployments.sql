@@ -12,6 +12,10 @@
 --   #142 4b7e9d2 succeeded: a build of main, tagged with its commit hash
 -- The deployment that runs (#143) is not here. capture-screenshots.cjs adds it with deployments-running.sql for one
 -- shot and removes it again, because a running deployment switches the button Deploy off.
+--
+-- The seed also keeps the copies that this Logos holds of the deployments of two other Logos (Dev and Test), and the
+-- state of the reads, for the Audit Log. docker-compose.screenshots.yaml names both other Logos in the settings of the
+-- web service and sets the reads to never run, so the state below stays as it is here.
 BEGIN;
 
 DO $$
@@ -88,12 +92,15 @@ DECLARE
     plan uuid;
     base timestamptz;
     sole jsonb := '["llama-3.1-8b-instruct"]'::jsonb;
+    -- The host name that a Logos records for each deployment that it starts (its LOGOS_DOMAIN).
+    host text := 'logos-docs.example.org';
 BEGIN
     -- #139: 1.0.0 succeeded.
     plan := gen_random_uuid();
     base := now() - interval '12 days';
-    INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, finished_at, last_activity_at)
-    VALUES (plan, 139, '1.0.0', 'succeeded', 'Tobias Wasner', base, base + interval '214 seconds',
+    INSERT INTO deployment_plans (id, number, tag, status, initiator, environment, created_at, finished_at,
+                                  last_activity_at)
+    VALUES (plan, 139, '1.0.0', 'succeeded', 'Tobias Wasner', host, base, base + interval '214 seconds',
             base + interval '214 seconds');
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,
                                   started_at, finished_at, last_activity_at, events, details)
@@ -113,9 +120,9 @@ BEGIN
     -- #140: 1.0.1 rolled back. The new worker container never connected, so the node manager started the old one.
     plan := gen_random_uuid();
     base := now() - interval '7 days';
-    INSERT INTO deployment_plans (id, number, tag, status, initiator, reason, created_at, finished_at,
+    INSERT INTO deployment_plans (id, number, tag, status, initiator, environment, reason, created_at, finished_at,
                                   last_activity_at)
-    VALUES (plan, 140, '1.0.1', 'rolled_back', 'Tobias Wasner',
+    VALUES (plan, 140, '1.0.1', 'rolled_back', 'Tobias Wasner', host,
             'Docs Local Worker: the new container did not connect to the orchestrator within 600 s. '
             || 'The previous version runs again.',
             base, base + interval '790 seconds', base + interval '790 seconds');
@@ -153,9 +160,9 @@ BEGIN
     -- #141: 1.0.12 failed. The tag does not exist, so the pull of the core failed and the worker did not start.
     plan := gen_random_uuid();
     base := now() - interval '3 days';
-    INSERT INTO deployment_plans (id, number, tag, status, initiator, reason, created_at, finished_at,
+    INSERT INTO deployment_plans (id, number, tag, status, initiator, environment, reason, created_at, finished_at,
                                   last_activity_at)
-    VALUES (plan, 141, '1.0.12', 'failed', 'Tobias Wasner',
+    VALUES (plan, 141, '1.0.12', 'failed', 'Tobias Wasner', host,
             'Docs core host: docker compose pull failed: failed to resolve reference '
             || '"ghcr.io/logososs/logos-webservice:1.0.12": not found. The running services were not touched.',
             base, base + interval '8 seconds', base + interval '8 seconds');
@@ -180,8 +187,9 @@ BEGIN
     -- #142: a build of main succeeded: the last deployment, and the one that the page shows when nothing runs.
     plan := gen_random_uuid();
     base := now() - interval '5 hours';
-    INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, finished_at, last_activity_at)
-    VALUES (plan, 142, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', 'succeeded', 'Tobias Wasner', base,
+    INSERT INTO deployment_plans (id, number, tag, status, initiator, environment, created_at, finished_at,
+                                  last_activity_at)
+    VALUES (plan, 142, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', 'succeeded', 'Tobias Wasner', host, base,
             base + interval '221 seconds', base + interval '221 seconds');
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,
                                   started_at, finished_at, last_activity_at, events, details)
@@ -209,5 +217,43 @@ END $$;
 
 -- The next deployment gets the number after the last one.
 SELECT setval('deployment_plan_number_seq', 142);
+
+-- The deployments of Dev and Test, as this Logos keeps them. The names are the host names of the addresses in the
+-- settings LOGOS_AUDIT_PEER_1_URL and LOGOS_AUDIT_PEER_2_URL of the screenshots stack. The numbers are those of the
+-- other Logos, so they do not follow the numbers above. A copy has no steps: only the outcome and the first line of
+-- what the failed deployer said.
+DELETE FROM peer_deployments WHERE peer IN ('logos-dev.example.org', 'logos-test.example.org');
+DELETE FROM peer_sync_state WHERE peer IN ('logos-dev.example.org', 'logos-test.example.org');
+
+INSERT INTO peer_deployments (peer, remote_id, number, tag, status, initiator, abandoned_by, failure, failed_deployer,
+                              failure_message, created_at, finished_at, first_seen_at)
+SELECT v.peer, gen_random_uuid(), v.number, v.tag, v.status, v.initiator, v.abandoned_by, v.failure,
+       v.failed_deployer, v.failure_message, now() - v.ago, now() - v.ago + v.took,
+       now() - v.ago + interval '1 minute'
+FROM (VALUES
+    -- Dev: read a minute ago.
+    ('logos-dev.example.org', 216, 'pr-318-a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', 'succeeded',
+     'Casey Example', NULL, NULL, NULL, NULL, interval '40 minutes', interval '204 seconds'),
+    ('logos-dev.example.org', 215, 'pr-318-0f9e8d7c6b5a49382716f5e4d3c2b1a099887766', 'failed',
+     'Casey Example', NULL, 'pull_failed', 'Dev core host',
+     'docker compose pull failed: manifest unknown', interval '130 minutes', interval '9 seconds'),
+    ('logos-dev.example.org', 214, '8e0b1d3f5a7c9e2b4d6f8a013c5e7a9b1d2f4a6c', 'succeeded',
+     'Robin Example', NULL, NULL, NULL, NULL, interval '27 hours', interval '221 seconds'),
+    -- Test: the last good read was four hours ago.
+    ('logos-test.example.org', 59, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', 'succeeded',
+     'Tobias Wasner', NULL, NULL, NULL, NULL, interval '7 hours', interval '218 seconds'),
+    ('logos-test.example.org', 58, '1.0.2', 'rolled_back',
+     'Tobias Wasner', NULL, 'verify_failed', 'Test worker',
+     'the new container did not connect to the orchestrator within 600 s', interval '30 hours',
+     interval '790 seconds'),
+    ('logos-test.example.org', 57, 'pr-301-3c5e7a9b1d2f4a6c8e0b1d3f5a7c9e2b4d6f8a01', 'failed',
+     'Casey Example', 'Robin Example', NULL, NULL, NULL, interval '76 hours', interval '40 minutes')
+) AS v(peer, number, tag, status, initiator, abandoned_by, failure, failed_deployer, failure_message, ago, took);
+
+INSERT INTO peer_sync_state (peer, watermark, last_attempt_at, last_success_at, last_error)
+VALUES ('logos-dev.example.org', now() - interval '1 minute', now() - interval '1 minute',
+        now() - interval '1 minute', NULL),
+       ('logos-test.example.org', now() - interval '4 hours', now() - interval '1 minute',
+        now() - interval '4 hours', 'The other Logos refused the token (401/403).');
 
 COMMIT;

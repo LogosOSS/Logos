@@ -23,13 +23,14 @@ DECLARE
                        WHERE p.name = 'Docs Local Worker');
     plan uuid := gen_random_uuid();
     base timestamptz := now() - interval '2 minutes';
+    host text := 'logos-docs.example.org';
 BEGIN
     IF core_id IS NULL OR worker_id IS NULL THEN
         RAISE EXCEPTION 'The deployers are missing: apply deployments.sql first';
     END IF;
 
-    INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, last_activity_at)
-    VALUES (plan, 143, '9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e', 'running', 'Tobias Wasner', base, now());
+    INSERT INTO deployment_plans (id, number, tag, status, initiator, environment, created_at, last_activity_at)
+    VALUES (plan, 143, '9f2c4e1a7b3d5c8e0f1a2b3c4d5e6f7a8b9c0d1e', 'running', 'Tobias Wasner', host, base, now());
 
     -- The core ended well. The worker waits for the requests of its node to end.
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,

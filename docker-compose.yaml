@@ -499,6 +499,24 @@ services:
       LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
       LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
+      # The address of this Logos, the one that Traefik serves it under. Each deployment records it, so that the Audit
+      # Log says where it ran.
+      LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
+      # The Audit Log can list the deployments of other Logos, such as Dev and Test on Prod. Both are off while the
+      # values are empty. LOGOS_AUDIT_PEER_TOKEN lets another Logos read the deployments of this one: set it on Dev
+      # and Test, and use the same value as the token on the Logos that reads them. LOGOS_AUDIT_PEER_<n>_URL is the
+      # address of the management API of another Logos (https, with /api, such as https://logos-dev.example.org/api)
+      # and LOGOS_AUDIT_PEER_<n>_TOKEN is its token. A token has at least 24 characters. See
+      # docs/deployment.md#audit-log-of-other-logos.
+      LOGOS_AUDIT_PEER_TOKEN: "${LOGOS_AUDIT_PEER_TOKEN:-}"
+      LOGOS_AUDIT_PEER_1_URL: "${LOGOS_AUDIT_PEER_1_URL:-}"
+      LOGOS_AUDIT_PEER_1_TOKEN: "${LOGOS_AUDIT_PEER_1_TOKEN:-}"
+      LOGOS_AUDIT_PEER_2_URL: "${LOGOS_AUDIT_PEER_2_URL:-}"
+      LOGOS_AUDIT_PEER_2_TOKEN: "${LOGOS_AUDIT_PEER_2_TOKEN:-}"
+      LOGOS_AUDIT_PEER_3_URL: "${LOGOS_AUDIT_PEER_3_URL:-}"
+      LOGOS_AUDIT_PEER_3_TOKEN: "${LOGOS_AUDIT_PEER_3_TOKEN:-}"
+      LOGOS_AUDIT_PEER_4_URL: "${LOGOS_AUDIT_PEER_4_URL:-}"
+      LOGOS_AUDIT_PEER_4_TOKEN: "${LOGOS_AUDIT_PEER_4_TOKEN:-}"
       # Origins the webservice accepts browser requests from. Browsers attach an
       # Origin header to POST requests and WebSocket handshakes even when the UI
       # and API share an origin, so the Spring CorsFilter rejects every POST/WS

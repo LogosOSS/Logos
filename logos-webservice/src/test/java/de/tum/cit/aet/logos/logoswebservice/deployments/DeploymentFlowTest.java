@@ -60,6 +60,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     "logos.auth.roles.app-admin=chair-member",
     "logos.auth.sync-debounce-minutes=5",
     "logos.deployments.protect=false",
+    "logos.deployments.environment=logos-dev.example.org",
 })
 @Sql(scripts = "/sql/seed-identity.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
@@ -474,6 +475,24 @@ class DeploymentFlowTest {
         assertThat(orders.get(0).get("kind").asText()).isEqualTo("core");
         // The order is handed out again until the deployer reports on it.
         assertThat(poll(keys[0]).get("orders")).hasSize(1);
+    }
+
+    @Test
+    void aStartedDeploymentIsInTheAuditLogWithItsAdminAndTheHostThatStartedIt() throws Exception {
+        coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        mvc.perform(get("/admin/audit-events").param("type", "deployment").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.events.length()").value(1))
+            .andExpect(jsonPath("$.events[0].deployment.id").value(plan.get("id").asText()))
+            .andExpect(jsonPath("$.events[0].deployment.tag").value("pr-93"))
+            .andExpect(jsonPath("$.events[0].deployment.status").value("running"))
+            .andExpect(jsonPath("$.events[0].deployment.environment").value("logos-dev.example.org"))
+            .andExpect(jsonPath("$.events[0].deployment.build.kind").value("moving"))
+            .andExpect(jsonPath("$.events[0].source").value("local"))
+            .andExpect(jsonPath("$.events[0].actor.user_id").value(1003))
+            .andExpect(jsonPath("$.events[0].actor.name").value(plan.get("initiator").asText()));
     }
 
     @Test

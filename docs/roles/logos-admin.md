@@ -757,6 +757,8 @@ The page has these parts:
   has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
+  The [Audit Log](#audit-log) lists each deployment together with the permission
+  changes, and shows the host that started it.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
@@ -899,7 +901,7 @@ The team list shows each team’s privacy setting, owners and members.
 
 ![Teams page](/img/roles/logos-admin-team-management.png)
 
-Select the **View permission history** action beside a team to open its permission audit log.
+Select the **View permission history** action beside a team to open the [Audit Log](#audit-log).
 The log starts with that team's ID as a filter.
 
 ### Team privacy
@@ -936,30 +938,144 @@ Clear the option to remove automatic access. Manually granted models keep their 
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 
-## Permission Audit
+## Audit Log
 
-Only Logos Admins can open **Permission Audit** in the sidebar.
-The page shows model and provider permission changes for teams and API keys.
-Each entry shows the action, time, recorded names, IDs, actor and cause.
+Only Logos Admins can open **Audit Log** in the sidebar.
+The page lists the permission changes and the deployments in one history.
+The newest event is first.
 
-1. Open **Permission Audit** to see changes across all teams.
-2. Enter a team, API key, model or provider ID to limit the results.
-3. Enter a local time range if necessary.
-4. Select **Apply filters**.
-5. Select **Older** or **Newer** to move through the results.
+* **Permission changes.** A grant or a removal of a model or provider for a team or an API key.
+  Each entry shows the action, time, recorded names, IDs, actor and cause.
+* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments).
+  Each entry shows the number, start time, host, image tag, admin and result.
 
-Select a name in the results to filter by its ID.
-Select **Clear filters** to see all changes again.
-The end of a time range excludes changes at that time.
+If this Logos reads other Logos, the log also lists their deployments.
+See [Deployments of other Logos](#deployments-of-other-logos).
+
+![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
+
+1. Open **Audit Log** to see all events.
+2. Select **Permission changes** or **Deployments** to see one kind of event.
+3. If the page shows the buttons **All Logos** and **This Logos**, select one of them or the name of another Logos.
+4. To limit permission changes, enter a team, API key, model or provider ID.
+5. If necessary, enter a local time range.
+6. Select **Apply filters**.
+7. Select **Older** or **Newer** to move through the results.
+
+Select **All events** to see both kinds again.
+Select a name in a permission change to filter by its ID.
+Select **Clear filters** to remove all filters.
+The ID fields are off when you select **Deployments** or the name of another Logos.
+A deployment has no team, API key, model or provider.
+Another Logos has no permission changes in this log.
+The end of a time range excludes events at that time.
 The URL keeps the filters when you share or bookmark the page.
 
-![Permission audit log](/img/roles/logos-admin-permission-audit.png)
+### Deployments in the log
 
-If you delete a team or API key, its history remains available from **Permission Audit**.
-The entries keep the names and IDs from the time of each change.
+Logos adds a deployment to the log when an admin clicks **Deploy**.
+A deployment entry has these parts:
+
+| Column | Content |
+|---|---|
+| **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
+| **WHERE** | The host name of the Logos that ran the deployment, for example `logos-docs.example.org`. |
+| **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
+| **ACTOR** | The name of the Logos Admin who started the deployment. |
+| **CAUSE / OUTCOME** | The status: **Running**, **Succeeded**, **Failed** or **Rolled back**. A deployment that did not succeed has more lines. |
+
+The line under the image tag has one of these values:
+
+| Line | The image is |
+|---|---|
+| **Main** | A build of the branch `main`. The tag is the commit hash. |
+| **PR #318** | A build of a pull request. The tag has the number of the pull request. |
+| **Release** | A release version, for example `1.0.2`. |
+| **Moving tag** | A tag that names no fixed build, for example `latest`. |
+
+A tag of any other form has no line.
+
+If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
+
+1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
+2. What failed and where, for example **Image pull failed · Docs core host**.
+   The second part is the name of the deployer that reported the failure.
+3. The first line of what that deployer said.
+   The column shows 2 lines of the text.
+   Point at the text to read all of it.
+
+The first step that failed gives the lines 2 and 3.
+To see all steps, open the page of the deployment.
+The status **Rolled back** means that the host started the previous version again.
+
+The first part of line 2 has one of these values:
+
+| Phrase | Meaning |
+|---|---|
+| **Image pull failed** | The host could not download the image. Nothing changed on the host. |
+| **Drain blocked** | The node did not get its turn within the time limit (default: 2 hours), because another node was out of service. Nothing changed. |
+| **Drain timed out** | The node did not finish its requests within the time limit (default: 15 minutes). Nothing changed. |
+| **Drain state unknown** | The orchestrator stopped to answer after it closed the node to new requests. Nothing changed. |
+| **Swap failed** | The host could not replace the containers. |
+| **Verification failed** | The new version did not pass the checks. |
+| **Rollback failed** | The way back to the previous version failed too. The node needs manual action. |
+| **Internal error** | The node manager of the host had an error. |
+| **Timed out** | The deployer sent no report within the time limit (default: 30 minutes). Logos ended the step. |
+
+The log has these limits:
+
+* The log lists only deployments that an admin started on the page **Deployments**.
+  A GitHub workflow or the command `node-manager deploy` does not add an entry.
+* The host name comes from the setting `LOGOS_DOMAIN` of the Logos that started the deployment.
+  A deployment from an older version shows **Not recorded**.
+* The page does not update itself.
+  Reload the page to see the new status of a running deployment.
+
+### Deployments of other Logos
+
+An administrator of the hosts sets up this function once.
+See [Audit Log of other Logos](../deployment.md#audit-log-of-other-logos).
+Then the log lists the deployments of the other Logos next to the deployments of this Logos.
+For example, the Audit Log of Prod lists the deployments of Dev and Test.
+Prod reads each other Logos every minute and keeps a copy of each deployment.
+
+A copy has the same columns as a deployment of this Logos:
+
+* **WHERE** shows the host name of the other Logos.
+* **ACTOR** shows the name of the admin who started the deployment on that Logos.
+* The number of a copy has an arrow icon.
+  Select the number to open the page of the deployment on the other Logos in a new tab.
+  The other Logos can ask you to sign in.
+
+The page then shows the buttons **All Logos**, **This Logos** and one button for each other Logos.
+Select a button to see the events of that Logos only.
+**This Logos** shows the permission changes and the deployments of this Logos.
+The button of another Logos shows the copies of its deployments.
+
+The end of the page has the list **Other Logos**.
+It shows when this Logos read each other Logos for the last time.
+If the last read failed, the list shows the reason and the time of the try.
+In the screenshot, the last read of Test failed.
+A copy that was read before the failure stays in the log.
+The list shows **No longer set** for a Logos that is not in the settings any more.
+Its copies stay in the log.
+
+A copy has these limits:
+
+* A copy has the status that the other Logos reported at the last read.
+  If that Logos loses its database, a running deployment stays **Running** in the copy.
+* The clocks of the hosts must differ by no more than a few minutes.
+  If another Logos reports a time in the future, this Logos uses its own time.
+* A copy shows who started a deployment and the result.
+  The page of the deployment on the other Logos shows the steps.
+
+### Deleted teams and API keys
+
+If you delete a team or API key, its history remains available from **Audit Log**.
+The entries keep the names of teams, API keys, models and providers from the time of each change.
 Deletion also records the removal of its permission grants.
-History starts when permission auditing is enabled.
-The page does not change permissions.
+History of permission changes starts when permission auditing is enabled.
+The page does not change permissions or deployments.
 
 ## Agent Sessions
 

@@ -146,6 +146,7 @@ public class DeploymentService {
         plan.setStatus(PlanStatus.running);
         plan.setInitiator(initiatorName(auth));
         plan.setInitiatorUserId(auth == null ? null : auth.userId());
+        plan.setEnvironment(properties.environment().isEmpty() ? null : properties.environment());
         plan.setCreatedAt(now);
         plan.setLastActivityAt(now);
 

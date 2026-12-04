@@ -1,0 +1,114 @@
+@use 'styles/glass' as *;
+
+.audit-log { padding: 36px 32px 48px; }
+.audit-header, .filter-heading, .history-heading, .pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+h2 { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.audit-header > div { min-width: 0; }
+.audit-filters { @include glass-surface; padding: 20px; margin: 24px 0; }
+.read-only, .filter-hint, .history-note, .meta, .scope-note, .history-heading > span, .pagination > span {
+  font-size: var(--font-size-sm);
+  color: rgb(var(--nav-item-text) / var(--nav-item-text-opacity));
+}
+.read-only { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.filter-hint { margin: 10px 0 18px; }
+.type-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.type-chip {
+  padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity)); background: transparent;
+  color: rgb(var(--color-typography-0)); font: inherit; font-size: var(--font-size-sm);
+}
+.type-chip[aria-pressed='true'] {
+  border-color: rgb(var(--color-text-accent)); background: rgb(var(--color-text-accent) / 0.12);
+  color: rgb(var(--color-text-accent)); font-weight: var(--font-weight-semibold);
+}
+.type-chip:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 2px; }
+.filter-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.filter-grid label { display: flex; flex-direction: column; gap: 8px; font-size: var(--font-size-sm); }
+.filter-grid label:nth-last-child(-n+2) { grid-column: span 2; }
+.field-input {
+  width: 100%; min-width: 0; box-sizing: border-box; padding: 10px 12px;
+  border: 1px solid rgb(var(--input-border) / var(--input-border-opacity)); border-radius: 8px;
+  background: rgb(var(--input-fill) / var(--input-fill-opacity)); color: rgb(var(--color-typography-0));
+  font: inherit;
+}
+.field-input:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 2px; }
+.field-input:disabled { opacity: 0.5; cursor: not-allowed; }
+.filter-actions, .pagination > div { display: flex; gap: 10px; }
+.filter-actions { margin-top: 18px; flex-wrap: wrap; }
+.audit-error { margin: 16px 0; }
+.audit-error button { margin-top: 8px; }
+.table-row { font-size: var(--font-size-sm); }
+.entity-link {
+  display: block; padding: 0; border: 0; background: none; text-align: left;
+  color: rgb(var(--color-text-accent)); font: inherit; font-weight: var(--font-weight-medium);
+  cursor: pointer; overflow-wrap: anywhere;
+}
+.entity-link:hover { text-decoration: underline; }
+.meta, .scope-note { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+.key-name { margin-top: 8px; }
+time { display: block; margin-top: 8px; line-height: 1.5; }
+.action-badge {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px;
+  color: rgb(var(--color-success)); background: rgb(var(--color-success) / 0.1); font-weight: var(--font-weight-semibold);
+}
+.action-badge.revoked { color: rgb(var(--color-error)); background: rgb(var(--color-error) / 0.1); }
+/* A deployment has the colour of a running one on the Deployments page: it is neither a grant nor a revoke. */
+.action-badge.deployment {
+  color: rgb(45 100 144); background: rgb(var(--color-info) / 0.1); text-decoration: none;
+}
+.action-badge.deployment:hover { text-decoration: underline; }
+.action-badge.deployment:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 2px; }
+:host-context([data-theme='dark']) .action-badge.deployment { color: rgb(var(--color-info)); }
+.actor, .host { overflow-wrap: anywhere; }
+.host { display: block; font-weight: var(--font-weight-medium); }
+/* The image tag, as on the Deployments page. */
+.tag-chip {
+  display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 8px;
+  border: 1px solid rgb(var(--color-typography-500) / var(--nav-item-text-opacity));
+  background: rgb(var(--color-typography-500) / var(--nav-active-fill-opacity));
+  color: rgb(var(--color-typography-500)); white-space: nowrap;
+  font-family: var(--font-family-mono, ui-monospace, monospace);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+}
+.not-recorded { margin-top: 0; }
+.source-tabs { margin-top: 10px; }
+/* The outcome of a deployment: the status, what failed and where, and what the deployer said, one under the other. */
+.outcome { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.outcome-line { overflow-wrap: anywhere; }
+.outcome-message {
+  color: rgb(var(--nav-item-text) / var(--nav-item-text-opacity));
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.cause { font-size: var(--font-size-sm); }
+.pagination { margin-top: 18px; }
+.peer-status { margin-top: 28px; }
+.peer-status ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+.peer-status li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: var(--font-size-sm); }
+.peer-status .meta { margin-top: 0; }
+.peer-error {
+  display: inline-flex; align-items: baseline; gap: 6px; font-size: var(--font-size-sm);
+  color: rgb(var(--color-error)); overflow-wrap: anywhere;
+}
+.history-note { margin-top: 20px; }
+/* The first line of each cell sits on one line, whatever else a cell holds under it. */
+@media (min-width: 769px) {
+  .table-row { align-items: baseline; }
+}
+@media (max-width: 900px) {
+  .history-heading { align-items: flex-start; flex-direction: column; gap: 6px; }
+}
+@media (max-width: 768px) {
+  .audit-log { padding: 24px 16px 32px; }
+  .audit-header { align-items: flex-start; flex-direction: column; }
+  .audit-filters { padding: 16px; }
+  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-grid label:nth-last-child(-n+2) { grid-column: span 2; }
+  .table-row { padding: 16px; }
+  .pagination { flex-wrap: wrap; }
+}
