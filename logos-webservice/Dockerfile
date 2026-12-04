@@ -36,28 +36,12 @@ FROM eclipse-temurin:25-jre-noble@sha256:f3dd0838e69b881cc382237d5901e74ae3705b1
 RUN rm -rf /opt/java/openjdk
 COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
 ENV JAVA_VERSION=jdk-25.0.5.1+2
-# apt installs exact versions from a fixed Ubuntu archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting. These runtime packages are all in main.
-ARG APT_SNAPSHOT=20261117T000000Z
-# Only the snapshot serves repository metadata. APT may fetch a missing .deb
-# from the Ubuntu package pool using the SHA-256 from those signed indexes.
-RUN case "$(dpkg --print-architecture)" in \
-      amd64|i386) pool=https://archive.ubuntu.com/ubuntu ;; \
-      *) pool=https://ports.ubuntu.com/ubuntu-ports ;; \
-    esac \
-  && printf 'https://snapshot.ubuntu.com/ubuntu/%s/\tpriority:1\n%s/\tpriority:2 type:deb\n' \
-       "$APT_SNAPSHOT" "$pool" > /etc/apt/ubuntu-snapshot.mirrors \
-  && sed -i -E \
-       -e 's#^URIs: .*#URIs: mirror+file:/etc/apt/ubuntu-snapshot.mirrors#' \
-       -e 's/^Components:.*/Components: main/' /etc/apt/sources.list.d/ubuntu.sources \
-  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
-
+# The runtime packages come from the current Ubuntu archive without version
+# pins: the archive drops a superseded version from its indexes and its pool,
+# and the snapshot service that keeps them failed builds for hours with 502/503.
+# The base image stays pinned by digest; apt verifies the archive's signatures.
 RUN apt-get update -o APT::Update::Error-Mode=any \
-  && apt-get install -y --no-install-recommends \
-       git=1:2.43.0-1ubuntu7.4 openssh-client=1:9.6p1-3ubuntu13.20 \
-       ca-certificates=20260816ubuntu0.24.04.2 \
+  && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /build/extracted/ ./
