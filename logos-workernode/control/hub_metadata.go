@@ -156,6 +156,46 @@ func repositoryError(code int, hint string) string {
 	return ""
 }
 
+// Host-resident PLE tables are loaded from disk but never claim GPU VRAM.
+// A mixed shard, an unrecognized architecture or an incomplete index must
+// continue to count against the GPU budget.
+func hostTableBytes(config, index map[string]any, sizes map[string]int) int {
+	arches, _ := textList(config["architectures"])
+	if !slices.ContainsFunc(arches, func(arch string) bool {
+		return arch == "Qwen4ExpForCausalLM" || arch == "Qwen4ExpForConditionalGeneration" || arch == "Qwen4MoeForConditionalGeneration"
+	}) {
+		return 0
+	}
+	layers := config["ple_layer_ids"]
+	if layers == nil {
+		text, _ := config["text_config"].(map[string]any)
+		layers = text["ple_layer_ids"]
+	}
+	enabled, _ := layers.([]any)
+	if len(enabled) == 0 {
+		return 0
+	}
+	weights, _ := index["weight_map"].(map[string]any)
+	other := map[string]bool{}
+	for tensor, value := range weights {
+		file, ok := value.(string)
+		if !ok || file == "" {
+			return 0
+		}
+		other[file] = other[file] || !strings.Contains("."+tensor+".", ".ple_embedding.")
+	}
+	total := 0
+	for file, mixed := range other {
+		if !mixed {
+			if sizes[file] <= 0 {
+				return 0
+			}
+			total += sizes[file]
+		}
+	}
+	return total
+}
+
 func fetchModelMetadata(ctx context.Context, name, revision string) map[string]any {
 	if _, err := modelHubPath(name); err != nil {
 		return map[string]any{"source": "error:no-data"}
@@ -191,8 +231,9 @@ func fetchModelMetadata(ctx context.Context, name, revision string) map[string]a
 		}
 	}
 	weights := 0
+	var idx map[string]any
 	if len(index) == 1 {
-		idx, _, _, _ := hubJSON(ctx, endpoint, prefix+url.PathEscape(index[0]))
+		idx, _, _, _ = hubJSON(ctx, endpoint, prefix+url.PathEscape(index[0]))
 		if idx != nil {
 			metadata, _ := idx["metadata"].(map[string]any)
 			weights, _ = nodeInt(metadata["total_size"])
@@ -231,6 +272,9 @@ func fetchModelMetadata(ctx context.Context, name, revision string) map[string]a
 	}
 	if weights > 0 {
 		m["weight_bytes"] = weights
+		if host := hostTableBytes(config, idx, sizes); host > 0 {
+			m["host_resident_bytes"] = host
+		}
 	}
 	m["source"] = "hf"
 	if weights == 0 && m["pipeline_tag"] == nil && m["architectures"] == nil && m["model_type"] == nil && m["kv_per_token_bytes"] == nil && m["max_context_length"] == nil {
@@ -268,7 +312,7 @@ func (c *metadataCache) get(ctx context.Context, name, rev string) map[string]an
 		if row["source"] == "hf" {
 			ttl = 24 * time.Hour
 		}
-		return ver == 3 && ts > 0 && time.Since(time.Unix(int64(ts), 0)) <= ttl
+		return ver == 4 && ts > 0 && time.Since(time.Unix(int64(ts), 0)) <= ttl
 	}
 	if r := c.rows[key]; fresh(r) {
 		c.mu.Unlock()
@@ -279,7 +323,7 @@ func (c *metadataCache) get(ctx context.Context, name, rev string) map[string]an
 	if ctx.Err() != nil {
 		return m
 	}
-	m["_cache_schema_version"] = 3
+	m["_cache_schema_version"] = 4
 	m["fetched_at"] = time.Now().Unix()
 	c.mu.Lock()
 	defer c.mu.Unlock()

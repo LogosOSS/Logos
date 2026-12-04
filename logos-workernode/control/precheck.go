@@ -53,8 +53,16 @@ func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, pla
 		out["unsupported_reason"] = strings.TrimPrefix(src, "error:")
 		return out
 	}
-	weights, _ := nodeInt(m["weight_bytes"])
-	if weights <= 0 {
+	diskBytes, _ := nodeInt(m["weight_bytes"])
+	hostBytes, _ := nodeInt(m["host_resident_bytes"])
+	weights := max(0, diskBytes-hostBytes)
+	if diskBytes > 0 {
+		out["weight_bytes"] = weights
+	}
+	if weights == 0 {
+		weights = diskBytes
+	}
+	if diskBytes <= 0 {
 		return out
 	}
 	e.gpu.Poll(ctx)
@@ -108,7 +116,7 @@ func (e *laneEngine) compatibilityPrecheck(ctx context.Context, name string, pla
 	p := e.profiles[name]
 	ov := effectiveOverrides(&e.cfg, name)
 	if _, set := ov["disk_size_bytes"]; !set {
-		p["disk_size_bytes"] = weights
+		p["disk_size_bytes"] = diskBytes
 	}
 	if _, set := ov["base_residency_mb"]; !set && (p["residency_source"] == nil || p["residency_source"] == "hf") {
 		p["base_residency_mb"] = float64(weights) / (1024 * 1024)

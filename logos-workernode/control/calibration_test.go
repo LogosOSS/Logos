@@ -135,3 +135,28 @@ func TestCalibrationLogsReturnOnlyBoundedTail(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestQwenHostTableDoesNotInflateGPUParallelism(t *testing.T) {
+	const gib = 1 << 30
+	index := map[string]any{"weight_map": map[string]any{"model.ple_embedding.weight": "host.safetensors", "dense.weight": "gpu.safetensors", "other.ple_embedding.weight": "mixed.safetensors", "lm_head.weight": "mixed.safetensors"}}
+	sizes := map[string]int{"host.safetensors": 38 * gib, "gpu.safetensors": 65 * gib, "mixed.safetensors": 2 * gib}
+	cfg := map[string]any{"architectures": []any{"Qwen4MoeForConditionalGeneration"}, "text_config": map[string]any{"ple_layer_ids": []any{0, 5}}}
+	got := hostTableBytes(cfg, index, sizes)
+	if got != 38*gib || feasibleTP(105*gib-got, 80*1024, 4, 0, 500, 8) != 1 || feasibleTP(105*gib, 80*1024, 4, 0, 500, 8) != 2 {
+		t.Fatalf("host weights=%d", got)
+	}
+	delete(sizes, "host.safetensors")
+	if n := hostTableBytes(cfg, index, sizes); n != 0 {
+		t.Fatal(n)
+	}
+	sizes["host.safetensors"] = 38 * gib
+	cfg["architectures"] = []any{"GenericMoe"}
+	if n := hostTableBytes(cfg, index, sizes); n != 0 {
+		t.Fatal(n)
+	}
+	cfg["architectures"] = []any{"Qwen4ExpForCausalLM"}
+	delete(cfg, "text_config")
+	if n := hostTableBytes(cfg, index, sizes); n != 0 {
+		t.Fatal(n)
+	}
+}

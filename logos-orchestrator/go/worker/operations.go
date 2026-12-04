@@ -17,6 +17,7 @@ import (
 )
 
 type operatorStore interface {
+	ClearUnsupported(context.Context, int64, string) (bool, error)
 	insights(context.Context, int64, []string) (insightData, error)
 	MarkUnload(context.Context, int64, string, float64, bool) error
 	Config(context.Context, int64) (NodeConfig, error)
@@ -39,8 +40,8 @@ func (o Operations) Routes(m *http.ServeMux) {
 	for path, check := range map[string]bool{"add": false, "load_status": true} {
 		m.HandleFunc(operatorNode+"lanes/"+path, func(w http.ResponseWriter, q *http.Request) { o.manual(w, q, check) })
 	}
-	for path, start := range map[string]bool{"calibrate_uncalibrated": true, "stop_calibration": false} {
-		m.HandleFunc(operatorNode+path, func(w http.ResponseWriter, q *http.Request) { o.calibrate(w, q, start) })
+	for _, path := range []string{"calibrate_uncalibrated", "retry_calibration", "stop_calibration"} {
+		m.HandleFunc(operatorNode+path, func(w http.ResponseWriter, q *http.Request) { o.calibrate(w, q, path) })
 	}
 	m.HandleFunc("POST /internal/lane_lock_changed", o.lockChanged)
 	for path, cmd := range map[string]string{"sleep": "sleep_lane", "wake": "wake_lane", "delete": "delete_lane", "drain": "drain"} {
