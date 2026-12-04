@@ -8,7 +8,13 @@
       "load_p99_ms": 70679.14193344,
       "wake_p50_ms": 60209.620819,
       "wake_p95_ms": 60295.5444536,
-      "wake_p99_ms": 60295.85854672
+      "wake_p99_ms": 60295.85854672,
+      "load_completion_p50_ms": 70630.455074,
+      "load_completion_p95_ms": 70696.3348986,
+      "load_completion_p99_ms": 70696.36687172,
+      "wake_completion_p50_ms": 60220.963236,
+      "wake_completion_p95_ms": 60309.2630116,
+      "wake_completion_p99_ms": 60309.28742472
     }
   },
   "rounds": [
@@ -19,7 +25,13 @@
       "load_p99_ms": 70679.14193344,
       "wake_p50_ms": 60209.620819,
       "wake_p95_ms": 60295.5444536,
-      "wake_p99_ms": 60295.85854672
+      "wake_p99_ms": 60295.85854672,
+      "load_completion_p50_ms": 70630.455074,
+      "load_completion_p95_ms": 70696.3348986,
+      "load_completion_p99_ms": 70696.36687172,
+      "wake_completion_p50_ms": 60220.963236,
+      "wake_completion_p95_ms": 60309.2630116,
+      "wake_completion_p99_ms": 60309.28742472
     }
   ],
   "regressions": [],

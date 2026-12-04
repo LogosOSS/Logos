@@ -90,3 +90,16 @@ The scoped agent credential sees models on unreserved local workers. An extra re
 Run `--batch-gateway "$GATEWAY_IMAGE"` with the orchestrator and database arguments above. The workload requires no GPU worker. On the Go arm the orchestrator authenticates ordinary and batch-scoped credentials and relays the original request to the same gateway batch implementation used by the public endpoint. Both arms include the same gateway, CPU affinity, database schema and seed. The gateway and orchestrator share two CPUs. The client uses a separate pair.
 
 Before the timed reads, the client checks file and batch ownership under all four API prefixes and verifies rejection of another owner's object. Three paired rounds each read 400 owned objects per arm through alternating file and batch lists, eight requests at a time. Median p95/p99 was 37.26/52.39 → 4.85/13.36 ms and throughput was 249 → 1,576 requests/s. [Initial Python measurement](results/batch/before/results.json) · [Paired results](results/batch/paired/results.json) · [Timing samples](results/batch/paired/samples.json.gz)
+
+## Loading and waking a model on demand
+
+Add `--cold --clients 3` and the native orchestrator image to the replay command. Three concurrent callers request Gemma on an empty simulated GPU worker. Once all three streams finish, the client sleeps the lane, waits for the worker to report it sleeping, and issues three more requests. It checks the lane ID, four generated tokens per stream, and each PostgreSQL usage record. Every arm starts with a fresh worker, controller and database clone.
+
+| Median across three paired rounds | Python | Go |
+| --- | ---: | ---: |
+| First content after cold load, p50 / p95 | 18.590 / 18.590 s | 10.633 / 10.641 s |
+| Stream complete after cold load, p95 | 18.607 s | 10.647 s |
+| First content after wake, p50 / p95 | 60.139 / 60.139 s | 0.281 / 0.282 s |
+| Stream complete after wake, p95 | 60.152 s | 0.288 s |
+
+All 36 streams passed. Three AB/BA/AB pairs used the same AISim binary, simulated GPU timing and disjoint CPU sets for the client, controller and worker. The simulator reports 256 GiB of available host RAM so the placement checks can admit the measured model. The replay measures the controller, worker and simulated engine together. The original Python-only run also repeated three cycles inside a single process, with a different AISim binary. The table uses only the alternating fresh-process pairs. [Paired image digests and quantiles](results/cold-native/results.json) · [Individual streams and lane IDs](results/cold-native/samples.json.gz) · [Original Python run](results/cold-before/results.json)

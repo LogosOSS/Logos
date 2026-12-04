@@ -243,8 +243,9 @@ def report(args, runs):
             {
                 "arm": run["arm"],
                 **{
-                    f"{phase}_p{int(q * 100)}_ms": quantile([pair[0] for pair in samples], q)
+                    f"{phase}{metric}_p{int(q * 100)}_ms": quantile([pair[index] for pair in samples], q)
                     for phase, samples in run["samples_ns"].items()
+                    for metric, index in (("", 0), ("_completion", 1))
                     for q in (0.50, 0.95, 0.99)
                 },
             }
@@ -266,7 +267,7 @@ def report(args, runs):
         (args.output / "results.json").write_text(
             json.dumps(
                 {
-                    "base": args.base,
+                    "base": subprocess.check_output(["git", "-C", REPO, "rev-parse", args.base], text=True).strip(),
                     "clients": args.clients,
                     "cpu_sets": {role: getattr(args, role + "_cpus") for role in ("controller", "worker", "client")},
                     "images": {
