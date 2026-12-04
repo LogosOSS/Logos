@@ -49,10 +49,12 @@ def wait_for_lane(client, base):
     raise TimeoutError("worker failed to publish the loaded lane")
 
 
-def request(client, url, headers, resource=False):
+def request(client, url, headers, resource=False, model=MODEL):
     started = time.monotonic_ns()
     content, usage, done, first = "", None, False, None
     payload = {k: v for k, v in PAYLOAD.items() if not resource or k != "model"}
+    if not resource:
+        payload["model"] = model
     with client.stream("POST", url + "/v1/chat/completions", headers=headers, json=payload) as response:
         response.raise_for_status()
         for line in response.iter_lines():
@@ -83,7 +85,7 @@ def request(client, url, headers, resource=False):
     return first, time.monotonic_ns() - started
 
 
-def check_accounting(cur, start_id, expected):
+def check_accounting(cur, start_id, expected, model=MODEL):
     for _ in range(100):
         cur.execute(
             """SELECT count(*), count(*) FILTER(WHERE l.result_status='success' AND l.cost_finalized
@@ -93,7 +95,7 @@ def check_accounting(cur, start_id, expected):
             AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
               WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0)) FROM log_entry l
             LEFT JOIN models m ON m.id=l.model_id LEFT JOIN api_keys k ON k.id=l.api_key_id WHERE l.id>%s""",
-            (PROVIDER, MODEL, start_id),
+            (PROVIDER, model, start_id),
         )
         total, settled = cur.fetchone()
         if total == settled == expected:

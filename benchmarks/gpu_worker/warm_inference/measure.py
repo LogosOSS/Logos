@@ -64,7 +64,7 @@ def run(args, scratch, *, workload=None):
             "LOGOS_SIM_HOST_RAM_TOTAL_MB=524288",
         ]
     if args.cold:
-        client_script = "cold_client.py"
+        client_script = "switch_client.py" if getattr(args, "switch", False) else "cold_client.py"
     elif args.batch_gateway:
         client_script = "batch_client.py"
     elif args.inventory or args.catalog:
@@ -434,8 +434,11 @@ if __name__ == "__main__":
         "--resource", action="store_true", help="Run the full classifier on a prompt without an explicit model"
     )
     parser.add_argument("--cold", action="store_true", help="Request an unloaded model and a sleeping lane")
+    parser.add_argument("--switch", action="store_true", help="Switch between calibrated models on one occupied GPU")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
+    if args.switch:
+        args.cold = True
     if not args.batch_gateway and not all((args.worker_image, args.candidate, args.aisim)):
         parser.error("GPU workloads require --worker-image, --candidate and --aisim")
     with tempfile.TemporaryDirectory() as temp:
