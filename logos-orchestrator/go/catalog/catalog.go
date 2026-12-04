@@ -48,11 +48,15 @@ func models(rows *sql.Rows, err error) ([]Model, error) {
 	}
 	return out, rows.Err()
 }
+
+const grantedModelsSQL = projection + ` WHERE EXISTS (SELECT FROM allowed_key_model_deployments d WHERE d.api_key_id=$1 AND d.model_id=m.id) ORDER BY m.id`
+const allNamesSQL = projection + " ORDER BY m.id"
+
 func (p Postgres) Models(ctx context.Context, key int) ([]Model, error) {
-	return models(p.DB.QueryContext(ctx, projection+` WHERE EXISTS (SELECT FROM allowed_key_model_deployments d WHERE d.api_key_id=$1 AND d.model_id=m.id) ORDER BY m.id`, key))
+	return models(p.DB.QueryContext(ctx, grantedModelsSQL, key))
 }
 func (p Postgres) Names(ctx context.Context) ([]Model, error) {
-	return models(p.DB.QueryContext(ctx, projection+" ORDER BY m.id"))
+	return models(p.DB.QueryContext(ctx, allNamesSQL))
 }
 
 type Catalog struct {

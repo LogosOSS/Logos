@@ -107,7 +107,11 @@ def run(args):
         for _ in range(100):
             cur.execute(
                 """SELECT count(*), count(*) FILTER(WHERE l.result_status='success' AND l.cost_finalized
-                AND l.provider_id=%s AND m.name=%s AND k.key_value='lg-e2e-developer-key') FROM log_entry l
+                AND l.provider_id=%s AND m.name=%s AND k.key_value='lg-e2e-developer-key'
+                AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                  WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count=4)
+                AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                  WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0)) FROM log_entry l
                 LEFT JOIN models m ON m.id=l.model_id LEFT JOIN api_keys k ON k.id=l.api_key_id WHERE l.id>%s""",
                 (PROVIDER, MODEL, start_id),
             )

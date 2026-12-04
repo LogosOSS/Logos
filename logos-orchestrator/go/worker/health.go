@@ -58,7 +58,7 @@ func (h *Health) Routes(m *http.ServeMux) {
 	m.HandleFunc("GET /internal/model_health", h.models)
 }
 
-func (h *Health) clientIP(r *http.Request) string     { return clientIP(r, h.TrustedProxies) }
+func (h *Health) ClientIP(r *http.Request) string     { return clientIP(r, h.TrustedProxies) }
 func (h *Health) allow(ip string, now time.Time) bool { return h.ipWindow.allow(ip, h.RPM, now) }
 
 const (
@@ -140,7 +140,7 @@ func serviceState(v bool) string {
 	return labels[down]
 }
 func (h *Health) public(w http.ResponseWriter, r *http.Request) {
-	if !h.allow(h.clientIP(r), time.Now()) {
+	if !h.allow(h.ClientIP(r), time.Now()) {
 		w.Header().Set("Retry-After", "60")
 		writeJSON(w, 429, map[string]string{"detail": fmt.Sprintf("RPM limit reached (%d/60s)", h.RPM)})
 		return

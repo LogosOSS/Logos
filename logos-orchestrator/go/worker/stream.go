@@ -73,6 +73,10 @@ func (r *Registry) enqueue(s *session, q *commandStream, f Frame) error {
 // Stream delivers worker response bytes as they arrive. A terminal worker error
 // carries its status and structured body for conversion to the provider dialect.
 func (r *Registry) Stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte) error) error {
+	return r.stream(ctx, provider, action, params, idle, consume, nil)
+}
+
+func (r *Registry) stream(ctx context.Context, provider int64, action string, params map[string]any, idle time.Duration, consume func([]byte) error, expected *session) error {
 	if idle < time.Second {
 		idle = time.Second
 	}
@@ -89,6 +93,10 @@ func (r *Registry) Stream(ctx context.Context, provider int64, action string, pa
 	if err != nil {
 		r.mu.Unlock()
 		return err
+	}
+	if expected != nil && expected != s {
+		r.mu.Unlock()
+		return ErrOffline
 	}
 	q := &commandStream{events: make(chan streamEvent, r.StreamLimits.Chunks+1)}
 	s.streams[id] = q

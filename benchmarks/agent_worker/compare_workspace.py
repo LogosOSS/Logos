@@ -54,6 +54,8 @@ def main():
             "--tmpfs",
             "/tmp:exec,mode=1777",
             "--tmpfs",
+            "/opt/logos-workspace-tools/node_modules/.bin:exec,mode=1777",
+            "--tmpfs",
             "/workspace:mode=1777",
             "--tmpfs",
             "/logos:mode=1777",

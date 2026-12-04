@@ -45,6 +45,9 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	maintenance   *maintenanceLeases
+	warmChanged   chan struct{}
+	warmRound     map[string]int
 	Profiles      liveProfileStore
 	Config        NodeConfigStore
 	Settings      NodeSettingsStore
@@ -61,6 +64,7 @@ type Registry struct {
 }
 
 type session struct {
+	warm          warmState
 	profileStatus chan Frame
 	actions       map[string]bool
 	refresh       nodeRefresh
@@ -189,6 +193,7 @@ func (r *Registry) detach(s *session) {
 	r.mu.Lock()
 	if r.sessions[s.Provider] == s {
 		delete(r.sessions, s.Provider)
+		r.wakeScheduler()
 	}
 	r.mu.Unlock()
 	s.stop(ErrOffline)
@@ -308,6 +313,8 @@ func (r *Registry) receive(s *session, f Frame) error {
 			}
 			s.HasStatus = true
 			s.statuses++
+			s.warm.observe(s.Runtime)
+			r.wakeScheduler()
 		}
 	case "heartbeat", "stream_start":
 	case "event":

@@ -4,5 +4,6 @@
 !logos-gateway/minilm/
 !logos-gateway/credentials/
 !logos-gateway/modelnames/
+!logos-gateway/billingcounts/
 !logos-orchestrator/go/
 logos-orchestrator/go/coverage/

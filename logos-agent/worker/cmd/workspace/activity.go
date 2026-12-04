@@ -69,35 +69,54 @@ func activityHook() {
 	if !ok || active < 600 {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(os.TempDir(), "logos-progress-reminder"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
+	if !reminderDue(os.Getenv("LOGOS_ACTIVITY_REMINDER_FILE"), active) {
 		return
 	}
+	_ = json.NewEncoder(os.Stdout).Encode(document{"hookSpecificOutput": document{"hookEventName": kind, "additionalContext": reminder}})
+}
+
+func reminderDue(path string, active int64) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != uint32(os.Getuid()) || stat.Nlink != 1 {
+		return false
+	}
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX) != nil {
-		return
+		return false
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 100))
 	if err != nil {
-		return
+		return false
 	}
 	last := int64(0)
 	if len(b) > 0 {
 		last, err = strconv.ParseInt(string(b), 10, 64)
 		if err != nil {
-			return
+			return false
 		}
 	}
 	if active-last < 600 {
-		return
+		return false
 	}
 	if err = f.Truncate(0); err != nil {
-		return
+		return false
 	}
 	if _, err = f.WriteAt([]byte(strconv.FormatInt(active, 10)), 0); err != nil {
-		return
+		return false
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(document{"hookSpecificOutput": document{"hookEventName": kind, "additionalContext": reminder}})
+	return true
+
 }
 func hash(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
 

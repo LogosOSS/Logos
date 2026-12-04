@@ -45,6 +45,9 @@ def prepare_peer():
         "cat /tmp/workspace-peer/events.jsonl\n"
     )
     binary.chmod(0o755)
+    installed = PATH("/opt/logos-workspace-tools/node_modules/.bin")
+    if installed.is_mount():
+        (installed / "claude").symlink_to(binary)
     records = [{"type": "system", "subtype": "init", "session_id": "fixture", "model": "offline"}]
     for i in range(32):
         records.append(

@@ -15,6 +15,7 @@ import (
 // Caller carries the active key's policy and queue priority. A service token
 // must revalidate its database identity on every use, including catalog reads.
 type Caller struct {
+	LocalRPM, LocalTPM                      *int64
 	ID                                      int
 	Team, User                              *int
 	Name, Kind, Environment, Role, LogLevel string
@@ -29,19 +30,22 @@ type KeyStore interface {
 
 const callerSQL = `SELECT k.id,k.team_id,k.user_id,coalesce(k.name,''),coalesce(k.key_type::text,''),coalesce(k.environment::text,''),
  coalesce(u.role::text,''),coalesce(k.log::text,'BILLING'),coalesce(k.default_priority,0),coalesce(t.priority,0),
- coalesce(k.settings,'{}'::jsonb) FROM api_keys k LEFT JOIN users u ON u.id=k.user_id LEFT JOIN teams t ON t.id=k.team_id WHERE k.is_active AND `
+ coalesce(k.settings,'{}'::jsonb),t.default_local_rpm_limit,t.default_local_tpm_limit FROM api_keys k LEFT JOIN users u ON u.id=k.user_id LEFT JOIN teams t ON t.id=k.team_id WHERE k.is_active AND `
 
 func scanCaller(row *sql.Row) (Caller, error) {
 	var c Caller
-	err := row.Scan(&c.ID, &c.Team, &c.User, &c.Name, &c.Kind, &c.Environment, &c.Role, &c.LogLevel, &c.Priority, &c.TeamPriority, &c.Settings)
+	err := row.Scan(&c.ID, &c.Team, &c.User, &c.Name, &c.Kind, &c.Environment, &c.Role, &c.LogLevel, &c.Priority, &c.TeamPriority, &c.Settings, &c.LocalRPM, &c.LocalTPM)
 	return c, err
 }
 
+const byBearerSQL = callerSQL + "k.internal_service IS NULL AND k.key_value=$1"
+const byServiceIDSQL = callerSQL + "k.internal_service='agent' AND k.id=$1"
+
 func (p Postgres) Lookup(ctx context.Context, key string) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL+"k.internal_service IS NULL AND k.key_value=$1", key))
+	return scanCaller(p.DB.QueryRowContext(ctx, byBearerSQL, key))
 }
 func (p Postgres) Agent(ctx context.Context, id int) (Caller, error) {
-	return scanCaller(p.DB.QueryRowContext(ctx, callerSQL+"k.internal_service='agent' AND k.id=$1", id))
+	return scanCaller(p.DB.QueryRowContext(ctx, byServiceIDSQL, id))
 }
 
 type Public struct {

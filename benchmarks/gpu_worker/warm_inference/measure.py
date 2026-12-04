@@ -213,7 +213,11 @@ def report(args, runs):
         "regressions": regressions,
         "images": {
             label: docker("image", "inspect", "-f", "{{.Id}}", name)
-            for label, name in (("controller", args.orchestrator_image), ("worker", args.worker_image))
+            for label, name in (
+                ("python_controller", args.orchestrator_image),
+                ("go_controller", args.native_orchestrator or args.orchestrator_image),
+                ("worker_fixture", args.worker_image),
+            )
         },
         "native_worker_sha256": hashlib.sha256(args.candidate.read_bytes()).hexdigest(),
         "aisim_sha256": hashlib.sha256(args.aisim.read_bytes()).hexdigest(),

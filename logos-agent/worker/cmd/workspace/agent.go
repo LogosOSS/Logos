@@ -198,7 +198,7 @@ type invocation struct {
 	result, interrupted, frozen bool
 }
 
-func drive(task string, resuming bool, a *activity, spent *usage) (invocation, error) {
+func drive(task string, resuming bool, a *activity, spent *usage, reminderFile string) (invocation, error) {
 	out := invocation{}
 	before := pauses()
 	hook := document{"type": "command", "command": "/usr/local/bin/logos-agent-workspace activity", "timeout": 3}
@@ -211,7 +211,8 @@ func drive(task string, resuming bool, a *activity, spent *usage) (invocation, e
 	if v := strings.TrimSpace(os.Getenv("LOGOS_SESSION_MAX_TURNS")); digits.MatchString(v) {
 		args = append(args, "--max-turns", v)
 	}
-	cmd := exec.Command("claude", args...)
+	cmd := exec.Command("/opt/logos-workspace-tools/node_modules/.bin/claude", args...)
+	cmd.Env = append(os.Environ(), "LOGOS_ACTIVITY_REMINDER_FILE="+reminderFile)
 	cmd.Dir = checkout
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -281,6 +282,13 @@ func runAgent(r document) error {
 	if carry {
 		p = "This is the same piece of work you have been doing in this checkout, one round later. Everything you did before is still here, and so is your reasoning for it — do not start over and do not re-read what you already know. Here is what came back:\n\n" + p
 	}
+	reminderPath := ""
+	if f, err := os.CreateTemp("", "logos-progress-reminder-*"); err == nil {
+		defer os.Remove(f.Name())
+		if f.Close() == nil {
+			reminderPath = f.Name()
+		}
+	}
 	logf("starting agent")
 	started := time.Now()
 	a := newActivity()
@@ -291,7 +299,7 @@ func runAgent(r document) error {
 			logf("the agent's connection was cut; continuing where it left off (attempt %d)", n+1)
 			p = continuePrompt
 		}
-		run, err := drive(p, n > 0 || carry, a, &spent)
+		run, err := drive(p, n > 0 || carry, a, &spent, reminderPath)
 		if err != nil {
 			return err
 		}

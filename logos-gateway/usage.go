@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"logos.local/gateway/billingcounts"
 	"math"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 )
 
 // Counts use the same names that logos_price_usage and the orchestrator store.
-type usage map[string]int64
+type usage = billingcounts.Counts
 
 type capture struct {
 	image                                 *imageUsage
@@ -27,29 +28,6 @@ type capture struct {
 	audioDuration                         bool
 	outputChars                           int64
 	responseBody                          []byte
-}
-
-var aliases = map[string]string{
-	"input_tokens": "prompt_tokens", "inputTokens": "prompt_tokens", "promptTokens": "prompt_tokens", "promptTokenCount": "prompt_tokens",
-	"output_tokens": "completion_tokens", "outputTokens": "completion_tokens", "completionTokens": "completion_tokens", "candidatesTokenCount": "completion_tokens",
-	"totalTokens": "total_tokens", "totalTokenCount": "total_tokens",
-	"prompt_cache_hit_tokens": "prompt_cached_tokens", "promptCacheHitTokens": "prompt_cached_tokens", "promptCacheMissTokens": "prompt_cache_miss_tokens",
-	"cache_read_input_tokens": "prompt_cached_tokens", "cacheReadInputTokens": "prompt_cached_tokens",
-	"cache_creation_input_tokens": "prompt_cache_write_tokens", "cacheCreationInputTokens": "prompt_cache_write_tokens", "cacheWriteInputTokens": "prompt_cache_write_tokens",
-	"cachedContentTokenCount": "prompt_cached_tokens", "thoughtsTokenCount": "completion_reasoning_tokens",
-	"cache_read_input_audio_tokens": "prompt_cache_read_audio_tokens", "cache_creation_input_audio_tokens": "prompt_cache_write_audio_tokens",
-}
-
-var detailPrefixes = map[string]string{
-	"prompt_tokens_details": "prompt_", "input_tokens_details": "prompt_",
-	"completion_tokens_details": "completion_", "output_tokens_details": "completion_",
-}
-
-func putCount(counts usage, key string, raw json.RawMessage) {
-	var n int64
-	if json.Unmarshal(raw, &n) == nil && n > counts[key] {
-		counts[key] = n
-	}
 }
 
 // Audio endpoints may report fractional seconds as a usage quantity or a
@@ -76,130 +54,7 @@ func audioCounts(root, reported jsonObject, counts usage) usage {
 	return counts
 }
 
-func normalize(raw map[string]json.RawMessage) usage {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := usage{}
-	for name, value := range raw {
-		if prefix, ok := detailPrefixes[name]; ok {
-			for detail, part := range objectOf(value) {
-				putCount(out, prefix+detail, part)
-			}
-			continue
-		}
-		switch name {
-		case "approximate_total", "eval_count", "eval_duration", "load_duration", "prompt_eval_count", "prompt_eval_duration", "total_duration",
-			"usage_estimated", "provider_delivered_nothing":
-			continue
-		case "cache_read_input_tokens", "cacheReadInputTokens", "cache_creation_input_tokens", "cacheCreationInputTokens", "cacheWriteInputTokens":
-			out["usage_shape_disjoint"] = 1
-		}
-		if strings.Contains(name, "/s") || strings.HasPrefix(name, "billed_") {
-			continue
-		}
-		if mapped, ok := aliases[name]; ok {
-			name = mapped
-		}
-		putCount(out, name, value)
-	}
-	normalizeCacheWrites(raw, out)
-	for _, field := range []struct {
-		key                 string
-		audio, image, video string
-	}{
-		{"promptTokensDetails", "prompt_audio_tokens", "prompt_image_tokens", ""},
-		{"candidatesTokensDetails", "completion_audio_tokens", "completion_image_tokens", "completion_video_tokens"},
-		{"cacheTokensDetails", "prompt_cache_read_audio_tokens", "", ""},
-	} {
-		for _, rawDetail := range arrayOf(raw[field.key]) {
-			detail := objectOf(rawDetail)
-			var name string
-			switch strings.ToUpper(textOf(detail["modality"])) {
-			case "AUDIO":
-				name = field.audio
-			case "IMAGE":
-				name = field.image
-			case "VIDEO":
-				name = field.video
-			}
-			if name != "" {
-				putCount(out, name, detail["tokenCount"])
-			}
-		}
-	}
-	visible, hasVisible := tokenCount(raw["candidatesTokenCount"])
-	reasoning, hasReasoning := tokenCount(raw["thoughtsTokenCount"])
-	if hasVisible && hasReasoning && visible <= math.MaxInt64-reasoning {
-		out["completion_tokens"] = visible + reasoning
-	}
-	return out
-}
-
-func tokenCount(raw json.RawMessage) (int64, bool) {
-	var n int64
-	valid := len(raw) > 0 && raw[0] != 'n' && json.Unmarshal(raw, &n) == nil && n >= 0
-	return n, valid
-}
-
-// A single missing or zero component cannot establish that the provider delivered no tokens.
-func reportedZeroUsage(reported jsonObject, counts usage, zeroInput bool) bool {
-	for name, count := range counts {
-		if name != "usage_shape_disjoint" && count > 0 {
-			return false
-		}
-	}
-	var output bool
-	for name, raw := range reported {
-		if count, valid := tokenCount(raw); !valid || count != 0 {
-			continue
-		}
-		if alias, ok := aliases[name]; ok {
-			name = alias
-		}
-		switch name {
-		case "total_tokens":
-			return true
-		case "prompt_tokens":
-			zeroInput = true
-		case "completion_tokens":
-			output = true
-		}
-	}
-	return zeroInput && output
-}
-
-func normalizeCacheWrites(raw jsonObject, out usage) {
-	if split := objectOf(raw["cache_creation"]); split != nil {
-		out["usage_shape_disjoint"] = 1
-		if n, ok := tokenCount(split["ephemeral_5m_input_tokens"]); ok {
-			out["prompt_cache_write_tokens"] = n
-		}
-		if n, ok := tokenCount(split["ephemeral_1h_input_tokens"]); ok {
-			out["prompt_cache_write_1h_tokens"] = n
-		}
-	}
-	var ordinary, hourly int64
-	haveDetails := false
-	for _, part := range arrayOf(raw["cacheDetails"]) {
-		detail := objectOf(part)
-		n, ok := tokenCount(detail["inputTokens"])
-		if !ok || n > math.MaxInt32 {
-			continue
-		}
-		switch strings.ToUpper(firstText(jsonText(detail["cacheTtl"]), jsonText(detail["ttl"]))) {
-		case "PT1H", "1H", "3600", "3600S":
-			hourly += n
-		default:
-			ordinary += n
-		}
-		haveDetails = true
-	}
-	if haveDetails {
-		out["prompt_cache_write_tokens"] = max(ordinary, out["prompt_cache_write_tokens"]-hourly)
-		out["prompt_cache_write_1h_tokens"] = hourly
-	}
-}
+func normalize(raw map[string]json.RawMessage) usage { return billingcounts.Normalize(raw) }
 
 // Disconnect estimates use UTF-16 code units for the request and Unicode
 // code points for generated output, matching the gateway's billing convention.
@@ -445,7 +300,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 	if nativeStream && typ == "message_start" {
 		startUsage := objectOf(objectOf(root["message"])["usage"])
 		c.counts = normalize(startUsage)
-		input, present := tokenCount(startUsage["input_tokens"])
+		input, present := billingcounts.TokenCount(startUsage["input_tokens"])
 		c.nativeZeroInput = present && input == 0
 		return raw
 	}
@@ -468,7 +323,7 @@ func (g *Gateway) observe(ctx context.Context, d deployment, c *capture, raw []b
 		}
 	}
 	if len(latest) > 0 && (!gemini || settledMetadata) {
-		zero := c.image == nil && reportedZeroUsage(latest, counts, nativeStream && c.nativeZeroInput)
+		zero := c.image == nil && billingcounts.ReportedZero(latest, counts, nativeStream && c.nativeZeroInput)
 		c.nothing = zero && c.meter == nil
 		c.meteredZero = zero && c.onlyTextUnits()
 		if typ != "message_start" && (len(counts) != 0 || c.nothing || c.meteredZero) {

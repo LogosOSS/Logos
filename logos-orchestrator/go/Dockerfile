@@ -6,6 +6,7 @@ RUN go mod download
 COPY logos-gateway/minilm /src/logos-gateway/minilm
 COPY logos-gateway/credentials /src/logos-gateway/credentials
 COPY logos-gateway/modelnames /src/logos-gateway/modelnames
+COPY logos-gateway/billingcounts /src/logos-gateway/billingcounts
 COPY logos-orchestrator/go ./
 RUN go test -mod=readonly ./... && CGO_ENABLED=0 go build -mod=readonly -trimpath -o /orchestrator .
 

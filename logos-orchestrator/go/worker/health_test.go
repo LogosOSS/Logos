@@ -74,12 +74,12 @@ func TestHealthLimiterAcrossTrustedHops(t *testing.T) {
 	req := httptest.NewRequest("GET", "/health", nil)
 	req.RemoteAddr = "10.0.0.3:4321"
 	req.Header.Set("X-Forwarded-For", "192.0.2.27, 10.1.1.1")
-	ip := h.clientIP(req)
+	ip := h.ClientIP(req)
 	if ip != "192.0.2.27" {
 		t.Fatal(ip)
 	}
 	req.Header.Set("X-Forwarded-For", "bad-hop")
-	if result := h.clientIP(req); result != "10.0.0.3" {
+	if result := h.ClientIP(req); result != "10.0.0.3" {
 		t.Fatal(result)
 	}
 	now := time.Now()

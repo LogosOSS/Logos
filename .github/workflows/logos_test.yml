@@ -318,6 +318,7 @@ jobs:
           workspace_fixture() {
             docker run --rm --network none --add-host api.github.com:127.0.0.1 --read-only --cap-drop=ALL \
             --security-opt no-new-privileges --user 10001:10001 --memory 512m --tmpfs /tmp:exec,mode=1777 \
+            --tmpfs /opt/logos-workspace-tools/node_modules/.bin:exec,mode=1777 \
             --tmpfs /workspace:mode=1777 --tmpfs /logos:mode=1777 -v "$PWD/benchmarks/agent_worker:/bench:ro" \
             -e GOCOVERDIR=/cov -v "$RUNNER_TEMP/agent-worker-coverage/runtime:/cov" \
             -v "$RUNNER_TEMP/agent-worker-coverage/workspace:/workspace-go:ro" --entrypoint python3 \

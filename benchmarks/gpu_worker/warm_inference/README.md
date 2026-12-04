@@ -69,3 +69,16 @@ With `--catalog --native-orchestrator "$GO_ORCHESTRATOR_IMAGE"`, both stacks sta
 | Reads/s | 379 | 1,394 |
 
 Three alternating pairs each issued 400 timed requests and 50 warm-ups per arm. [Per-round results](results/public-catalog/results.json) · [Individual reads](results/public-catalog/samples.json.gz)
+
+## Fully native warm streaming
+
+Run the streaming replay with `--native-orchestrator "$GO_ORCHESTRATOR_IMAGE"` to exercise public OpenAI chat completions with both the orchestrator and GPU worker changed together. Three alternating Python/Go pairs ran 400 measured serial calls and 50 warm-ups per arm per pair. All 2,700 routed calls delivered four incremental content events. The database check matched each request to its caller, provider and model and verified positive prompt usage and exactly four completion tokens. A direct AISim request provided the reference for time to first content.
+
+| Metric | Python | Go |
+| --- | ---: | ---: |
+| Time to first content, p50 / p95 / p99 | 16.94 / 25.92 / 40.29 ms | 11.89 / 16.45 / 20.63 ms |
+| Stream completion, p95 / p99 | 35.05 / 50.44 ms | 23.22 / 26.79 ms |
+| Added time to first content over the direct lane, p50 | 10.22 ms | 4.95 ms |
+| Routed requests per second | 40.93 | 57.51 |
+
+The named local model was already loaded. The measurements cover transport, warm-lane admission and database accounting. [Per-round results and image digests](results/native-stream/results.json) · [Per-request measurements](results/native-stream/samples.json.gz)

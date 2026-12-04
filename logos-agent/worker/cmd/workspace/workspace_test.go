@@ -131,3 +131,42 @@ func TestSessionSubjectAndExplicitEnvironmentNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestReminderUsesOnlyItsPrivateRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record")
+	if err := os.WriteFile(path, []byte("0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !reminderDue(path, 610) || reminderDue(path, 620) || !reminderDue(path, 1210) {
+		t.Fatal("reminder interval")
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.Symlink(path, other); err != nil {
+		t.Fatal(err)
+	}
+	if reminderDue(other, 2000) {
+		t.Fatal("accepted a symbolic link")
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, other); err != nil {
+		t.Fatal(err)
+	}
+	if reminderDue(other, 2000) {
+		t.Fatal("accepted a multiply linked file")
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if reminderDue(path, 2000) || reminderDue(dir, 2000) || reminderDue("", 2000) {
+		t.Fatal("accepted nonprivate or invalid file")
+	}
+	if v, err := os.ReadFile(path); err != nil || string(v) != "1210" {
+		t.Fatal(string(v), err)
+	}
+}

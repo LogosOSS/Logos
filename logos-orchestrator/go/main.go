@@ -21,6 +21,7 @@ import (
 	_ "github.com/lib/pq"
 	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/inference"
 	"logos.local/orchestrator/profiles"
 	"logos.local/orchestrator/worker"
 )
@@ -138,6 +139,16 @@ func run(ctx context.Context) error {
 	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
 	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
 	publicModels.Routes(mux)
+	inferTimeout, err := number("LOGOSNODE_INFER_TIMEOUT_SECONDS", 120, 1)
+	if err != nil {
+		return err
+	}
+	idle, err := number("LOGOSNODE_STREAM_TIMEOUT_SECONDS", inferTimeout, 1)
+	if err != nil {
+		return err
+	}
+	infer := inference.API{DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: time.Duration(inferTimeout) * time.Second, StreamIdle: time.Duration(idle) * time.Second}
+	infer.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {
 		return err
