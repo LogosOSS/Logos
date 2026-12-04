@@ -53,6 +53,15 @@ def smoke(image):
                     time.sleep(0.25)
             if result["executable_pid1"] != "/usr/local/bin/logos-worker":
                 raise ValueError(result)
+            for filename in ("docker-compose.yml", "docker-compose.dev.yml"):
+                compose = HERE.parents[1] / "logos-workernode" / filename
+                model = json.loads(
+                    docker("compose", "-f", compose, "config", "--no-env-resolution", "--format", "json")
+                )
+                mode, *command = model["services"]["logos-workernode"]["healthcheck"]["test"]
+                if mode != "CMD":
+                    raise ValueError(f"{filename} must invoke the worker TCP check directly")
+                docker("exec", "-e", "WORKER_PORT=8080", name, *(arg.replace("$$", "$") for arg in command))
             docker("stop", "--time", "10", name)
             if docker("inspect", "-f", "{{.State.ExitCode}}", name) != "0":
                 raise ValueError("the worker did not shut down cleanly")

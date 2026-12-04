@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-type liveReading struct {
+type HealthReading struct {
 	done   chan struct{}
 	result map[string]any
 }
@@ -15,15 +15,16 @@ type liveReading struct {
 // query completes the next caller always starts a new one.
 type LiveHealth struct {
 	mu      sync.Mutex
-	pending *liveReading
+	pending *HealthReading
 	probe   func(context.Context) map[string]any
 }
 
-func (h *LiveHealth) Read(ctx context.Context) (map[string]any, error) {
+// Start takes a live reading while the caller independently collects lane metrics.
+func (h *LiveHealth) Start(ctx context.Context) *HealthReading {
 	h.mu.Lock()
 	r := h.pending
 	if r == nil {
-		r = &liveReading{done: make(chan struct{})}
+		r = &HealthReading{done: make(chan struct{})}
 		h.pending = r
 		probe := h.probe
 		if probe == nil {
@@ -42,6 +43,10 @@ func (h *LiveHealth) Read(ctx context.Context) (map[string]any, error) {
 		}()
 	}
 	h.mu.Unlock()
+	return r
+}
+
+func (r *HealthReading) Wait(ctx context.Context) (map[string]any, error) {
 	select {
 	case <-r.done:
 		return r.result, nil
@@ -49,3 +54,5 @@ func (h *LiveHealth) Read(ctx context.Context) (map[string]any, error) {
 		return nil, ctx.Err()
 	}
 }
+
+func (h *LiveHealth) Read(ctx context.Context) (map[string]any, error) { return h.Start(ctx).Wait(ctx) }

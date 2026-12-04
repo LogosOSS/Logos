@@ -37,3 +37,22 @@ func TestLiveHealthSharesAnOutstandingProbeAndSamplesAgain(t *testing.T) {
 		t.Fatal("reused expired health", v)
 	}
 }
+
+func TestStartedHealthProbeCanOverlapLaneMetrics(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	h := LiveHealth{probe: func(context.Context) map[string]any {
+		close(started)
+		<-release
+		return map[string]any{"healthy": true}
+	}}
+	r := h.Start(t.Context())
+	<-started
+	if h.Start(t.Context()) != r {
+		t.Fatal("overlapping RPCs did not share the driver probe")
+	}
+	close(release)
+	status, err := r.Wait(t.Context())
+	if err != nil || status["healthy"] != true {
+		t.Fatal(status, err)
+	}
+}

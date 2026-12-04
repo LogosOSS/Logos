@@ -45,6 +45,7 @@ type managedLane struct {
 }
 
 type laneEngine struct {
+	observing                              *laneRefresh
 	served                                 map[string]int
 	rejected                               map[sharedCalibration]bool
 	rebootRequested                        bool

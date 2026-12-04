@@ -187,8 +187,9 @@ func (e *laneEngine) lanesLocked() []map[string]any {
 	return out
 }
 func (e *laneEngine) Runtime(ctx context.Context) (map[string]any, error) {
+	reading := e.health.Start(ctx)
 	e.refreshLanes(ctx)
-	health, err := e.health.Read(ctx)
+	health, err := reading.Wait(ctx)
 	if err != nil {
 		return nil, err
 	}

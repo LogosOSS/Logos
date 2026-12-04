@@ -170,7 +170,43 @@ func vllmMetrics(raw string) (map[string]any, map[string]float64) {
 	return result, counts
 }
 
+type laneRefresh struct {
+	revision uint64
+	done     chan struct{}
+}
+
+// Each in-flight observation belongs to one lifecycle revision. A transition,
+// replacement or new command after completion always obtains a new sample.
 func (e *laneEngine) refreshLanes(ctx context.Context) {
+	e.mu.Lock()
+	if len(e.lanes) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	reading := e.observing
+	if reading == nil || reading.revision != e.revision {
+		reading = &laneRefresh{e.revision, make(chan struct{})}
+		e.observing = reading
+		go func(r *laneRefresh) {
+			probe, stop := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+			defer stop()
+			e.observeLanes(probe)
+			e.mu.Lock()
+			if e.observing == r {
+				e.observing = nil
+			}
+			close(r.done)
+			e.mu.Unlock()
+		}(reading)
+	}
+	e.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-reading.done:
+	}
+}
+
+func (e *laneEngine) observeLanes(ctx context.Context) {
 	endpoints := e.endpoints()
 	if len(endpoints) == 0 {
 		return
@@ -182,23 +218,32 @@ func (e *laneEngine) refreshLanes(ctx context.Context) {
 	for _, ep := range endpoints {
 		wg.Go(func() {
 			obs := laneObservation{at: time.Now(), models: []map[string]any{}}
-			raw, _ := localGet(ctx, ep.port, http.MethodGet, "/v1/models", 10*time.Second)
-			var body struct{ Data []struct{ ID string } }
-			if json.Unmarshal(raw, &body) == nil {
-				for _, m := range body.Data {
-					obs.models = append(obs.models, map[string]any{"name": m.ID, "size": 0, "size_vram": 0, "expires_at": nil, "digest": nil, "details": map[string]string{"backend": "vllm"}})
+			var probes sync.WaitGroup
+			probes.Go(func() {
+				raw, _ := localGet(ctx, ep.port, http.MethodGet, "/v1/models", 10*time.Second)
+				var body struct{ Data []struct{ ID string } }
+				if json.Unmarshal(raw, &body) == nil {
+					for _, m := range body.Data {
+						obs.models = append(obs.models, map[string]any{"name": m.ID, "size": 0, "size_vram": 0, "expires_at": nil, "digest": nil, "details": map[string]string{"backend": "vllm"}})
+					}
 				}
-			}
-			raw, _ = localGet(ctx, ep.port, http.MethodGet, "/metrics", 5*time.Second)
-			obs.metrics, obs.counters = vllmMetrics(string(raw))
+			})
+			probes.Go(func() {
+				raw, _ := localGet(ctx, ep.port, http.MethodGet, "/metrics", 5*time.Second)
+				obs.metrics, obs.counters = vllmMetrics(string(raw))
+			})
 			var sleepProbe error
 			var sleep struct {
 				Sleeping *bool `json:"is_sleeping"`
 			}
 			if ep.sleep {
-				raw, sleepProbe = localGet(ctx, ep.port, http.MethodGet, "/is_sleeping", 5*time.Second)
-				_ = json.Unmarshal(raw, &sleep)
+				probes.Go(func() {
+					raw, err := localGet(ctx, ep.port, http.MethodGet, "/is_sleeping", 5*time.Second)
+					sleepProbe = err
+					_ = json.Unmarshal(raw, &sleep)
+				})
 			}
+			probes.Wait()
 			<-procDone
 			obs.usage = device.ProcessMemory(ep.pid, processes)
 			e.mu.Lock()

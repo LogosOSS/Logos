@@ -336,4 +336,4 @@ FROM python-worker AS go-worker
 COPY --from=control-build /worker /usr/local/bin/logos-worker
 CMD ["/usr/local/bin/logos-worker"]
 
-FROM python-worker AS production
+FROM go-worker AS production
