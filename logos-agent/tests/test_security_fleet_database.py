@@ -1821,3 +1821,207 @@ async def test_reported_exposure_requeues_the_pair_and_new_peers_do_too(database
     evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
     networks = evidence["subjects"][0]["hosts"][0]["containers"][0]["networks"]
     assert networks == [{"name": "app_default", "peers": ["app-web-1", "app-worker-1"], "unknown_peers": 1}]
+
+
+# --- standing facts ---
+
+from app import security_fleet_notes  # noqa: E402
+from app.security_fleet_models import NoteInput  # noqa: E402
+
+NOTE = "The database publishes no port and only the application connects."
+
+
+async def test_note_schema_enforces_a_coherent_scope(database):
+    insert = (
+        "INSERT INTO security_fleet_notes ({columns}, fact, created_by, updated_by) VALUES ({values}, 'f', 'a', 'a')"
+    )
+    for columns, values in (
+        ("compose_service", "'db'"),
+        ("group_name", "'cluster'"),
+        ("host_key, compose_service", "'a.example.org', 'db'"),
+    ):
+        await rejected(database, insert.format(columns=columns, values=values))
+
+
+async def test_notes_reach_the_evidence_of_matching_pairs_only(database):
+    hosts = [ok("a.example.org", IMG), ok("b.example.org", IMG2)]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG, IMG2)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report(IMG2, vuln("CVE-2026-0002", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    override = {"rating": "low", "reason": "Mitigated by the edge proxy configuration.", "by": "admin"}
+    await rate(database, "CVE-2026-0001", "urgent", override)
+    await rate(database, "CVE-2026-0002", "urgent")
+    before = await assessments(database)
+
+    created = await security_fleet_notes.create(NoteInput(host="A.example.org", fact=NOTE), "admin")
+    assert (created["host"], created["created_by"], created["updated_by"]) == ("a.example.org", "admin", "admin")
+    assert created["hosts"] == ["a.example.org"]
+
+    after = await assessments(database)
+    assert after["CVE-2026-0001"].status == "queued" and after["CVE-2026-0001"].override is None
+    assert after["CVE-2026-0002"].evidence_fingerprint == before["CVE-2026-0002"].evidence_fingerprint
+    assert after["CVE-2026-0002"].status == "rated"
+    evidence = await pair_evidence("CVE-2026-0001", "libc", "1.0")
+    assert evidence["notes"] == [
+        {"id": created["id"], "fact": NOTE, "scope": {"host": "a.example.org"}, "hosts": ["a.example.org"]}
+    ]
+    assert "notes" not in await pair_evidence("CVE-2026-0002", "libc", "1.0")
+
+
+async def test_editing_and_deleting_a_note_requeue_its_pairs(database):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await security_fleet.sync_assessments()
+    await rate(database, "CVE-2026-0001", "urgent")
+    original = (await assessments(database))["CVE-2026-0001"].evidence_fingerprint
+
+    note = await security_fleet_notes.create(NoteInput(image="registry.example.org/app0:2", fact=NOTE), "admin")
+    assert note["image"] == "registry.example.org/app0"
+    with_note = (await assessments(database))["CVE-2026-0001"].evidence_fingerprint
+    assert with_note != original
+    await rate(database, "CVE-2026-0001", "low")
+
+    edited = await security_fleet_notes.update(
+        note["id"], NoteInput(image="registry.example.org/app0", fact=NOTE + " Checked."), "second"
+    )
+    assert (edited["created_by"], edited["updated_by"]) == ("admin", "second")
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.status == "queued" and row.evidence_fingerprint not in (original, with_note)
+
+    assert await security_fleet_notes.delete(note["id"]) is True
+    assert (await assessments(database))["CVE-2026-0001"].evidence_fingerprint == original
+    assert await security_fleet_notes.delete(note["id"]) is False
+    assert await security_fleet_notes.update(note["id"], NoteInput(host="a.example.org", fact=NOTE), "x") is None
+
+
+async def test_note_listing_shows_the_hosts_each_note_matches(database):
+    hosts = [
+        ok("a.example.org", IMG, groups={"cluster": "cluster-a"}),
+        ok("b.example.org", groups={"cluster": "cluster-b"}),
+        ok("gone.example.org", IMG),
+    ]
+    await security_fleet.ingest_inventory(snapshot(hosts, images=scanned(IMG)), "t")
+    await security_fleet.ingest_inventory(snapshot(hosts[:2], at=T0 + timedelta(hours=1)), "t")
+    for body in (
+        NoteInput(group_name="cluster", group_value="cluster-b", fact=NOTE),
+        NoteInput(image="registry.example.org/app0", fact=NOTE),
+        NoteInput(compose_project="nowhere", fact=NOTE),
+    ):
+        await security_fleet_notes.create(body, "admin")
+    listing = await security_fleet_notes.listing()
+    assert [n["hosts"] for n in listing] == [["b.example.org"], ["a.example.org"], []]
+
+
+async def test_note_limit(database, monkeypatch):
+    monkeypatch.setattr(security_fleet_notes, "MAX_NOTES", 1)
+    await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    with pytest.raises(security_fleet_notes.TooManyNotes):
+        await security_fleet_notes.create(NoteInput(host="b.example.org", fact=NOTE), "admin")
+
+
+async def test_note_routes(database):
+    admin = auth.Principal("admin-subject", "admin", frozenset({"logos_admin"}))
+    main.app.dependency_overrides[auth.current_principal] = lambda: admin
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+            created = await client.post("/security/fleet/notes", json={"compose_project": "app", "fact": NOTE})
+            assert created.status_code == 201 and created.json()["created_by"] == "admin"
+            note_id = created.json()["id"]
+            assert (await client.post("/security/fleet/notes", json={"fact": NOTE})).status_code == 422
+            changed = await client.put(f"/security/fleet/notes/{note_id}", json={"host": "a.example.org", "fact": NOTE})
+            assert changed.json()["host"] == "a.example.org" and changed.json()["compose_project"] is None
+            assert changed.json()["hosts"] == []
+            listing = (await client.get("/security/fleet/notes")).json()
+            assert [(n["id"], n["hosts"]) for n in listing] == [(note_id, [])]
+            assert (
+                await client.put("/security/fleet/notes/999", json={"host": "a.example.org", "fact": NOTE})
+            ).status_code == 404
+            assert (await client.delete(f"/security/fleet/notes/{note_id}")).status_code == 200
+            assert (await client.delete(f"/security/fleet/notes/{note_id}")).status_code == 404
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+async def test_container_scoped_note_never_reaches_host_package_pairs(database):
+    host = ok("a.example.org", IMG, packages={"openssl": "3.0.0"})
+    await security_fleet.ingest_inventory(snapshot([host], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    await report("a.example.org", vuln("CVE-2026-0002", "CRITICAL", package="openssl", installed="3.0.0"), kind="host")
+    await security_fleet_notes.create(NoteInput(image="registry.example.org/app0", fact=NOTE), "admin")
+    assert [n["scope"] for n in (await pair_evidence("CVE-2026-0001", "libc", "1.0"))["notes"]] == [
+        {"image": "registry.example.org/app0"}
+    ]
+    assert "notes" not in await pair_evidence("CVE-2026-0002", "openssl", "3.0.0")
+
+
+async def test_note_is_kept_and_returned_when_the_sync_after_it_fails(database, monkeypatch, caplog):
+    async def broken():
+        raise RuntimeError("sync failed")
+
+    monkeypatch.setattr(security_fleet, "sync_assessments", broken)
+    with caplog.at_level("ERROR", logger="app.security_fleet_notes"):
+        created = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    assert created["fact"] == NOTE
+    assert [n["id"] for n in await security_fleet_notes.listing()] == [created["id"]]
+    assert "next security poll" in caplog.text
+
+
+async def test_facts_on_one_host_stay_within_the_budget(database, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", 2 * len(NOTE.encode()) + 10)
+    first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    await security_fleet_notes.create(NoteInput(compose_project="nowhere", fact=NOTE), "admin")
+    await security_fleet_notes.create(NoteInput(image="registry.example.org/app0", fact=NOTE), "admin")
+    third = NoteInput(group_name="cluster", group_value="none", host="a.example.org", fact=NOTE)
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    longer = NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 20)
+    with pytest.raises(security_fleet_notes.OverBudget):
+        await security_fleet_notes.update(first["id"], longer, "admin")
+    # A scope that matches no present host adds nothing to a host's load.
+    await security_fleet_notes.create(third, "admin")
+    # Rejected changes are rolled back.
+    assert [n["fact"] for n in await security_fleet_notes.listing()] == [NOTE] * 4
+
+
+async def test_notes_beyond_the_task_cap_are_left_out_largest_first(database, fleet_settings, monkeypatch):
+    await security_fleet.ingest_inventory(snapshot([ok("a.example.org", IMG)], images=scanned(IMG)), "t")
+    await report(IMG, vuln("CVE-2026-0001", "CRITICAL"))
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", 100_000)
+    small = "Only the application connects to this database container."
+    large = "L" * 1_900 + " Only the application connects to this database."
+    for fact in (small, large, small + " Checked twice."):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=fact), "admin")
+    # Room for the pair and both small notes, but not for the large one as well.
+    monkeypatch.setattr(security_fleet_assess, "TASK_LIMIT", len(security_fleet_assess.FLEET_ANALYZE) + 2_000)
+    await queue_all()
+    row = (await assessments(database))["CVE-2026-0001"]
+    assert row.status == "analyzing"
+    # The claim fingerprints the whole evidence, so the pair is not queued again for the left-out note.
+    assert row.claimed_fingerprint == row.evidence_fingerprint
+    (session,) = await fleet_sessions(database)
+    assert len(session.task.encode()) <= security_fleet_assess.TASK_LIMIT
+    snapshot_part = json.loads(session.task.split(security_fleet_assess.SNAPSHOT)[1])
+    assert [n["fact"] for n in snapshot_part["notes"]] == [small, small + " Checked twice."]
+    assert snapshot_part["assessments"][0]["omitted_notes"] == 1
+    assert (row.id, "analyzing", {"session_id": session.id, "omitted_notes": 1}) in await fleet_events(database)
+
+
+async def test_a_host_over_the_budget_blocks_only_changes_that_add_to_it(database, monkeypatch):
+    await security_fleet.ingest_inventory(
+        snapshot([ok("a.example.org", IMG), ok("b.example.org")], images=scanned(IMG)), "t"
+    )
+    first = await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " " + "x" * 40), "admin")
+    await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE), "admin")
+    # The budget shrinks below what a.example.org already holds.
+    monkeypatch.setattr(security_fleet_notes, "HOST_BUDGET", len(NOTE.encode()) + 10)
+    assert (await security_fleet_notes.create(NoteInput(host="b.example.org", fact=NOTE), "admin"))["hosts"] == [
+        "b.example.org"
+    ]
+    shorter = await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " x"), "admin")
+    assert shorter["fact"] == NOTE + " x"
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.update(first["id"], NoteInput(host="a.example.org", fact=NOTE + " xx"), "admin")
+    with pytest.raises(security_fleet_notes.OverBudget, match="a.example.org"):
+        await security_fleet_notes.create(NoteInput(host="a.example.org", fact=NOTE + " Again."), "admin")

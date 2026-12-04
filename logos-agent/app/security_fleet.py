@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from . import db
+from . import db, security_fleet_notes
 from .config import SEVERITY_NAMES, settings
 from .security_fleet_models import AnswerInput, FleetHost, InventoryInput, OverrideInput
 
@@ -682,6 +682,7 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
             {"target": f["target"], "fixed_version": f["fixed_version"], "severity": f["severity"]}
         )
 
+    matcher = security_fleet_notes.Matcher(await security_fleet_notes.stored(conn))
     evidence = {}
     for key in keys:
         listed = sorted(subjects[key].values(), key=lambda s: (s["kind"], s["key"]))
@@ -696,6 +697,10 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
             "subjects": listed,
             "answers": _answers(answers.get(key)),
         }
+        # Present only when a note matches, so a pair without notes keeps its fingerprint.
+        matched = matcher.for_subjects(listed)
+        if matched:
+            evidence[key]["notes"] = matched
     return evidence
 
 

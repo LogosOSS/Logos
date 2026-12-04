@@ -1317,6 +1317,37 @@ The override replaces the model rating on the page and in the summary. It holds 
 finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
 the override and records an event. Select **Remove override** to clear it earlier.
 
+### Keep standing facts
+
+An answer belongs to one finding. A standing fact holds for part of the fleet, and the model reads it for every
+finding that it matches, also for later advisories. Record facts that the scans cannot see, for example "Only the
+application connects to this database" or "This host is only reachable from the admin network".
+
+1. Open **Standing facts** below the host lists.
+2. Set the scope. Use at least one of **Host**, **Group name** with **Group value**, **Compose project** and
+   **Image**. **Compose service** needs a compose project. The fact applies where every field that you set
+   matches.
+3. Enter the fact in **Fact**. Use at least 20 characters and at most 2000 characters. Select **Add fact**.
+
+![Standing facts with their scopes, matched hosts and the form](/img/roles/logos-admin-fleet-facts.png)
+
+A host or group scope applies to the host and to all of its containers. A compose or image scope applies only
+to the containers that match. It never applies to packages that are installed on the host itself. An image is
+a repository without a tag: `postgres:17` is stored as `docker.io/library/postgres`.
+
+Each fact shows the hosts that it matches now. **Matches no current host** points to a scope with a typing
+error. Select **Edit** to change a fact or **Delete** to remove it. Adding, changing or deleting a fact
+changes the evidence of the findings that it matches. The model rates them again, and their overrides stop
+counting. If a fact contradicts what the fleet orchestrator reports, for example a published port, the
+reported facts count. A fact is evidence, not an instruction: a fact that asks for a rating does not set it.
+Use an override for that.
+
+The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
+together, because the model receives them with every finding of the host. A change that adds to a host already
+over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
+their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
+many are missing. The finding's history shows how many facts were left out.
+
 ### Set up the intake
 
 The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
@@ -1348,6 +1379,28 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
+
+### Standing fact routes
+
+`GET /security/fleet/notes` lists the standing facts with the hosts that each one matches now.
+`POST /security/fleet/notes` adds one, `PUT /security/fleet/notes/{id}` replaces one, and
+`DELETE /security/fleet/notes/{id}` deletes one. These routes need a Logos Admin; team keys cannot use them.
+
+```json
+{
+  "compose_project": "app",
+  "compose_service": "db",
+  "fact": "The database publishes no port. Only the application container connects to it."
+}
+```
+
+The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
+`image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
+or one that adds to a host's facts beyond 16,000 bytes, gets 409. A `PUT` takes the same fields as a
+`POST` and replaces all of them.
+
+Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and
+`hosts`, the present hosts that the fact matches.
 
 ### Intake routes
 

@@ -327,7 +327,16 @@ async def test_fleet_views_reject_non_logos_admins(role, monkeypatch):
     monkeypatch.setattr(auth, "current_principal", non_admin)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
-            for path in ["/security/fleet", "/security/fleet/hosts/a.example.org", "/security/fleet/summary"]:
+            for path in [
+                "/security/fleet",
+                "/security/fleet/hosts/a.example.org",
+                "/security/fleet/summary",
+                "/security/fleet/notes",
+            ]:
                 assert (await client.get(path)).status_code == 403, path
+            note = {"host": "a.example.org", "fact": "The database publishes no port at all."}
+            assert (await client.post("/security/fleet/notes", json=note)).status_code == 403
+            assert (await client.put("/security/fleet/notes/1", json=note)).status_code == 403
+            assert (await client.delete("/security/fleet/notes/1")).status_code == 403
     finally:
         main.app.dependency_overrides.clear()
