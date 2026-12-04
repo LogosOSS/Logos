@@ -40,12 +40,38 @@
           @if (row.lengthWarnings) {
             <p>Answer length warning · {{ row.lengthWarnings }} of {{ row.run.sample_size }} responses differed in length by more than 20%.</p>
           }
+          @if (row.run.metrics.coding_quality; as quality) {
+            <p>Coding checks · {{ quality.passed_cases }} of {{ quality.total_cases }} test cases passed across {{ quality.checked_requests }} requests.</p>
+          }
         </div>
+        @if (row.recheck; as repeat) {
+          <div class="benchmark-detail-group">
+            <h4>Latency recheck</h4>
+            @if (repeat.repeat_baseline?.median_latency_ms != null || repeat.repeat_baseline?.p95_latency_ms != null) {
+              <p>Repeat baseline · Median {{ row.repeatMedian[0] }} · p95 {{ row.repeatP95[0] }}</p>
+            }
+            @if (repeat.baseline_median_spread_ms != null || repeat.baseline_p95_spread_ms != null) {
+              <p>Difference between baseline runs · Median {{ row.medianSpread }} · p95 {{ row.p95Spread }}</p>
+            }
+            @if (repeat.repeat_candidate?.median_latency_ms != null || repeat.repeat_candidate?.p95_latency_ms != null) {
+              <p>Repeat candidate · Median {{ row.repeatMedian[1] }} · p95 {{ row.repeatP95[1] }}</p>
+            }
+            @if (repeat.repeat_passed === true) {
+              <p>The repeat passed the checks against the repeat baseline. Automatic adoption requires a separate confirmation.</p>
+            } @else if (repeat.repeat_passed === false) {
+              <p>The repeat failed the checks against the repeat baseline.</p>
+            } @else {
+              <p>{{ repeat.reason || 'No complete recheck result recorded.' }}</p>
+            }
+            @for (issue of row.repeatIssues; track issue) { <p>{{ issue }}</p> }
+          </div>
+        }
         <div class="benchmark-detail-group">
           <h4>{{ row.isBaseline ? 'Baseline settings' : 'Changed parameters' }}</h4>
           @switch (row.selectionSource) {
             @case ('agent') { <p>Suggested by the Agent model</p> }
             @case ('rule') { <p>Selected by tuning rules</p> }
+            @case ('refinement') { <p>Midpoint between the baseline and a faster trial with a higher p95.</p> }
             @case ('confirmation') { <p>Repeat of the leading configuration</p> }
           }
           @for (change of row.changes; track change) { <p>{{ change }}</p> }
@@ -182,7 +208,7 @@
         </li>
         <li>
           <i class="pi pi-shield" aria-hidden="true"></i>
-          <div><strong>Complete responses</strong><p>All requests must succeed. Saved requests must also match their baseline finish reasons. An answer length change over 20% triggers a warning. Answer correctness is not assessed.</p></div>
+          <div><strong>Complete responses</strong><p>All requests must succeed. Saved requests must match their baseline finish reasons. An answer length change over 20% triggers a warning. For workloads with coding checks, every test case passed by the baseline must also pass.</p></div>
         </li>
         <li>
           <i class="pi pi-chart-line" aria-hidden="true"></i>

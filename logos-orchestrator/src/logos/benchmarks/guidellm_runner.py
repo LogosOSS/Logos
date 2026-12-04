@@ -18,14 +18,24 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from logos.benchmarks.coding_quality import workload_checks
 from logos.benchmarks.configuration import (
     REPORTED_CACHE_DTYPES,
     BenchmarkSettings,
     ServingOverrides,
     canonical_speculative_config,
 )
-from logos.benchmarks.nightly import NIGHTLY_CONTEXT, NIGHTLY_GPU_BUDGET_REASON, PROGRESS, NightlyCapacityDeferred
+from logos.benchmarks.nightly import (
+    NIGHTLY_CONTEXT,
+    NIGHTLY_GPU_BUDGET_REASON,
+    NIGHTLY_JOB_KIND,
+    P95_RECHECK_JOBS,
+    P95_RECHECK_RESULT,
+    PROGRESS,
+    NightlyCapacityDeferred,
+)
 from logos.benchmarks.nightly_store import write_progress
+from logos.benchmarks.optimization import median_latency, p95_latency
 
 DATASET = "openai/gsm8k"
 _SECRET_KEYS = {"api_key", "apikey", "authorization", "password", "secret", "token"}
@@ -590,6 +600,8 @@ async def run_benchmark_job(
                 summary["configuration"]["workload"] = {
                     key: snapshot[key] for key in ("id", "name", "provenance", "request_count")
                 }
+                if checks := workload_checks(snapshot):
+                    summary["configuration"]["workload"]["coding_checks"] = checks
                 if snapshot.get("created_at"):
                     created = snapshot["created_at"]
                     summary["configuration"]["workload"]["created_at"] = (
@@ -600,6 +612,23 @@ async def run_benchmark_job(
             settings.serving_overrides.model_dump(exclude_none=True)
         )
         with DBManager() as db:
+            if (kind := NIGHTLY_JOB_KIND.get()) in P95_RECHECK_JOBS:
+                diagnostic = P95_RECHECK_RESULT.get()
+                if diagnostic is None or snapshot is None:
+                    raise RuntimeError("The p95 diagnostic requires its frozen workload and scheduler context")
+                db.update_job_status(
+                    job_id,
+                    JobStatus.SUCCESS.value,
+                    result_payload={
+                        "stage": "completed",
+                        "diagnostic": kind,
+                        "workload_id": snapshot["id"],
+                        "median_latency_ms": median_latency(summary),
+                        "p95_latency_ms": p95_latency(summary),
+                    },
+                )
+                diagnostic.update(summary)
+                return None
             benchmark_id = db.insert_model_provider_benchmark(**summary)
             db.update_job_status(
                 job_id,

@@ -317,6 +317,12 @@ Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
+For a workload with coding checks, the trial must pass each test case that the baseline passed.
+Open a faster trial that narrowly missed the p95 limit. If Logos repeated it, read **Latency recheck**.
+Compare the two baseline measurements and the repeated candidate. The original adoption decision remains visible above the recheck.
+
+![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
+
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.

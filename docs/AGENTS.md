@@ -309,6 +309,13 @@ This example worker supplies telemetry for **Docs Local Worker** and
 the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
 The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
+To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the documentation container:
+
+```bash
+docker exec -i -e LOGOS_DOCS_LATENCY_RECHECK=true doks-orchestrator python - < docs/seed/request-workload-example.py
+```
+
+The first candidate has a higher p95. Its repeat passes the checks against the repeat baseline.
 For the completed notification and its linked variants, add the optional example after the workload seed:
 
 ```bash
@@ -377,6 +384,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-latency-recheck.png` | `tobias.wasner` | **Latency recheck** in the candidate dialog after the optional workload seed | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-saved-requests.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — manual benchmark with a saved request dataset | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-frozen-batch.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — frozen request batch plan and fixed settings | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-status.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — illustrative running batch status with progress and stop action | `roles/logos-admin.md#model-benchmarks` |

@@ -22,6 +22,31 @@ function run(id: number, rate: number, baseline?: number, pair = 1): ModelProvid
 }
 
 describe('Benchmark result baseline', () => {
+  it('distinguishes a successful diagnostic repeat from production adoption and shows recorded coding checks', async () => {
+    const baseline = run(1, 50, 1), trial = run(2, 55, 1);
+    Object.assign(trial.configuration['nightly'] as object, {
+      selection_policy: 'end_to_end_latency_v1', eligible_for_selection: false,
+      selection_issues: ['p95 request latency increased from 64000 to 65000 ms'],
+      p95_recheck: {
+        status: 'completed', repeat_baseline: { median_latency_ms: 35500, p95_latency_ms: 65000 },
+        repeat_candidate: { median_latency_ms: 34900, p95_latency_ms: 64990 },
+        baseline_median_spread_ms: 200, baseline_p95_spread_ms: 1000, repeat_passed: true,
+      },
+    });
+    trial.metrics.coding_quality = { passed_cases: 5, total_cases: 6, checked_requests: 2 };
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    fixture.componentRef.setInput('runs', [baseline, trial]);
+    fixture.componentRef.setInput('selectedRunId', 2);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('5 of 6 test cases passed');
+    expect(dialog.textContent).toContain('Difference between baseline runs · Median 200 ms · p95 1 s');
+    expect(dialog.textContent).toContain('64.99 s');
+    expect(dialog.textContent).toContain('The repeat passed');
+    expect(dialog.textContent).toContain('Not eligible for automatic adoption');
+  });
+
   it('groups by the frozen dataset identity across references and keeps names readable', () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const first = run(1, 40), later = run(2, 50), other = run(3, 30);
@@ -376,6 +401,12 @@ describe('Nightly progress', () => {
       id: 'coding', request_count: 50, name: 'Qwen coding pilot · 50 realistic coding conversations · v3', created_at: '2026-11-12T04:00:00Z',
     } } };
     expect(benchmarkProgress([withoutSuffix])[0].context).toBe(series.context);
+    const qualityPilot = { ...runs[0], sample_size: 52,
+      metrics: { ...runs[0].metrics, request_totals: { successful: 52, total: 52, errored: 0, incomplete: 0 } },
+      configuration: { ...runs[0].configuration, workload: {
+      id: 'checked-coding', request_count: 52, name: 'Qwen coding pilot · 50 conversations + 2 SQL checks · v4',
+    } } };
+    expect(benchmarkProgress([qualityPilot])[0].context).toBe('Qwen coding pilot v4 · 52 coding requests per run · 4 concurrent');
     const generic = { ...runs[0], configuration: { ...runs[0].configuration, workload: {
       id: 'demo', request_count: 50, name: 'Coding pilot', created_at: '2026-11-30T04:00:00Z',
     } } };
@@ -482,7 +513,7 @@ describe('Nightly progress', () => {
     expect([...checks.querySelectorAll('.timeline-policy__checks strong')].map(label => label.textContent))
       .toEqual(['Matched baseline', 'Complete responses', 'Faster responses']);
     expect(checks.textContent).toContain('over 20% triggers a warning');
-    expect(checks.textContent).toContain('Answer correctness is not assessed');
+    expect(checks.textContent).toContain('every test case passed by the baseline must also pass');
     expect(checks.textContent).toContain('p95) must stay at or below baseline');
   });
 

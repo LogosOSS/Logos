@@ -58,6 +58,7 @@ public interface ModelProviderRepository extends JpaRepository<ModelProvider, In
                (CASE WHEN :summaryOnly THEN
                    jsonb_strip_nulls(jsonb_build_object(
                        'request_totals', b.metrics -> 'request_totals',
+                       'coding_quality', b.metrics -> 'coding_quality',
                        'aggregate_output_tokens_per_second', b.metrics -> 'aggregate_output_tokens_per_second'
                    )) || COALESCE((
                        SELECT jsonb_object_agg(metric, jsonb_build_object('successful', jsonb_strip_nulls(

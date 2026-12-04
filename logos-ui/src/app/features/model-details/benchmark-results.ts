@@ -1,7 +1,7 @@
 import { afterNextRender, inject, Injector, LOCALE_ID, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
 import { DatePipe, DecimalPipe, formatNumber } from '@angular/common';
 import { RouterLink } from '@angular/router';
-import { benchmarkDurationPair } from '../../shared/utils/benchmark-duration';
+import { benchmarkDurationPair, formatBenchmarkDuration, formatBenchmarkIssue } from '../../shared/utils/benchmark-duration';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { benchmarkConfigurationItems, benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
@@ -54,7 +54,14 @@ export class BenchmarkResults {
     const variants = row.isBaseline ? this.rows().filter(trial => trial.baselineId === row.runId
       && trial.isNightlyTrial && !trial.isConfirmation && !trial.confirmsId
       && trial.run.model_provider_id === row.run.model_provider_id).sort((a, b) => a.runId - b.runId) : [];
-    return { ...row, metrics, variants, confirmationId: confirmation?.id };
+    const repeat = row.recheck;
+    const repeatMedian = benchmarkDurationPair(repeat?.repeat_baseline?.median_latency_ms, repeat?.repeat_candidate?.median_latency_ms);
+    const repeatP95 = benchmarkDurationPair(repeat?.repeat_baseline?.p95_latency_ms, repeat?.repeat_candidate?.p95_latency_ms);
+    return { ...row, metrics, variants, confirmationId: confirmation?.id, repeatMedian, repeatP95,
+      medianSpread: formatBenchmarkDuration(repeat?.baseline_median_spread_ms),
+      p95Spread: formatBenchmarkDuration(repeat?.baseline_p95_spread_ms),
+      repeatIssues: repeat?.repeat_issues?.map(formatBenchmarkIssue),
+    };
   });
   private readonly timelineScroll = viewChild<ElementRef<HTMLElement>>('timelineScroll');
   readonly progress = computed(() => benchmarkProgress(this.runs(), this.locale));

@@ -100,7 +100,7 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[], local
     const fullDataset = benchmarkDatasetLabel(reference);
     const frozen = /\s*·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
     const name = frozen ? fullDataset.slice(0, frozen.index).trim() : fullDataset;
-    const pilot = /^Qwen coding pilot\s*·\s*\d+ realistic coding conversations\s*·\s*(v\d+)$/i.exec(name);
+    const pilot = /^Qwen coding pilot\s*·[^·]+·\s*(v\d+)$/i.exec(name);
     const dataset = pilot ? `Qwen coding pilot ${pilot[1]}` : name;
     const count = sampleSizes.size === 1 ? `${reference.sample_size} ${pilot ? 'coding requests' : 'requests'} per run` : null;
     const load = concurrency.size === 1 ? `${[...concurrency][0]} concurrent` : null;

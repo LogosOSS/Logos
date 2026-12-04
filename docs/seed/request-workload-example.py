@@ -106,6 +106,9 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
         earlier = {**production, "max_model_len": 32768}
         series = context(recent, runtime, workload, {})["series_key"]
         earlier_series = context(earlier, runtime, workload, {})["series_key"]
+        recheck_id = None
+        if os.environ.get("LOGOS_DOCS_LATENCY_RECHECK") == "true":
+            recheck_id = next(run["id"] for run in runs if run["configuration"]["nightly"].get("parameters"))
         for run in runs:
             configuration = run["configuration"]
             configuration.update(
@@ -135,6 +138,31 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             if is_trial:
                 median, p95 = (680, 900) if run["id"] == runs[-1]["id"] else (720, 950)
                 nightly["selection_source"] = "agent"
+            if nightly.pop("p95_recheck", None):
+                nightly.pop("selection_issues", None)
+            if run["id"] == recheck_id:
+                # The original candidate missed the strict p95 gate by 4%. Only its diagnostic repeat passes.
+                p95 = 1040
+                nightly.update(
+                    eligible_for_selection=False,
+                    selection_issues=["p95 request latency increased from 1000 to 1040 ms"],
+                    p95_recheck={
+                        "status": "completed",
+                        "baseline_id": nightly["baseline_id"],
+                        "candidate_id": run["id"],
+                        "workload_id": workload["id"],
+                        "original_baseline": {"median_latency_ms": 800, "p95_latency_ms": 1000},
+                        "original_candidate": {"median_latency_ms": median, "p95_latency_ms": p95},
+                        "repeat_baseline": {"median_latency_ms": 820, "p95_latency_ms": 1050},
+                        "repeat_candidate": {"median_latency_ms": 710, "p95_latency_ms": 980},
+                        "baseline_median_spread_ms": 20,
+                        "baseline_p95_spread_ms": 50,
+                        "baseline_median_spread_percent": 2.5,
+                        "baseline_p95_spread_percent": 5,
+                        "repeat_passed": True,
+                        "repeat_issues": [],
+                    },
+                )
             nightly["length_mismatches"] = int(is_trial)
             metrics["replay_samples"] = [
                 {

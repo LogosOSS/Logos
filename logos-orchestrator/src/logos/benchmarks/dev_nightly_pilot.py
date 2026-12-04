@@ -1,11 +1,14 @@
 """Install the synthetic coding conversations on the Dev nightly schedule."""
 
+import argparse
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from sqlalchemy import text
 
 from logos.benchmarks import nightly_store, recent_requests, workloads
+from logos.benchmarks.coding_quality import CURSOR, PARTS, PROMPTS
 from logos.dbutils.dbmanager import DBManager
 
 MODEL_NAME = "Qwen/Qwen2.5-Coder-14B-Instruct-AWQ"
@@ -19,8 +22,16 @@ NAME = "Qwen coding pilot · 50 realistic coding conversations · v3"
 WORKLOAD_PATH = Path(__file__).with_name("dev_coding_workload.json")
 
 
-def build_workload(model_id):
+def build_workload(model_id, *, functional_checks=False):
     """Freeze supplied code, incident context and follow-ups without real production data."""
+    requests = json.loads(WORKLOAD_PATH.read_text(encoding="utf-8"))
+    if functional_checks:
+        by_id = {entry["id"]: entry for entry in requests}
+        for source_id, new_id, task in ((13, 51, CURSOR), (35, 52, PARTS)):
+            followup = deepcopy(by_id[source_id]["body"])
+            followup["messages"][-1] = {"role": "user", "content": PROMPTS[task]}
+            followup["seed"] = new_id
+            requests.append({"id": new_id, "body": followup})
     rows = [
         {
             "id": request["id"],
@@ -30,9 +41,10 @@ def build_workload(model_id):
             "result_status": "success",
             "input_payload": request["body"],
         }
-        for request in json.loads(WORKLOAD_PATH.read_text(encoding="utf-8"))
+        for request in requests
     ]
-    return workloads.build_snapshot(rows, NAME, "synthetic")
+    name = "Qwen coding pilot · 50 conversations + 2 SQL checks · v4" if functional_checks else NAME
+    return workloads.build_snapshot(rows, name, "synthetic")
 
 
 def install():
@@ -70,5 +82,22 @@ def install():
     )
 
 
+def save_quality_workload():
+    """Publish a selectable dataset without reading or changing the active schedule."""
+    with DBManager() as db:
+        model_id = db.session.execute(
+            text("SELECT id FROM models WHERE name=:model"), {"model": MODEL_NAME}
+        ).scalar_one()
+        snapshot = build_workload(model_id, functional_checks=True)
+        workloads.save_snapshot(db, snapshot)
+        db.session.commit()
+    print(f"Saved {snapshot['name']} ({snapshot['id']}). Select it in the benchmark schedule to use it.")
+
+
 if __name__ == "__main__":
-    install()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--save-quality-workload", action="store_true", help=save_quality_workload.__doc__)
+    if parser.parse_args().save_quality_workload:
+        save_quality_workload()
+    else:
+        install()

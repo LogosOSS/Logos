@@ -15,6 +15,10 @@ on:
         type: boolean
         description: "Select the fixed-size coding workload on the Dev nightly schedule"
         default: false
+      save-quality-workload:
+        type: boolean
+        description: "Register the coding workload with functional checks in the Dev dataset picker"
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -297,6 +301,7 @@ jobs:
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
           INSTALL_CODING_PILOT: ${{ inputs.install-coding-pilot && matrix.environment == 'Dev' }}
+          SAVE_QUALITY_WORKLOAD: ${{ inputs.save-quality-workload && matrix.environment == 'Dev' }}
         with:
           host: ${{ vars.VM_HOST }}
           username: ${{ vars.VM_USERNAME }}
@@ -305,7 +310,7 @@ jobs:
           proxy_username: ${{ vars.DEPLOYMENT_GATEWAY_USER }}
           proxy_key: ${{ secrets.DEPLOYMENT_GATEWAY_SSH_KEY }}
           proxy_port: ${{ vars.DEPLOYMENT_GATEWAY_PORT }}
-          envs: INSTALL_CODING_PILOT
+          envs: INSTALL_CODING_PILOT,SAVE_QUALITY_WORKLOAD
           script: |
             set -e
             # Scale logos-webservice from the node's .env without sourcing it
@@ -341,6 +346,9 @@ jobs:
             fi
             if [ "$INSTALL_CODING_PILOT" = true ]; then
               docker exec logos-orchestrator python -m logos.benchmarks.dev_nightly_pilot
+            fi
+            if [ "$SAVE_QUALITY_WORKLOAD" = true ]; then
+              docker exec logos-orchestrator python -m logos.benchmarks.dev_nightly_pilot --save-quality-workload
             fi
 
       # Skipped under the node manager: `prune -af` would delete the previous

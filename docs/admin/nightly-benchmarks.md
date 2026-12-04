@@ -148,6 +148,8 @@ Logos automatically makes these variants available to the scheduler based on the
 
 The scheduler calculates numerical options around the best measured configuration.
 It tests in an untried direction or reduces the step within a measured interval.
+If a faster trial changes one numeric batching limit and narrowly misses the p95 check, Logos records the midpoint.
+If the worker supports that midpoint and has no eligible candidate, Logos can test it in a later trial.
 If the scheduler has multiple options, then it asks `Qwen/Qwen2.5-Coder-14B-Instruct-AWQ` to return one candidate ID through the Logos gateway.
 The scheduler sends the candidate settings, aggregate measurements, GPU limits, and time left.
 The model must be ready on a separate worker and available to the managed Logos agent key.
@@ -261,13 +263,19 @@ The search state and reference persist across application restarts.
 For a saved workload, Logos matches each trial request to its baseline request. Every request must succeed with the expected finish reason.
 A text response with zero output tokens fails the completion check if its baseline produced text.
 A difference in output length of more than 20% raises a warning for that request. The warning alone does not exclude the trial.
-These checks do not score answer correctness.
+Workloads with functional coding checks also compare the results of each test case.
+A trial must preserve every case that the baseline passes. Both runs must record all expected cases.
 
 Logos measures end-to-end response time from the start of each request to its completion.
 The median must decrease. The p95 must stay at or below the p95 of the trial’s baseline.
 Equal medians, a higher p95, or missing latency measurements do not qualify. Output tokens per second describe throughput separately.
 Among eligible trials, Logos prefers the lowest median response time. A new search starts when the selection policy changes.
 Existing runs keep their original decision.
+
+If only the p95 check fails by up to 5%, Logos can repeat the baseline and the candidate on the same frozen workload.
+The pair uses 2 available trial slots. The scheduler reserves time to restore the worker.
+Open the original trial and read **Latency recheck** to compare both repeats and the difference between the baseline measurements.
+The diagnostic result belongs to that trial. Only an eligible trial and its separate confirmation can change live settings.
 
 With a saved request dataset and 1 existing serving replica, Logos repeats the selected trial before automatic adoption.
 Both the trial and its confirmation must pass the completion and latency checks against the same baseline.
@@ -315,7 +323,7 @@ Open **Warnings and exclusions** to see a length warning or the reason Logos exc
 A completed eligible winner is saved before the next trial starts.
 Recovery can apply this saved winner if a later trial is interrupted. Disabling the schedule cancels pending adoption.
 These measurements do not establish statistical significance.
-The Dev coding pilot uses 50 stored synthetic coding conversations with natural output lengths.
+Version 3 of the Dev coding pilot uses 50 stored synthetic coding conversations with natural output lengths.
 Ten scenarios contain code, schemas, incident logs and specific change requests.
 They cover leases, permissions, caching, pagination, streaming, billing, webhooks, uploads, recovery and dependency scheduling.
 Forty requests contain an earlier analysis and a follow-up question. Ten requests start a conversation.
@@ -328,6 +336,12 @@ The model can end each answer naturally. Logos does not force a fixed output len
 The corpus contains no copied production requests.
 This pilot does not reproduce the full production request distribution or guarantee a standard deviation below 2%.
 Use repeated measurements and a separate evaluation dataset before drawing performance conclusions.
+
+Version 4 adds 2 SQLite tasks and checks the answers against 6 test cases after the timed replay.
+The cases check cursor pagination and the order of resumed upload parts on isolated test data.
+On the Dev deployment workflow, select **save-quality-workload** to register version 4 in the dataset picker.
+To register it inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --save-quality-workload`.
+In **Edit schedule**, select the version 4 snapshot and choose **Apply dataset** to start its comparison series.
 
 ## Completion Notifications
 

@@ -42,6 +42,16 @@ export interface SavedNightlyComparison {
   confirms_benchmark_id?: number;
   parameters?: Record<string, unknown>;
   original?: Record<string, unknown>;
+  p95_recheck?: {
+    status: 'started' | 'partial' | 'completed';
+    repeat_baseline?: { median_latency_ms?: number; p95_latency_ms?: number };
+    repeat_candidate?: { median_latency_ms?: number; p95_latency_ms?: number };
+    baseline_median_spread_ms?: number;
+    baseline_p95_spread_ms?: number;
+    repeat_passed?: boolean | null;
+    repeat_issues?: string[];
+    reason?: string;
+  };
 }
 
 export function recordedNightlyChanges(run: ModelProviderBenchmark) {
@@ -82,6 +92,7 @@ export function benchmarkResultRow(run: ModelProviderBenchmark, runs: readonly M
         : typeof value === 'object' ? JSON.stringify(value) : value}`);
   return { run, runId: run.id, measuredFrom: Number.isFinite(measured) ? measured : null,
     before, after, isBaseline, measurement, changes, selectionSource: nightly?.selection_source,
+    recheck: nightly?.p95_recheck,
     historicalPolicy: !!nightly && !nightly.selection_policy && typeof nightly.eligible_for_selection === 'boolean',
     eligible: nightly?.eligible_for_selection,
     isNightlyTrial: !!nightly && !isBaseline,

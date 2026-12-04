@@ -987,6 +987,22 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-benchmark-latency-recheck.png",
+    user: ADMIN,
+    full: true,
+    needs: "LOGOS_DOCS_LATENCY_RECHECK=true request-workload-example.py seed",
+    go: async (p, ids) => {
+      const run = sql(`SELECT b.id FROM model_provider_benchmarks b JOIN model_provider mp ON mp.id = b.model_provider_id
+        WHERE mp.model_id = ${ids.model} AND mp.provider_id = ${ids.worker}
+        AND b.configuration->'metadata'->>'purpose' = 'docs-role-screenshots'
+        AND b.configuration->'nightly'->'p95_recheck'->>'status' = 'completed' ORDER BY b.id LIMIT 1`);
+      if (!run) throw new Error("Apply the latency recheck example first");
+      await resultsView(p, ids, [], `&benchmark=${run}`);
+      await p.getByRole("dialog", { name: `Benchmark #${run}`, exact: true })
+        .getByRole("heading", { name: "Latency recheck", exact: true }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-benchmark-comparison.png",
     user: ADMIN,
     full: true,
