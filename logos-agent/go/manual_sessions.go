@@ -143,10 +143,11 @@ func compatiblePin(ctx context.Context, tx *sql.Tx, s selection, repo *int64, wo
 		return false, nil
 	}
 	var allowed bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM (`+cloudCatalogSQL+`) options(pid,provider,mid,model,url)
+	const authorizedCloudPin = `SELECT EXISTS(SELECT 1 FROM (` + cloudCatalogSQL + `) options(pid,provider,mid,model,url)
  WHERE options.pid=$1 AND options.mid=$2 AND options.model=$3 AND options.url=$4 AND
  ($5::bigint IS NULL OR EXISTS (SELECT 1 FROM team_repositories tr JOIN team_privacy_providers allowed ON tr.team_id=allowed.team_id
- WHERE tr.id=$5 AND (CASE WHEN $6 THEN tr.automatic_workflow_analysis ELSE tr.agent_enabled END) AND allowed.provider_id=options.pid)))`, s.ProviderID, s.ModelID, s.Model, s.base, repo, workflowAnalysis).Scan(&allowed)
+ WHERE tr.id=$5 AND (CASE WHEN $6 THEN tr.automatic_workflow_analysis ELSE tr.agent_enabled END) AND allowed.provider_id=options.pid)))`
+	err := tx.QueryRowContext(ctx, authorizedCloudPin, s.ProviderID, s.ModelID, s.Model, s.base, repo, workflowAnalysis).Scan(&allowed)
 	return allowed, err
 }
 func (d database) queueManual(ctx context.Context, in manualSession, actor string) (int64, error) {

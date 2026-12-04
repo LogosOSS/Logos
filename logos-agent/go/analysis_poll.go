@@ -146,8 +146,9 @@ func (d database) queueAnalysis(ctx context.Context, link analysisLink, target *
 	var slug, repoURL, branch string
 	var team int64
 	var paths []byte
-	err = tx.QueryRowContext(ctx, `SELECT tr.team_id,tr.repo_slug,tr.repo_url,coalesce(nullif(tr.branch,''),'main'),coalesce(to_jsonb(tr.paths),'[]')
-	 FROM team_repositories tr WHERE tr.id=$1 AND `+availableAnalysisLink+` FOR UPDATE`, link.ID).Scan(&team, &slug, &repoURL, &branch, &paths)
+	const lockAnalysisLink = `SELECT tr.team_id,tr.repo_slug,tr.repo_url,coalesce(nullif(tr.branch,''),'main'),coalesce(to_jsonb(tr.paths),'[]')
+	 FROM team_repositories tr WHERE tr.id=$1 AND ` + availableAnalysisLink + ` FOR UPDATE`
+	err = tx.QueryRowContext(ctx, lockAnalysisLink, link.ID).Scan(&team, &slug, &repoURL, &branch, &paths)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
