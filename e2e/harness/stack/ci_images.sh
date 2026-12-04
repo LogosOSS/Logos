@@ -10,13 +10,19 @@ revision="${GITHUB_SHA:?}"
     exit 1
 }
 
-case "${1:-}" in
-    build)
-        cd "$repo"
-        # A single Bake invocation deduplicates the shared Maven stages.
-        COMPOSE_BAKE=true docker compose -p logos-e2e-ci --profile ui \
-            -f e2e/harness/stack/docker-compose.e2e.yaml build migrate logos-gateway logos-webservice
+compose_build() {
+    (cd "$repo" && COMPOSE_BAKE=true docker compose -p logos-e2e-ci --profile ui \
+        -f e2e/harness/stack/docker-compose.e2e.yaml build "$@" migrate logos-gateway logos-webservice)
+}
 
+case "${1:-}" in
+    plan)
+        compose_build --print
+        ;;
+    build|export)
+        if [[ "$1" == build ]]; then
+            compose_build
+        fi
         for component in migrate gateway webservice; do
             service="$component"
             if [[ "$component" != migrate ]]; then
@@ -41,7 +47,7 @@ case "${1:-}" in
         docker image inspect "logos-e2e-${component}:$revision" --format '{{.Id}}'
         ;;
     *)
-        echo "Usage: $0 build | load {migrate|gateway|webservice}" >&2
+        echo "Usage: $0 plan | build | export | load {migrate|gateway|webservice}" >&2
         exit 2
         ;;
 esac
