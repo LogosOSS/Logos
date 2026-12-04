@@ -1,0 +1,53 @@
+{
+  "python": {
+    "events": [
+      "calibration_session_started",
+      "calibration_model_selected",
+      "calibration_model_started",
+      "calibration_model_completed",
+      "calibration_probe_log",
+      "calibration_session_finished",
+      "calibration_session_started",
+      "calibration_model_selected",
+      "calibration_model_started",
+      "calibration_model_cancelled",
+      "calibration_session_cancelled"
+    ],
+    "gpu_count": 1,
+    "measured_tp": 1,
+    "calibrated_footprint_mb": 41461.0,
+    "cpu_seconds_pid1": 1.44,
+    "rss_kib_pid1": 91308,
+    "peak_rss_kib_pid1": 91308,
+    "image_id": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "platform": "arm64",
+    "worker_cpus": "12,13",
+    "fixture_cpus": "10,11"
+  },
+  "go": {
+    "events": [
+      "calibration_session_started",
+      "calibration_model_selected",
+      "calibration_model_started",
+      "calibration_model_completed",
+      "calibration_probe_log",
+      "calibration_session_finished",
+      "calibration_session_started",
+      "calibration_model_selected",
+      "calibration_model_started",
+      "calibration_model_cancelled",
+      "calibration_session_cancelled"
+    ],
+    "gpu_count": 1,
+    "measured_tp": 1,
+    "calibrated_footprint_mb": 41461,
+    "cpu_seconds_pid1": 0.24,
+    "rss_kib_pid1": 14040,
+    "peak_rss_kib_pid1": 14040,
+    "binary_sha256": "d2a950ba57ee51ce99a39bfac8d39016ac9d984eec0b6eb1ce2fa013077fe288",
+    "image_id": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7",
+    "platform": "arm64",
+    "worker_cpus": "12,13",
+    "fixture_cpus": "10,11"
+  }
+}
