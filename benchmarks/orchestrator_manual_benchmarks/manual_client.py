@@ -120,14 +120,25 @@ def run(args):
         assert dataset == "requests/" + work and size == len(rows)
         assert metrics["request_totals"] == {"successful": size, "total": size, "incomplete": 0, "errored": 0}
         assert [x["source_log_id"] for x in metrics["replay_samples"]] == [r["source_log_id"] for r in rows]
-        cur.execute(
-            """SELECT count(*),count(*) FILTER(WHERE api_key_id IS NULL AND team_id IS NULL AND user_id IS NULL
-              AND result_status='success' AND provider_id=%s AND model_id=%s AND environment='model-provider-benchmark')
-              FROM log_entry WHERE benchmark_job_id=%s""",
-            (PROVIDER, model_id, job),
-        )
-        settled, good = cur.fetchone()
-        assert settled == good == 1 + size, (settled, good)
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            cur.execute(
+                """SELECT count(*),count(*) FILTER(WHERE l.api_key_id IS NULL AND l.team_id IS NULL AND l.user_id IS NULL
+                  AND l.result_status='success' AND l.cost_finalized AND l.provider_id=%s AND l.model_id=%s
+                  AND l.environment='model-provider-benchmark'
+                  AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                      WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count>0)
+                  AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                      WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0))
+                  FROM log_entry l WHERE l.benchmark_job_id=%s""",
+                (PROVIDER, model_id, job),
+            )
+            settled, good = cur.fetchone()
+            if settled == good == 1 + size:
+                break
+            time.sleep(0.025)
+        else:
+            raise RuntimeError(f"expected {size + 1} finalized and correctly scoped token receipts, got {good}/{settled}")
         until = time.monotonic() + 5
         while time.monotonic() < until:
             cur.execute("SELECT count(*) FROM maintenance_benchmark WHERE job_id=%s", (job,))
@@ -148,18 +159,9 @@ def run(args):
         else:
             raise RuntimeError("cancelled job retained its worker claim")
         return {
-            "samples_ns": {
-                "hardware_limits": samples,
-                "job_complete": [[0, elapsed_job]],
-                "job_submit": [begin],
-                "job_cancel": [cancel_time],
-            },
-            "elapsed_ns": {
-                "hardware_limits": elapsed,
-                "job_complete": elapsed_job,
-                "job_submit": begin[1],
-                "job_cancel": cancel_time[1],
-            },
+            "samples_ns": {"hardware_limits": samples},
+            "elapsed_ns": {"hardware_limits": elapsed},
+            "lifecycle_ns": {"job_complete": elapsed_job, "job_submit": begin[1], "job_cancel": cancel_time[1]},
             "settled_requests": settled,
             "measured_samples": size,
             "claim_released": True,
