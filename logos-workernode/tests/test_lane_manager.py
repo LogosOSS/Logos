@@ -26,6 +26,17 @@ from logos_worker_node.models import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _cache_root_in_tmp(monkeypatch, tmp_path) -> None:
+    """Keep engine environments off the default model store.
+
+    Building a lane's environment creates the HuggingFace cache under the cache
+    root, which defaults to the worker's model store. On a host where that path
+    is writable, a test here would create it for every test file that follows.
+    """
+    monkeypatch.setenv("LOGOS_WORKER_CACHE_ROOT", str(tmp_path / "cache"))
+
+
 def test_port_allocator_skips_reserved_and_used_ports(monkeypatch) -> None:
     monkeypatch.setattr(PortAllocator, "_is_port_available", staticmethod(lambda _port: True))
     allocator = PortAllocator(
