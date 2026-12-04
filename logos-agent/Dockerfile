@@ -6,6 +6,16 @@ RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /model-relay .
 COPY logos-agent/model-relay/cmd/agent-health ./cmd/agent-health
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-health ./cmd/agent-health
 
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS core-build
+WORKDIR /src
+COPY logos-agent/go/go.mod logos-agent/go/go.sum ./
+RUN go mod download
+COPY logos-agent/go/*.go ./
+COPY logos-agent/go/api_docs ./api_docs
+COPY logos-agent/go/capacity ./capacity
+COPY logos-agent/go/prompts ./prompts
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /agent-api .
+
 # The worker is also copied to the aggregate image pinned by dedicated deployments.
 FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS worker-build
 WORKDIR /src/worker
@@ -55,10 +65,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 # `uv sync` manages a project environment; point it at the venv above.
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 
-# Exactly the versions in uv.lock (--locked fails if it drifted from
-# pyproject.toml). The service runs from the source tree copied into the
-# runtime stage (`uvicorn app.main:app` from /srv), so only the dependencies
-# are installed, never the project itself.
+# Dedicated-worker deployments can invoke the explicit Python commands in /srv.
+# Their dependencies come from the same lock as the reference worker.
 COPY logos-agent/pyproject.toml logos-agent/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project
@@ -67,6 +75,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Stage 2: Runtime
 # ──────────────────────────────────────────────────────────
 FROM python:3.13-slim
+COPY --from=core-build /agent-api /usr/local/bin/logos-agent-api
 COPY --from=worker-build /worker /usr/local/bin/logos-agent-worker
 COPY --from=model-relay /model-relay /usr/local/bin/logos-model-relay
 COPY --from=model-relay /agent-health /usr/local/bin/logos-agent-health
@@ -82,13 +91,10 @@ WORKDIR /srv
 COPY logos-agent/app ./app
 COPY logos-agent/go/prompts ./go/prompts
 
-# The service needs the Docker socket to create session containers, which is a
-# privileged capability: it runs as root inside its own container for that
-# reason, and holds no other elevated access. The session containers it
-# creates get neither the socket nor root — see app/docker_engine.py.
+# Worker deployments override CMD to select the supervisor, relay or egress listener.
 EXPOSE 8082
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["/usr/local/bin/logos-agent-health", "core"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8082"]
+CMD ["/usr/local/bin/logos-agent-api"]

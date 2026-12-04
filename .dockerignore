@@ -31,6 +31,9 @@
 !logos-agent/worker/cmd/worker
 !logos-agent/go/capacity
 !logos-agent/go/go.mod
+!logos-agent/go/go.sum
+!logos-agent/go/*.go
+!logos-agent/go/api_docs
 !logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
 !logos-agent/workspace/package.json

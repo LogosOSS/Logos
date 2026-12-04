@@ -340,6 +340,11 @@ jobs:
           python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/agent-worker --directory logos-agent/worker \
             --out logos-agent/worker/coverage/unit.out "$RUNNER_TEMP/agent-worker-coverage/unit.out" "$RUNNER_TEMP/agent-worker-coverage/contracts.out"
 
+      - name: Check the aggregate agent image's default Core process
+        run: |
+          docker build -f logos-agent/Dockerfile -t logos-agent-default:test .
+          sh benchmarks/agent_worker_api/default_image.sh logos-agent-default:test
+
       - name: Verify native Agent Core HTTP, authorization and database contracts
         env:
           LOGOS_AGENT_TEST_DSN: postgres://postgres:test-password@localhost:5432/security_tests?sslmode=disable

@@ -66,7 +66,7 @@ The cross-runtime contract test also checks every scheduler payload from the exi
 
 Run `logos-agent/.venv/bin/python benchmarks/agent_worker_api/route_coverage.py` from the repository root. It obtains the HTTP methods from FastAPI’s OpenAPI catalogue, sends unauthenticated requests to the native handler in process and compares the worker’s registered operation names with the native dispatcher. It prints every route or operation still missing. A protected route that runs anonymously fails this check. Separate functional and PostgreSQL tests exercise the supported operations with their real authorization and data contracts.
 
-The production `logos-agent/Dockerfile` launches Uvicorn on port 8082. The candidate `logos-agent/go/Dockerfile` launches the native binary on that port. Cutover also depends on the background repository-trigger, workflow-analysis and security-incident pollers and on access to historical operator artifacts under production filesystem permissions.
+The reference aggregate image launched Uvicorn on port 8082. Both the dedicated Core image and the aggregate runner image now start the Go API on that port by default. The aggregate image also accepts the explicit worker, relay and egress commands used by digest-pinned deployments. Run `sh benchmarks/agent_worker_api/default_image.sh IMAGE` to verify its default process, HTTP health and clean shutdown.
 
 ### Repository trigger status
 
