@@ -34,3 +34,10 @@ ALTER TABLE agent_sessions ADD COLUMN workspace_id bigint DEFAULT 1,
 CREATE TABLE agent_events(id bigint PRIMARY KEY,session_id bigint,ts timestamptz,kind text,payload jsonb);
 INSERT INTO agent_events SELECT id,1,'2026-01-01'::timestamptz,'log',jsonb_build_object('line','fixture '||id)
     FROM generate_series(1,16) AS id;
+
+UPDATE agent_sessions SET task='fixture',created_by='operator',created_at='2026-01-01',priority=50,active_seconds=0;
+UPDATE agent_worker_registry SET last_contact=now(),ready=true,
+    resources='{"max_parallel":4,"session_memory_mb":512,"budget_mb":4096,"memory":{}}';
+ALTER TABLE agent_sessions ADD COLUMN reply_attempts int NOT NULL DEFAULT 0, ADD COLUMN reply_posted_at timestamptz;
+CREATE TABLE agent_worker_receipts(worker_id text,request_id uuid,request_digest text,result jsonb,
+    created_at timestamptz DEFAULT now(),PRIMARY KEY(worker_id,request_id));

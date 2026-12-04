@@ -33,3 +33,18 @@ The heartbeat replay authenticates the worker, checks the installation binding, 
 | Operator session events | 12.141 ms | 3.377 ms | 14.279 ms | 12.333 ms | 831 | 5,939 |
 
 Pass `--scenarios heartbeat events` to the comparison command to repeat these two routes.
+
+## Durable writes and session lists
+
+Each write trial sends an authenticated update to a session's delivery-attempt count, receives its result and immediately resends the same operation and request ID. The client checks both results. It also checks the PostgreSQL counter outside the timed interval: each logical operation, including warm-up, must increment exactly once. The duration and rate below describe that pair of HTTP requests. The session-list case authenticates an RS256 operator and verifies the returned workspace, accumulated pause time and current memory.
+
+The initial three-round run used the same one-CPU quota and 512 samples per route as the other comparisons. Both p99 values crossed the regression threshold. Write/retry rose from 29.268 to 35.816 ms; session lists rose from 13.685 to 15.866 ms. In that run, median throughput increased from 426 to 2,091 write/retry pairs per second and from 915 to 4,736 session lists per second. Deployments using shared cores and CPU quotas should retain this tail-latency result in their acceptance criteria. [Quota-only rounds](session-results.json)
+
+A second three-round run assigned CPU 2 to the API, CPUs 3–4 to PostgreSQL and CPU 5 to the client and fixture. Both APIs kept their one-CPU quota. It used 4,096 samples per arm, route and round. Every paired p95 and p99 was lower in Go. Duration and CPU affinity both changed between experiments. [Pinned rounds](session-affinity-results.json)
+
+| Route | Python p95 | Go p95 | Python p99 | Go p99 | Python operations/s | Go operations/s |
+|---|---:|---:|---:|---:|---:|---:|
+| Write plus receipt replay | 23.443 ms | 3.619 ms | 36.478 ms | 7.178 ms | 472 | 4,026 |
+| Operator session list | 10.179 ms | 3.377 ms | 11.491 ms | 5.086 ms | 930 | 3,546 |
+
+Pass `--scenarios write_replay sessions` to repeat the quota-only run. Add `--pinned --per-client 512` on a Docker VM with at least six cores to repeat the longer run.

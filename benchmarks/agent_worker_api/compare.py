@@ -18,12 +18,18 @@ def main():
     parser.add_argument(
         "--scenarios",
         nargs="+",
-        choices=("grant", "local", "cloud", "heartbeat", "events"),
+        choices=("grant", "local", "cloud", "heartbeat", "events", "sessions", "write_replay"),
         default=("grant", "local", "cloud"),
     )
+    parser.add_argument(
+        "--pinned", action="store_true", help="Run the API on core 2, Postgres on 3-4 and the client on 5"
+    )
+    parser.add_argument("--per-client", type=int, default=64)
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.per_client < 1:
+        parser.error("--per-client must be positive")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     env = dict(os.environ, BASELINE_IMAGE=args.baseline, CANDIDATE_IMAGE=args.candidate)
@@ -35,6 +41,8 @@ def main():
         "-f",
         str(DIRECTORY / "compose.yaml"),
     ]
+    if args.pinned:
+        compose.extend(["-f", str(DIRECTORY / "affinity.yaml")])
     results = []
 
     def run(*command, capture=False):
@@ -48,7 +56,18 @@ def main():
             for arm in order:
                 run("--profile", arm, "up", "-d", arm)
                 try:
-                    output = run("--profile", "bench", "run", "--rm", "-T", "replay", *args.scenarios, capture=True)
+                    output = run(
+                        "--profile",
+                        "bench",
+                        "run",
+                        "--rm",
+                        "-T",
+                        "-e",
+                        f"PER_CLIENT={args.per_client}",
+                        "replay",
+                        *args.scenarios,
+                        capture=True,
+                    )
                     for line in output.splitlines():
                         value = json.loads(line)
                         results.append({"round": index + 1, "arm": arm, **value})
@@ -76,6 +95,8 @@ def main():
         medians[scenario] = arms
     result = {
         "baseline": args.baseline,
+        "pinned": args.pinned,
+        "per_client": args.per_client,
         "candidate": args.candidate,
         "rounds": results,
         "medians": medians,

@@ -1,5 +1,6 @@
 """Replay authenticated worker operations against the real API, Postgres and Unix socket hops."""
 
+import asyncio
 import concurrent.futures
 import hashlib
 import http.client
@@ -11,6 +12,7 @@ import socketserver
 import sys
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -127,12 +129,25 @@ def fixture():
 def replay(scenario, count):
     timings = []
     connection = http.client.HTTPConnection("127.0.0.1", 8082, timeout=15)
-    operator = Path("/identity/operator").read_text() if scenario == "events" else None
+    operator = Path("/identity/operator").read_text() if scenario in ("events", "sessions") else None
     try:
         for _ in range(count):
             start = time.perf_counter_ns()
             method, headers = "POST", HEADERS
-            if scenario == "events":
+            if scenario == "write_replay":
+                route = "/worker/v1/store/record_reply_attempt"
+                body = json.dumps(
+                    {
+                        "session_id": 1,
+                        "delivered": False,
+                        "_request_id": str(uuid.uuid4()),
+                        "_issued_at": int(time.time()),
+                    }
+                ).encode()
+            elif scenario == "sessions":
+                method, headers = "GET", {"Authorization": f"Bearer {operator}"}
+                route, body = "/sessions?status=running&limit=10", None
+            elif scenario == "events":
                 method, headers = "GET", {"Authorization": f"Bearer {operator}"}
                 route, body = "/sessions/1/events?after_id=8&limit=5", None
             elif scenario == "heartbeat":
@@ -147,10 +162,22 @@ def replay(scenario, count):
             connection.request(method, route, body, headers)
             response = connection.getresponse()
             payload = response.read()
+            if scenario == "write_replay":
+                if response.status != 200 or json.loads(payload) is not None:
+                    raise RuntimeError(f"Fresh write failed: {response.status} {payload[:300]}")
+                connection.request(method, route, body, headers)
+                response = connection.getresponse()
+                payload = response.read()
             elapsed = (time.perf_counter_ns() - start) / 1e6
             if response.status != 200:
                 raise RuntimeError(f"{scenario}: HTTP {response.status}: {payload[:300]}")
-            if scenario == "events":
+            if scenario == "write_replay":
+                assert json.loads(payload) is None
+            elif scenario == "sessions":
+                rows = json.loads(payload)
+                assert len(rows) == 1 and rows[0]["id"] == 1 and rows[0]["workspace_name"] == "test workspace"
+                assert rows[0]["paused_seconds"] == 0 and rows[0]["memory_current_bytes"] is None
+            elif scenario == "events":
                 events = json.loads(payload)
                 assert [e["id"] for e in events] == list(range(9, 14))
                 assert all(
@@ -176,6 +203,16 @@ def replay(scenario, count):
     return timings
 
 
+async def durable_writes():
+    import asyncpg
+
+    db = await asyncpg.connect("postgresql://postgres:fixture@127.0.0.1/postgres")
+    try:
+        return await db.fetchval("SELECT reply_attempts FROM agent_sessions WHERE id=1")
+    finally:
+        await db.close()
+
+
 def measure():
     for _ in range(120):
         try:
@@ -190,12 +227,16 @@ def measure():
         time.sleep(0.25)
     else:
         raise RuntimeError("API did not become ready")
+    per_client = int(os.environ.get("PER_CLIENT", "64"))
     for scenario in sys.argv[2:] or ("grant", "local", "cloud"):
+        before = asyncio.run(durable_writes()) if scenario == "write_replay" else None
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _: replay(scenario, 2), range(8)))
             start = time.monotonic()
-            samples = sorted(t for batch in pool.map(lambda _: replay(scenario, 64), range(8)) for t in batch)
+            samples = sorted(t for batch in pool.map(lambda _: replay(scenario, per_client), range(8)) for t in batch)
             elapsed = time.monotonic() - start
+        if before is not None and asyncio.run(durable_writes()) - before != len(samples) + 16:
+            raise RuntimeError("The number of committed writes does not match the number of unique request IDs")
         print(
             json.dumps(
                 {
