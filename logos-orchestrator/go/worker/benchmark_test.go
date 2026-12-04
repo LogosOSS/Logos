@@ -55,6 +55,13 @@ func TestBenchmarkBookingDrainsBeforeMeasurementAndRejectsLateRelease(t *testing
 		t.Fatal(measured, e)
 	}
 	measured.Release()
+	r.enqueueWarm("m", &warmWaiter{ctx: t.Context(), providers: []int64{17}})
+	retry, e := measured.Recheck(job.Context(t.Context()), "m", 1)
+	if e != nil || retry.Lane != "b" {
+		t.Fatal("unprivileged queue blocked owned retry", e)
+	}
+	retry.Release()
+	delete(r.warmQueue, "m")
 	job.Release()
 	if job.Current() || !parent.Current() {
 		t.Fatal("child did not return authority to parent")

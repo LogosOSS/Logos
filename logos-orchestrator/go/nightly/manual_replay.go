@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +21,8 @@ type replaySample struct {
 	Reason, Native      string
 	Tokens, Prompt      int64
 	Budget              int64
+	Start               time.Time
+	Iterations          int
 	Latency, TTFT, Last float64
 	Content             bool
 }
@@ -112,6 +113,7 @@ func (p *replayParser) observe(raw string, elapsed float64) error {
 		}
 	}
 	if content {
+		p.sample.Iterations++
 		if !p.sample.Content {
 			p.sample.TTFT = elapsed
 			p.sample.Content = true
@@ -195,7 +197,7 @@ func replayOne(ctx context.Context, base, model string, h http.Header, row data)
 		limit = body["max_tokens"]
 	}
 	tokens, _ := whole(limit)
-	p := replayParser{sample: replaySample{ID: id, Tokens: -1}, messages: op == "messages", limit: tokens, fixed: body["ignore_eos"] == true}
+	p := replayParser{sample: replaySample{ID: id, Tokens: -1, Start: start}, messages: op == "messages", limit: tokens, fixed: body["ignore_eos"] == true}
 	reader := &io.LimitedReader{R: res.Body, N: 64 << 20}
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 8192), 8<<20)
@@ -213,23 +215,6 @@ func replayOne(ctx context.Context, base, model string, h http.Header, row data)
 	return p.sample, p.finish()
 }
 
-func distribution(values []float64) data {
-	if len(values) == 0 {
-		return data{"successful": data{"mean": nil, "max": nil, "percentiles": data{}}}
-	}
-	slices.Sort(values)
-	sum := 0.0
-	for _, v := range values {
-		sum += v
-	}
-	mean := sum / float64(len(values))
-	q := data{}
-	for name, fraction := range map[string]float64{"p001": 0.001, "p01": 0.01, "p05": 0.05, "p10": 0.1, "p25": 0.25, "p50": 0.5, "p75": 0.75, "p90": 0.9, "p95": 0.95, "p99": 0.99, "p999": 0.999} {
-		// GuideLLM uses the first sample whose empirical cumulative probability reaches the requested percentile.
-		q[name] = values[max(0, int(math.Ceil(float64(len(values))*fraction))-1)]
-	}
-	return data{"successful": data{"mean": mean, "min": values[0], "max": values[len(values)-1], "percentiles": q}}
-}
 func frozenReport(ctx context.Context, base, model string, h http.Header, s runSettings, rows []data) (data, error) {
 	if len(rows) != s.Samples || len(rows) == 0 {
 		return nil, bad("Frozen inputs must match the declared number of requests")
@@ -295,7 +280,6 @@ func frozenReport(ctx context.Context, base, model string, h http.Header, s runS
 		details[i] = v.details()
 		series["request_latency"] = append(series["request_latency"], v.Latency)
 		series["request_latency_ms"] = append(series["request_latency_ms"], v.Latency*1000)
-		series["output_tokens_per_second"] = append(series["output_tokens_per_second"], float64(v.Tokens)/v.Latency)
 		if v.Content {
 			series["time_to_first_token_ms"] = append(series["time_to_first_token_ms"], v.TTFT*1000)
 		}
@@ -308,10 +292,11 @@ func frozenReport(ctx context.Context, base, model string, h http.Header, s runS
 		}
 	}
 	metrics := data{"request_totals": data{"total": len(rows), "successful": len(rows), "incomplete": 0, "errored": 0}, "replay_samples": details}
-	for _, k := range []string{"request_latency", "request_latency_ms", "output_tokens_per_second", "time_to_first_token_ms", "time_per_output_token_ms"} {
+	for _, k := range []string{"request_latency", "request_latency_ms", "time_to_first_token_ms", "time_per_output_token_ms"} {
 		metrics[k] = distribution(series[k])
 	}
+	metrics["output_tokens_per_second"] = replayTokenRates(samples, start, end)
 	metrics["aggregate_output_tokens_per_second"] = sub(metrics, "output_tokens_per_second", "successful", "mean")
 	config := data{"profile": data{"kind": s.Profile}, "strategy": data{"max_concurrency": workers}}
-	return data{"metadata": data{"runner": "logos-frozen-replay"}, "benchmarks": []any{data{"start_time": float64(start.UnixNano()) / 1e9, "end_time": float64(end.UnixNano()) / 1e9, "metrics": metrics, "config": config}}}, nil
+	return data{"metadata": data{"runner": "logos-frozen-replay-v1"}, "benchmarks": []any{data{"start_time": float64(start.UnixNano()) / 1e9, "end_time": float64(end.UnixNano()) / 1e9, "metrics": metrics, "config": config}}}, nil
 }

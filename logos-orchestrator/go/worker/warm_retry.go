@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 var errNoRetryLane = errors.New("no ready GPU lane for a stream retry")
@@ -18,13 +19,14 @@ func (l *WarmLease) Recheck(ctx context.Context, model string, tokens int) (*War
 		return nil, err
 	}
 	// A retry only consumes unbooked warm capacity. Queued work has priority.
+	permit := benchmarkPermit(ctx)
 	if len(r.warmQueue[model]) > 0 {
 		r.dispatchWarm(model)
-		if len(r.warmQueue[model]) > 0 {
+		if waiting := r.warmQueue[model]; len(waiting) > 0 && (permit == nil || slices.ContainsFunc(waiting, func(w *warmWaiter) bool { return benchmarkPermit(w.ctx) == permit })) {
 			return nil, errNoRetryLane
 		}
 	}
-	next := r.acquireWarmLocked([]int64{l.Provider}, model, tokens, l.Provider, benchmarkPermit(ctx))
+	next := r.acquireWarmLocked([]int64{l.Provider}, model, tokens, l.Provider, permit)
 	if next == nil {
 		return nil, errNoRetryLane
 	}

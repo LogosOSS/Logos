@@ -262,3 +262,24 @@ func TestMeasuredProgressTracksOnlyFinishedSuccessfulStreams(t *testing.T) {
 		})
 	}
 }
+
+func TestGuideLLMScenarioKeepsTLSAndWorkerAffinityOnOneOrigin(t *testing.T) {
+	s := initialRun()
+	s.Profile = "concurrent"
+	s.Concurrency = 3
+	target := benchmarkTarget{target: target{Name: "m", Kind: "logosnode"}}
+	h := affinityHeaders("local", 8, 15, "m")
+	spec := obj(scenario("https://worker.example", target, h, s, "/private/report")["spec"])
+	if spec["backend"] == nil || sub(spec, "backend", "verify") != true || sub(spec, "backend", "follow_redirects") != false || sub(spec, "backend", "validate_backend") != false || sub(spec, "profile", "streams") != 3 {
+		t.Fatal(spec)
+	}
+	got := sub(spec, "backend", "extras", "headers").(map[string]string)
+	if got[strings.ToLower(tokenHeader)] != h.Get(tokenHeader) || sub(spec, "backend", "api_key") != nil {
+		t.Fatal("missing or misplaced local grant")
+	}
+	target.Kind, target.Credential = "cloud", "central-provider-key"
+	spec = obj(scenario("https://provider.example", target, h, s, "/private/report")["spec"])
+	if sub(spec, "backend", "api_key") != target.Credential || sub(spec, "backend", "extras", "headers") != nil || sub(spec, "backend", "verify") != true || sub(spec, "backend", "follow_redirects") != false {
+		t.Fatal("incorrect private cloud transport")
+	}
+}

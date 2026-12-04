@@ -23,7 +23,13 @@ import (
 
 var benchmarkClient = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 32, MaxIdleConns: 64, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func safeObject(raw any) data { out, _ := worker.RedactServing(raw).(map[string]any); return out }
+func safeObject(raw any) data {
+	out, _ := worker.RedactServing(raw).(map[string]any)
+	if out == nil {
+		return data{}
+	}
+	return out
+}
 
 func runURL(job int64, t benchmarkTarget) (string, error) {
 	internal := strings.TrimRight(setting("LOGOS_BENCHMARK_INTERNAL_BASE_URL", "http://127.0.0.1:8080"), "/")
@@ -76,9 +82,12 @@ func warmup(ctx context.Context, base, model string, headers http.Header) error 
 		return errors.New("Benchmark warm-up transport failed")
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	n, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, (1<<20)+1))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("Benchmark warm-up failed with HTTP %d", resp.StatusCode)
+	}
+	if readErr != nil || n > 1<<20 {
+		return errors.New("Benchmark warm-up returned an incomplete or oversized response")
 	}
 	return nil
 }
@@ -362,7 +371,7 @@ func (a *API) runMeasurement(ctx context.Context, id int64, j *manualJob, s runS
 				m["created_at"] = work.Created
 			}
 			config["workload"] = m
-			config["tool"] = "logos-frozen-replay"
+			config["tool"] = "logos-frozen-replay-v1"
 		}
 		c, e := json.Marshal(config)
 		if e != nil {

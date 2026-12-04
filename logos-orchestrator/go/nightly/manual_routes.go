@@ -31,7 +31,7 @@ func (a *API) startManual(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, e.Error())
 		return
 	}
-	id, _, e := a.submitBenchmark(r.Context(), req, "", nil, nil)
+	accepted, e := a.admitBenchmark(r.Context(), req, "", nil, nil)
 	if e != nil {
 		var f maintenanceError
 		var b invalidInput
@@ -45,16 +45,7 @@ func (a *API) startManual(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var out data
-	// Read the identity from the accepted row. A fast child may already have completed.
-	var provider int64
-	var name, model string
-	if e = a.DB.QueryRowContext(r.Context(), "SELECT (request_payload->>'provider_id')::bigint,request_payload->>'provider_name',request_payload->>'model_name' FROM jobs WHERE id=$1", id).Scan(&provider, &name, &model); e != nil {
-		out = data{"job_id": id, "status": "pending", "model_provider_id": req.Pair}
-	} else {
-		out = data{"job_id": id, "status": "pending", "provider_id": provider, "provider_name": name, "model_provider_id": req.Pair, "model_name": model}
-	}
-	reply(w, 202, out)
+	reply(w, 202, data{"job_id": accepted.id, "status": "pending", "provider_id": accepted.provider, "provider_name": accepted.providerName, "model_provider_id": req.Pair, "model_name": accepted.model})
 }
 func (a *API) cancelManual(w http.ResponseWriter, r *http.Request) {
 	id, e := strconv.ParseInt(r.PathValue("job"), 10, 64)
