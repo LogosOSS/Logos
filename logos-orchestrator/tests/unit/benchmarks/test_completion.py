@@ -1,3 +1,5 @@
+import pytest
+
 from logos.benchmarks.completion import description, notification_message, result
 from logos.benchmarks.optimization import SELECTION_POLICY
 
@@ -87,3 +89,56 @@ def test_latency_policy_reports_the_lower_median_and_never_ranks_by_token_rate()
         "provider_name": "Worker",
     }
     assert "Median 45 → 35 ms" in notification_message(payload)[1]
+
+
+def test_counts_unique_completed_trials_in_the_linked_results_round():
+    report = [
+        {"benchmark_id": 1, "kind": "baseline", "status": "success"},
+        {"benchmark_id": 2, "kind": "trial", "status": "success"},
+        {"benchmark_id": 2, "kind": "trial", "status": "success"},
+        {"benchmark_id": 3, "kind": "trial", "status": "failed"},
+        {"benchmark_id": 4, "kind": "trial", "status": "success"},
+        {"benchmark_id": 5, "kind": "confirmation", "status": "success"},
+        {"benchmark_id": 5, "status": "adopted"},
+    ]
+    runs = [measurement(i, i) for i in range(1, 6)]
+    captured = result(runs, report)
+    assert (captured["benchmark_id"], captured["measured_trial_count"]) == (5, 2)
+    assert result(runs, report[:1])["measured_trial_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "additional",
+    [
+        {"benchmark_id": 2, "status": "success"},
+        {"benchmark_id": 99, "kind": "trial", "status": "success"},
+        {"benchmark_id": 1, "kind": "trial", "status": "success"},
+    ],
+)
+def test_omits_trial_count_for_partial_or_ambiguous_round_reports(additional):
+    report = [{"benchmark_id": 1, "kind": "baseline", "status": "success"}, additional]
+    assert "measured_trial_count" not in result([measurement(1, 40), measurement(2, 45)], report)
+
+
+@pytest.mark.parametrize(
+    ("count", "qualifications"),
+    [
+        ({"measured_trial_count": 0}, "No trial completed in this round."),
+        ({"measured_trial_count": 1}, "The measured trial did not qualify in this round."),
+        ({"measured_trial_count": 3}, "None of the 3 measured trials qualified in this round."),
+        ({}, "No qualifying trial was recorded in this round."),
+    ],
+)
+def test_describes_baseline_timings_once_and_scopes_the_trial_outcome(count, qualifications):
+    payload = {
+        "benchmark_id": 1,
+        "baseline_id": 1,
+        "selection_policy": SELECTION_POLICY,
+        "median_latency_ms": 39867,
+        "p95_latency_ms": 70802,
+        "baseline_median_latency_ms": 39867,
+        "baseline_p95_latency_ms": 70802,
+        **count,
+    }
+    assert description(payload).strip() == "Round baseline #1. Median 39.9 s, p95 70.8 s. " + qualifications
+    assert description({"benchmark_id": 2, "baseline_id": 1, "changes": []}).strip() == "Benchmark #2."

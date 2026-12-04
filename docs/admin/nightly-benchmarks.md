@@ -335,13 +335,18 @@ Logos records the measurements during each model block. A reused baseline keeps 
 The timeline and the completion count include each successful measurement once.
 It emits no completion event while another round can start.
 After the final configuration check, Logos stores the final state and completion event in one transaction.
-The event includes the outcome, completed round count, total successful configuration count, reference and winner IDs.
+The event records the session outcome, completed round count and total successful measurements.
 Logos retries failed notification delivery, including outside the maintenance window.
 A stable event key prevents duplicate notifications after a retry or application restart.
 When a changed window runs again on the same day, that run has its own completion notification and round counts.
 Logos Admins receive a notification with the nightly outcome.
 The inbox summarizes the outcome in up to three lines. Select the notification to open the full report and mark it as read.
+The session count includes baselines, trials and confirmation runs.
+The report identifies the selected measurement and separately states whether the worker adopted new settings.
+If the report selects the round baseline, it shows the median and p95 of that baseline once.
+For latency-based selection, the report includes the number of measured trials in that round when available.
 Select **View benchmark** with its number to open the measurement in **Model Details → Performance**.
+From a baseline, select a trial under **Variants compared with this baseline** to see its settings and eligibility.
 The page selects its dataset and shows the result, baseline, percentage change and changed parameters.
 This link remains available after the notification is read.
 If the measurement is deleted, then the page identifies the unavailable benchmark.

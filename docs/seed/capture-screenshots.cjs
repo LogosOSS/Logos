@@ -318,6 +318,14 @@ async function openBenchmarkInbox(page, ids) {
   return inbox;
 }
 
+async function openBaselineNotification(page, ids) {
+  const inbox = await openBenchmarkInbox(page, ids);
+  await inbox.getByRole("button", { name: /Nightly finished/ }).filter({ hasText: "No new settings adopted" }).first().click();
+  const dialog = page.getByRole("dialog").filter({ hasText: /Round baseline #/ });
+  await dialog.waitFor();
+  return dialog;
+}
+
 async function analysisView(page, ids, section) {
   await performance(page, ids, "Analysis");
   await details(page, section);
@@ -477,6 +485,23 @@ const SHOTS = [
       const inbox = await openBenchmarkInbox(p, ids);
       await inbox.getByRole("button", { name: /Nightly interrupted/ }).first().click();
       await p.getByRole("button", { name: "Close notification", exact: true }).waitFor();
+    },
+  },
+
+  {
+    file: "roles/logos-admin-benchmark-baseline-notification.png",
+    user: ADMIN, full: true,
+    needs: "seed/baseline-notification.py after the request workload example",
+    go: openBaselineNotification,
+  },
+  {
+    file: "roles/logos-admin-benchmark-baseline-variants.png",
+    user: ADMIN, full: true,
+    needs: "seed/baseline-notification.py after the request workload example",
+    go: async (p, ids) => {
+      const dialog = await openBaselineNotification(p, ids);
+      await dialog.getByRole("link", { name: /View benchmark #/ }).click();
+      await p.getByRole("heading", { name: "Variants compared with this baseline" }).waitFor();
     },
   },
 

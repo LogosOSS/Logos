@@ -51,7 +51,10 @@ export class BenchmarkResults {
         : [formatRate(metric.before), formatRate(metric.after)];
       return { label: metric.label, before, after, change: metric.change };
     });
-    return { ...row, metrics, confirmationId: confirmation?.id };
+    const variants = row.isBaseline ? this.rows().filter(trial => trial.baselineId === row.runId
+      && trial.isNightlyTrial && !trial.isConfirmation && !trial.confirmsId
+      && trial.run.model_provider_id === row.run.model_provider_id).sort((a, b) => a.runId - b.runId) : [];
+    return { ...row, metrics, variants, confirmationId: confirmation?.id };
   });
   private readonly timelineScroll = viewChild<ElementRef<HTMLElement>>('timelineScroll');
   readonly progress = computed(() => benchmarkProgress(this.runs(), this.locale));

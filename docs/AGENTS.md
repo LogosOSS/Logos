@@ -309,6 +309,12 @@ This example worker supplies telemetry for **Docs Local Worker** and
 the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
 The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
+For the completed notification and its linked variants, add the optional example after the workload seed:
+
+```bash
+docker exec -i doks-orchestrator python - < docs/seed/baseline-notification.py
+```
+
 These are not GPU measurements.
 It answers runtime queries and rejects inference and lane changes. Authentication, schedule changes,
 parameter plans and dataset previews use the local application services.
@@ -368,6 +374,8 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-timeline-settings.png` | `tobias.wasner` | **Timeline** — open the info icon above a measurement settings change | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-saved-requests.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — manual benchmark with a saved request dataset | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-frozen-batch.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — frozen request batch plan and fixed settings | `roles/logos-admin.md#model-benchmarks` |

@@ -422,12 +422,23 @@ Each sortable column cycles through the initial order, ascending order and desce
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
 
-Open the notification to see the recorded measurements and any recovery details.
+Open the notification to read the session outcome and any recovery details.
 
 ![Full text of a nightly benchmark notification](../static/img/roles/logos-admin-benchmark-notification-details.png)
 
+A completed session can contain several rounds. The notification counts successful measurements across all these rounds.
+If the report selects a round baseline, it shows its median and p95 once.
+Check the adoption message to see whether the worker applied any new settings.
+
+![Completed session with a round baseline and its median and p95 response times](../static/img/roles/logos-admin-benchmark-baseline-notification.png)
+
 A direct benchmark link opens the measurement dialog. It shows the selected benchmark when new results arrive.
 If the measurement is deleted, then the dialog shows that the benchmark is unavailable.
+From a baseline, select a trial under **Variants compared with this baseline** to see which parameters changed.
+
+![Baseline settings and links to the measured variants](../static/img/roles/logos-admin-benchmark-baseline-variants.png)
+
+The trial shows its measured response times and any recorded reasons for exclusion.
 Close the dialog to return to the same worker and timeline position.
 
 ![Benchmark dialog with its result and changed parameters](../static/img/roles/logos-admin-benchmark-linked-result.png)

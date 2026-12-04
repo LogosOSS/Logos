@@ -63,6 +63,22 @@ describe('Benchmark result baseline', () => {
     expect(component.visibleRows().map(row => row.run.id)).toEqual([1, 3, 2]);
   });
 
+  it('shows a baseline measurement once and links its tested variants with their parameter changes', async () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const baseline = run(10, 52, 10), trial = run(11, 51, 10), confirmation = run(12, 49, 10);
+    baseline.configuration['nightly'] = { baseline_id: 10 };
+    Object.assign(confirmation.configuration['nightly'] as object, { selection_source: 'confirmation', confirms_benchmark_id: 11 });
+    fixture.componentRef.setInput('runs', [baseline, trial, confirmation, run(13, 55, 10, 2), run(14, 58, 14)]);
+    fixture.componentRef.setInput('selectedRunId', 10);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(Array.from(dialog.querySelectorAll('thead th'), th => th.textContent.trim())).toEqual(['Metric', 'Baseline']);
+    expect(dialog.textContent).toContain('Baseline settings');
+    expect(dialog.textContent).toContain('Sequences: 4 → 8');
+    expect(Array.from(dialog.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/models/1/details?tab=performance&benchmark=11']);
+  });
+
   it('shows the linked run in a dialog without expanding history or adding a table row', async () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const baseline = run(1, 40, 1), selected = run(2, 50, 1);

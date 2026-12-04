@@ -7,13 +7,17 @@
           <p>{{ row.comparisonNote }}</p>
         </div>
         <table class="comparison-metrics" aria-label="Recorded performance measurements">
-          <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th><th scope="col">Result</th><th scope="col">Change</th></tr></thead>
+          <thead><tr><th scope="col">Metric</th><th scope="col">Baseline</th>
+            @if (!row.isBaseline) { <th scope="col">Result</th><th scope="col">Change</th> }
+          </tr></thead>
           <tbody>
             @for (metric of row.metrics; track metric.label) {
               <tr><th scope="row">{{ metric.label }}</th>
                 <td data-label="Baseline">{{ metric.before }}</td>
-                <td data-label="Result">{{ metric.after }}</td>
-                <td data-label="Change">{{ metric.change === null ? '—' : ((metric.change > 0 ? '+' : '') + (metric.change | number:'1.1-2') + '%') }}</td>
+                @if (!row.isBaseline) {
+                  <td data-label="Result">{{ metric.after }}</td>
+                  <td data-label="Change">{{ metric.change === null ? '—' : ((metric.change > 0 ? '+' : '') + (metric.change | number:'1.1-2') + '%') }}</td>
+                }
               </tr>
             }
           </tbody>
@@ -38,16 +42,28 @@
           }
         </div>
         <div class="benchmark-detail-group">
-          <h4>Changed parameters</h4>
+          <h4>{{ row.isBaseline ? 'Baseline settings' : 'Changed parameters' }}</h4>
           @switch (row.selectionSource) {
             @case ('agent') { <p>Suggested by the Agent model</p> }
             @case ('rule') { <p>Selected by tuning rules</p> }
             @case ('confirmation') { <p>Repeat of the leading configuration</p> }
           }
           @for (change of row.changes; track change) { <p>{{ change }}</p> }
-          @empty { <p>Current settings · no parameter changes</p> }
+          @empty {
+            @if (row.currentSettings) { <p>Measured with the current settings.</p> }
+            @else if (!row.isBaseline) { <p>No parameter differences recorded for this run.</p> }
+          }
           <p>{{ configuration(row.run) }}</p>
         </div>
+        @if (row.variants.length) {
+          <div class="benchmark-detail-group">
+            <h4>Variants compared with this baseline</h4>
+            @for (trial of row.variants; track trial.runId) {
+              <p><a [routerLink]="['/models', row.run.model_id, 'details']" [queryParams]="{ tab: 'performance', benchmark: trial.runId }"
+                queryParamsHandling="merge" [preserveFragment]="true">Trial #{{ trial.runId }}</a>@if (trial.changes.length) { · {{ trial.changes.join(' · ') }} }</p>
+            }
+          </div>
+        }
         <p>Measured {{ (row.measurement?.started_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }} → {{ (row.measurement?.ended_at | date:'dd MMM yyyy, HH:mm:ss Z') ?? '—' }}</p>
       } @else if (loading()) {
         <p role="status">Loading benchmark…</p>

@@ -1,4 +1,5 @@
 import { AppNotification } from './notification.service';
+import { benchmarkReportBody, formatBenchmarkTimings, successfulMeasurements } from './benchmark-notification-report';
 
 function identifier(value: unknown): number | null {
   if (typeof value !== 'number') return null;
@@ -60,9 +61,8 @@ export function notificationBody(item: AppNotification): string | null {
       ? `${data['window_start']} – ${data['window_end']}` : null;
     return [item.body, names, reasons[String(data['reason'])], window].filter(Boolean).join('\n');
   }
-  if (item.type !== 'benchmark_result_ready') return item.body;
-  return item.body?.replace('Status: interrupted_recovered.', 'Benchmark interrupted; worker configuration recovered.')
-    .replace('Status: interrupted_recovery.', 'Benchmark interrupted; worker recovery in progress.') ?? null;
+  if (item.type !== 'benchmark_result_ready' || item.body == null) return item.body;
+  return benchmarkReportBody(item.body, (item.payload ?? {}) as Record<string, unknown>);
 }
 
 /** Short outcomes for final nightly states. Full worker reports stay attached to the record. */
@@ -80,19 +80,11 @@ const NIGHTLY_OUTCOMES: Record<string, readonly [string, string]> = {
   stalled: ['Nightly stopped', 'No progress for five minutes'],
 };
 
-/** Older nightly records put the configuration count in the first report line. */
-function successfulConfigurations(payload: Record<string, unknown>, body: string | null): string | null {
-  const saved = body?.split('\n', 1)[0].match(/(?:^| · |: )(\d+) successful configurations?\b/i);
-  const count = payload['successful_configurations'] ?? (saved ? Number(saved[1]) : null);
-  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
-  return `${count} successful configuration${count === 1 ? '' : 's'}`;
-}
-
 /** A compact inbox preview. The full report remains available in the notification details. */
 export function notificationPreview(item: AppNotification) {
   if (item.type !== 'benchmark_result_ready') return { title: item.title, summary: item.body };
   const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
-  const count = successfulConfigurations(payload, item.body);
+  const count = successfulMeasurements(payload, item.body);
   const reportLine = notificationBody(item)?.split('\n').map(line => line.trim())
     .find(line => line && line !== item.title && line !== 'Production settings restored.');
   const fallback = { title: item.title, summary: count ?? reportLine ?? null };
@@ -111,14 +103,14 @@ export function notificationPreview(item: AppNotification) {
     const adoptedId = adoption && typeof adoption === 'object' && 'benchmark_id' in adoption
       ? identifier(adoption.benchmark_id) : null;
     if (adoptedId) return preview(title, `Adopted settings from #${adoptedId}`);
-    if (adoption === null) return preview(title, 'No settings adopted');
+    if (adoption === null) return preview(title, 'No new settings adopted');
     return preview(title, fallback.summary);
   }
   if (status === 'adoption_failed' || status === 'failed') {
     const reason = [payload['reason'], payload['interruption_reason']]
       .find((value): value is string => typeof value === 'string' && value.trim().length > 0);
     const title = status === 'adoption_failed' ? 'Nightly adoption failed' : 'Nightly benchmark failed';
-    return preview(title, reason?.trim().split('\n', 1)[0].trim() ?? fallback.summary);
+    return preview(title, reason ? formatBenchmarkTimings(reason.trim().split('\n', 1)[0].trim(), {}) : fallback.summary);
   }
   return Object.hasOwn(NIGHTLY_OUTCOMES, status) ? preview(...NIGHTLY_OUTCOMES[status]) : fallback;
 }

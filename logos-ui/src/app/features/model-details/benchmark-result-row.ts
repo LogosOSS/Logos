@@ -89,7 +89,7 @@ export function benchmarkResultRow(run: ModelProviderBenchmark, runs: readonly M
     isConfirmation: nightly?.selection_source === 'confirmation',
     lengthWarnings: nightly?.selection_policy === RESPONSE_TIME_POLICY ? nightly.length_mismatches : undefined,
     selectionNote: nightly?.eligible_for_selection === false ? 'Not eligible for automatic adoption: ' + (nightly.selection_issues?.map(formatBenchmarkIssue).join(' · ') || 'the recorded checks failed.') : null, baselineId: nightly?.baseline_id,
-    comparisonNote: isBaseline ? 'Starting measurement · compared with itself'
+    comparisonNote: isBaseline ? 'Reference measurement for this comparison'
       : baseline ? `Compared with baseline #${baseline.id}`
       : nightly?.baseline_id ? `Baseline #${nightly.baseline_id} is no longer available` : 'No comparison baseline was recorded',
     currentSettings: !nightly && requested !== undefined && Object.keys(requested).length === 0,
