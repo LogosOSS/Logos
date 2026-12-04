@@ -78,3 +78,9 @@ Three paired runs sent 4,096 authenticated `GET /triggers` requests per implemen
 | Go | 0.544 | 1.421 | 3.824 | 11,571 |
 
 Use the same comparison command with `--pinned --scenarios triggers --per-client 512 --rounds 3`. The round results and image identifiers are in [trigger-status-results.json](trigger-status-results.json).
+
+### Production identity and historical artifacts
+
+`release_check.py --baseline <python-fixture-image> --candidate <go-core-image>` starts a private Postgres and calls the running Core with a signed operator token and an enrolled worker identity. It checks a screenshot in a mode-0700 directory owned by UID 10001, refusal of a linked screenshot, a mode-0400 root-owned worker key, the native Docker probe and graceful SIGTERM exit. The container runs with a read-only root filesystem, no privilege escalation and only `DAC_OVERRIDE`. The production and development Compose deployments use UID 0 for this service. With `--user 65534:65534`, Docker gives the process an empty effective capability set and it cannot read the historical data.
+
+The Go API contract test also compares the published OpenAPI schema with FastAPI. It exercises every HTTP method and worker operation on the running handler. The production image serves the interactive documentation and schema directly.
