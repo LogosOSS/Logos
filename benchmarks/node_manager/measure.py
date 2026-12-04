@@ -45,7 +45,7 @@ def main():
             check=True,
         )
         docker_cli = binary.with_name("docker")
-        docker_cli.write_text("#!/bin/sh\ncase \"$1\" in version|compose) echo fixture ;; *) exit 2 ;; esac\n")
+        docker_cli.write_text('#!/bin/sh\ncase "$1" in version|compose) echo fixture ;; *) exit 2 ;; esac\n')
         docker_cli.chmod(0o755)
         for name in ("python", "go", "go", "python"):
             raw = docker(
