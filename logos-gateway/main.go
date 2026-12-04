@@ -22,8 +22,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
 const limit = 51 << 20
@@ -92,7 +90,8 @@ func main() {
 func run() error {
 	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	db, err := sql.Open("postgres", postgresDSN())
+	dsn := postgresDSN()
+	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return err
 	}
@@ -143,6 +142,7 @@ func run() error {
 		client:      http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		maxInFlight: int64(maxOwned), drainTimeout: time.Duration(drain) * time.Second, cors: parseOrigins(os.Getenv("LOGOS_CORS_ALLOWED_ORIGINS"))}
 	a.start(life)
+	go a.keys.listen(life, dsn)
 	if local != nil {
 		g.gpuWindows = newGPUWindows(life, localURL, os.Getenv("LOGOS_INTERNAL_SECRET"), local.Transport)
 	}

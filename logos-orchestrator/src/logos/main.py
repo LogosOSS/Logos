@@ -23,7 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from grpclocal import model_pb2_grpc
 from grpclocal.grpc_server import LogosServicer
-from logos import perf_trace, refcache, write_queue
+from logos import auth_cache_listener, perf_trace, refcache, write_queue
 from logos.answer_reuse.context import InvalidContextId
 from logos.answer_reuse.matching import Match
 from logos.answer_reuse.service import (
@@ -752,7 +752,7 @@ async def lifespan(app: FastAPI):
     # abort loudly instead of scheduling around them.
     _assert_no_ollama_typed_providers()
 
-    async with provider_spend.admission_client():
+    async with provider_spend.admission_client(), auth_cache_listener.listen():
         # Start Pipeline
         await start_pipeline()
 
@@ -3827,15 +3827,7 @@ async def handle_sync_request(path: str, request: Request):
 
 
 def _cached_team(team_id: Optional[int]) -> Optional[dict]:
-    """Team row (rate-limit defaults) from the short-TTL ref cache .
-
-    The team row is the only reference data this cache fronts: its contents
-    are configuration (rate-limit defaults), not authorization. The api-key
-    row and the permission lookups (deployments, resolve_proxy_model) are
-    deliberately read fresh per request — caching them would delay a key
-    revocation or a permission removal until the TTL expires, which would be
-    an authorization behavior change .
-    """
+    """Read team rate-limit defaults from the same reference cache as the key's grants."""
     if team_id is None:
         return None
 

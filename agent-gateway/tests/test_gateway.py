@@ -345,7 +345,16 @@ def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose():
     assert set(services["logos-agent-gateway"]["networks"]) == {"control", "agent"}
     assert set(services["logos-agent-remote-gateway"]["networks"]) == {"control", "agent-remote"}
     assert set(services["agent-worker"]["networks"]) == {"control"}
-    assert set(services["logos-agent-egress-proxy"]["networks"]) == {"control", "agent", "agent-remote"}
+    proxy = services["logos-agent-egress-proxy"]
+    assert set(proxy["networks"]) == {"proxy-egress", "agent", "agent-remote"}
+    assert set(proxy["environment"]) == {"LOGOS_AGENT_EGRESS_GRANT_SOCKET"}
+    mounts = proxy["volumes"]
+    assert len(mounts) == 1 and mounts[0]["source"] == "egress_grants" and mounts[0]["read_only"]
+    assert {
+        name
+        for name, service in services.items()
+        if any(m.get("source") == "egress_grants" for m in service.get("volumes", []))
+    } == {"agent-worker", "logos-agent-egress-proxy"}
     for name, service in services.items():
         assert not service.get("ports")
         assert "@sha256:" in service["image"]

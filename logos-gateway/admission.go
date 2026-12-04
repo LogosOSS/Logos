@@ -43,6 +43,7 @@ func (e *admissionFailure) Error() string {
 
 type admission struct {
 	keyStatement *sql.Stmt
+	keys         authCache
 	db           *sql.DB
 	redis        *rateStore
 	caps         providerCaps
@@ -56,30 +57,34 @@ func newAdmission(db *sql.DB, addr string) *admission {
 	if explicit := os.Getenv("GO_GATEWAY_REDIS_PASSWORD"); explicit != "" {
 		password = explicit
 	}
-	return &admission{db: db, config: config, redis: &rateStore{address: addr, password: password, username: os.Getenv("REDIS_USERNAME"), tlsEnabled: strings.EqualFold(os.Getenv("GO_GATEWAY_REDIS_TLS"), "true"), idle: make(chan net.Conn, 16)}, snapshots: budgetCache{entries: make(map[budgetKey]*budgetEntry), ttl: config.cacheTTL, maxStale: config.cacheStale}}
+	return &admission{db: db, keys: newAuthCache(), config: config, redis: &rateStore{address: addr, password: password, username: os.Getenv("REDIS_USERNAME"), tlsEnabled: strings.EqualFold(os.Getenv("GO_GATEWAY_REDIS_TLS"), "true"), idle: make(chan net.Conn, 16)}, snapshots: budgetCache{entries: make(map[budgetKey]*budgetEntry), ttl: config.cacheTTL, maxStale: config.cacheStale}}
 }
 
 func (a *admission) auth(ctx context.Context, secret string) (gatewayKey, admissionPolicy, error) {
-	var k gatewayKey
-	var p admissionPolicy
 	if secret == "" {
-		return k, p, sql.ErrNoRows
+		return gatewayKey{}, admissionPolicy{}, sql.ErrNoRows
 	}
+	meta, err := a.keys.lookup(ctx, secret, a.readAuth)
+	return meta.requestKey(), meta.policy, err
+}
+
+func (a *admission) readAuth(ctx context.Context, secret string) (authMetadata, error) {
+	var meta authMetadata
 	var keyValue, name, kind, settings, level sql.NullString
 	var team, user, priority, rpm, tpm sql.NullInt64
 	var custom sql.NullBool
-	err := a.keyStatement.QueryRowContext(ctx, secret).Scan(&k.id, &keyValue, &name, &kind, &team, &user, &k.environment, &custom, &settings, &priority, &level, &rpm, &tpm)
+	err := a.keyStatement.QueryRowContext(ctx, secret).Scan(&meta.id, &keyValue, &name, &kind, &team, &user, &meta.environment, &custom, &settings, &priority, &level, &rpm, &tpm)
 	if err != nil {
-		return k, p, err
+		return authMetadata{}, err
 	}
-	k.team, k.user = int(team.Int64), int(user.Int64)
-	k.level = "BILLING"
+	meta.team, meta.user = int(team.Int64), int(user.Int64)
+	meta.level = "BILLING"
 	if level.Valid {
-		k.level = strings.ToUpper(level.String)
+		meta.level = strings.ToUpper(level.String)
 	}
-	p.kind = kind.String
-	p.rpm, p.tpm = resolveQuotas(settings.String, rpm.Int64, tpm.Int64)
-	return k, p, nil
+	meta.policy.kind = kind.String
+	meta.policy.rpm, meta.policy.tpm = resolveQuotas(settings.String, rpm.Int64, tpm.Int64)
+	return meta, nil
 }
 
 // Jackson's integer conversion uses the low 32 bits of integral JSON and

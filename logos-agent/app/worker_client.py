@@ -1,4 +1,4 @@
-"""Authenticated outbound transport from the dedicated runner and its sidecars."""
+"""Authenticated outbound transport from the dedicated runner and its model relays."""
 
 from __future__ import annotations
 
@@ -51,8 +51,8 @@ def headers() -> dict[str, str]:
     }
 
 
-# Only the long-running runner installs this pool. The model and egress
-# sidecars reject failed authentication immediately on their own requests.
+# Only the long-running runner installs this pool. The model
+# relays reject failed authentication immediately on their own requests.
 _runner_http: httpx.AsyncClient | None = None
 _next_contact: asyncio.Event | None = None
 _reconcile: asyncio.Event | None = None
