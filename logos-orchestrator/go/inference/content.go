@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"logos.local/gateway/billingcounts"
+	"logos.local/orchestrator/protocols"
 )
 
 func chars(value any) int {
@@ -60,28 +62,37 @@ func requestWindow(p map[string]any) int {
 			break
 		}
 	}
-	return int(float64(total)/3.5) + 1 + reserve + 3000
+	input := int(float64(total)/3.5) + 1 + 3000
+	return input + min(reserve, math.MaxInt-input)
 }
 
 type tracking struct {
 	observation
-	pending   []byte
-	terminal  bool
-	full      bool
-	text      strings.Builder
-	truncated bool
+	path        string
+	eventName   string
+	eventData   []byte
+	nativeUsage map[string]json.RawMessage
+	failed      bool
+	pending     []byte
+	terminal    bool
+	full        bool
+	text        strings.Builder
+	truncated   bool
 }
 
 func (t *tracking) event(raw []byte) error {
+	if protocols.Native(t.path) {
+		return t.observeNative(raw)
+	}
 	var e struct {
 		Usage   map[string]json.RawMessage `json:"usage"`
 		Tier    string                     `json:"service_tier"`
 		Error   json.RawMessage            `json:"error"`
 		Choices []struct {
 			Delta struct {
-				Content   string          `json:"content"`
-				Tools     json.RawMessage `json:"tool_calls"`
-				Reasoning string          `json:"reasoning_content"`
+				Content   string            `json:"content"`
+				Tools     []json.RawMessage `json:"tool_calls"`
+				Reasoning string            `json:"reasoning_content"`
 			} `json:"delta"`
 			Text string `json:"text"`
 		} `json:"choices"`
@@ -109,18 +120,96 @@ func (t *tracking) event(raw []byte) error {
 	}
 	for _, choice := range e.Choices {
 		content := choice.Delta.Content + choice.Text
-		if (content != "" || len(choice.Delta.Tools) > 2 || choice.Delta.Reasoning != "") && t.first == nil {
-			now := time.Now()
-			t.first = &now
+		t.content(content, content != "" || len(choice.Delta.Tools) > 0 || choice.Delta.Reasoning != "")
+	}
+	return nil
+}
+func (t *tracking) observeNative(raw []byte) error {
+	event, err := protocols.Inspect(t.path, t.eventName, raw)
+	if err != nil {
+		return err
+	}
+	t.failed = t.failed || event.Failed
+	t.terminal = t.terminal || event.Terminal
+	if event.Tier != "" {
+		t.tier = event.Tier
+	}
+	if len(event.Usage) > 0 {
+		if t.nativeUsage == nil {
+			t.nativeUsage = make(map[string]json.RawMessage)
 		}
-		if t.full && len(content) > 0 && !t.truncated {
-			if t.text.Len()+len(content) <= 10<<20 {
-				t.text.WriteString(content)
-			} else {
-				t.truncated = true
+		for name, count := range event.Usage {
+			t.nativeUsage[name] = count
+		}
+		t.counts = billingcounts.Normalize(t.nativeUsage)
+		if _, explicit := t.nativeUsage["total_tokens"]; !explicit {
+			in, hasIn := billingcounts.TokenCount(t.nativeUsage["input_tokens"])
+			out, hasOut := billingcounts.TokenCount(t.nativeUsage["output_tokens"])
+			if hasIn && hasOut && in <= math.MaxInt64-out {
+				t.counts["total_tokens"] = in + out
 			}
 		}
+		if billingcounts.ReportedZero(t.nativeUsage, t.counts, false) {
+			t.counts["total_tokens"] = 0
+		}
 	}
+	t.content(event.Text, event.Content)
+	if t.full && len(event.Final) > 0 && string(event.Final) != "null" {
+		if len(event.Final) <= 10<<20 {
+			t.response = event.Final
+		} else {
+			t.truncated = true
+		}
+	}
+	return nil
+}
+func (t *tracking) content(text string, generated bool) {
+	if generated && t.first == nil {
+		now := time.Now()
+		t.first = &now
+	}
+	if t.full && len(text) > 0 && !t.truncated {
+		if len(text) <= 10<<20-t.text.Len() {
+			t.text.WriteString(text)
+		} else {
+			t.truncated = true
+		}
+	}
+}
+func (t *tracking) nativeLine(line []byte) error {
+	if len(line) == 0 {
+		if len(t.eventData) != 0 {
+			if err := t.event(t.eventData); err != nil {
+				return err
+			}
+		} else if protocols.FailureEvent(t.eventName) {
+			t.failed = true
+			t.terminal = true
+		}
+		t.eventName = ""
+		t.eventData = t.eventData[:0]
+		return nil
+	}
+	if name, ok := bytes.CutPrefix(line, []byte("event:")); ok {
+		t.eventName = string(bytes.TrimSpace(name))
+		return nil
+	}
+	data, ok := bytes.CutPrefix(line, []byte("data:"))
+	if !ok {
+		return nil
+	}
+	data = bytes.TrimPrefix(data, []byte(" "))
+	if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
+		t.terminal = true
+		return nil
+	}
+	if len(t.eventData)+len(data)+1 > 16<<20 {
+		return errors.New("GPU event is too large")
+	}
+	if len(t.eventData) > 0 {
+		t.eventData = append(t.eventData, '\n')
+	}
+	t.eventData = append(t.eventData, data...)
 	return nil
 }
 func (t *tracking) feed(raw []byte) error {
@@ -133,8 +222,17 @@ func (t *tracking) feed(raw []byte) error {
 			}
 			return nil
 		}
+		if i > 16<<20 {
+			return errors.New("GPU event is too large")
+		}
 		line := bytes.TrimSpace(t.pending[:i])
 		t.pending = t.pending[i+1:]
+		if protocols.Native(t.path) {
+			if err := t.nativeLine(line); err != nil {
+				return err
+			}
+			continue
+		}
 		data, ok := bytes.CutPrefix(line, []byte("data:"))
 		if !ok {
 			continue
@@ -157,8 +255,26 @@ func (t *tracking) end() error {
 			return err
 		}
 	}
-	if t.full {
-		t.response, _ = json.Marshal(map[string]any{"content": t.text.String(), "truncated": t.truncated})
+	if protocols.Native(t.path) {
+		if err := t.nativeLine(nil); err != nil {
+			return err
+		}
+	}
+	if t.full && t.response == nil {
+		data := map[string]any{"content": t.text.String()}
+		if !protocols.Native(t.path) || t.truncated {
+			data["truncated"] = t.truncated
+		}
+		if len(t.nativeUsage) > 0 {
+			if total, ok := t.counts["total_tokens"]; ok && t.nativeUsage["total_tokens"] == nil {
+				t.nativeUsage["total_tokens"], _ = json.Marshal(total)
+			}
+			data["usage"] = t.nativeUsage
+		}
+		t.response, _ = json.Marshal(data)
+	}
+	if t.failed {
+		return errors.New("GPU worker reported a provider stream error")
 	}
 	if !t.terminal {
 		return errors.New("GPU stream ended without a final event")
