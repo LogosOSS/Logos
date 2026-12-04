@@ -123,7 +123,8 @@ def run(args):
         until = time.monotonic() + 10
         while time.monotonic() < until:
             cur.execute(
-                """SELECT count(*),count(*) FILTER(WHERE l.api_key_id IS NULL AND l.team_id IS NULL AND l.user_id IS NULL
+                """SELECT count(*),count(*) FILTER(WHERE
+                  l.api_key_id IS NULL AND l.team_id IS NULL AND l.user_id IS NULL
                   AND l.result_status='success' AND l.cost_finalized AND l.provider_id=%s AND l.model_id=%s
                   AND l.environment='model-provider-benchmark'
                   AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
@@ -138,7 +139,7 @@ def run(args):
                 break
             time.sleep(0.025)
         else:
-            raise RuntimeError(f"expected {size + 1} finalized and correctly scoped token receipts, got {good}/{settled}")
+            raise RuntimeError(f"expected {size + 1} finalized token receipts for this job, got {good}/{settled}")
         until = time.monotonic() + 5
         while time.monotonic() < until:
             cur.execute("SELECT count(*) FROM maintenance_benchmark WHERE job_id=%s", (job,))
