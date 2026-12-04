@@ -19,8 +19,9 @@ import (
 const clusterLockID = 125500301
 
 type rotationState struct {
-	mu    sync.Mutex
-	holds map[int64]*worker.BenchmarkReservation
+	probed map[int64]observation
+	mu     sync.Mutex
+	holds  map[int64]*worker.BenchmarkReservation
 }
 
 func (a *API) releaseHold(pair int64) {

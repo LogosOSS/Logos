@@ -30,7 +30,10 @@ def main():
 
     nightly_store._summarize = capture
     tests = args.reference / "tests/unit/benchmarks/test_nightly_selection_summary.py"
-    if pytest.main(["--noconftest", "-p", "no:cacheprovider", "-q", str(tests)]) or not cases:
+    if (
+        pytest.main(["--rootdir", str(args.reference), "--noconftest", "-p", "no:cacheprovider", "-q", str(tests)])
+        or not cases
+    ):
         raise SystemExit("Failed to generate original comparisons")
     args.output.write_bytes(
         gzip.compress(json.dumps(cases, separators=(",", ":"), ensure_ascii=False).encode(), mtime=0)
