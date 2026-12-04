@@ -352,6 +352,9 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	}
 	t.call = time.Now()
 	res, err := g.client.Do(req)
+	if outcome, ok := relayOutcome(ctx, res, err); ok {
+		g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
+	}
 	if err != nil {
 		t.end = time.Now()
 		failure = "upstream unavailable"
