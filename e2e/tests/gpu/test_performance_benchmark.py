@@ -5,7 +5,13 @@ import json
 import httpx
 import pytest
 from harness.gpusim.performance import load_timing_profile
-from harness.stack.run_performance_benchmark import build_schedule, percentile, run_requests, summarize
+from harness.stack.run_performance_benchmark import (
+    build_schedule,
+    percentile,
+    run_requests,
+    served_context,
+    summarize,
+)
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -34,15 +40,30 @@ def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     assert qwen["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
-def test_burst_keeps_long_measured_completions_inside_the_served_context():
+@pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
+def test_every_request_fits_the_served_context(pattern):
+    """A long reasoning output drawn next to a longer prompt must not overflow the lane."""
     profile = load_timing_profile()
-    schedule = build_schedule("burst", 25, 47404519186, 0.3, profile)
-    phi = schedule[16]
-    assert phi["model"] == "microsoft/Phi-4-reasoning"
-    assert phi["output_tokens"] == phi["body"]["max_tokens"] == 32483
-    assert phi["prompt_tokens"] in profile["models"][phi["model"]]["prompt_token_samples"]
-    assert len(phi["body"]["messages"][0]["content"].split()) == phi["prompt_tokens"]
-    assert phi["prompt_tokens"] + phi["output_tokens"] <= 32768
+    for run_id in range(47375582993, 47375582993 + 40):
+        for request in build_schedule(pattern, 25, run_id, 0.3, profile):
+            assert request["prompt_tokens"] + request["output_tokens"] <= served_context(request["model"])
+
+
+def test_an_output_that_would_overflow_the_context_is_capped():
+    # This run drew a 32,510-token output next to a 285-token prompt for a
+    # 32,768-token model.
+    request = build_schedule("burst", 25, 47375582993, 0.3, load_timing_profile())[2]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == 285
+    assert request["output_tokens"] == request["body"]["max_tokens"] == served_context(request["model"]) - 285
+
+
+def test_burst_bounds_a_long_sample_without_changing_the_prompt():
+    profile = load_timing_profile()
+    request = build_schedule("burst", 25, 47404519186, 0.3, profile)[16]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == len(request["body"]["messages"][0]["content"].split()) == 295
+    assert request["output_tokens"] == request["body"]["max_tokens"] == 32473
 
 
 def test_failed_requests_do_not_become_success_latency_samples():

@@ -392,9 +392,7 @@ def run() -> int:
         )
         procs.append(orchestrator)
         with httpx.Client() as probe:
-            _wait_http(
-                probe, f"{orch}/docs", "orchestrator", 300.0, orchestrator
-            )  # startup incl. eager classifier load
+            _wait_http(probe, f"{orch}/docs", "orchestrator", 300.0, orchestrator)
         with httpx.Client() as probe:
             _wait_worker_connected(probe, orch, secret, provider_id=1, proc=worker)
             if native_image or native_binary:

@@ -395,7 +395,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit configuration**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
-| `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
+| `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog; the capture adds a fourth catalog model to the answer of `get_models` | `roles/logos-admin.md` |
 | `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
 | `logos-admin-billing.png` | `tobias.wasner` | `/billing` | `roles/logos-admin.md` |
@@ -412,6 +412,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-fleet-security.png` | `tobias.wasner` | `/agents/security/fleet` — class totals, **Critical hosts**, collapsed classes; `seed/fleet-security.sql` (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#fleet-security` |
 | `logos-admin-fleet-host.png` | `tobias.wasner` | `/agents/security/fleet` — host `web02.example.org` expanded with containers and findings; `seed/fleet-security.sql` | `roles/logos-admin.md#read-a-host` |
 | `logos-admin-fleet-question.png` | `tobias.wasner` | `/agents/security/fleet` — finding `CVE-2099-2001` expanded, open question with a typed answer, override form; `seed/fleet-security.sql` | `roles/logos-admin.md#answer-a-question` |
+| `logos-admin-fleet-facts.png` | `tobias.wasner` | `/agents/security/fleet` — **Standing facts** opened with the seeded facts (one matching no host), the form filled for a new fact; `seed/fleet-security.sql` | `roles/logos-admin.md#keep-standing-facts` |
 | `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
 | `logos-admin-agents-messages.png` | `tobias.wasner` | Expanded **Agent messages** with parent and child output, a list and code | `roles/logos-admin.md#agent-sessions` |

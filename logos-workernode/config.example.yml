@@ -45,16 +45,14 @@ worker:
   # swap models in/out.
   max_lanes: 0
 
-  # When true (default), initiate a host OS reboot when all lanes exhaust their
-  # crash-restart budget and at least one has stuck GPU VRAM (an unrecoverable
-  # GPU state that only a full reboot can fix). Tries `sudo reboot` first; if
-  # that fails, writes a sentinel file at `reboot_sentinel_path` for a
-  # host-side watchdog process to pick up.
+  # When enabled (default), a Linux CUDA worker requests a reboot once all lanes
+  # exhaust their crash-restart budget and at least one has stuck GPU VRAM.
+  # The worker runs `sudo -n reboot` without prompting for credentials. If
+  # that fails, it writes `reboot_sentinel_path` for a host-side watchdog.
   auto_reboot_on_stuck_gpu: true
 
-  # Path for the reboot-request sentinel file used when `sudo reboot` is
-  # unavailable. Mount the host's /tmp or a dedicated directory into the
-  # container at this path so a host-side watchdog can detect it.
+  # Mount the host's /tmp or a dedicated directory into the container at
+  # /host so the host-side watchdog can detect this file.
   reboot_sentinel_path: /host/reboot-requested
 
   # Persistent model store directory (the deployment's model volume). Holds

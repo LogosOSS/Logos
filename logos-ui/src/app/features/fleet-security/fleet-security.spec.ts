@@ -7,6 +7,13 @@ import { routes } from '../../app.routes';
 import { roleGuard } from '../../core/auth/guards/role.guard';
 
 const OVERVIEW = '/api/agent/security/fleet';
+const NOTES = `${OVERVIEW}/notes`;
+const note = (extra: Record<string, unknown> = {}) => ({
+  id: 3, host: null, group_name: null, group_value: null, compose_project: 'app', compose_service: 'db',
+  image: null, fact: 'The database publishes no port; only the application connects.', created_by: 'admin',
+  created_at: '2026-12-01T09:00:00Z', updated_by: 'admin', updated_at: '2026-12-01T09:00:00Z',
+  hosts: ['zeta.example.org'], ...extra,
+});
 const counts = (c: Partial<Record<string, number>> = {}) =>
   ({ urgent: 0, unconfirmed: 0, relevant: 0, low: 0, not_relevant: 0, pending: 0, ...c });
 const host = (key: string, cls: string, extra: Record<string, unknown> = {}) => ({
@@ -58,13 +65,14 @@ describe('Fleet security page', () => {
   async function settle(): Promise<void> {
     for (let i = 0; i < 3; i++) { fixture.detectChanges(); await fixture.whenStable(); }
   }
-  async function render(data: object = overview()): Promise<void> {
+  async function render(data: object = overview(), notes: unknown[] = []): Promise<void> {
     TestBed.configureTestingModule({ imports: [FleetSecurity], providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
     fixture = TestBed.createComponent(FleetSecurity);
     http = TestBed.inject(HttpTestingController);
     el = fixture.nativeElement;
     fixture.detectChanges();
     http.expectOne(OVERVIEW).flush(data);
+    http.expectOne(NOTES).flush(notes);
     await settle();
   }
   function hostToggle(key: string): HTMLButtonElement {
@@ -192,6 +200,17 @@ describe('Fleet security page', () => {
       .flush({ detail: 'Assessment not found' }, { status: 404, statusText: 'Not Found' });
     await settle();
     expect(el.querySelector('.events-error[role="alert"]')?.textContent).toContain('Assessment not found');
+  });
+
+  it('says how many standing facts an analysis left out', async () => {
+    await render();
+    await openFinding();
+    el.querySelector<HTMLButtonElement>('button.events-toggle')!.click();
+    await settle();
+    http.expectOne(`${OVERVIEW}/assessments/7/events`).flush([{ id: 1, status: 'analyzing', created_by: 'system',
+      created_at: '2026-11-30T12:00:00Z', detail: { session_id: 4, omitted_notes: 2 } }]);
+    await settle();
+    expect(el.querySelector('.events')!.textContent).toContain('2 standing facts were left out to fit the analysis');
   });
 
   it('separates the container name, image reference and image ID', async () => {
@@ -409,5 +428,157 @@ describe('Fleet security page', () => {
     for (const text of [hostile, `act ${hostile}`, `ask ${hostile}`, `answer ${hostile}`, `reason ${hostile}`]) {
       expect(el.textContent).toContain(text);
     }
+  });
+
+  describe('standing facts', () => {
+    const form = () => el.querySelector<HTMLFormElement>('form.note-form')!;
+    const field = (name: string) => form().querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
+    const save = () => el.querySelector<HTMLButtonElement>('button.note-save')!;
+
+    it('lists each fact with its scope and the hosts it matches', async () => {
+      const many = Array.from({ length: 7 }, (_, i) => `h${i}.example.org`);
+      await render(overview(), [note(), note({ id: 4, compose_project: null, compose_service: null, image: 'docker.io/library/redis', hosts: [] }),
+        note({ id: 5, compose_project: null, compose_service: null, group_name: 'cluster', group_value: 'cluster-a', hosts: many })]);
+      const section = el.querySelector('details.class-notes')!;
+      expect(section.querySelector('summary')!.textContent).toContain('Standing facts (3)');
+      const items = [...section.querySelectorAll('li.note')];
+      expect([...items[0].querySelectorAll('.scope-chip')].map(c => c.textContent)).toEqual(['Compose app / db']);
+      expect(items[0].textContent).toContain('Matches 1 host: zeta.example.org');
+      expect(items[1].querySelector('.no-match')!.textContent).toContain('Matches no current host');
+      expect(items[2].textContent).toContain('cluster = cluster-a');
+      expect(items[2].textContent).toContain('Matches 7 hosts: h0.example.org, h1.example.org, h2.example.org, h3.example.org, h4.example.org and 2 more');
+    });
+
+    it('adds a fact once it has a scope and 20 characters, sending blanks as unset', async () => {
+      await render();
+      expect(el.querySelector('details.class-notes')!.textContent).toContain('No standing facts yet.');
+      await type(field('fact'), 'Only the application connects to this database.');
+      expect(save().disabled).toBe(true);
+      await type(field('compose_project'), ' app ');
+      expect(save().disabled).toBe(false);
+      save().click();
+      await settle();
+      const request = http.expectOne(r => r.method === 'POST' && r.url === NOTES);
+      expect(request.request.body).toEqual({ host: null, group_name: null, group_value: null, compose_project: 'app',
+        compose_service: null, image: null, fact: 'Only the application connects to this database.' });
+      request.flush(note());
+      await settle();
+      http.expectOne(NOTES).flush([note()]);
+      http.expectOne(OVERVIEW).flush(overview());
+      await settle();
+      expect(field('fact').value).toBe('');
+      expect(el.querySelectorAll('li.note').length).toBe(1);
+    });
+
+    it('closes an unchanged edit without asking or saving', async () => {
+      await render(overview(), [note()]);
+      el.querySelector<HTMLButtonElement>('button.note-edit')!.click();
+      await settle();
+      const confirm = vi.spyOn(window, 'confirm');
+      save().click();
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      http.expectNone(r => r.method === 'PUT');
+      expect(form().querySelector('h5')!.textContent).toContain('Add a standing fact');
+      confirm.mockRestore();
+    });
+
+    it('edits a fact in the form after confirmation and can cancel', async () => {
+      await render(overview(), [note()]);
+      const edit = el.querySelector<HTMLButtonElement>('button.note-edit')!;
+      expect(edit.getAttribute('aria-label')).toBe('Edit the standing fact for Compose app / db');
+      edit.click();
+      await settle();
+      expect(form().querySelector('h5')!.textContent).toContain('Edit the standing fact');
+      expect(field('compose_service').value).toBe('db');
+      expect(document.activeElement).toBe(field('host'));
+      await type(field('fact'), 'The database publishes no port; checked again on the host.');
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+      save().click();
+      await settle();
+      http.expectNone(r => r.method === 'PUT');
+      save().click();
+      await settle();
+      expect(confirm.mock.calls[1][0]).toContain('overrides are cleared');
+      confirm.mockRestore();
+      const request = http.expectOne(r => r.method === 'PUT' && r.url === `${NOTES}/3`);
+      expect(request.request.body.fact).toBe('The database publishes no port; checked again on the host.');
+      request.flush(note());
+      await settle();
+      http.expectOne(NOTES).flush([note()]);
+      http.expectOne(OVERVIEW).flush(overview());
+      await settle();
+      expect(form().querySelector('h5')!.textContent).toContain('Add a standing fact');
+      await settle();
+      expect(fixture.componentInstance.busy()).toBe(false);
+      el.querySelector<HTMLButtonElement>('button.note-edit')!.click();
+      await settle();
+      el.querySelector<HTMLButtonElement>('button.note-cancel')!.click();
+      await settle();
+      expect(field('compose_project').value).toBe('');
+    });
+
+    it('deletes a fact only after confirmation', async () => {
+      await render(overview(), [note()]);
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+      try {
+        el.querySelector<HTMLButtonElement>('button.note-delete')!.click();
+        await settle();
+        http.expectNone(r => r.method === 'DELETE');
+        el.querySelector<HTMLButtonElement>('button.note-delete')!.click();
+        await settle();
+        http.expectOne(r => r.method === 'DELETE' && r.url === `${NOTES}/3`).flush({ ok: true });
+        await settle();
+        http.expectOne(NOTES).flush([]);
+        http.expectOne(OVERVIEW).flush(overview());
+        await settle();
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(el.querySelectorAll('li.note').length).toBe(0);
+      } finally { confirm.mockRestore(); }
+    });
+
+    it('shows the server error and keeps the draft', async () => {
+      await render();
+      await type(field('host'), 'zeta.example.org');
+      await type(field('fact'), 'This host is only reachable from the admin network.');
+      save().click();
+      await settle();
+      http.expectOne(r => r.method === 'POST' && r.url === NOTES)
+        .flush({ detail: 'The fleet has the maximum of 500 standing facts' }, { status: 409, statusText: 'Conflict' });
+      await settle();
+      expect(form().textContent).toContain('The fleet has the maximum of 500 standing facts');
+      expect(field('fact').value).toBe('This host is only reachable from the admin network.');
+    });
+
+    it('reloads the facts with the Refresh button but not with the poll', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      try {
+        await render();
+        vi.advanceTimersByTime(15_000);
+        http.expectOne(OVERVIEW).flush(overview());
+        http.expectNone(NOTES);
+        await settle();
+        el.querySelector<HTMLButtonElement>('.page-header .btn')!.click();
+        await settle();
+        http.expectOne(OVERVIEW).flush(overview());
+        http.expectOne(NOTES).flush([note()]);
+        await settle();
+        expect(el.querySelectorAll('li.note').length).toBe(1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('shows no count while the facts are unknown', async () => {
+      TestBed.configureTestingModule({ imports: [FleetSecurity], providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
+      fixture = TestBed.createComponent(FleetSecurity);
+      http = TestBed.inject(HttpTestingController);
+      el = fixture.nativeElement;
+      fixture.detectChanges();
+      http.expectOne(OVERVIEW).flush(overview());
+      http.expectOne(NOTES).flush({ detail: 'Agent runner unavailable' }, { status: 503, statusText: 'Unavailable' });
+      await settle();
+      const section = el.querySelector('details.class-notes')!;
+      expect(section.querySelector('summary')!.textContent).toContain('Standing facts (…)');
+      expect(section.querySelector('[role="alert"]')!.textContent).toContain('Agent runner unavailable');
+    });
   });
 });

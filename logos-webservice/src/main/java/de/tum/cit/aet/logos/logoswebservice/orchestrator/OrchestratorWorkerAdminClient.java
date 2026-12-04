@@ -44,6 +44,11 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/calibrate_uncalibrated", body);
     }
 
+    /** Drops the unsupported verdict of one model on a node and calibrates the model again. */
+    public ResponseEntity<Map> retryCalibration(int providerId, String model) {
+        return post("/internal/logosnode/retry_calibration", Map.of("provider_id", providerId, "model", model));
+    }
+
     /** The models a node is configured with and the revision of that list. */
     public ResponseEntity<Map> getNodeConfig(int providerId) {
         return post("/internal/logosnode/node_config/get", Map.of("provider_id", providerId));
