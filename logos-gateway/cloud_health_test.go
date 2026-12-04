@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -69,7 +70,7 @@ func TestCloudHealthStateRule(t *testing.T) {
 	for name, steps := range cases {
 		t.Run(name, func(t *testing.T) {
 			var h cloudHealth
-			h.configure([]cloudProvider{{id: 7, name: "cloud-a", origin: "https://provider.test"}})
+			h.configure([]cloudProvider{{id: 7, name: "cloud-a", origins: []string{"https://provider.test"}}})
 			if got, _ := healthState(&h, 7); got != "unknown" {
 				t.Fatalf("initial state %q, want unknown", got)
 			}
@@ -90,7 +91,7 @@ func TestCloudHealthConfigureKeepsHistoryAndDropsRemovedProviders(t *testing.T) 
 	}
 	h.record(3, "cloud-c", transportKO, true, time.Now())
 	h.record(3, "", transportKO, true, time.Now())
-	h.configure([]cloudProvider{{id: 3, name: "cloud-c", origin: "https://c.test"}, {id: 4, name: "cloud-d"}})
+	h.configure([]cloudProvider{{id: 3, name: "cloud-c", origins: []string{"https://c.test"}}, {id: 4, name: "cloud-d"}})
 	r, loaded := h.report()
 	if !loaded || r.Total != 2 || r.Down != 1 || r.Providers[0].ID != 3 || r.Providers[0].State != "down" || r.Providers[1].State != "unknown" {
 		t.Fatalf("report %+v loaded=%v", r, loaded)
@@ -104,7 +105,7 @@ func TestCloudHealthConfigureKeepsHistoryAndDropsRemovedProviders(t *testing.T) 
 func TestCloudHealthProbesOnlyIdleProvidersWithAnOrigin(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	var h cloudHealth
-	h.configure([]cloudProvider{{id: 1, origin: "https://busy.test"}, {id: 2, origin: "https://idle.test"}, {id: 3, origin: "https://new.test"}, {id: 4}})
+	h.configure([]cloudProvider{{id: 1, origins: []string{"https://busy.test"}}, {id: 2, origins: []string{"https://idle.test"}}, {id: 3, origins: []string{"https://new.test"}}, {id: 4}})
 	h.record(1, "", realOK, true, now.Add(-time.Minute))
 	h.record(2, "", realOK, true, now.Add(-cloudHealthIdleAfter))
 	var ids []int
@@ -120,37 +121,84 @@ func TestRelayOutcomeClassification(t *testing.T) {
 	live := context.Background()
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
+	if o, recorded := transportOutcome(live, errors.New("malformed HTTP response")); !recorded || o.ok || o.class != "transport" {
+		t.Fatalf("transport error: %+v recorded=%v", o, recorded)
+	}
+	if _, recorded := transportOutcome(ended, context.Canceled); recorded {
+		t.Fatal("caller cancellation was counted")
+	}
 	for _, c := range []struct {
-		name       string
-		ctx        context.Context
 		status     int
-		err        error
-		recorded   bool
 		ok         bool
 		class      string
 		credential bool
 	}{
-		{"transport error", live, 0, errors.New("malformed HTTP response"), true, false, "transport", false},
-		{"caller cancellation", ended, 0, context.Canceled, false, false, "", false},
-		{"401", live, 401, nil, true, false, "http_401", true},
-		{"403", live, 403, nil, true, false, "http_403", true},
-		{"500", live, 500, nil, true, false, "http_500", false},
-		{"503", live, 503, nil, true, false, "http_503", false},
-		{"200", live, 200, nil, true, true, "", false},
-		{"400", live, 400, nil, true, true, "", false},
-		{"404", live, 404, nil, true, true, "", false},
-		{"429", live, 429, nil, true, true, "", false},
+		{401, false, "http_401", true},
+		{403, false, "http_403", true},
+		{500, false, "http_500", false},
+		{503, false, "http_503", false},
+		{200, true, "", false},
+		{400, true, "", false},
+		{404, true, "", false},
+		{429, true, "", false},
+	} {
+		if o := statusOutcome(c.status); o.ok != c.ok || o.class != c.class || o.credential != c.credential {
+			t.Errorf("status %d: %+v", c.status, o)
+		}
+	}
+}
+
+func TestResponseOutcomeFollowsTheRelayedBody(t *testing.T) {
+	live := context.Background()
+	stopped, stop := context.WithCancelCause(context.Background())
+	stop(clientGone)
+	drained, finish := context.WithCancelCause(context.Background())
+	finish(usageDrained)
+	truncated := &upstreamReader{err: io.ErrUnexpectedEOF}
+	complete := &upstreamReader{err: io.EOF}
+	for _, c := range []struct {
+		name     string
+		ctx      context.Context
+		status   int
+		rd       *upstreamReader
+		recorded bool
+		ok       bool
+	}{
+		{"complete body", live, 200, complete, true, true},
+		{"truncated body", live, 200, truncated, true, false},
+		{"failing status during a stop", stopped, 503, complete, true, false},
+		{"truncated after the caller left", stopped, 200, truncated, false, false},
+		{"incomplete after the caller left", stopped, 200, &upstreamReader{}, false, false},
+		{"completed usage drain", drained, 200, complete, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var res *http.Response
-			if c.err == nil {
-				res = &http.Response{StatusCode: c.status}
-			}
-			o, recorded := relayOutcome(c.ctx, res, c.err)
-			if recorded != c.recorded || o.ok != c.ok || o.class != c.class || o.credential != c.credential {
+			o, recorded := responseOutcome(c.ctx, c.status, c.rd)
+			if recorded != c.recorded || (recorded && o.ok != c.ok) {
 				t.Fatalf("outcome %+v recorded=%v", o, recorded)
 			}
 		})
+	}
+}
+
+func TestDeploymentOriginUsesRelayPrecedence(t *testing.T) {
+	for _, c := range []struct{ base, endpoint, want string }{
+		{"https://base.test/v1", "", "https://base.test"},
+		{"https://base.test/v1", "https://endpoint.test/openai/deployments/m/chat/completions?api-version=1", "https://endpoint.test"},
+		{"https://base.test", "chat/completions", "https://base.test"},
+		{"", "", ""},
+	} {
+		if got := deploymentOrigin(c.base, c.endpoint); got != c.want {
+			t.Errorf("deploymentOrigin(%q, %q) = %q, want %q", c.base, c.endpoint, got, c.want)
+		}
+	}
+	got := groupCloudProviders([]cloudDeploymentRow{
+		{1, "cloud-a", "https://base.test", "https://east.test/v1/chat/completions"},
+		{1, "cloud-a", "https://base.test", "https://west.test/v1/chat/completions"},
+		{1, "cloud-a", "https://base.test", "https://east.test/v1/responses"},
+		{2, "cloud-b", "https://b.test/v1", ""},
+	})
+	if len(got) != 2 || strings.Join(got[0].origins, ",") != "https://east.test,https://west.test" || strings.Join(got[1].origins, ",") != "https://b.test" {
+		t.Fatalf("grouped providers %+v", got)
 	}
 }
 
@@ -211,6 +259,25 @@ func TestCloudRelayRecordsProviderOutcomes(t *testing.T) {
 	}
 }
 
+func TestCloudRelayCountsTruncatedSuccessfulResponses(t *testing.T) {
+	g := relayTestGateway(t)
+	g.client.Transport = relayRoundTripper(func(*http.Request) (*http.Response, error) {
+		body := io.MultiReader(strings.NewReader(`{"partial":`), iotest.ErrReader(io.ErrUnexpectedEOF))
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(body)}, nil
+	})
+	d := deployment{provider: 11, providerName: "cloud-t", target: "http://synthetic.test/v1/responses"}
+	for range 2 {
+		func() {
+			defer func() { _ = recover() }()
+			_ = g.cloud(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", nil), gatewayKey{}, d, nil, time.Now(), false)
+		}()
+	}
+	r, _ := g.cloudHealth.report()
+	if r.Down != 1 || r.Providers[0].LastError != "connection_closed" {
+		t.Fatalf("truncated HTTP 200 responses kept the provider up: %+v", r)
+	}
+}
+
 func TestCloudRelayIgnoresCallerCancellation(t *testing.T) {
 	g := relayTestGateway(t)
 	started := make(chan struct{})
@@ -260,7 +327,7 @@ func TestProbeCountsAnyHTTPAnswerAsWorkingTransport(t *testing.T) {
 	srv.StartTLS()
 	defer srv.Close()
 	g := tlsGateway(t, srv)
-	g.cloudHealth.configure([]cloudProvider{{id: 1, name: "cloud-a", origin: probeOrigin(srv.URL + "/v1?api-key=secret")}})
+	g.cloudHealth.configure([]cloudProvider{{id: 1, name: "cloud-a", origins: []string{probeOrigin(srv.URL + "/v1?api-key=secret")}}})
 	g.cloudHealth.record(1, "", transportKO, false, time.Now())
 	g.probeIdleCloudProviders(context.Background(), time.Now())
 	r, _ := g.cloudHealth.report()
@@ -274,7 +341,7 @@ func TestProbeTransportErrorMarksProviderDown(t *testing.T) {
 	g := tlsGateway(t, srv)
 	origin := probeOrigin(srv.URL)
 	srv.Close()
-	g.cloudHealth.configure([]cloudProvider{{id: 2, name: "cloud-b", origin: origin}})
+	g.cloudHealth.configure([]cloudProvider{{id: 2, name: "cloud-b", origins: []string{origin}}})
 	g.probeIdleCloudProviders(context.Background(), time.Now())
 	g.probeIdleCloudProviders(context.Background(), time.Now())
 	r, _ := g.cloudHealth.report()
@@ -310,7 +377,7 @@ func TestCloudHealthEndpoint(t *testing.T) {
 	if w := get(http.MethodGet, "Bearer health-secret"); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status before the first load %d", w.Code)
 	}
-	g.cloudHealth.configure([]cloudProvider{{id: 1, name: "cloud-a", origin: "https://a.test"}, {id: 2, name: "cloud-b", origin: "https://b.test"}})
+	g.cloudHealth.configure([]cloudProvider{{id: 1, name: "cloud-a", origins: []string{"https://a.test"}}, {id: 2, name: "cloud-b", origins: []string{"https://b.test"}}})
 	g.cloudHealth.record(2, "", transportKO, true, time.Now())
 	g.cloudHealth.record(2, "", transportKO, true, time.Now())
 	w := get(http.MethodGet, "Bearer health-secret")
@@ -345,5 +412,38 @@ func TestGatewayHealthStaysALivenessProbe(t *testing.T) {
 	g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("liveness status %d", w.Code)
+	}
+}
+
+func TestProbeServerErrorCannotRecoverADownProvider(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "overloaded", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	g := tlsGateway(t, srv)
+	g.cloudHealth.configure([]cloudProvider{{id: 3, name: "cloud-c", origins: []string{probeOrigin(srv.URL)}}})
+	g.cloudHealth.record(3, "", serverKO, true, time.Now().Add(-time.Hour))
+	g.cloudHealth.record(3, "", serverKO, true, time.Now().Add(-time.Hour))
+	for range 3 {
+		g.probeIdleCloudProviders(context.Background(), time.Now())
+	}
+	r, _ := g.cloudHealth.report()
+	if p := r.Providers[0]; p.State != "down" || p.LastError != "http_503" || *p.LastProbeOK {
+		t.Fatalf("HTTP 503 probes recovered the provider: %+v", p)
+	}
+}
+
+func TestProbeChecksEveryDeploymentOrigin(t *testing.T) {
+	up := httptest.NewTLSServer(http.NotFoundHandler())
+	defer up.Close()
+	dead := httptest.NewTLSServer(http.NotFoundHandler())
+	g := tlsGateway(t, up)
+	deadOrigin := probeOrigin(dead.URL)
+	dead.Close()
+	g.cloudHealth.configure([]cloudProvider{{id: 4, name: "cloud-d", origins: []string{probeOrigin(up.URL), deadOrigin}}})
+	g.probeIdleCloudProviders(context.Background(), time.Now())
+	g.probeIdleCloudProviders(context.Background(), time.Now())
+	if state, _ := healthState(&g.cloudHealth, 4); state != "down" {
+		t.Fatalf("an unreachable deployment origin did not mark the provider down: %s", state)
 	}
 }

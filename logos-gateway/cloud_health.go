@@ -22,6 +22,11 @@ import (
 // Cloud provider health is derived from real relay outcomes and, for idle
 // providers, from an unauthenticated probe through the relay transport.
 //
+// A real relay fails on a transport error, an upstream body that ends with an
+// error, HTTP 401 or 403, or HTTP 500 and above. A probe fails on a transport
+// error or HTTP 500 and above; it sends no credential, so 401 and 403 show a
+// working transport.
+//
 // State rule (hysteresis against flapping):
 //   - A provider is down after cloudHealthDownAfter consecutive failures,
 //     counting real relays and probes alike.
@@ -42,14 +47,13 @@ const (
 	cloudHealthProbeBody     = 4 << 10
 )
 
-// Every cloud provider with at least one model deployment. The probe target
-// is the provider base URL, or an absolute deployment endpoint when the
-// provider has no base URL. No credential is read.
-const cloudHealthProvidersQuery = `SELECT p.id,coalesce(p.name,''),coalesce(nullif(trim(p.base_url),''),
- (SELECT min(trim(mp.endpoint)) FROM model_provider mp WHERE mp.provider_id=p.id AND trim(mp.endpoint) LIKE 'http%'),'')
- FROM providers p
- WHERE p.provider_type='cloud' AND EXISTS (SELECT 1 FROM model_provider mp WHERE mp.provider_id=p.id)
- ORDER BY p.id`
+// Every model deployment of a cloud provider. Probe targets are resolved from
+// the base URL and the deployment endpoint the same way relays resolve them.
+// No credential is read.
+const cloudHealthProvidersQuery = `SELECT p.id,coalesce(p.name,''),coalesce(p.base_url,''),coalesce(mp.endpoint,'')
+ FROM providers p JOIN model_provider mp ON mp.provider_id=p.id
+ WHERE p.provider_type='cloud'
+ ORDER BY p.id,mp.id`
 
 type cloudOutcome struct {
 	ok bool
@@ -60,12 +64,14 @@ type cloudOutcome struct {
 }
 
 type cloudProvider struct {
-	id           int
-	name, origin string
+	id      int
+	name    string
+	origins []string
 }
 
 type providerHealth struct {
-	name, origin                                  string
+	name                                          string
+	origins                                       []string
 	lastSuccess, lastFailure, lastReal, lastProbe time.Time
 	lastError                                     string
 	lastProbeOK, credentialFailure                bool
@@ -111,7 +117,7 @@ func (h *cloudHealth) configure(providers []cloudProvider) {
 	for _, c := range providers {
 		keep[c.id] = true
 		p := h.entry(c.id)
-		p.name, p.origin = c.name, c.origin
+		p.name, p.origins = c.name, c.origins
 	}
 	for id := range h.providers {
 		if !keep[id] {
@@ -162,8 +168,8 @@ func (h *cloudHealth) idle(now time.Time) []cloudProvider {
 	defer h.mu.Unlock()
 	var out []cloudProvider
 	for id, p := range h.providers {
-		if p.origin != "" && (p.lastReal.IsZero() || now.Sub(p.lastReal) >= cloudHealthIdleAfter) {
-			out = append(out, cloudProvider{id: id, name: p.name, origin: p.origin})
+		if len(p.origins) != 0 && (p.lastReal.IsZero() || now.Sub(p.lastReal) >= cloudHealthIdleAfter) {
+			out = append(out, cloudProvider{id: id, name: p.name, origins: p.origins})
 		}
 	}
 	slices.SortFunc(out, func(a, b cloudProvider) int { return a.id - b.id })
@@ -218,22 +224,45 @@ func (h *cloudHealth) report() (cloudHealthReport, bool) {
 	return r, h.loaded
 }
 
-// relayOutcome classifies the upstream result of a real cloud relay. It
+// transportOutcome classifies a failed upstream call of a real cloud relay. It
 // reports false when the relay's own context ended first (caller disconnect,
 // stream drain limit, batch line deadline): that error says nothing about the
 // provider.
-func relayOutcome(ctx context.Context, res *http.Response, err error) (cloudOutcome, bool) {
-	if err != nil {
-		if ctx.Err() != nil {
+func transportOutcome(ctx context.Context, err error) (cloudOutcome, bool) {
+	if ctx.Err() != nil {
+		return cloudOutcome{}, false
+	}
+	return cloudOutcome{class: transportErrorClass(err)}, true
+}
+
+func statusOutcome(code int) cloudOutcome {
+	switch {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return cloudOutcome{class: fmt.Sprintf("http_%d", code), credential: true}
+	case code >= 500:
+		return cloudOutcome{class: fmt.Sprintf("http_%d", code)}
+	}
+	return cloudOutcome{ok: true}
+}
+
+// responseOutcome classifies a real cloud relay once its upstream body has
+// been relayed. A failing status counts as soon as it arrives. A body that
+// ended with an upstream read error is a failure. A relay that the gateway
+// stopped itself (caller disconnect, drain limit, line deadline) before the
+// body completed is not counted, except after a completed usage drain.
+func responseOutcome(ctx context.Context, code int, rd *upstreamReader) (cloudOutcome, bool) {
+	if o := statusOutcome(code); !o.ok {
+		return o, true
+	}
+	stopped := ctx.Err() != nil && !errors.Is(context.Cause(ctx), usageDrained)
+	if rd.err != nil && !errors.Is(rd.err, io.EOF) {
+		if stopped {
 			return cloudOutcome{}, false
 		}
-		return cloudOutcome{class: transportErrorClass(err)}, true
+		return cloudOutcome{class: transportErrorClass(rd.err)}, true
 	}
-	switch code := res.StatusCode; {
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return cloudOutcome{class: fmt.Sprintf("http_%d", code), credential: true}, true
-	case code >= 500:
-		return cloudOutcome{class: fmt.Sprintf("http_%d", code)}, true
+	if stopped {
+		return cloudOutcome{}, false
 	}
 	return cloudOutcome{ok: true}, true
 }
@@ -273,30 +302,65 @@ func probeOrigin(raw string) string {
 	return u.Scheme + "://" + u.Host
 }
 
+// deploymentOrigin resolves the origin a relay for this deployment connects
+// to, with the relay's own precedence of an absolute endpoint over the base URL.
+func deploymentOrigin(base, endpoint string) string {
+	d := deployment{base: base, endpoint: endpoint}
+	if d.prepare("chat/completions", "") != nil {
+		return ""
+	}
+	return probeOrigin(d.target)
+}
+
+type cloudDeploymentRow struct {
+	id                   int
+	name, base, endpoint string
+}
+
+// groupCloudProviders lists each provider once, with the distinct origins of
+// its deployments in first-seen order.
+func groupCloudProviders(rows []cloudDeploymentRow) []cloudProvider {
+	var out []cloudProvider
+	index := map[int]int{}
+	for _, r := range rows {
+		i, ok := index[r.id]
+		if !ok {
+			i = len(out)
+			index[r.id] = i
+			out = append(out, cloudProvider{id: r.id, name: r.name})
+		}
+		if origin := deploymentOrigin(r.base, r.endpoint); origin != "" && !slices.Contains(out[i].origins, origin) {
+			out[i].origins = append(out[i].origins, origin)
+		}
+	}
+	return out
+}
+
 func loadCloudProviders(ctx context.Context, db *sql.DB) ([]cloudProvider, error) {
 	rows, err := db.QueryContext(ctx, cloudHealthProvidersQuery)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []cloudProvider
+	var found []cloudDeploymentRow
 	for rows.Next() {
-		var c cloudProvider
-		var base string
-		if err := rows.Scan(&c.id, &c.name, &base); err != nil {
+		var r cloudDeploymentRow
+		if err := rows.Scan(&r.id, &r.name, &r.base, &r.endpoint); err != nil {
 			return nil, err
 		}
-		c.origin = probeOrigin(base)
-		out = append(out, c)
+		found = append(found, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return groupCloudProviders(found), nil
 }
 
-// probeCloudProvider sends one unauthenticated GET to the provider origin
-// through the relay client, so it exercises the same proxy, TLS and protocol
-// negotiation as real traffic. Any HTTP answer, including 401 or 404, shows a
-// working transport.
-func (g *Gateway) probeCloudProvider(ctx context.Context, origin string) cloudOutcome {
+// probeOrigin sends one unauthenticated GET to a provider origin through the
+// relay client, so it exercises the same proxy, TLS and protocol negotiation
+// as real traffic. Any answer below HTTP 500, including 401 or 404, shows a
+// working transport. HTTP 500 and above is a failure.
+func (g *Gateway) probeOrigin(ctx context.Context, origin string) cloudOutcome {
 	ctx, cancel := context.WithTimeout(ctx, cloudHealthProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/", nil)
@@ -310,6 +374,20 @@ func (g *Gateway) probeCloudProvider(ctx context.Context, origin string) cloudOu
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, cloudHealthProbeBody))
 	res.Body.Close()
+	if res.StatusCode >= 500 {
+		return cloudOutcome{class: fmt.Sprintf("http_%d", res.StatusCode)}
+	}
+	return cloudOutcome{ok: true}
+}
+
+// probeCloudProvider probes every origin the provider's deployments use. The
+// provider passes only when every origin passes.
+func (g *Gateway) probeCloudProvider(ctx context.Context, origins []string) cloudOutcome {
+	for _, origin := range origins {
+		if o := g.probeOrigin(ctx, origin); !o.ok {
+			return o
+		}
+	}
 	return cloudOutcome{ok: true}
 }
 
@@ -317,7 +395,7 @@ func (g *Gateway) probeIdleCloudProviders(ctx context.Context, now time.Time) {
 	var wg sync.WaitGroup
 	for _, c := range g.cloudHealth.idle(now) {
 		wg.Go(func() {
-			o := g.probeCloudProvider(ctx, c.origin)
+			o := g.probeCloudProvider(ctx, c.origins)
 			if ctx.Err() != nil {
 				return
 			}

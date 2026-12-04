@@ -1075,14 +1075,18 @@ In all other conditions, the HTTP status is `503`.
 The gateway keeps a state for each cloud provider. It uses these results:
 
 - **Requests.** A cloud request fails if the connection to the provider fails,
-  or if the provider sends HTTP `401`, `403` or a status of `500` or more. All
-  other HTTP statuses are a success. If the client stops the request before
-  the provider answers, the gateway does not count the request.
+  or if the provider sends HTTP `401`, `403` or a status of `500` or more. A
+  request also fails if the response body stops with a connection error. All
+  other requests are a success. If the client stops the request before the
+  response is complete, the gateway does not count the request.
 - **Checks.** Every 60 s, the gateway checks each provider without a request
-  in the last 5 min. It sends a `GET` without credentials to the scheme and
-  host of the provider URL. It uses the same connection settings as for
-  requests. Each HTTP answer, also `401` or `404`, is a success. A connection
-  error or no answer in 10 s is a failure.
+  in the last 5 min. A check sends a `GET` without credentials to the scheme
+  and host of each model deployment of the provider. The gateway finds this
+  host with the same rules as for requests: the endpoint of the deployment if
+  it is a full URL, else the provider URL. A check uses the same connection
+  settings as a request. An HTTP status below `500`, also `401` or `404`, is a
+  success. A connection error, a status of `500` or more, or no answer in
+  10 s is a failure. If one host fails, the check of the provider fails.
 
 These rules prevent a fast change between up and down:
 
