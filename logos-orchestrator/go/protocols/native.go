@@ -13,11 +13,6 @@ const Messages = "v1/messages"
 
 func Native(path string) bool { return path == Responses || path == Messages }
 
-// LocalOperations is shared by synchronous forwarding and persisted inference jobs.
-func LocalOperations() []string {
-	return []string{"chat/completions", "completions", "embeddings", "responses", "messages"}
-}
-
 func StatefulReference(p map[string]any) string {
 	for _, name := range []string{"previous_response_id", "conversation"} {
 		if p[name] != nil {

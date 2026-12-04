@@ -316,6 +316,24 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_wake(lane)
         elif path == "/reset_mm_cache":
             self._send(200, {})
+        elif path in (
+            "/pooling",
+            "/score",
+            "/rerank",
+            "/classify",
+            "/tokenize",
+            "/detokenize",
+            "/v1/score",
+            "/v1/rerank",
+            "/v2/embed",
+            "/v2/rerank",
+        ):
+            from harness.fake_vllm import structured
+
+            if lane.sleeping:
+                self._send(503, {"error": "engine is sleeping"})
+            else:
+                self._send(200, structured.reply(path, self._read_json()))
         elif path in ("/v1/messages", "/v1/responses"):
             native.serve(self, lane, path, self._read_json())
         elif path in ("/v1/chat/completions", "/v1/completions"):

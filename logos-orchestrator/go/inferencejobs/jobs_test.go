@@ -301,3 +301,40 @@ func TestRunningWorkerDrainsNewlySubmittedJobs(t *testing.T) {
 	}
 	t.Fatal("pending jobs remained")
 }
+
+func TestSelectionFailureIsReturnedByPollingTheSubmittedJob(t *testing.T) {
+	db := jobsDB(t)
+	keys := newKeys()
+	target := func(*http.Request, identity.Caller, map[string]any) (string, int64, int64, bool, int, string) {
+		return "", 0, 0, false, 404, "Unknown model"
+	}
+	calls := 0
+	run := func(w http.ResponseWriter, r *http.Request, _ identity.Caller) {
+		raw, _ := io.ReadAll(r.Body)
+		body, err := decodeObject(raw)
+		if err != nil || body["model"] != "missing" {
+			t.Fatal(body, err)
+		}
+		calls++
+		identity.PublicError(w, 404, "Unknown model")
+	}
+	service := New(db, &identity.Public{Store: keys}, keys, target, run, nil, nil)
+	m := http.NewServeMux()
+	service.Routes(m)
+	if w := request(m, "POST", "/jobs/v1/responses", "fixture-private", `{"previous_response_id":"old"}`); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	w := request(m, "POST", "/jobs/openai/score", "fixture-private", `{"model":"missing"}`)
+	if w.Code != 202 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	job, err := service.claim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.process(t.Context(), job)
+	w = request(m, "GET", fmt.Sprintf("/jobs/%d", job.id), "fixture-private", "")
+	if w.Code != 404 || !strings.Contains(w.Body.String(), "Unknown model") || calls != 1 {
+		t.Fatal(w.Code, w.Body.String(), calls)
+	}
+}

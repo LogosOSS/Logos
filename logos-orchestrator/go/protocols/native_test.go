@@ -26,9 +26,9 @@ func TestLocalRequestMatchesPythonVectors(t *testing.T) {
 	}
 	for _, path := range LocalOperations() {
 		p := map[string]any{"stream": true}
-		PrepareLocal("v1/"+path, p)
+		PrepareLocal(path, p)
 		_, usage := p["stream_options"]
-		if usage != (path == "chat/completions" || path == "completions") {
+		if usage != (path == "v1/chat/completions" || path == "v1/completions") {
 			t.Error(path, p)
 		}
 	}
