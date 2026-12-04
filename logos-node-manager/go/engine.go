@@ -1,0 +1,351 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const queryTimeout = 30 * time.Second
+
+type engine struct {
+	kind, directory, project, file, envFile, service, container string
+	activeFile                                                  string
+	pins                                                        map[string]string
+	self                                                        bool
+}
+
+func setting(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv("NODE_MANAGER_" + key)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func interval(key string, fallback time.Duration, allowZero bool) time.Duration {
+	raw := setting(key, "")
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(n) || n < 0 || (n == 0 && !allowZero) || n > float64(time.Duration(1<<63-1))/float64(time.Second) {
+		return fallback
+	}
+	return time.Duration(n * float64(time.Second))
+}
+
+func flagEnabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
+
+func configuredEngine(self bool) engine {
+	kind := strings.ToLower(setting("KIND", "worker"))
+	dir, file, own := "/opt/logos-workernode", "docker-compose.yml", "logos-node-manager"
+	switch kind {
+	case "core":
+		dir, file, own = "/opt/logos", "docker-compose.yaml", "logos-deployer"
+	case "agent_worker":
+		dir, file, own = "/opt/logos-agent-worker", "compose.worker.yaml", "logos-agent-worker-deployer"
+	default:
+		kind = "worker"
+	}
+	dir = setting("PROJECT_DIR", dir)
+	project := regexp.MustCompile(`[^a-z0-9_-]`).ReplaceAllString(strings.ToLower(filepath.Base(dir)), "")
+	if project == "" {
+		project = "logos-workernode"
+	}
+	if kind == "agent_worker" {
+		project = "logos-agent-worker"
+	}
+	e := engine{
+		kind: kind, directory: dir, project: setting("PROJECT_NAME", project),
+		file: setting("COMPOSE_FILE", filepath.Join(dir, file)), envFile: setting("ENV_FILE", filepath.Join(dir, ".env")),
+		service: setting("SERVICE", "logos-workernode"), container: setting("CONTAINER", "logos-workernode"), self: self,
+	}
+	if self {
+		project = e.project
+		file = e.file
+		if kind != "worker" {
+			project, file = own, filepath.Join(dir, "docker-compose.deployer.yml")
+		}
+		e.project, e.file = setting("SELF_PROJECT_NAME", project), setting("SELF_COMPOSE_FILE", file)
+		e.service, e.container = setting("SELF_SERVICE", own), setting("SELF_CONTAINER", own)
+	}
+	return e
+}
+
+// Docker's Compose plugin starts child processes. Cancel the group so a timed out
+// command cannot outlive its caller and race its retry.
+func docker(ctx context.Context, timeout time.Duration, env map[string]string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("docker", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 5 * time.Second
+	cmd.Env = os.Environ()
+	for key, value := range env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var err error
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		// Give Compose time to release its locks and stop the complete process group.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		timer := time.NewTimer(10 * time.Second)
+		select {
+		case <-done:
+			timer.Stop()
+		case <-timer.C:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+		}
+		return "", ctx.Err()
+	}
+	if err != nil {
+		lines := strings.Split(strings.TrimSpace(stderr.String()+"\n"+stdout.String()), "\n")
+		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.Join(lines[max(0, len(lines)-12):], "\n"))
+	}
+	if args[0] == "logs" || args[0] == "compose" && slices.Contains(args, "logs") {
+		return strings.TrimSpace(stdout.String() + "\n" + stderr.String()), nil
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+func (e engine) compose(ctx context.Context, timeout time.Duration, tag string, args ...string) (string, error) {
+	prefix := []string{"compose", "-p", e.project}
+	file := e.file
+	if e.activeFile != "" {
+		file = e.activeFile
+		prefix = append(prefix, "--project-directory", e.directory)
+	}
+	env := map[string]string{}
+	for k, v := range e.pins {
+		env[k] = v
+	}
+	if tag != "" {
+		env["IMAGE_TAG"] = tag
+	}
+	if e.self {
+		env["COMPOSE_PROFILES"] = "*"
+	}
+	prefix = append(prefix, "-f", file, "--env-file", e.envFile)
+	return docker(ctx, timeout, env, append(prefix, args...)...)
+}
+
+type containerInfo struct {
+	ID           string `json:"Id"`
+	Image        string
+	RestartCount int
+	State        struct {
+		Status              string
+		Running, Restarting bool
+		ExitCode            int
+		Health              struct{ Status string }
+	}
+	Config struct {
+		Image  string
+		Labels map[string]string
+		Env    []string
+	}
+	Mounts []struct {
+		Source, Destination string
+		RW                  bool
+	}
+}
+
+func inspectContainers(ctx context.Context, ids ...string) ([]containerInfo, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	output, err := docker(ctx, queryTimeout, nil, append([]string{"inspect", "--type", "container"}, ids...)...)
+	if err != nil {
+		return nil, err
+	}
+	var result []containerInfo
+	err = json.Unmarshal([]byte(output), &result)
+	return result, err
+}
+
+func inspectOne(ctx context.Context, id string) (*containerInfo, error) {
+	result, err := inspectContainers(ctx, id)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(result) != 1 {
+		return nil, fmt.Errorf("expected one container named %s", id)
+	}
+	return &result[0], nil
+}
+
+func imageID(ctx context.Context, ref string) (string, error) {
+	id, err := docker(ctx, queryTimeout, nil, "image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "no such") {
+		return "", nil
+	}
+	return id, err
+}
+
+func (e engine) imageReference(ctx context.Context, tag string) (string, error) {
+	ref, err := e.compose(ctx, time.Minute, tag, "config", "--images", e.service)
+	if err == nil && len(strings.Fields(ref)) != 1 {
+		err = fmt.Errorf("expected one image for service %s", e.service)
+	}
+	return ref, err
+}
+
+func imageParts(ref string) (string, string) {
+	ref, _, _ = strings.Cut(ref, "@")
+	idx := strings.LastIndexByte(ref, ':')
+	if idx > strings.LastIndexByte(ref, '/') {
+		return ref[:idx], ref[idx+1:]
+	}
+	return ref, ""
+}
+
+func envFileValue(path, key string) string {
+	bytes, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	found := ""
+	for _, line := range strings.Split(string(bytes), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == v[len(v)-1] && (v[0] == '\'' || v[0] == '"') {
+			var decoded string
+			if v[0] == '"' && json.Unmarshal([]byte(v), &decoded) == nil {
+				v = decoded
+			} else {
+				v = v[1 : len(v)-1]
+			}
+		}
+		found = v
+	}
+	return found
+}
+
+func waitContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// A failed Docker query gives no evidence that the container itself failed.
+type observationError struct{ error }
+
+func observationFailed(err error) bool {
+	var transient observationError
+	return errors.As(err, &transient)
+}
+
+func verifyContainer(ctx context.Context, e engine, expected string, timeout time.Duration) error {
+	until := time.Now().Add(timeout)
+	var since time.Time
+	for {
+		current, err := inspectOne(ctx, e.container)
+		switch {
+		case err != nil:
+			return observationError{err}
+		case current == nil:
+			return errors.New("the container does not exist")
+		case expected != "" && current.Image != expected:
+			return errors.New("the container runs an unexpected image")
+		case current.State.Status == "exited" || current.State.Status == "dead":
+			return fmt.Errorf("the container exited with code %d", current.State.ExitCode)
+		case current.State.Restarting || current.RestartCount > 0:
+			return fmt.Errorf("the container restarted %d time(s)", current.RestartCount)
+		case current.State.Health.Status == "unhealthy":
+			return errors.New("the health check reports the container as unhealthy")
+		case current.State.Running && (current.State.Health.Status == "" || current.State.Health.Status == "healthy"):
+			if since.IsZero() {
+				since = time.Now()
+			}
+			if time.Since(since) >= interval("STABILITY_WINDOW_S", time.Minute, true) {
+				return nil
+			}
+		default:
+			since = time.Time{}
+			if !time.Now().Before(until) {
+				return fmt.Errorf("the container was not healthy after %s", timeout)
+			}
+		}
+		if err := waitContext(ctx, interval("POLL_INTERVAL_S", 5*time.Second, false)); err != nil {
+			return err
+		}
+	}
+}
+
+// The saved image and the recorded Compose file together define the previous release.
+func (e engine) restore(ctx context.Context, record Record, fileKey string) error {
+	image := record.stringValue("previous_image_id")
+	if image == "" {
+		return errors.New("there is no previous version to restore")
+	}
+	e.activeFile = ""
+	if file := record.stringValue(fileKey); file != "" {
+		if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
+			e.activeFile = file
+		}
+	}
+	_, tag := imageParts(record.stringValue("previous_image_ref"))
+	if tag == "" {
+		tag = "latest"
+	}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			if err := waitContext(ctx, time.Duration(attempt)*5*time.Second); err != nil {
+				return err
+			}
+		}
+		var ref string
+		ref, err = e.imageReference(ctx, tag)
+		if err != nil {
+			continue
+		}
+		_, err = docker(ctx, queryTimeout, nil, "tag", image, ref)
+		if err != nil {
+			continue
+		}
+		_, err = e.compose(ctx, interval("SWAP_TIMEOUT_S", 5*time.Minute, false), tag, "up", "-d", "--no-deps", "--force-recreate", "--pull", "never", e.service)
+		if err == nil {
+			return verifyContainer(ctx, e, image, interval("ROLLBACK_VERIFY_TIMEOUT_S", 5*time.Minute, false))
+		}
+	}
+	return fmt.Errorf("rollback failed after three attempts: %w", err)
+}

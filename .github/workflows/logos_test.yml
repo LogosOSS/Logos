@@ -190,11 +190,35 @@ jobs:
           .venv/bin/python -m coverage xml -o coverage.xml
         working-directory: logos-node-manager
 
+      - name: Test the Go node manager
+        run: |
+          mkdir -p "$RUNNER_TEMP/node-manager-coverage" logos-node-manager/go/coverage
+          docker run --rm --network none -e GOTOOLCHAIN=local \
+            -v "$PWD/logos-node-manager/go:/src:ro" -w /src -v "$RUNNER_TEMP/node-manager-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/node-manager.out ./...
+            '
+
+      - name: Exercise GPU worker and node manager replacements and rollbacks
+        env:
+          SMOKE_GO_COVERAGE: ${{ runner.temp }}/node-manager-coverage/smoke
+        run: |
+          bash logos-node-manager/tests/smoke/run-smoke.sh
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$RUNNER_TEMP/node-manager-coverage:/coverage" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
+            go tool covdata textfmt -i=/coverage/smoke -o=/coverage/smoke.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/node-manager \
+            --directory logos-node-manager/go --out logos-node-manager/go/coverage/unit.out \
+            "$RUNNER_TEMP/node-manager-coverage/node-manager.out" "$RUNNER_TEMP/node-manager-coverage/smoke.out"
+
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: node-manager-coverage
-          path: logos-node-manager/coverage.xml
+          path: |
+            logos-node-manager/coverage.xml
+            logos-node-manager/go/coverage/unit.out
           retention-days: 1
 
   test-agent:

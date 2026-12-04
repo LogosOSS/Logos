@@ -647,6 +647,15 @@ For people who change the code:
 
 ## Tests
 
+The production image runs the Go binary in `go/`. Its tests exercise the daemon, CLI, persisted records, Docker commands and HTTP protocols. Run them with a local Go toolchain:
+
+```bash
+cd logos-node-manager/go
+go test -race ./...
+```
+
+The Python reference suite checks the deployment and record formats used by older installations:
+
 ```bash
 cd logos-node-manager
 uv sync --locked --extra dev --no-install-project --python 3.13
@@ -666,6 +675,8 @@ runs afterwards, a worker that stays as it was, a helper that is gone), the way 
 image does not come up, and the update that follows a deployment on its own. The script builds the image of the manager
 from the root of the repository, like the build of the image. It needs a running Docker engine and network access to pull
 the base images.
+
+The [container benchmark](../benchmarks/node_manager/README.md) compares command latency, daemon startup and idle memory for both images.
 
 ## Limits of this version
 

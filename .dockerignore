@@ -51,7 +51,8 @@
 !e2e/harness
 # The node manager image: the package, and the compose files that it carries for the hosts to take out of it (the
 # stack of the core and the worker). No tests, no virtual environment.
-!logos-node-manager/logos_node_manager
+!logos-node-manager/go/go.mod
+!logos-node-manager/go/*.go
 !docker-compose.yaml
 !logos-workernode/docker-compose.yml
 !logos-node-manager/docker-compose.core.yml

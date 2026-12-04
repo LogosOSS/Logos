@@ -108,6 +108,9 @@ docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is miss
 remove_leftovers
 rm -rf "$WORK"
 mkdir -p "$WORK/node-manager"
+if [ -n "${SMOKE_GO_COVERAGE:-}" ]; then
+  mkdir -p "$WORK/node-manager/coverage"
+fi
 # Resolve symbolic links (/tmp is one on macOS), so that the path is the same on the host and in the manager.
 WORK="$(cd "$WORK" && pwd -P)"
 
@@ -130,7 +133,9 @@ build_worker broken broken
 docker rmi "$REGISTRY/dummy-worker:v2" "$REGISTRY/dummy-worker:v3" "$REGISTRY/dummy-worker:broken" >/dev/null
 
 log "Building the node manager image"
-docker build -q -f "$COMPONENT/Dockerfile" -t "$MANAGER_IMAGE" "$REPO_ROOT" >/dev/null ||
+cover=false
+if [ -n "${SMOKE_GO_COVERAGE:-}" ]; then cover=true; fi
+docker build -q --build-arg "SMOKE_COVERAGE=$cover" -f "$COMPONENT/Dockerfile" -t "$MANAGER_IMAGE" "$REPO_ROOT" >/dev/null ||
   die "the build of the manager image failed"
 expect_equal "the manager image carries the label of the deploy workflows" "node-manager" \
   "$(docker image inspect --format '{{ index .Config.Labels "io.logos.component" }}' "$MANAGER_IMAGE")"
@@ -439,6 +444,12 @@ fi
 
 # The records of the manager are in the project directory, which is deleted at the end. SMOKE_COLLECT=<directory> keeps
 # a copy of them, for a look at what a deployment or an update wrote.
+if [ -n "${SMOKE_GO_COVERAGE:-}" ]; then
+  # The daemon flushes its counters on SIGTERM.
+  compose --profile node-manager stop node-manager
+  mkdir -p "$SMOKE_GO_COVERAGE"
+  cp "$WORK/node-manager/coverage"/cov* "$SMOKE_GO_COVERAGE/" || die "could not collect Go coverage"
+fi
 if [ -n "${SMOKE_COLLECT:-}" ]; then
   mkdir -p "$SMOKE_COLLECT"
   cp -R "$WORK/node-manager/deployments" "$WORK/node-manager/self-update" "$SMOKE_COLLECT/" 2>/dev/null
