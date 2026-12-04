@@ -1,0 +1,5752 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FastAPI",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Health",
+        "description": "Report overall health plus a breakdown of what is serveable.\n\nServing local inference is the core function of the orchestrator, so the\noverall ``status`` is only UP when there is a live (non-stale heartbeat)\nlocal worker that declares at least one capable model. When every local\nprovider is offline (or none expose a capable model) we return 503/DOWN so\nexternal monitors surface the degradation instead of seeing a misleading UP.\n\nThe body always breaks the state down per backend so callers can tell what\nexactly is down: ``local_models`` (logosnode workers) and ``cloud_models``\n(Azure/cloud deployments). Cloud may still be serveable even while local is\ndown, which the ``detail`` message makes explicit.\n\nThis endpoint stays a lean liveness signal: it is public (its own Traefik\nrouter on the secure entrypoint, and liveness probes call it), so it must\nnot carry the model catalogue. The per-model view applications need lives\non the secret-gated /internal/model_health endpoint instead.\n\nIt is also reachable without any credential, and every call runs the\ndatabase query below, so it is rate limited per source IP — generous\nenough for monitoring probes, bounded against anyone else.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Prometheus Metrics",
+        "description": "Prometheus metrics endpoint. Requires PROMETHEUS_API_KEY env var to be set.\nPass the key via `Authorization: Bearer <key>` header.",
+        "operationId": "prometheus_metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "PrometheusApiKey": []
+          }
+        ]
+      }
+    },
+    "/internal/model_health": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Model Health",
+        "description": "Current per-model health, for the Spring webservice.\n\nLane state, worker connection state, and node health exist only in the\norchestrator's worker registry, so the webservice's get_model_health\nendpoint (API-key authenticated, permission filtered) is served from this\npayload. It is secret-gated rather than part of /health because /health is\npublic: the full model catalogue must not be readable without a credential.\n\nStatus codes mirror /health — 503 while every local worker is down, whose\nbody still carries the breakdown (cloud models may be serveable) — and the\nentries expose only model names and statuses, best across deployments\n(see :func:`_model_deployment_status`).",
+        "operationId": "internal_model_health_internal_model_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/lane_lock_changed": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Lane Lock Changed",
+        "description": "Apply a committed lane lock change to the planner's in-memory locks.\n\nThe planner serves locks from memory and only re-reads ``lane_locks`` in\nthe background, so this push is what makes a lock take effect at once.",
+        "operationId": "internal_lane_lock_changed_internal_lane_lock_changed_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaneLockChangedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/refresh_pipeline": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Refresh Pipeline",
+        "operationId": "internal_refresh_pipeline_internal_refresh_pipeline_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshPipelineRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/cloud_model_sync_status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Cloud Model Sync Status",
+        "description": "Whether a cloud model sync pass is running or queued, for the webservice.\n\nA manual refresh is answered before its pass has written anything, and the\npass contacts every cloud upstream in turn — so \"trigger accepted\" is not\n\"done\". The admin UI polls this until the pass the refresh requested has\nfinished, instead of guessing from unchanged model lists (the first write\ncan land at any moment, and a mid-pass snapshot can look stable).",
+        "operationId": "internal_cloud_model_sync_status_internal_cloud_model_sync_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/provider_status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Provider Status",
+        "description": "Connection state of every local provider, for the Spring webservice.\n\nThe webservice serves the statistics VRAM payload from persisted snapshots\nonly; live connection state (online/offline) exists solely in the\norchestrator's worker registry, so it is exposed here for enrichment.",
+        "operationId": "internal_provider_status_internal_provider_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/perf_trace/{request_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Perf Trace",
+        "description": "Fetch and consume the env-gated perf trace of one request (the benchmark).\n\nOnly available with ``LOGOS_PERF_TRACE`` enabled — then each request's\nphase timings accumulate in memory and are exposed here exactly once\n(take/pop semantics). The benchmark harness reads it to build the\nnanosecond phase report; with tracing disabled the store is empty and\nthis endpoint always 404s.",
+        "operationId": "internal_perf_trace_internal_perf_trace__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/perf_trace": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Perf Trace Flush",
+        "description": "Drop all pending perf traces (benchmark harness cleanup).",
+        "operationId": "internal_perf_trace_flush_internal_perf_trace_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_context_windows": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Model Context Windows",
+        "description": "Served context window per model name, for the Spring webservice.\n\nThe effective window lives only in the worker runtime snapshots held by\nthe orchestrator's registry; the webservice enriches its model listings\n(e.g. the AI-tools setup page) from this map.\n\n``windows`` keeps its original shape — model name -> smallest currently\nserved window — so an older webservice keeps working. ``stats`` adds the\n``best`` and ``native`` numbers next to it; see\n:func:`_served_context_window_stats`.",
+        "operationId": "internal_model_context_windows_internal_model_context_windows_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/hf_reachability": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Hf Reachability",
+        "description": "Whether the central HF_TOKEN can see a Hugging Face repository.\n\nProvider-independent, so it needs no connected worker. ``status`` is\n``reachable``, ``rejected`` (with ``reason_code``) or ``unknown`` when the\nHub could not be asked; an ``unknown`` result is not a verdict to store.",
+        "operationId": "internal_hf_reachability_internal_hf_reachability_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfReachabilityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/hf_license": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Hf License",
+        "description": "The license of a Hugging Face model repository, read with the central\nHF_TOKEN: the SPDX expression the model card declares plus the license\nfile's text when the repository carries one, and the acceptable-use\npolicy file (USE_POLICY.md, POLICY.md, ...) alongside it when the\nrepository publishes one.\n\nGated repositories are only readable for a token whose account was\ngranted access, so call this for a repository the reachability check has\nanswered ``reachable`` for. A non-null ``error`` means the license could\nnot be determined (not that the model is unlicensed) — the caller leaves\nits row pending and retries later.",
+        "operationId": "internal_hf_license_internal_hf_license_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HfReachabilityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/client_tags/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Cancel Client Tag",
+        "description": "End every in-flight request a proxy marked with this client tag.\n\nFor a caller that has stopped reading its answers without closing its\nconnection — the agent runner, when it freezes a session. Each request\nsees an ordinary client disconnect, so its upstream generation is\naborted and its slot released at once instead of when the answer ends.",
+        "operationId": "internal_cancel_client_tag_internal_client_tags_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelClientTagRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/live_streams": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Live Streams",
+        "description": "Token counts of the requests streaming right now, for the statistics page.\n\nA finished request's usage is in the database; one still running is only\nhere, in the process the chunks pass through. Without this the request feed\nshows a row with no numbers for the whole minute a long generation takes,\nand then the totals appear at once when it ends.\n\nCheap by construction: a dict of the in-flight requests, no database work,\nand the webservice already polls on the cadence it pushes the feed at.",
+        "operationId": "internal_live_streams_internal_live_streams_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/agent_credentials": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Agent Credentials",
+        "description": "Authorize a gateway subrequest with a fresh, local-only agent token.",
+        "operationId": "internal_agent_credentials_internal_agent_credentials_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/batch_credentials": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Batch Credentials",
+        "description": "A scoped credential for the batch proxy, in place of the user's key.\n\nThe Spring webservice proxies the UI's batch pages to the Batch API as\nthe caller's own key. The user's key is a long-lived secret and the\ninternal hop is plain HTTP in the shipped setup, so the webservice names\nthe key by id here (its ownership check already ran) and gets back a\nshort-lived credential bound to that one key. That credential — not the\nkey value — is what travels to the Batch API.",
+        "operationId": "internal_batch_credentials_internal_batch_credentials_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/live_streams/stream": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Live Streams Stream",
+        "description": "The live view as an SSE stream: the current snapshot, then one event\nper change.\n\nThe statistics page's token counts used to move at the webservice's poll\ninterval; this lets the webservice forward a change the moment it happens\nand push it to its websocket clients in real time. The payload is the\nsame shape as ``/internal/live_streams`` so both clients parse one way.",
+        "operationId": "internal_live_streams_stream_internal_live_streams_stream_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/calibration_probe_logs": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Calibration Probe Logs",
+        "description": "Every node's most recent calibration probe log for one model.\n\nBacks the webservice's model-error-report page (Complete Logs tab) —\nit resolves a model id to a model name, then asks here for what every\nprovider that has calibrated it reported.",
+        "operationId": "internal_calibration_probe_logs_internal_calibration_probe_logs_get",
+        "parameters": [
+          {
+            "name": "model_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Model Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/calibration_probe_logs/fetch": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Fetch Calibration Log",
+        "description": "On-demand fetch of a model's full calibration log from the worker.\n\nBacks the Download-full-logs button: successful runs skip storing\nlog_text, so this re-reads the on-disk log live. Pure file read, no\nGPU impact; needs the worker online and not yet recalibrated since.",
+        "operationId": "internal_fetch_calibration_log_internal_calibration_probe_logs_fetch_get",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Provider Id"
+            }
+          },
+          {
+            "name": "model_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Model Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/compatibility_precheck": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Compatibility Precheck",
+        "description": "On-demand HF compatibility check for one model, across one or all\nconnected logosnode workers.\n\nUnlike calibration itself, this is safe to call any time — including\nduring the day, with live traffic on the nodes — because the worker-side\ncheck (run_compatibility_precheck) never touches vLLM or lanes: it's\nonly an HF metadata fetch plus a read-only nvidia-smi query. Omitting\nprovider_id fans out across every connected worker, answering \"would\nthis model run on ANY node\" rather than requiring the caller to already\nknow which one to ask.",
+        "operationId": "internal_compatibility_precheck_internal_compatibility_precheck_get",
+        "parameters": [
+          {
+            "name": "model_name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Model Name"
+            }
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Provider Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/datasets/search": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Search Benchmark Datasets",
+        "description": "Search public Hugging Face datasets for the benchmark picker.",
+        "operationId": "internal_search_benchmark_datasets_internal_model_benchmarks_datasets_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/datasets/metadata": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Benchmark Dataset Metadata",
+        "description": "Inspect dataset columns and splits without downloading the dataset.",
+        "operationId": "internal_benchmark_dataset_metadata_internal_model_benchmarks_datasets_metadata_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DatasetMetadataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/limits": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Benchmark Worker Limits",
+        "operationId": "internal_benchmark_worker_limits_internal_model_benchmarks_limits_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BenchmarkLimitsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/run": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Run Model Benchmark",
+        "description": "Queue a configured GuideLLM run for one exact provider-model pair.",
+        "operationId": "internal_run_model_benchmark_internal_model_benchmarks_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalBenchmarkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/jobs/{job_id}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Cancel Model Benchmark",
+        "description": "Cancel one active benchmark and release its lease.",
+        "operationId": "internal_cancel_model_benchmark_internal_model_benchmarks_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/jobs/{job_id}/v1/{path}": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Model Benchmark Completion",
+        "description": "Execute one signed benchmark request without a user API key.",
+        "operationId": "internal_model_benchmark_completion_internal_model_benchmarks_jobs__job_id__v1__path__post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/node_config/get": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Node Config Get",
+        "description": "A node's configured models and revision (Spring, after the JWT).",
+        "operationId": "internal_logosnode_node_config_get_internal_logosnode_node_config_get_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalNodeConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/node_config/replace": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Node Config Replace",
+        "description": "Replace a node's configured models (Spring, after the JWT).",
+        "operationId": "internal_logosnode_node_config_replace_internal_logosnode_node_config_replace_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalNodeConfigReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/node_settings/get": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Node Settings Get",
+        "description": "A node's settings and their revision (Spring).",
+        "operationId": "internal_logosnode_node_settings_get_internal_logosnode_node_settings_get_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalNodeConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/node_settings/replace": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Node Settings Replace",
+        "description": "Replace a node's settings (Spring, after the JWT).",
+        "operationId": "internal_logosnode_node_settings_replace_internal_logosnode_node_settings_replace_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalNodeSettingsReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/node_config/insights": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Node Config Insights",
+        "description": "Measured and benchmarked values of a node's models (Spring).",
+        "operationId": "internal_logosnode_node_config_insights_internal_logosnode_node_config_insights_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalNodeConfigInsightsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/calibrate_uncalibrated": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Calibrate Uncalibrated",
+        "description": "Calibrate uncalibrated models on a worker, called by Spring after JWT validation.",
+        "operationId": "internal_logosnode_calibrate_uncalibrated_internal_logosnode_calibrate_uncalibrated_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalCalibrateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/retry_calibration": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Retry Calibration",
+        "description": "Drop a node's unsupported verdict for one model and calibrate the model again.\n\nFor a verdict that no longer holds, such as an architecture that a newer\nvLLM build implements. The node's runtime snapshot keeps the verdict until\nits next status, so a separate calibrate request right after the clear would\nstill be refused: this endpoint starts the calibration itself.\n\nThe worker skips a model as long as its own copy of the verdict stands, so\nthe cleared profile must reach it before the calibration starts. When that\ndelivery fails, a second request delivers it again, even though the stored\nverdict is gone by then. Every answer says in ``verdict_cleared`` whether\nthis request removed the stored verdict, for the audit trail of the caller.",
+        "operationId": "internal_logosnode_retry_calibration_internal_logosnode_retry_calibration_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalRetryCalibrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/stop_calibration": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Stop Calibration",
+        "description": "Cancel a worker's in-progress calibration session, called by Spring after JWT validation.\n\nThe worker owns the teardown via cancel_event; nothing partial is\nwritten for the model in progress — it's just left uncalibrated for\na later session.",
+        "operationId": "internal_logosnode_stop_calibration_internal_logosnode_stop_calibration_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalStopCalibrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/maintenance/status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Maintenance Status",
+        "description": "What holds the cluster-wide maintenance slot: calibrations, benchmarks and nightly recoveries.",
+        "operationId": "internal_maintenance_status_internal_maintenance_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/maintenance/node/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Release Node Maintenance",
+        "description": "Release a node lease after the application server has checked the administrator's role.",
+        "operationId": "internal_release_node_maintenance_internal_maintenance_node_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseNodeMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/maintenance/calibration/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Release Calibration Claim",
+        "description": "Release one calibration claim after a normal stop, on an administrator's request.",
+        "operationId": "internal_release_calibration_claim_internal_maintenance_calibration_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalReleaseCalibrationClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/maintenance/recovery/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Release Recovery",
+        "description": "Release a nightly recovery journal, on an administrator's request.",
+        "operationId": "internal_release_recovery_internal_maintenance_recovery_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalReleaseRecoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/delete": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Delete Lane",
+        "description": "Unload a lane on a worker, called by Spring after JWT validation.",
+        "operationId": "internal_logosnode_delete_lane_internal_logosnode_lanes_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalDeleteLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/add": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Add Lane",
+        "description": "Manually load a single lane on a worker, called by Spring after JWT validation.",
+        "operationId": "internal_logosnode_add_lane_internal_logosnode_lanes_add_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalAddLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/load_status": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Lane Load Status",
+        "description": "Outcome of the most recent manual load of a model, for the statistics UI.\n\nThe \"Load lane\" endpoint answers 202 and runs the load in the background,\nwhere a refusal (no VRAM, worker rejection, ...) is currently only a log\nline. The UI polls this endpoint while its \"Loading …\" note is up and\nturns the note into the recorded error once the attempt is over.\n\n``status`` is ``\"running\" | \"succeeded\" | \"failed\" | \"unknown\"`` — unknown\nmeans no manual load of this model is known to the planner (never clicked\nhere, the entry expired, or the orchestrator restarted in between), which\nthe UI must not render as a failure.",
+        "operationId": "internal_logosnode_lane_load_status_internal_logosnode_lanes_load_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalLaneLoadStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/sleep": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Sleep Lane",
+        "description": "Sleep a lane on a worker, called by Spring after JWT validation.\n\nLevel 1 keeps the weights resident in host memory, so the lane wakes in\nseconds; level 2 would release them and pay for a full reload on the next\nwake — a choice most operators cannot make well, so the button does not\noffer it and neither does this endpoint.\n\nIn-flight requests are not refused: mode=\"wait\" makes the worker drain\nthem first and only sleep once the lane is idle (a request admitted\nbetween drain and sleep makes the worker skip the sleep and stay awake).\nThe command therefore takes as long as the drain — the dispatch budget\nmust cover it, which is why sleep_lane gets the same 120 s as the\nplanner's own sleep commands.",
+        "operationId": "internal_logosnode_sleep_lane_internal_logosnode_lanes_sleep_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalSleepLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/drain": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Drain Lane",
+        "description": "Drain a busy lane, then sleep (or unload) it. Called by Spring after JWT validation.\n\nThe manual sleep button is withheld from a lane that is still serving —\na click there would block for the whole drain, and the worker's wait-mode\ndrain would still drop stragglers once its budget runs out. This is the\nbusy-lane counterpart: the planner marks the lane cold first, so no new\nrequests are routed to it, waits for the in-flight ones to finish, and\nonly then puts the lane to sleep — or unloads it when the host cannot\nafford a resident sleeper, or the lane's backend has no sleep mode at\nall. A lane that does not drain in time is left exactly as found: still\nawake, still serving, still routable.\n\nThe ride is bounded by the planner's drain endpoint budget (the strict\nwait plus the terminal step's own drain, command and confirmation all\nspend one shared deadline), sized to stay under the servlet read timeout\nSpring keeps open for this call — hence the synchronous answer instead of\na 202 with polling. The terminal step (sleep or unload) runs through the\nplanner's confirmed executor, so the answer only arrives once the worker\nhas actually reached the state, not merely accepted the command.",
+        "operationId": "internal_logosnode_drain_lane_internal_logosnode_lanes_drain_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalDrainLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/logosnode/lanes/wake": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Internal Logosnode Wake Lane",
+        "description": "Wake a sleeping lane on a worker, called by Spring after JWT validation.",
+        "operationId": "internal_logosnode_wake_lane_internal_logosnode_lanes_wake_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalWakeLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/status": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Nightly Status",
+        "operationId": "nightly_status_internal_model_benchmarks_nightly_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NightlySelectionStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/configure": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Configure Nightly",
+        "operationId": "configure_nightly_internal_model_benchmarks_nightly_configure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NightlyUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/window/status": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Maintenance Window Status",
+        "operationId": "maintenance_window_status_internal_model_benchmarks_nightly_window_status_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/window": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Configure Maintenance Window",
+        "operationId": "configure_maintenance_window_internal_model_benchmarks_nightly_window_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceWindowRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/workloads": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create Workload",
+        "operationId": "create_workload_internal_model_benchmarks_nightly_workloads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BenchmarkWorkloadRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RecentBenchmarkWorkloadRequest"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/model_benchmarks/nightly/overview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Nightly Overview",
+        "operationId": "nightly_overview_internal_model_benchmarks_nightly_overview_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/register": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Register",
+        "description": "Root-only provider bootstrap endpoint for LogosWorkerNode providers.",
+        "operationId": "logosnode_register_logosdb_providers_logosnode_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/auth": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Auth",
+        "description": "Authenticate a LogosWorkerNode by its API key.\n\nThe server resolves the provider from the key. The worker never needs\nto know or send a provider_id.",
+        "operationId": "logosnode_auth_logosdb_providers_logosnode_auth_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/model-profiles": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Model Profiles",
+        "description": "Profiles a worker starts with, before it starts any lane.",
+        "operationId": "logosnode_model_profiles_logosdb_providers_logosnode_model_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeModelProfilesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/calibration-reservation": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Calibration Reservation",
+        "description": "Bar adoption for a model a worker is about to calibrate.\n\nAnswers with the model's profile as of the reservation, so the worker\nprobes from the revision Logos holds, and skips a model another node's\ncalibration just reached. The key the worker sends is stored first, so a\nconfig edit still marks the profile stale.",
+        "operationId": "logosnode_calibration_reservation_logosdb_providers_logosnode_calibration_reservation_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeCalibrationReservationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/admin/status": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Logosnode Maintenance Admin Status",
+        "description": "List node leases for an operator authenticated with a Logos admin key.",
+        "operationId": "logosnode_maintenance_admin_status_logosdb_providers_logosnode_node_maintenance_admin_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosKeyModel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/admin/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Logosnode Maintenance Admin Release",
+        "description": "Revoke the selected node lease using a Logos admin key.",
+        "operationId": "logosnode_maintenance_admin_release_logosdb_providers_logosnode_node_maintenance_admin_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminReleaseNodeMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/cordon": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Maintenance Cordon",
+        "description": "Cordon the caller's node for the replacement of its container, or renew the cordon.\n\n``status`` is ``granted`` or ``denied``. While another node is being replaced, or this one calibrates, the answer\nis ``denied`` with a ``reason`` and the caller asks again later. A granted answer says whether the node has\n``drained``; the caller replaces the container only after it did, and gives the cordon back with ``release``.",
+        "operationId": "logosnode_maintenance_cordon_logosdb_providers_logosnode_node_maintenance_cordon_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/status": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Maintenance Status",
+        "description": "What the orchestrator sees of the caller's node: online, its session, whether it has drained.\n\nThe caller uses it to see that the node reconnected after its container was replaced. The call renews the cordon\nwhen the deployment holds it.",
+        "operationId": "logosnode_maintenance_status_logosdb_providers_logosnode_node_maintenance_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/release": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Maintenance Release",
+        "description": "End the cordon of the caller's node. Repeating the call is harmless.",
+        "operationId": "logosnode_maintenance_release_logosdb_providers_logosnode_node_maintenance_release_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeMaintenanceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-maintenance/report": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Maintenance Report",
+        "description": "Tell the Logos admins how a deployment of the caller's node ended.\n\nAnswers ``accepted`` once the notification is stored at the application server. The notification is named by the\nnode and the deployment, and the application server stores one notification per name, so a repeated report is\nharmless: it is answered ``accepted`` as well and adds no second inbox item. If the notification could not be\ndelivered the answer is a 503, so the caller reports again within its hourly budget. Reports without a granted\nlease on this node, or beyond that budget, are dropped without a notification.",
+        "operationId": "logosnode_maintenance_report_logosdb_providers_logosnode_node_maintenance_report_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeDeploymentReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/status": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Status",
+        "operationId": "logosnode_status_logosdb_providers_logosnode_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/devices": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Devices",
+        "operationId": "logosnode_devices_logosdb_providers_logosnode_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Lanes",
+        "operationId": "logosnode_lanes_logosdb_providers_logosnode_lanes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes/apply": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Apply Lanes",
+        "operationId": "logosnode_apply_lanes_logosdb_providers_logosnode_lanes_apply_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeApplyLanesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes/sleep": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Sleep Lane",
+        "operationId": "logosnode_sleep_lane_logosdb_providers_logosnode_lanes_sleep_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeSleepLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes/wake": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Wake Lane",
+        "operationId": "logosnode_wake_lane_logosdb_providers_logosnode_lanes_wake_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeWakeLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes/delete": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Delete Lane",
+        "operationId": "logosnode_delete_lane_logosdb_providers_logosnode_lanes_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeDeleteLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/lanes/reconfigure": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Reconfigure Lane",
+        "operationId": "logosnode_reconfigure_lane_logosdb_providers_logosnode_lanes_reconfigure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeReconfigureLaneRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/calibrate_uncalibrated": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Calibrate Uncalibrated",
+        "description": "Kick off a worker-driven calibration session immediately.\n\nThe worker picks which uncalibrated models to run and walks them one at\na time, emitting ``calibration_*`` events as each completes. The server\nno longer chooses models or polls status — the response just confirms\nthe session was started and reports which models the worker will see\nas uncalibrated right now.",
+        "operationId": "logosnode_calibrate_uncalibrated_logosdb_providers_logosnode_calibrate_uncalibrated_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/stop_calibration": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Stop Calibration",
+        "description": "Cancel a worker's in-progress calibration session, if any.\n\nThe worker owns the teardown via cancel_event; nothing partial is\nwritten for the model in progress — it's just left uncalibrated for\na later session.",
+        "operationId": "logosnode_stop_calibration_logosdb_providers_logosnode_stop_calibration_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/model-profiles/clear-unsupported": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Clear Unsupported",
+        "description": "Let calibration retry a model a node marked permanently unsupported.",
+        "operationId": "logosnode_clear_unsupported_logosdb_providers_logosnode_model_profiles_clear_unsupported_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeClearUnsupportedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/model-calibrations/invalidate": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Invalidate Calibration",
+        "description": "Stop trusting a calibration; nodes using it re-calibrate the model.",
+        "operationId": "logosnode_invalidate_calibration_logosdb_providers_logosnode_model_calibrations_invalidate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeInvalidateCalibrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/calibration-sharing": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Calibration Sharing",
+        "description": "Whether nodes may adopt each other's calibrations; changes nothing.",
+        "operationId": "logosnode_calibration_sharing_logosdb_providers_logosnode_calibration_sharing_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosKeyModel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/model-profiles/reset": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Reset Profiles",
+        "description": "Empty a node's profiles so its next calibration measures from scratch.\n\nA connected worker adopts the empty profiles at once; echoes of its old\nstate carry an outdated revision and are rejected.",
+        "operationId": "logosnode_reset_profiles_logosdb_providers_logosnode_model_profiles_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeResetProfilesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-config": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Config",
+        "description": "The configuration a worker starts with, before it starts any lane.",
+        "operationId": "logosnode_node_config_logosdb_providers_logosnode_node_config_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-config/import": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Config Import",
+        "description": "Store a worker's YAML models once; later calls change nothing.\n\nStored as given, so calibration keys stay valid. Differences between a\nmodel's capability and overrides are only reported.",
+        "operationId": "logosnode_node_config_import_logosdb_providers_logosnode_node_config_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeConfigImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-settings": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Settings",
+        "description": "The node-wide settings a worker starts with.",
+        "operationId": "logosnode_node_settings_logosdb_providers_logosnode_node_settings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-settings/import": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Settings Import",
+        "description": "Store a worker's YAML settings once; later calls change nothing.\n\nKept as given: a value the checks would refuse today must not keep an\nexisting node from starting.",
+        "operationId": "logosnode_node_settings_import_logosdb_providers_logosnode_node_settings_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeSettingsImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-config/get": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Config Get",
+        "description": "A node's configured models and revision.",
+        "operationId": "logosnode_node_config_get_logosdb_providers_logosnode_node_config_get_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeConfigGetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/providers/logosnode/node-config/replace": {
+      "post": {
+        "tags": [
+          "logosnode"
+        ],
+        "summary": "Logosnode Node Config Replace",
+        "description": "Replace a node's configured models (root key); see save_node_config.",
+        "operationId": "logosnode_node_config_replace_logosdb_providers_logosnode_node_config_replace_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LogosNodeConfigReplaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logosdb/scheduler_state": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Scheduler State",
+        "description": "In-memory scheduler and LogosWorkerNode capacity state.\n\nInternal only: the payload carries live queue depth, lane and prefix-\naffinity internals that no end user needs. The consumer is the agent\nrunner, which polls it with the shared internal secret (the same\ncredential the /internal/* routes accept), so a holder of any Logos API\nkey can no longer read cluster state.",
+        "operationId": "scheduler_state_logosdb_scheduler_state_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "List Models",
+        "description": "List models accessible to the authenticated user (OpenAI-compatible).\n\nAlso served under /openai/models: the /openai prefix mirrors /v1, and the\nPOST catch-all alias cannot answer this GET.\n\nAnswers in the dialect the caller speaks:\n\n* With the mandatory ``anthropic-version`` header (every Anthropic SDK and\n  Claude Code request carries it) the response is the Anthropic models\n  shape (``data`` of ``BetaModelInfo`` plus ``first_id``/``last_id``/\n  ``has_more``), so a Messages client can discover the models it may use\n  and switch between them on demand.\n* Otherwise it is the OpenAI-compatible response listing all models the\n  user's current API key has access to (Union of Team models and specific\n  API Key models).\n\nStored aliases of an accessible model are listed as additional model ids\nright after their model, so logical names (e.g. 'local-most-powerful')\ncan be discovered and used directly in requests. An alias that belongs to\nmore than one accessible model is omitted: it cannot be resolved, so\nadvertising it would promise a model id that retrieval rejects.\n\nReturns:\n    JSONResponse matching the OpenAI GET /v1/models spec, or the Anthropic\n    models shape when the caller sends ``anthropic-version``.",
+        "operationId": "list_models_v1_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/{model_id}": {
+      "get": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Retrieve Model",
+        "description": "Retrieve a single model by name (OpenAI-compatible).\n\nVerifies the authenticated user has access to the requested model\nthrough their combined (Team + API Key) model permissions.\n\nParams:\n    model_id: The model name (used as the OpenAI-style model id).\n    request: Incoming request.\n\nReturns:\n    JSONResponse matching the OpenAI GET /v1/models/{model} spec.\n\nRaises:\n    HTTPException(404): Model not found or user lacks access.",
+        "operationId": "retrieve_model_v1_models__model_id__get",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/{model_id}/warmup": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Warmup Model",
+        "description": "Tell the planner a model is about to be used, and return immediately.\n\nA coding assistant asks for the model list when it starts and then sits\nidle while the developer reads the terminal — the first real request lands\nseconds later, and pays for a cold load it could have overlapped with that\npause. This turns the startup into a hint.\n\nIt is a *hint*, not a reservation: it records the same latent demand the\nscheduler records when classification prefers a model it did not get, and\nwakes the planner cycle early. The planner still decides what to load using\nits own fairness rules, so a warmup can never evict a lane that real\ntraffic is using, and a burst of them coalesces into one extra cycle. That\nis also what keeps it from being a way to make the cluster thrash: the most\nan authenticated caller can do is raise a model it already has access to\nslightly in the queue of things worth loading.\n\nDeliberately not \"send a tiny request\": that bills the caller, occupies a\nslot, and returns a completion nobody wanted.",
+        "operationId": "warmup_model_v1_models__model_id__warmup_post",
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Model Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/audio/transcriptions": {
+      "post": {
+        "tags": [
+          "audio"
+        ],
+        "summary": "Create an audio transcription",
+        "description": "Transcribe an uploaded audio file through an authorized model.",
+        "operationId": "create_audio_transcription_v1_audio_transcriptions_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "response_format": {
+                    "type": "string",
+                    "enum": [
+                      "json",
+                      "text",
+                      "srt",
+                      "verbose_json",
+                      "vtt"
+                    ],
+                    "default": "json"
+                  },
+                  "temperature": {
+                    "type": "number",
+                    "maximum": 1.0,
+                    "minimum": 0.0
+                  },
+                  "language": {
+                    "type": "string",
+                    "description": "ISO-639-1 language code"
+                  },
+                  "timestamp_granularities[]": {
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "word",
+                        "segment"
+                      ]
+                    },
+                    "type": "array",
+                    "description": "whisper-1 with response_format=verbose_json only"
+                  },
+                  "stream": {
+                    "type": "boolean",
+                    "description": "Ignored by whisper-1; supported by newer transcription models",
+                    "default": false
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "file",
+                  "model"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Transcription result in the requested response format",
+            "content": {
+              "application/json": {},
+              "text/plain": {},
+              "text/vtt": {},
+              "application/x-subrip": {},
+              "text/event-stream": {}
+            }
+          }
+        }
+      }
+    },
+    "/v1/audio/translations": {
+      "post": {
+        "tags": [
+          "audio"
+        ],
+        "summary": "Create an English audio translation",
+        "description": "Transcribe and translate an uploaded audio file into English.",
+        "operationId": "create_audio_translation_v1_audio_translations_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string"
+                  },
+                  "response_format": {
+                    "type": "string",
+                    "enum": [
+                      "json",
+                      "text",
+                      "srt",
+                      "verbose_json",
+                      "vtt"
+                    ],
+                    "default": "json"
+                  },
+                  "temperature": {
+                    "type": "number",
+                    "maximum": 1.0,
+                    "minimum": 0.0
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "file",
+                  "model"
+                ],
+                "description": "OpenAI translations currently support the whisper-1 model"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Transcription result in the requested response format",
+            "content": {
+              "application/json": {},
+              "text/plain": {},
+              "text/vtt": {},
+              "application/x-subrip": {},
+              "text/event-stream": {}
+            }
+          }
+        }
+      }
+    },
+    "/v1/files": {
+      "get": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_files_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_files_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/{file_id}": {
+      "get": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_files__file_id__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_files__file_id__delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/files/{file_id}/content": {
+      "get": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_files__file_id__content_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batches": {
+      "get": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_batches_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_batches_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batches/{batch_id}": {
+      "get": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_batches__batch_id__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/batches/{batch_id}/cancel": {
+      "post": {
+        "tags": [
+          "batch"
+        ],
+        "summary": " Batch Api Route",
+        "description": "Serve one Batch API operation under any proxy prefix.",
+        "operationId": "_batch_api_route_v1_batches__batch_id__cancel_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/web-search": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Web Search",
+        "description": "Return DuckDuckGo results through the existing API-key gateway.",
+        "operationId": "web_search_v1_web_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/systemone": {
+      "post": {
+        "tags": [
+          "decisions"
+        ],
+        "summary": "Answer typed questions with a decision model",
+        "description": "Answer noul, choice and score questions about a state with probabilities.\n\nA model with a decision profile (its own prompt format and calibration) is\nread out by Logos. Every other model goes to its lane like any proxied\nendpoint: vLLM serves ``/v1/systemone`` itself from v0.32.0 on, and answers\n501 for a model it cannot read.",
+        "operationId": "system_one_v1_systemone_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service Sync",
+        "description": "Dynamic proxy for OpenAI-compatible API endpoints (/v1/*).\nSupports both PROXY and RESOURCE modes with streaming.\n\nPOST only: every proxied operation (chat/completions, completions,\nresponses, embeddings, ...) is a POST in the upstream APIs. Other methods\nget a proper 405 from the router instead of the misleading\n\"400 Invalid JSON body\" the body parser used to raise on body-less GETs.",
+        "operationId": "logos_service_sync_v1__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service V2 Sync",
+        "description": "Dynamic proxy for Cohere-compatible API endpoints (/v2/embed, /v2/rerank).",
+        "operationId": "logos_service_v2_sync_v2__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openai/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service Long Sync",
+        "description": "Dynamic proxy for LLM API endpoints (OpenAI-compatible paths).\nSupports two modes:\n- PROXY MODE: Direct forwarding to provider (no classification/scheduling)\n- RESOURCE MODE: Classification + scheduling with SDI-aware pipeline\n\n:param request: Request object containing headers, body, and client metadata\n:param path: API endpoint path (e.g., 'chat/completions', 'completions', 'embeddings')\n:return: StreamingResponse for streaming requests, JSONResponse for synchronous requests",
+        "operationId": "logos_service_long_sync_openai__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pooling": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Pooling",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_pooling_pooling_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/score": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Score",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_score_score_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rerank": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Rerank",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_rerank_rerank_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/classify": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Classify",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_classify_classify_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tokenize": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Tokenize",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_tokenize_tokenize_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/detokenize": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Vllm Native Detokenize",
+        "description": "Forward to vLLM using the original request path.",
+        "operationId": "vllm_native_detokenize_detokenize_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/v1/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service Async",
+        "description": "Async job-based proxy for long running/low-priority requests.\n\nParams:\n    path: Upstream path to forward.\n    request: Incoming request.\n\nReturns:\n    202 with job metadata; poll /jobs/{id} for result.",
+        "operationId": "logos_service_async_jobs_v1__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/v2/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service V2 Async",
+        "description": "Async job-based proxy for Cohere-compatible endpoints.",
+        "operationId": "logos_service_v2_async_jobs_v2__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/openai/{path}": {
+      "post": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Logos Service Long Async",
+        "description": "Async job-based proxy for OpenAI-compatible, long running/low-priority requests.\n\nParams:\n    path: Upstream path to forward.\n    request: Incoming request.\n\nReturns:\n    202 with job metadata; poll /jobs/{id} for result.",
+        "operationId": "logos_service_long_async_jobs_openai__path__post",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "user-facing"
+        ],
+        "summary": "Get Job Status",
+        "description": "Return current state of a submitted job, including result or error when finished.\nOnly the API key that submitted the job, within the same team, may read it. The role of\nthe key's holder grants nothing here: a key acts for its own team only, and cross-team\nviews belong to the authenticated administration interface.",
+        "operationId": "get_job_status_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AdminReleaseNodeMaintenanceRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Provider Id"
+          },
+          "deployment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Deployment Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "deployment_id"
+        ],
+        "title": "AdminReleaseNodeMaintenanceRequest"
+      },
+      "BenchmarkBatch": {
+        "properties": {
+          "configurations": {
+            "items": {
+              "$ref": "#/components/schemas/BenchmarkRunSettings"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Configurations"
+          },
+          "repetitions": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 1.0,
+            "title": "Repetitions",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "configurations"
+        ],
+        "title": "BenchmarkBatch",
+        "description": "A bounded plan; repetitions do not duplicate configuration payloads."
+      },
+      "BenchmarkLimitsRequest": {
+        "properties": {
+          "model_provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Model Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_provider_id"
+        ],
+        "title": "BenchmarkLimitsRequest"
+      },
+      "BenchmarkRunSettings": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^[\\w.-]+/[\\w.-]+$",
+            "title": "Dataset",
+            "default": "openai/gsm8k"
+          },
+          "subset": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Subset",
+            "default": "main"
+          },
+          "split": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[\\w.-]+$",
+            "title": "Split",
+            "default": "test"
+          },
+          "text_column": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text Column",
+            "default": "question"
+          },
+          "profile": {
+            "type": "string",
+            "enum": [
+              "synchronous",
+              "concurrent"
+            ],
+            "title": "Profile",
+            "default": "synchronous"
+          },
+          "concurrency": {
+            "type": "integer",
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "default": 1
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "serving_overrides": {
+            "$ref": "#/components/schemas/ServingOverrides"
+          },
+          "workload_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workload Id"
+          },
+          "samples": {
+            "type": "integer",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Samples",
+            "default": 5
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Output Tokens",
+            "default": 512
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BenchmarkRunSettings",
+        "description": "One complete configuration in a benchmark batch."
+      },
+      "BenchmarkWorkloadRequest": {
+        "properties": {
+          "log_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Log Ids"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "provenance": {
+            "type": "string",
+            "enum": [
+              "synthetic",
+              "production"
+            ],
+            "title": "Provenance"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "log_ids",
+          "name",
+          "provenance"
+        ],
+        "title": "BenchmarkWorkloadRequest"
+      },
+      "CancelClientTagRequest": {
+        "properties": {
+          "tag": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tag"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tag"
+        ],
+        "title": "CancelClientTagRequest"
+      },
+      "DatasetMetadataRequest": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^[\\w.-]+/[\\w.-]+$",
+            "title": "Dataset"
+          },
+          "subset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subset"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dataset"
+        ],
+        "title": "DatasetMetadataRequest"
+      },
+      "DatasetSearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Query",
+            "default": ""
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          }
+        },
+        "type": "object",
+        "title": "DatasetSearchRequest"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "HfReachabilityRequest": {
+        "properties": {
+          "hf_repo_id": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Hf Repo Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "hf_repo_id"
+        ],
+        "title": "HfReachabilityRequest"
+      },
+      "InternalAddLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Lane"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane"
+        ],
+        "title": "InternalAddLaneRequest"
+      },
+      "InternalBenchmarkRequest": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^[\\w.-]+/[\\w.-]+$",
+            "title": "Dataset",
+            "default": "openai/gsm8k"
+          },
+          "subset": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Subset",
+            "default": "main"
+          },
+          "split": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[\\w.-]+$",
+            "title": "Split",
+            "default": "test"
+          },
+          "text_column": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Text Column",
+            "default": "question"
+          },
+          "profile": {
+            "type": "string",
+            "enum": [
+              "synchronous",
+              "concurrent"
+            ],
+            "title": "Profile",
+            "default": "synchronous"
+          },
+          "concurrency": {
+            "type": "integer",
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "default": 1
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "serving_overrides": {
+            "$ref": "#/components/schemas/ServingOverrides"
+          },
+          "workload_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workload Id"
+          },
+          "samples": {
+            "type": "integer",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Samples",
+            "default": 5
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "maximum": 4096.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Output Tokens",
+            "default": 512
+          },
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BenchmarkBatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model_provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Model Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_provider_id"
+        ],
+        "title": "InternalBenchmarkRequest"
+      },
+      "InternalCalibrateRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id"
+        ],
+        "title": "InternalCalibrateRequest"
+      },
+      "InternalDeleteLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "InternalDeleteLaneRequest"
+      },
+      "InternalDrainLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "InternalDrainLaneRequest"
+      },
+      "InternalLaneLoadStatusRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "model"
+        ],
+        "title": "InternalLaneLoadStatusRequest"
+      },
+      "InternalNodeConfigInsightsRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lane Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id"
+        ],
+        "title": "InternalNodeConfigInsightsRequest"
+      },
+      "InternalNodeConfigReplaceRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NodeConfigEntry"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "expected_revision",
+          "entries"
+        ],
+        "title": "InternalNodeConfigReplaceRequest"
+      },
+      "InternalNodeConfigRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id"
+        ],
+        "title": "InternalNodeConfigRequest"
+      },
+      "InternalNodeSettingsReplaceRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Settings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "expected_revision"
+        ],
+        "title": "InternalNodeSettingsReplaceRequest"
+      },
+      "InternalReleaseCalibrationClaimRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "claim_token": {
+            "type": "string",
+            "title": "Claim Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "claim_token"
+        ],
+        "title": "InternalReleaseCalibrationClaimRequest"
+      },
+      "InternalReleaseRecoveryRequest": {
+        "properties": {
+          "model_provider_id": {
+            "type": "integer",
+            "title": "Model Provider Id"
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "model_provider_id"
+        ],
+        "title": "InternalReleaseRecoveryRequest"
+      },
+      "InternalRetryCalibrationRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "model"
+        ],
+        "title": "InternalRetryCalibrationRequest"
+      },
+      "InternalSleepLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "InternalSleepLaneRequest"
+      },
+      "InternalStopCalibrationRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id"
+        ],
+        "title": "InternalStopCalibrationRequest"
+      },
+      "InternalWakeLaneRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "InternalWakeLaneRequest"
+      },
+      "LaneLockChangedRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "restore_lanes_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Lanes Json"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "lane_id",
+          "locked",
+          "revision"
+        ],
+        "title": "LaneLockChangedRequest",
+        "description": "A lane lock the webservice just committed, pushed so the planner applies it at once."
+      },
+      "LogosKeyModel": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key"
+        ],
+        "title": "LogosKeyModel"
+      },
+      "LogosNodeApplyLanesRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lanes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Lanes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "lanes"
+        ],
+        "title": "LogosNodeApplyLanesRequest"
+      },
+      "LogosNodeAuthRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "capabilities_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Capabilities Models"
+          },
+          "configured_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Configured Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key"
+        ],
+        "title": "LogosNodeAuthRequest"
+      },
+      "LogosNodeCalibrationReservationRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          },
+          "calibration_key_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Key Hash"
+          },
+          "slice_gpu_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slice Gpu Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key",
+          "model_name"
+        ],
+        "title": "LogosNodeCalibrationReservationRequest"
+      },
+      "LogosNodeClearUnsupportedRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "model_name"
+        ],
+        "title": "LogosNodeClearUnsupportedRequest"
+      },
+      "LogosNodeConfigGetRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id"
+        ],
+        "title": "LogosNodeConfigGetRequest"
+      },
+      "LogosNodeConfigImportRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NodeConfigEntry"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key",
+          "entries"
+        ],
+        "title": "LogosNodeConfigImportRequest"
+      },
+      "LogosNodeConfigReplaceRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Revision"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NodeConfigEntry"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Entries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "expected_revision",
+          "entries"
+        ],
+        "title": "LogosNodeConfigReplaceRequest"
+      },
+      "LogosNodeConfigRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key"
+        ],
+        "title": "LogosNodeConfigRequest"
+      },
+      "LogosNodeDeleteLaneRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "LogosNodeDeleteLaneRequest"
+      },
+      "LogosNodeDeploymentReport": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "deployment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Deployment Id"
+          },
+          "tag": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+            "title": "Tag"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "unchanged",
+              "rolled_back",
+              "failed"
+            ],
+            "title": "Outcome"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Message",
+            "default": ""
+          },
+          "requested_by": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Requested By",
+            "default": ""
+          },
+          "drained_requests": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drained Requests"
+          },
+          "drain_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drain Seconds"
+          },
+          "sole_replica_models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Sole Replica Models"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key",
+          "deployment_id",
+          "tag",
+          "outcome"
+        ],
+        "title": "LogosNodeDeploymentReport",
+        "description": "How a deployment of a node's container ended, as its node manager reports it.\n\nEvery ending is reported, also the one of a deployment that found nothing to replace. The free-text fields are\nlimited, because they end up in an inbox item."
+      },
+      "LogosNodeInvalidateCalibrationRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "calibration_id": {
+            "type": "integer",
+            "title": "Calibration Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": "invalidated by admin"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "calibration_id"
+        ],
+        "title": "LogosNodeInvalidateCalibrationRequest"
+      },
+      "LogosNodeMaintenanceRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "deployment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Deployment Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key",
+          "deployment_id"
+        ],
+        "title": "LogosNodeMaintenanceRequest",
+        "description": "A node manager's call about the planned replacement of its node's container.\n\nThe node is resolved from the key, like for the worker itself, so a caller can only act on its own node.\n``deployment_id`` names the replacement; the id format is the one the node manager checks before it accepts a\ndeployment."
+      },
+      "LogosNodeModelProfilesRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "calibration_key_hashes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 1000,
+            "title": "Calibration Key Hashes"
+          },
+          "slice_gpu_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "maxProperties": 1000,
+            "title": "Slice Gpu Counts"
+          },
+          "config_fingerprints": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 1000,
+            "title": "Config Fingerprints"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key"
+        ],
+        "title": "LogosNodeModelProfilesRequest"
+      },
+      "LogosNodeReconfigureLaneRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          },
+          "updates": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Updates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "lane_id",
+          "updates"
+        ],
+        "title": "LogosNodeReconfigureLaneRequest"
+      },
+      "LogosNodeRegisterRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_name": {
+            "type": "string",
+            "title": "Provider Name"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url",
+            "default": ""
+          },
+          "privacy_level": {
+            "type": "string",
+            "title": "Privacy Level"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_name",
+          "privacy_level"
+        ],
+        "title": "LogosNodeRegisterRequest"
+      },
+      "LogosNodeResetProfilesRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "model_names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Names"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id"
+        ],
+        "title": "LogosNodeResetProfilesRequest"
+      },
+      "LogosNodeSettingsImportRequest": {
+        "properties": {
+          "shared_key": {
+            "type": "string",
+            "title": "Shared Key"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "type": "object",
+            "maxProperties": 32,
+            "title": "Settings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "shared_key"
+        ],
+        "title": "LogosNodeSettingsImportRequest"
+      },
+      "LogosNodeSleepLaneRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          },
+          "level": {
+            "type": "integer",
+            "title": "Level",
+            "default": 1
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "default": "wait"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "LogosNodeSleepLaneRequest"
+      },
+      "LogosNodeStatusRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id"
+        ],
+        "title": "LogosNodeStatusRequest"
+      },
+      "LogosNodeWakeLaneRequest": {
+        "properties": {
+          "logos_key": {
+            "type": "string",
+            "title": "Logos Key"
+          },
+          "provider_id": {
+            "type": "integer",
+            "title": "Provider Id"
+          },
+          "lane_id": {
+            "type": "string",
+            "title": "Lane Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "logos_key",
+          "provider_id",
+          "lane_id"
+        ],
+        "title": "LogosNodeWakeLaneRequest"
+      },
+      "MaintenanceWindowRequest": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "End"
+          },
+          "expected_start": {
+            "type": "string",
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Expected Start"
+          },
+          "expected_end": {
+            "type": "string",
+            "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Expected End"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "expected_start",
+          "expected_end"
+        ],
+        "title": "MaintenanceWindowRequest"
+      },
+      "NightlySelectionStatusRequest": {
+        "properties": {
+          "model_provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Model Provider Id"
+          },
+          "refresh_deployment": {
+            "type": "boolean",
+            "title": "Refresh Deployment",
+            "default": false
+          },
+          "length_comparison_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Length Comparison Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model_provider_id"
+        ],
+        "title": "NightlySelectionStatusRequest"
+      },
+      "NightlyUpdateRequest": {
+        "properties": {
+          "model_provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Model Provider Id"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "expected_enabled": {
+            "type": "boolean",
+            "title": "Expected Enabled"
+          },
+          "workload_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workload Id"
+          },
+          "expected_workload_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Workload Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model_provider_id",
+          "enabled",
+          "expected_enabled"
+        ],
+        "title": "NightlyUpdateRequest"
+      },
+      "NodeConfigEntry": {
+        "properties": {
+          "model_name": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Model Name"
+          },
+          "capability": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Capability"
+          },
+          "overrides": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Overrides"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model_name"
+        ],
+        "title": "NodeConfigEntry",
+        "description": "One model of a node's configuration, as the admin set it."
+      },
+      "RecentBenchmarkWorkloadRequest": {
+        "properties": {
+          "model_provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Model Provider Id"
+          },
+          "lookback_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "enum": [
+                  1,
+                  3,
+                  7
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lookback Days"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "model_provider_id"
+        ],
+        "title": "RecentBenchmarkWorkloadRequest"
+      },
+      "RefreshPipelineRequest": {
+        "properties": {
+          "rebuild_classifier": {
+            "type": "boolean",
+            "title": "Rebuild Classifier",
+            "default": false
+          },
+          "sync_cloud_models": {
+            "type": "boolean",
+            "title": "Sync Cloud Models",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RefreshPipelineRequest"
+      },
+      "ReleaseNodeMaintenanceRequest": {
+        "properties": {
+          "provider_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Provider Id"
+          },
+          "deployment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Deployment Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider_id",
+          "deployment_id"
+        ],
+        "title": "ReleaseNodeMaintenanceRequest"
+      },
+      "ServingOverrides": {
+        "properties": {
+          "tensor_parallel_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 64.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tensor Parallel Size"
+          },
+          "pipeline_parallel_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 64.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Parallel Size"
+          },
+          "attention_backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "FLASHINFER",
+                  "FLASH_ATTN",
+                  "TRITON_ATTN",
+                  "FLEX_ATTENTION",
+                  "TURBOQUANT"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attention Backend"
+          },
+          "kv_cache_dtype": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "fp8",
+                  "fp8_e4m3",
+                  "fp8_e5m2",
+                  "turboquant_k8v4",
+                  "turboquant_4bit_nc",
+                  "turboquant_k3v4_nc",
+                  "turboquant_3bit_nc"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kv Cache Dtype"
+          },
+          "kv_cache_memory_bytes": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^(?:[0-9]+(?:[.][0-9]+)?[KMGkmg]?)?$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kv Cache Memory Bytes"
+          },
+          "max_num_seqs": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 65536.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Num Seqs"
+          },
+          "max_num_batched_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Num Batched Tokens"
+          },
+          "enable_prefix_caching": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Prefix Caching"
+          },
+          "max_model_len": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Model Len"
+          },
+          "gpu_memory_utilization": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Memory Utilization"
+          },
+          "quantization": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[a-zA-Z0-9_.-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantization"
+          },
+          "dtype": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "float16",
+                  "bfloat16",
+                  "float32",
+                  "half",
+                  "float"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dtype"
+          },
+          "enforce_eager": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enforce Eager"
+          },
+          "disable_custom_all_reduce": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disable Custom All Reduce"
+          },
+          "hf_overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hf Overrides"
+          },
+          "speculative_config": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "",
+                  "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+                  "{\"method\":\"ngram\",\"num_speculative_tokens\":3,\"prompt_lookup_min\":2,\"prompt_lookup_max\":5}"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speculative Config"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServingOverrides",
+        "description": "Allowlisted vLLM settings for benchmark runs."
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "WebSearchRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Query"
+          },
+          "max_results": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Results",
+            "default": 5
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "WebSearchRequest"
+      }
+    },
+    "securitySchemes": {
+      "LogosApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "logos_key",
+        "description": "Logos API key for all endpoints"
+      },
+      "PrometheusApiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Prometheus metrics API key (set via PROMETHEUS_API_KEY env var)"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current local server"
+    }
+  ],
+  "security": [
+    {
+      "LogosApiKey": []
+    }
+  ]
+}

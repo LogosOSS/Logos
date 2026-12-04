@@ -20,6 +20,7 @@ import (
 	"time"
 
 	_ "github.com/lib/pq"
+	"logos.local/orchestrator/apidocs"
 	"logos.local/orchestrator/batchapi"
 	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/classification"
@@ -131,6 +132,9 @@ func run(ctx context.Context) error {
 		api.AllowInsecure = true
 	}
 	mux := http.NewServeMux()
+	if err := apidocs.Routes(mux, os.Getenv("LOGOS_DOCS_ENABLED"), os.Getenv("LOGOS_DOMAIN")); err != nil {
+		return err
+	}
 	api.Routes(mux)
 	rpm, err := number("LOGOS_PUBLIC_ENDPOINT_RPM", 60, 0)
 	if err != nil {
