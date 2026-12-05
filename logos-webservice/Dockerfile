@@ -44,7 +44,8 @@ RUN apt-get update -o APT::Update::Error-Mode=any \
 WORKDIR /app
 COPY --from=builder /build/extracted/ ./
 RUN groupadd --system --gid 10001 logos \
-  && useradd --uid 10001 --gid logos --create-home --no-log-init logos
+  && useradd --uid 10001 --gid logos --create-home --no-log-init logos \
+  && install -d -o 10001 -g 10001 -m 0700 /var/lib/logos/repo-credentials
 ENV HOME=/home/logos
 USER 10001:10001
 EXPOSE 8081

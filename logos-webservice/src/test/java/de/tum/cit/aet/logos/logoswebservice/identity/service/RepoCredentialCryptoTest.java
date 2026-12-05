@@ -3,12 +3,16 @@ package de.tum.cit.aet.logos.logoswebservice.identity.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Base64;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class RepoCredentialCryptoTest {
 
@@ -36,8 +40,36 @@ class RepoCredentialCryptoTest {
         assertThat(crypto.isConfigured()).isFalse();
         assertThatThrownBy(() -> crypto.encrypt("pem"))
             .isInstanceOf(IllegalStateException.class)
-            .hasMessageContaining("LOGOS_REPO_CREDENTIALS_KEY");
+            .hasMessageContaining("No repository credential key");
         assertThatThrownBy(() -> crypto.decrypt("Y2lwaGVydGV4dC1wbGFjZWhvbGRlcg=="))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void keyFile_isGeneratedOnceAndReused(@TempDir Path dir) throws Exception {
+        Path keyFile = dir.resolve("repo-credentials/aes.key");
+
+        byte[] first = RepoCredentialCrypto.loadOrCreateKeyFile(keyFile);
+        byte[] second = RepoCredentialCrypto.loadOrCreateKeyFile(keyFile);
+
+        assertThat(first).hasSize(32).isEqualTo(second);
+        assertThat(Base64.getDecoder().decode(Files.readString(keyFile).trim())).isEqualTo(first);
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(keyFile))).isEqualTo("rw-------");
+        try (var files = Files.list(keyFile.getParent())) {
+            assertThat(files).containsExactly(keyFile);
+        }
+
+        RepoCredentialCrypto writer = new RepoCredentialCrypto(new SecretKeySpec(first, "AES"));
+        RepoCredentialCrypto reader = new RepoCredentialCrypto(new SecretKeySpec(second, "AES"));
+        assertThat(reader.decrypt(writer.encrypt("pem"))).isEqualTo("pem");
+    }
+
+    @Test
+    void keyFile_rejectsMalformedContent(@TempDir Path dir) throws Exception {
+        Path keyFile = dir.resolve("aes.key");
+        Files.writeString(keyFile, Base64.getEncoder().encodeToString(new byte[16]));
+
+        assertThatThrownBy(() -> RepoCredentialCrypto.loadOrCreateKeyFile(keyFile))
             .isInstanceOf(IllegalStateException.class);
     }
 }

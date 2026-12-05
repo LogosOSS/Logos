@@ -19,7 +19,18 @@ def test_aes_key_accepts_url_safe_alphabet(monkeypatch):
     assert key == raw
 
 
-def test_aes_key_rejects_without_secret(monkeypatch):
+def test_aes_key_rejects_without_secret(monkeypatch, tmp_path):
     monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
     monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", tmp_path / "missing.key")
     assert repo_credentials._aes_key() is None
+
+
+def test_aes_key_reads_generated_key_file(monkeypatch, tmp_path):
+    raw = bytes(range(32))
+    key_file = tmp_path / "aes.key"
+    key_file.write_text(base64.b64encode(raw).decode("ascii") + "\n", encoding="ascii")
+    monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
+    monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", key_file)
+    assert repo_credentials._aes_key() == raw
