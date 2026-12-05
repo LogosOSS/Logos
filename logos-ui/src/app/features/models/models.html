@@ -412,7 +412,7 @@
           <span class="alias-move-text">
             <code>{{ a.alias }}</code> belongs to <strong>{{ a.model_name }}</strong>.
             @if (a.team_grants + a.key_grants > 0) {
-              Its {{ grantSummary(a) }} move with it.
+              Its {{ grantSummary(a) }} {{ a.team_grants + a.key_grants === 1 ? 'moves' : 'move' }} with it.
             }
           </span>
           @if (isAliasMoveStaged('add', a.alias)) {
@@ -608,7 +608,7 @@
           <span class="alias-move-text">
             <code>{{ a.alias }}</code> belongs to <strong>{{ a.model_name }}</strong>.
             @if (a.team_grants + a.key_grants > 0) {
-              Its {{ grantSummary(a) }} move with it.
+              Its {{ grantSummary(a) }} {{ a.team_grants + a.key_grants === 1 ? 'moves' : 'move' }} with it.
             }
           </span>
           @if (isAliasMoveStaged('edit', a.alias)) {

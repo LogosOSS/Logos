@@ -36,6 +36,10 @@ The time range and all filters, including state, apply to the whole **Requests**
 For example, select **Error** to see failed requests and timeouts in the list, totals and charts.
 Drag across the **Request volume** chart to select a time range.
 
+If a request uses an alias, then **Recent requests** shows the model and
+**via** with the alias, for example **via mistral-3.2**. Use this label to find
+the applications that use an alias before you move it.
+
 Internal Logos benchmarks appear only in **Recent requests** with a **Benchmark** badge.
 They must match the same filters and are included in the list count.
 The totals and charts exclude benchmark requests.
@@ -196,6 +200,34 @@ The preview depends on current worker availability. It does not reserve a worker
 
 ![Models page](/img/roles/logos-admin-models.png)
 
+### Model Aliases
+
+An alias is a second name of a model, for example `local-default`. An
+application can send the alias in the `model` field. Logos sends the request to
+the model that has the alias now. Team owners can grant an alias to a team or to
+a key with custom permissions (see [Alias Grants](app-admin.md#alias-grants)). Such a grant
+follows the alias to its current model.
+
+To move an alias to another model:
+
+1. Select the pencil icon (**Edit model**) of the model that must get the alias.
+2. Enter the alias in **Aliases**.
+3. If the alias belongs to another model, then a note names that model and the
+   grants of the alias. Select **Move here**. The note shows **Moves here on save**.
+4. Select **Save**.
+
+![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
+
+Logos moves the alias in one transaction. The alias continues to work during
+the move. Its team and key grants stay on the alias, so the access moves
+to the new model. The orchestrator gets the change at once.
+
+If you remove an alias that has grants, then **Remove aliases with grants?**
+opens. It shows the number of team and key grants of each alias. Logos removes
+these grants with the alias. Select **Remove and save** to continue.
+
+![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -220,7 +252,7 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
@@ -963,6 +995,8 @@ The URL keeps the filters when you share or bookmark the page.
 If you delete a team or API key, its history remains available from **Permission Audit**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
+Alias grants appear with the alias name and the label **Alias**.
+If you remove an alias, then the log records the removal of its grants.
 History starts when permission auditing is enabled.
 The page does not change permissions.
 
