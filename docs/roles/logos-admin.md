@@ -1490,8 +1490,13 @@ means unknown, but an empty list means none.
   "firewall": {
     "active": true,
     "default_incoming": "deny",
-    "filters_published_ports": false,
-    "rules": [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+    "filters_published_ports": true,
+    "default_routed": "deny",
+    "rules": [
+      {"action": "allow", "protocol": "tcp", "port": "22", "source": "192.0.2.0/24"},
+      {"direction": "route", "action": "allow", "protocol": "tcp", "port": "3000", "source": "any"},
+      {"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "10.0.0.0/8"}
+    ]
   },
   "containers": [{
     "name": "app-db-1",
@@ -1513,12 +1518,32 @@ means unknown, but an empty list means none.
   other containers of the same host on it. The network `host` means that the container uses the network of
   the host. If a container of the host has no `networks`, the model learns that the list of other containers
   is incomplete.
-- `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
-  `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
-  `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;
-  an empty list means that the host has no rules. Set `filters_published_ports` to `true` only if the
-  rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
-  chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
+- `firewall` describes the live rules of the host in their order. `direction` is `in` (the default) for a rule
+  that governs a service of the host itself or of a container on the network `host`, or `route` for a rule
+  that governs forwarded traffic, which with Docker is traffic to published container ports. `action` is
+  `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
+  For a route rule, the port is the container port, because the rule applies after Docker translates the
+  address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
+  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
+  rules.
+- Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for
+  example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
+  over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
+  orchestrator cannot tell.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
 
 When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
 them again, and overrides on them stop counting. The same happens when the firewall rules change, including
