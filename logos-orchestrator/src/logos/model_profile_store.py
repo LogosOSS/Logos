@@ -30,6 +30,7 @@ CALIBRATION_FIELDS = frozenset(
         "max_kv_cache_mb",
         "kv_cache_to_max_model_len_pairs",
         "calibration_max_model_len",
+        "fixed_calibration_context",
         "calibration_max_num_seqs",
         "tensor_parallel_size",
         "enforce_eager_at_calibration",
@@ -59,6 +60,7 @@ SYNC_METADATA_FIELDS = frozenset(
         "calibration_id",
         "calibration_origin",
         "calibration_stale",
+        "calibration_runtime",
         "calibration_key",
         "calibration_key_hash",
         "calibration_duration_s",
@@ -94,12 +96,19 @@ def profile_needs_calibration(profile: Mapping[str, Any] | None, *, metal: bool 
         return False
     sleep_na = metal or bool(profile.get("sleep_mode_disabled"))
     min_kv, max_kv = profile.get("min_kv_cache_mb"), profile.get("max_kv_cache_mb")
+    fixed_context = profile.get("fixed_calibration_context")
     collapsed_envelope = (
         profile.get("residency_source") == "calibrated"
         and min_kv is not None
         and max_kv is not None
         and min_kv > 0
         and min_kv == max_kv
+        and not (
+            type(fixed_context) is int
+            and fixed_context > 0
+            and profile.get("calibrated_kv_mb") == min_kv
+            and profile.get("kv_cache_to_max_model_len_pairs") == [{"kv_mb": min_kv, "max_model_len": fixed_context}]
+        )
     )
     return (
         # Only a calibration counts; anything else stays a candidate.
@@ -213,6 +222,7 @@ def effective_profile(provider_id: int, row: Mapping[str, Any]) -> dict[str, Any
     """
     stored = row.get("profile")
     profile = dict(stored) if isinstance(stored, dict) else {}
+    profile.pop("calibration_runtime", None)
     # The stored base may predate the last calibration or be absent (an
     # overridden base is not stored); the footprint is the measured one.
     if profile.get("calibrated_footprint_mb") is not None:
@@ -237,6 +247,11 @@ def effective_profile(provider_id: int, row: Mapping[str, Any]) -> dict[str, Any
     profile["calibration_id"] = int(cal_id)
     profile["calibration_origin"] = origin
     profile["calibration_stale"] = stale
+    if row.get("cal_config_fingerprint") and row.get("cal_vllm_version"):
+        profile["calibration_runtime"] = {
+            "config_fingerprint": row["cal_config_fingerprint"],
+            "vllm_version": row["cal_vllm_version"],
+        }
     return profile
 
 

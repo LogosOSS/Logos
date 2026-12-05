@@ -29,22 +29,68 @@ _MEDIA_FIELDS = frozenset(
 )
 
 
-class MediaReferenceError(ValueError):
-    """A media reference would access a source outside the worker's policy."""
+_TEXT_PROFILE_MEDIA_FIELDS = _MEDIA_FIELDS | {
+    "multi_modal_data",
+    "prompt_embeds",
+    "image_embeds",
+    "mm_processor_kwargs",
+}
+_SCHEMA_FIELDS = {"tools", "functions", "response_format", "structured_outputs"}
+
+
+class InferenceRequestError(ValueError):
+    """A request cannot be sent to this worker's inference engine."""
+
+    code = "invalid_request"
 
     def error_body(self) -> dict[str, Any]:
-        """Return the OpenAI-compatible invalid-request body."""
-        return {
-            "error": {"message": str(self), "type": "invalid_request_error", "param": None, "code": "invalid_media_url"}
-        }
+        return {"error": {"message": str(self), "type": "invalid_request_error", "param": None, "code": self.code}}
 
 
-def validate_media_references(payload: Any, allowed_domains: list[str] | tuple[str, ...] = ()) -> None:
-    """Reject external media recursively, except HTTP(S) hosts explicitly allowed by the worker.
+class MediaReferenceError(InferenceRequestError):
+    """A media reference would access a source outside the worker's policy."""
 
-    Text and tool arguments remain opaque strings. Embedded audio data may be
-    raw base64; media URL fields must contain base64 data URLs or allowed HTTP(S) URLs.
-    Raises MediaReferenceError before any lane request is sent.
+    code = "invalid_media_url"
+
+
+def validate_text_generation_input(payload: dict[str, Any], request_path: str | None) -> str:
+    """Return one of the static text engine's two inference routes or reject before relay."""
+    if request_path is not None and not isinstance(request_path, str):
+        raise InferenceRequestError("The inference request path must be a string.")
+    endpoint = (request_path or "v1/chat/completions").removeprefix("/")
+    if endpoint not in {"v1/completions", "v1/chat/completions"}:
+        raise InferenceRequestError("This text-only lane accepts /v1/completions and /v1/chat/completions.")
+    if MULTIPART_PAYLOAD_KEY in payload or payload.get("modalities") not in (None, ["text"]):
+        raise InferenceRequestError("This text-only lane accepts JSON text requests.")
+    tools = payload.get("tools") or []
+    if not isinstance(tools, list) or any(
+        not isinstance(tool, dict) or tool.get("type") != "function" for tool in tools
+    ):
+        raise InferenceRequestError("This text-only lane accepts function tools.")
+    messages = payload.get("messages", [])
+    if not isinstance(messages, list):
+        raise InferenceRequestError("Chat messages must be a list.")
+    for message in messages:
+        if not isinstance(message, dict):
+            raise InferenceRequestError("Chat messages must be objects with text content.")
+        content = message.get("content")
+        if content is None or isinstance(content, str):
+            continue
+        if not isinstance(content, list) or not all(
+            isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            for part in content
+        ):
+            raise InferenceRequestError("This text-only lane accepts only text chat content.")
+    return endpoint
+
+
+def validate_media_references(
+    payload: Any, allowed_domains: list[str] | tuple[str, ...] = (), *, text_only: bool = False
+) -> None:
+    """Validate embedded and remote media. The static text profile rejects either kind.
+
+    Text, tool argument strings and the names of function/output-schema properties
+    are descriptions rather than media references.
     """
 
     def reject() -> None:
@@ -85,7 +131,12 @@ def validate_media_references(payload: Any, allowed_domains: list[str] | tuple[s
         if isinstance(value, dict):
             media_type = value.get("type")
             media = media or (isinstance(media_type, str) and media_type in _MEDIA_FIELDS)
+            if text_only and (media or not _TEXT_PROFILE_MEDIA_FIELDS.isdisjoint(value)):
+                raise InferenceRequestError("This text-only lane does not accept media inputs.")
             for key, child in value.items():
+                # Schemas describe data. A property named "image_url" or "file" is text.
+                if text_only and value is payload and key in _SCHEMA_FIELDS:
+                    continue
                 is_media_field = key in _MEDIA_FIELDS
                 is_url = key == "url" or key.endswith("_url")
                 if is_url and (media or is_media_field):

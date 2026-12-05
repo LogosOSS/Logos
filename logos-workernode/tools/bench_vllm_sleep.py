@@ -230,7 +230,7 @@ def wait_sleep_state(base_url: str, target: bool, timeout_s: float) -> float:
         status, payload, _ = http_request_json("GET", f"{base_url}/is_sleeping", timeout_s=5.0)
         if status == 200 and isinstance(payload, dict):
             last_state = payload.get("is_sleeping")
-            if bool(last_state) is target:
+            if last_state is target:
                 return (time.perf_counter() - start) * 1000.0
         time.sleep(0.5)
     raise TimeoutError(f"/is_sleeping did not reach target={target} in {timeout_s}s (last={last_state})")

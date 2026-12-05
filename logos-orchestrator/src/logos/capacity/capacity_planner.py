@@ -4496,6 +4496,12 @@ class CapacityPlanner:
         # provider always claiming the model.
         if awake_lanes:
             return (0.0, free_vram)
+        if reserved := self._reserved_engine_lane(capacity):
+            if any(lane.lane_id == reserved for lane in sleeping_lanes) and self._can_wake_reserved_engine(
+                profiles.get(model_name), model_name
+            ):
+                return (self.TARGET_ACTION_COST_S["wake"], 0.0)
+            return None
 
         # A cold load this worker just failed cannot serve the model, so it
         # must not win the ranking either. The execution pass drops a load in
@@ -5232,7 +5238,10 @@ class CapacityPlanner:
                     wake_cost_per_gpu = max(loaded_mb - residual_mb, 0.0) / tp
 
                 per_gpu_deficit: dict[int, float] = {}
-                if effective_target_gpus and per_gpu_free:
+                if self._reserved_engine_lane(capacity) == target.lane_id:
+                    if not self._can_wake_reserved_engine(profile, model_name):
+                        continue
+                elif effective_target_gpus and per_gpu_free:
                     for g in effective_target_gpus:
                         free = per_gpu_free.get(g, 0.0)
                         # Add fixed cold-start headroom (CUDA context, NCCL,
@@ -6468,6 +6477,13 @@ class CapacityPlanner:
                 target.model_name,
             )
             return False
+
+        if reserved := self._reserved_engine_lane(capacity):
+            return (
+                reserved == target.lane_id
+                and target.runtime_state == "sleeping"
+                and self._can_wake_reserved_engine(profile, target.model_name)
+            )
 
         target_action = CapacityPlanAction(
             action="wake" if target.runtime_state == "sleeping" else "load",
@@ -7867,6 +7883,22 @@ class CapacityPlanner:
             )
         return ok
 
+    @staticmethod
+    def _reserved_engine_lane(capacity) -> Optional[str]:
+        lane_id = getattr(capacity, "reserved_engine_lane_id", None)
+        return lane_id if isinstance(lane_id, str) and lane_id else None
+
+    @staticmethod
+    def _can_wake_reserved_engine(profile: Optional[ModelProfile], model_name: str) -> bool:
+        return bool(
+            profile is not None
+            and profile.model_name == model_name
+            and (profile.base_residency_mb or 0) > 0
+            and profile.residency_source == "calibrated"
+            and not profile.calibration_stale
+            and not profile.calibration_unsupported
+        )
+
     def _validate_vram_budget(self, actions: List[CapacityPlanAction]) -> List[CapacityPlanAction]:
         """Filter out actions that would exceed available VRAM.
 
@@ -8001,6 +8033,20 @@ class CapacityPlanner:
                 profiles = {}
 
             profile = profiles.get(action.model_name)
+            if reserved := self._reserved_engine_lane(capacity):
+                if (
+                    action.action == "wake"
+                    and action.lane_id == reserved
+                    and self._can_wake_reserved_engine(profile, action.model_name)
+                    and any(
+                        lane.lane_id == reserved
+                        and lane.model_name == action.model_name
+                        and lane.runtime_state == "sleeping"
+                        for lane in self._safe_get_lanes(provider_id)
+                    )
+                ):
+                    validated_ids.add(id(action))
+                continue
             estimated_vram = self._estimate_action_vram(action, profile, capacity)
 
             if available < estimated_vram * self.VRAM_SAFETY_MARGIN:

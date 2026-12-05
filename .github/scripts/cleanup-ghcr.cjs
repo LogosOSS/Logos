@@ -5,6 +5,7 @@ const packages = Object.freeze([
   'logos-ui',
   'logos-db',
   'logos-workernode-vllm',
+  'logos-workernode-modelexpress',
   'logos-workernode-mlx',
   'logos-node-manager',
   'logos-agent',

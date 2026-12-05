@@ -51,6 +51,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
 from logos_worker_node.gpu_watchdog import DEFAULT_POLL_INTERVAL_S
+from logos_worker_node.profile_fingerprint import CALIBRATION_CONTEXT_KEY, calibration_plan
 from logos_worker_node.vllm_compat import (
     _BAKED_QUANT_METHODS_FILENAME,
     _FATAL_LOAD_ERROR_PATTERNS,
@@ -1930,11 +1931,62 @@ def wait_sleep_state(base_url: str, target: bool, timeout_s: float) -> None:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         status, payload = _get(f"{base_url}/is_sleeping", timeout_s=5.0)
-        if status == 200 and isinstance(payload, dict):
-            if bool(payload.get("is_sleeping")) is target:
-                return
+        if status == 200 and isinstance(payload, dict) and payload.get("is_sleeping") is target:
+            return
         time.sleep(0.5)
     raise TimeoutError(f"/is_sleeping did not reach {target} within {timeout_s:.0f}s")
+
+
+def _calibration_server_matches(plan: dict[str, Any], base_url: str, vllm_binary: str) -> bool:
+    if (plan.get("env_overrides") or {}).get("VLLM_USE_RUST_FRONTEND") != "1":
+        return True
+    from logos_worker_node.profile_fingerprint import cached_vllm_version
+
+    version = cached_vllm_version(vllm_binary)
+    status, metadata = _get(f"{base_url}/version", timeout_s=5.0)
+    return (
+        bool(version)
+        and status == 200
+        and isinstance(metadata, dict)
+        and metadata.get("version") == metadata.get("rust_frontend_version") == version
+    )
+
+
+def _served_calibration_context(base_url: str, model: str) -> int | None:
+    status, payload = _get(f"{base_url}/v1/models", timeout_s=5.0)
+    if status != 200 or not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        return None
+    for item in payload["data"]:
+        if isinstance(item, dict) and item.get("id") == model:
+            length = item.get("max_model_len")
+            return length if type(length) is int and length > 0 else None
+    return None
+
+
+def calibration_gpu_selector(plan: dict[str, Any]) -> str:
+    """Include a fixed probe's CUDA selector when reserving and measuring its device."""
+    selector = str(plan.get("gpu_devices") or "")
+    if CALIBRATION_CONTEXT_KEY in plan and _plan_needs_gpu_pin(selector):
+        return (plan.get("env_overrides") or {}).get(
+            "CUDA_VISIBLE_DEVICES", os.environ.get("CUDA_VISIBLE_DEVICES")
+        ) or selector
+    return selector
+
+
+def _fixed_calibration_gpu(plan: dict[str, Any]) -> int:
+    if plan.get("tensor_parallel_size", 1) != 1:
+        raise ValueError("Fixed calibration requires TP=1 and one selected GPU")
+    selector = calibration_gpu_selector(plan)
+    indices = parse_gpu_indices(selector)
+    if indices is not None and (len(indices) != 1 or str(indices[0]) != selector.strip()):
+        raise ValueError("Fixed calibration requires one GPU index")
+    devices = query_gpu_vram(indices)
+    if len(devices) != 1 or (indices is not None and indices[0] not in devices):
+        raise ValueError("Fixed calibration requires one visible or explicitly selected GPU")
+    gpu = next(iter(devices))
+    if (plan.get("env_overrides") or {}).get("CUDA_VISIBLE_DEVICES", str(gpu)) != str(gpu):
+        raise ValueError("Calibration CUDA_VISIBLE_DEVICES differs from the measured GPU")
+    return gpu
 
 
 # ---------------------------------------------------------------------------
@@ -2092,6 +2144,7 @@ class CalibrationResult:
     # 0 means "use the model default" (operator either didn't pin a tight
     # kv_cache or the model's default fits).
     max_model_len: int = 0
+    fixed_calibration_context: int | None = None
     # Sweep points collected during calibration, ordered by ascending KV.
     # Each tuple is (kv_cache_mb, max_model_len) and represents one point on
     # the reachable context curve for this model on this hardware.
@@ -2397,10 +2450,7 @@ def calibrate_model(
     # inside the probe's closures is observable here without a shared
     # mutable object threaded through every level.
     cache_use_reserved: list[bool] = [False]
-    from logos_worker_node.profile_fingerprint import calibration_plan  # noqa: PLC0415
-
-    # The lane's KV size and context length are a choice inside the range this
-    # measures; only a KV size pinned for calibration itself is kept.
+    # Serving selections are independent of any KV/context pins on the measurement.
     plan = calibration_plan(plan, keep_tensor_parallel=True)
     try:
         return _calibrate_model_probe(
@@ -2526,6 +2576,17 @@ def _calibrate_model_probe(
         kv_cache_sent_mb=0.0,
         success=False,
     )
+    if CALIBRATION_CONTEXT_KEY in plan:
+        # Sample the same device vLLM will use, even on a host with multiple cards.
+        try:
+            gpu = _fixed_calibration_gpu(plan)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            partial.error = str(exc)
+            return partial
+        gpu_indices = [gpu]
+        gpu_devices = str(gpu)
+        plan = {**plan, "gpu_devices": gpu_devices}
+        partial.gpu_devices = gpu_devices
 
     logger.info("-" * 60)
     logger.info("Calibrating: %s", model)
@@ -3022,7 +3083,7 @@ def _calibrate_model_probe(
             # (carries --max-model-len) so the blacklist check sees it as a
             # fresh attempt.
             suggested_max_len = _extract_vllm_max_model_len_suggestion(probe_log)
-            if suggested_max_len is not None:
+            if suggested_max_len is not None and CALIBRATION_CONTEXT_KEY not in plan:
                 # This rejection is the one place where vLLM states the model's
                 # OWN limits ("max seq len (262144), 8.16 GiB KV cache is
                 # needed"). Capture them here — after the retry succeeds the
@@ -3072,7 +3133,7 @@ def _calibrate_model_probe(
             # successful probe and persisted so the lane spawner can reuse it —
             # otherwise the lane reverts to 1024 and crashes identically at runtime.
             suggested_max_seqs = _extract_vllm_max_num_seqs_suggestion(probe_log)
-            if suggested_max_seqs is not None:
+            if suggested_max_seqs is not None and CALIBRATION_CONTEXT_KEY not in plan:
                 ns_attempts_used = int(planned.get("_max_num_seqs_retry_count") or 0)
                 current_seqs = planned.get("max_num_seqs")
                 current_seqs_int = int(current_seqs) if current_seqs else None
@@ -3610,6 +3671,17 @@ def _calibrate_model_probe(
     model_kind = _resolve_probed_model_kind(base_url, model, model_kind)
 
     try:
+        if not _calibration_server_matches(plan, base_url, vllm_binary):
+            partial.error = "Live engine and Rust API server must match the vLLM version used for calibration"
+            return partial
+        if CALIBRATION_CONTEXT_KEY in plan:
+            context = _served_calibration_context(base_url, model)
+            if context is None or plan[CALIBRATION_CONTEXT_KEY] not in (0, context):
+                partial.error = "Live model context differs from the fixed calibration plan"
+                return partial
+            partial.max_model_len = context
+            partial.kv_max_model_len_pairs = [(kv_cache_sent_mb, context)]
+
         # Phase 2.5 — Warmup with a 1-token completion. Forces:
         #   • CUDA graph capture (when enforce_eager=False)
         #   • FlashInfer kernel JIT + workspace allocation
@@ -3973,6 +4045,7 @@ def _calibrate_model_probe(
             min_kv_cache_mb=min_kv_observed_mb,
             max_kv_cache_mb=max_kv_observed_mb,
             max_model_len=partial.max_model_len,
+            fixed_calibration_context=partial.max_model_len if CALIBRATION_CONTEXT_KEY in plan else None,
             kv_max_model_len_pairs=partial.kv_max_model_len_pairs,
             kv_max_model_len_parallelity_pairs=partial.kv_max_model_len_parallelity_pairs,
             max_num_seqs=partial.max_num_seqs,
@@ -4091,6 +4164,7 @@ def result_to_profile_dict(r: CalibrationResult) -> dict[str, Any]:
         # max_seq_len. 0 / omitted means the model's default fit and no flag
         # was passed: the value the successful probe actually used.
         "calibration_max_model_len": int(r.max_model_len) if r.max_model_len else None,
+        "fixed_calibration_context": r.fixed_calibration_context if r.success else None,
         # Per-KV max_model_len sweep captured during calibration, each point
         # annotated with the achievable concurrency (``parallelity`` factor =
         # kv_cache_tokens / max_model_len). Falls back to the un-annotated pairs
@@ -4314,7 +4388,9 @@ def calibrate_with_tp_escalation(
     """
     # The tensor-parallel size chosen for the lane is a selection, not a bound of
     # the search: it is dropped here, before the search sets the size of each attempt.
-    plan = {k: v for k, v in plan.items() if k != "tensor_parallel_size"}
+    fixed = CALIBRATION_CONTEXT_KEY in plan
+    if not fixed:
+        plan = {k: v for k, v in plan.items() if k != "tensor_parallel_size"}
     model_name = plan["model"]
     _reset_calibration_log(log_dir, model_name)
 
@@ -4328,6 +4404,8 @@ def calibrate_with_tp_escalation(
     # the probe sees every GPU and its VRAM baseline sums them all, so a
     # production lane on a leftover GPU silently inflates base_residency_mb.
     # The slice length equals the max TP below, so the escalation is unchanged.
+    if fixed:
+        plan = {**plan, "gpu_devices": calibration_gpu_selector(plan)}
     plan = pin_plan_gpu_devices(plan, available_gpus)
 
     # Whether the operator/orchestrator actually pinned a tp, as opposed to
@@ -4362,6 +4440,9 @@ def calibrate_with_tp_escalation(
         establish_host_ram_floor=establish_host_ram_floor,
         proc_callback=proc_callback,
     )
+
+    if fixed:
+        return _try_calibrate(plan, **cal_kwargs)
 
     def _retry_with_trust_remote_code_if_needed(
         plan: dict[str, Any], tp: int, result: CalibrationResult
