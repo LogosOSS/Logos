@@ -8,19 +8,17 @@ FROM maven:3-eclipse-temurin-26@sha256:69a6c37f0a91fca2c9d0cdd684c9c0ea7b1bc00d4
 COPY install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
-# Allow cold CI builds more time to recover from transient Maven Central
-# throttling. Resolver honors Retry-After and still fails when retries run out.
-ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=5"
+# Fail over to a mirror quickly instead of retrying a refusing Central for long.
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=2"
+COPY maven-central /opt/maven-central
 WORKDIR /build
 COPY pom.xml .
 
-# Maven caches missing releases. Recheck Central once if resolution failed.
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:go-offline \
-    || { sleep 5 && mvn -B -q -U dependency:go-offline; }
+RUN --mount=type=cache,target=/root/.m2 /opt/maven-central/mvn.sh -B -q dependency:go-offline
 
 FROM maven-project AS e2e-jdbc
 # Reuse the service's resolved dependencies when building the migration image.
-RUN --mount=type=cache,target=/root/.m2 mvn -B -q dependency:copy-dependencies \
+RUN --mount=type=cache,target=/root/.m2 /opt/maven-central/mvn.sh -B -q dependency:copy-dependencies \
     -DincludeScope=runtime -DincludeGroupIds=org.postgresql -DincludeArtifactIds=postgresql -DoutputDirectory=/jdbc
 
 FROM liquibase/liquibase:5.0.4 AS e2e-migrate
@@ -28,7 +26,7 @@ COPY --from=e2e-jdbc /jdbc/postgresql-*.jar /liquibase/lib/
 
 FROM maven-project AS builder
 COPY src ./src
-RUN --mount=type=cache,target=/root/.m2 mvn package -DskipTests -q
+RUN --mount=type=cache,target=/root/.m2 /opt/maven-central/mvn.sh -B -q package -DskipTests
 # Extract dependencies at build time so the JVM loads them directly from disk.
 RUN java -Djarmode=tools -jar target/*.war extract --destination /build/extracted --application-filename app.jar
 
