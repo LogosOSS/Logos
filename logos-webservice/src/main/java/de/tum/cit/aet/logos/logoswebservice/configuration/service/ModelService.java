@@ -17,8 +17,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
+import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
 import de.tum.cit.aet.logos.logoswebservice.configuration.ModelNames;
 import de.tum.cit.aet.logos.logoswebservice.configuration.ModelProfileRatings;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.AddModelRequestDTO;
@@ -27,6 +29,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.UpdateModelRequest
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.Model;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelAlias;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ModelCapabilities;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.AliasPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelAliasRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelCapabilitiesRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelRepository;
@@ -48,13 +51,19 @@ public class ModelService {
     private final ModelAliasRepository modelAliasRepository;
     private final OrchestratorModelHealthClient orchestratorModelHealthClient;
     private final ApiKeyRepository apiKeyRepository;
+    private final AliasPermissionRepository aliasPermissionRepository;
+    private final AuditLogService auditLog;
 
     public ModelService(ModelRepository modelRepository, ModelWeightService weightService,
                         OrchestratorNotificationService orchestratorNotificationService,
                         ModelCapabilitiesRepository modelCapabilitiesRepository,
                         ModelAliasRepository modelAliasRepository,
                         OrchestratorModelHealthClient orchestratorModelHealthClient,
-                        ApiKeyRepository apiKeyRepository) {
+                        ApiKeyRepository apiKeyRepository,
+                        AliasPermissionRepository aliasPermissionRepository,
+                        AuditLogService auditLog) {
+        this.aliasPermissionRepository = aliasPermissionRepository;
+        this.auditLog = auditLog;
         this.modelRepository = modelRepository;
         this.weightService = weightService;
         this.orchestratorNotificationService = orchestratorNotificationService;
@@ -164,6 +173,70 @@ public class ModelService {
         saveAliases(model.getId(), req.aliases());
         orchestratorNotificationService.notifyRefresh(true);
         return Map.of("result", "Model updated");
+    }
+
+    /**
+     * Moves an alias to another model in one transaction. The alias row is
+     * updated in place, so it keeps its id and its team and key grants, and
+     * a request never sees a moment in which the alias does not resolve.
+     * Runs under the namespace lock and keeps the collision rules of
+     * {@link #saveAliases}: the alias stays unique and must not equal a
+     * model name. Moving an alias to the model that carries it is a no-op.
+     */
+    @Transactional
+    public Map<String, Object> moveAlias(String aliasName, Integer modelId) {
+        ModelNames.rejectControlCharacters(aliasName);
+        String requested = aliasName == null ? "" : aliasName.trim();
+        if (requested.isEmpty()) {
+            throw new IllegalArgumentException("alias is required");
+        }
+        if (modelId == null) {
+            throw new IllegalArgumentException("model_id is required");
+        }
+        lockModelAliasNamespace();
+        ModelAlias alias = modelAliasRepository.findByAliasIgnoreCase(requested)
+            .orElseThrow(() -> new NotFoundException("Alias not found: " + requested));
+        Model target = modelRepository.findById(modelId)
+            .orElseThrow(() -> new NotFoundException("Model not found: " + modelId));
+        if (modelRepository.existsByNameIgnoreCase(alias.getAlias())) {
+            throw new IllegalArgumentException(
+                "Alias '" + alias.getAlias() + "' collides with an existing model name");
+        }
+        int fromModelId = alias.getModelId();
+        if (fromModelId != target.getId()) {
+            String fromModelName = modelRepository.findById(fromModelId).map(Model::getName).orElse(null);
+            alias.setModelId(target.getId());
+            modelAliasRepository.saveAndFlush(alias);
+            Map<String, Object> before = new LinkedHashMap<>();
+            before.put("alias", alias.getAlias());
+            before.put("model_id", fromModelId);
+            before.put("model_name", fromModelName);
+            Map<String, Object> after = new LinkedHashMap<>(before);
+            after.put("model_id", target.getId());
+            after.put("model_name", target.getName());
+            auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
+            orchestratorNotificationService.notifyRefresh(true);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("result", "Alias moved");
+        result.put("alias_id", alias.getId());
+        result.put("from_model_id", fromModelId);
+        result.put("model_id", target.getId());
+        return result;
+    }
+
+    /** Every alias with its current model and the number of team and API key grants on it. */
+    public List<Map<String, Object>> listAliasesWithGrants() {
+        return aliasPermissionRepository.findAliasesWithGrantCounts().stream().map(row -> {
+            Map<String, Object> alias = new LinkedHashMap<>();
+            alias.put("id", row.getAliasId());
+            alias.put("alias", row.getAlias());
+            alias.put("model_id", row.getModelId());
+            alias.put("model_name", row.getModelName());
+            alias.put("team_grants", row.getTeamGrants());
+            alias.put("key_grants", row.getKeyGrants());
+            return alias;
+        }).toList();
     }
 
     @Transactional

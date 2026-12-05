@@ -67,6 +67,9 @@
           <div class="rr-card__left">
             <div class="rr-card__top-row">
               <span class="rr-card__model">{{ item.model_name }}</span>
+              @if (requestedModelOf(item); as requested) {
+                <span class="rr-card__alias" title="Model name the caller sent">via {{ requested }}</span>
+              }
               <span class="rr-card__age">{{ timeAgoOf(item) }}</span>
             </div>
             <div class="rr-card__bottom-row">

@@ -18,6 +18,23 @@ export interface Model {
   last_used_at?: string | null;
 }
 
+/** One model alias with its current model and the grants that follow it. */
+export interface ModelAliasEntry {
+  id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  team_grants: number;
+  key_grants: number;
+}
+
+export interface MoveModelAliasResult {
+  result: string;
+  alias_id: number;
+  from_model_id: number;
+  model_id: number;
+}
+
 export interface AddModelPayload {
   name: string;
   description?: string;

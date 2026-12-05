@@ -585,6 +585,12 @@ export class RecentRequests implements OnChanges, OnDestroy {
    * Whether the personal requester chip belongs on this row.
    * Application keys have no person behind them — only team + environment.
    */
+  /** The alias the caller sent, when the request resolved through one. */
+  requestedModelOf(item: RequestItem): string {
+    const requested = item.requested_model?.trim() ?? '';
+    return requested && requested.toLowerCase() !== (item.model_name ?? '').toLowerCase() ? requested : '';
+  }
+
   showRequester(item: RequestItem): boolean {
     return !this.isApplicationKey(item) && !!this.requesterOf(item);
   }

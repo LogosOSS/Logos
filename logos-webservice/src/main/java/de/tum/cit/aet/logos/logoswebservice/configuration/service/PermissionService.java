@@ -23,6 +23,7 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.entity.ProviderType;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamModelPermission;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamProviderPermission;
 import de.tum.cit.aet.logos.logoswebservice.configuration.entity.TeamProviderPermissionId;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.AliasPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ApiKeyModelPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ApiKeyProviderPermissionRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.PermissionCatalogProjection;
@@ -76,6 +77,7 @@ public class PermissionService {
     private final PermissionAuditContext audit;
     private final AuditLogService settingsAudit;
     private final ApiKeyRepository apiKeyRepository;
+    private final AliasPermissionRepository aliasPermissionRepo;
 
     public PermissionService(ApiKeyModelPermissionRepository apiKeyModelRepo,
                              ApiKeyProviderPermissionRepository apiKeyProviderRepo,
@@ -83,7 +85,9 @@ public class PermissionService {
                              TeamProviderPermissionRepository teamProviderRepo,
                              ProviderRepository providerRepo,
                              PermissionAuditContext audit, AuditLogService settingsAudit,
-                             ApiKeyRepository apiKeyRepository) {
+                             ApiKeyRepository apiKeyRepository,
+                             AliasPermissionRepository aliasPermissionRepo) {
+        this.aliasPermissionRepo = aliasPermissionRepo;
         this.audit = audit;
         this.settingsAudit = settingsAudit;
         this.apiKeyRepository = apiKeyRepository;
@@ -200,6 +204,77 @@ public class PermissionService {
         }
         var grant = new TeamModelPermission(teamId, modelId);
         audit.withCause("direct", () -> changeGrant(teamModelRepo, grant, grant.getId(), granted));
+    }
+
+    /**
+     * Every alias with its current target model. {@code in_scope} is false
+     * when the target lies outside the team's privacy scope: such an alias
+     * cannot be granted, and an existing grant gives no access until the
+     * alias moves to a model inside the scope.
+     */
+    public List<Map<String, Object>> getAliasCatalog(Integer teamId) {
+        Set<Integer> eligible = eligibleIds(teamId, true);
+        return aliasPermissionRepo.findAliasTargets().stream().map(row -> {
+            Map<String, Object> alias = new LinkedHashMap<>();
+            alias.put("alias_id", row.getAliasId());
+            alias.put("alias", row.getAlias());
+            alias.put("model_id", row.getModelId());
+            alias.put("model_name", row.getModelName());
+            alias.put("in_scope", eligible.contains(row.getModelId()));
+            return alias;
+        }).toList();
+    }
+
+    public List<Integer> getTeamAliasPermissions(int teamId) {
+        return aliasPermissionRepo.findTeamAliasIds(teamId);
+    }
+
+    public List<Integer> getApiKeyAliasPermissions(int keyId) {
+        return aliasPermissionRepo.findKeyAliasIds(keyId);
+    }
+
+    /**
+     * Grants or revokes one alias for a team. Takes the team permission lock
+     * like a model grant. A grant requires the current target of the alias to
+     * be inside the team's privacy scope.
+     */
+    @Transactional
+    public void setSingleTeamAliasGrant(int teamId, int aliasId, boolean granted) {
+        teamProviderRepo.lockTeamProviderPermissions(teamProviderPermsLockKey(teamId));
+        if (granted) {
+            checkScope(teamId, true, List.of(aliasTarget(aliasId)));
+        }
+        audit.withCause("direct", () -> {
+            if (granted) {
+                aliasPermissionRepo.grantTeam(teamId, aliasId);
+            } else {
+                aliasPermissionRepo.revokeTeam(teamId, aliasId);
+            }
+        });
+    }
+
+    /** Grants or revokes one alias for a key with custom permissions. */
+    @Transactional
+    public void setSingleKeyAliasGrant(int keyId, int aliasId, boolean granted) {
+        apiKeyProviderRepo.lockApiKeyPermissions(apiKeyPermsLockKey(keyId));
+        if (!apiKeyRepository.isEditableCustomKey(keyId)) {
+            throw new NotFoundException("Custom-permission key not found.");
+        }
+        if (granted) {
+            checkScope(teamForKey(keyId), true, List.of(aliasTarget(aliasId)));
+        }
+        audit.withCause("direct", () -> {
+            if (granted) {
+                aliasPermissionRepo.grantKey(keyId, aliasId);
+            } else {
+                aliasPermissionRepo.revokeKey(keyId, aliasId);
+            }
+        });
+    }
+
+    private int aliasTarget(int aliasId) {
+        return aliasPermissionRepo.findTargetModelId(aliasId)
+            .orElseThrow(() -> new NotFoundException("Alias not found."));
     }
 
     public boolean getTeamAllLocalProviders(int teamId) {

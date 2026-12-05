@@ -18,6 +18,10 @@ describe('ApiKeyModalComponent', () => {
     getApiKeyModelPermissions: ReturnType<typeof vi.fn>;
     getTeamProviderPermissions: ReturnType<typeof vi.fn>;
     getTeamModelPermissions: ReturnType<typeof vi.fn>;
+    getApiKeyAliasCatalog: ReturnType<typeof vi.fn>;
+    getApiKeyAliasPermissions: ReturnType<typeof vi.fn>;
+    getTeamAliasPermissions: ReturnType<typeof vi.fn>;
+    setApiKeyAliasGrant: ReturnType<typeof vi.fn>;
   };
 
   const key: TeamApiKey = {
@@ -52,6 +56,14 @@ describe('ApiKeyModalComponent', () => {
       getApiKeyModelPermissions: vi.fn().mockResolvedValue([]),
       getTeamProviderPermissions: vi.fn().mockResolvedValue([10]),
       getTeamModelPermissions: vi.fn().mockResolvedValue([20]),
+      getApiKeyAliasCatalog: vi.fn().mockResolvedValue([
+        { alias_id: 1, alias: 'local-best', model_id: 21, model_name: 'other-model', in_scope: true },
+        { alias_id: 2, alias: 'cloud-best', model_id: 22, model_name: 'cloud-model', in_scope: false },
+        { alias_id: 3, alias: 'legacy-best', model_id: 20, model_name: 'team-model', in_scope: true },
+      ]),
+      getApiKeyAliasPermissions: vi.fn().mockResolvedValue([2, 3]),
+      getTeamAliasPermissions: vi.fn().mockResolvedValue([1]),
+      setApiKeyAliasGrant: vi.fn().mockResolvedValue(undefined),
     };
 
     await TestBed.configureTestingModule({
@@ -105,6 +117,67 @@ describe('ApiKeyModalComponent', () => {
 
     expect(teamService.setApiKeyProviderPermissions).toHaveBeenCalledWith(42, [10]);
     expect(teamService.setApiKeyModelPermissions).toHaveBeenCalledWith(42, [20]);
+  });
+
+  describe('alias grants', () => {
+    async function reopen(): Promise<void> {
+      component.teamId = 7;
+      component.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+      await fixture.whenStable();
+    }
+
+    it('loads the alias catalog with each alias target and the stored key grants', async () => {
+      await reopen();
+
+      expect(teamService.getApiKeyAliasCatalog).toHaveBeenCalledWith(42);
+      expect(teamService.getTeamAliasPermissions).toHaveBeenCalledWith(7);
+      expect(component.allAliases().map((a) => a.alias)).toEqual(['local-best', 'cloud-best', 'legacy-best']);
+      expect([...component.selectedAliasIds()].sort()).toEqual([2, 3]);
+      expect(component.teamAliasIds().size).toBe(1);
+    });
+
+    it('refuses a new grant outside the privacy scope but allows revoking an existing one', async () => {
+      await reopen();
+      const [inScope, outOfScope] = component.allAliases();
+
+      expect(component.canToggleAlias(inScope)).toBe(true);
+      expect(component.canToggleAlias(outOfScope)).toBe(true);
+      component.toggleAlias(outOfScope);
+      expect(component.isAliasSelected(2)).toBe(false);
+      expect(component.canToggleAlias(outOfScope)).toBe(false);
+      component.toggleAlias(outOfScope);
+      expect(component.isAliasSelected(2)).toBe(false);
+    });
+
+    it('saves only the changed alias grants after the key update', async () => {
+      await reopen();
+      const order: string[] = [];
+      teamService.updateApiKey.mockImplementation(async () => {
+        order.push('update');
+      });
+      teamService.setApiKeyAliasGrant.mockImplementation(async () => {
+        order.push('alias');
+      });
+      component.fCustom.set(true);
+      component.toggleAlias(component.allAliases()[0]);
+      component.toggleAlias(component.allAliases()[2]);
+
+      await component.save();
+
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledTimes(2);
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledWith(42, 1, true);
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledWith(42, 3, false);
+      expect(order[0]).toBe('update');
+    });
+
+    it('does not write alias grants for a key that inherits team permissions', async () => {
+      await reopen();
+      component.fCustom.set(false);
+
+      await component.save();
+
+      expect(teamService.setApiKeyAliasGrant).not.toHaveBeenCalled();
+    });
   });
 
   describe('developer SLO inheritance reset', () => {

@@ -338,6 +338,26 @@ class LiquibaseBaselineTest {
     }
 
     @Test
+    void migration131_aliasGrantTablesAuditAndRequestedModelExist() {
+        assertThat(tableExists("team_alias_permissions")).isTrue();
+        assertThat(tableExists("api_key_alias_permissions")).isTrue();
+        assertThat(columnExists("log_entry", "requested_model")).isTrue();
+        Integer triggers = jdbc.queryForObject("""
+            SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            WHERE NOT t.tgisinternal AND (
+                (c.relname IN ('team_alias_permissions', 'api_key_alias_permissions')
+                 AND t.tgname IN ('permission_audit_row', 'permission_audit_truncate'))
+                OR (c.relname = 'model_aliases' AND t.tgname = 'permission_audit_parent_delete'))
+            """, Integer.class);
+        assertThat(triggers).isEqualTo(5);
+        String check = jdbc.queryForObject("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conname = 'permission_audit_log_target_type_check'
+            """, String.class);
+        assertThat(check).contains("'alias'");
+    }
+
+    @Test
     void migration052_recommendationTierColumnsRenamedToSlo() {
         // Postgres rejects combining RENAME COLUMN operations in one
         // ALTER TABLE, so 052 issues one rename per statement; on a fresh

@@ -39,6 +39,8 @@ export interface TeamAccess {
   privacy_scope: string;
   all_local_providers: boolean;
   model_grant: boolean;
+  /** Granted aliases that currently point at this model; access follows the alias. */
+  alias_grants?: string[];
   provider_grants: ProviderGrant[];
   automatic_provider_ids: number[];
   effective_access: boolean;
@@ -52,6 +54,8 @@ export interface KeyAccess {
   team_name: string | null;
   privacy_scope: string | null;
   model_grant: boolean;
+  /** Granted aliases that currently point at this model; access follows the alias. */
+  alias_grants?: string[];
   provider_grants: ProviderGrant[];
   effective_access: boolean;
 }
