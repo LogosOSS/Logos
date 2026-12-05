@@ -95,10 +95,12 @@ class FleetContainer(Strict):
 
 
 class FleetFirewallRule(Strict):
-    """One rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR.
+    """One rule: `port` is a port or `low:high` range, None for every port; `source` and `destination`
+    are `any` or a CIDR.
 
     `direction` "in" is an inbound rule for the host's own services; "route" a rule for traffic the
-    host forwards, which with Docker is traffic to published container ports.
+    host forwards, which with Docker is traffic to published container ports. A route rule's
+    `destination` is the container address it is limited to, if any.
     """
 
     direction: Literal["in", "route"] = "in"
@@ -106,6 +108,7 @@ class FleetFirewallRule(Strict):
     protocol: Literal["tcp", "udp", "any"] = "any"
     port: str | None = Field(default=None, pattern=r"^[0-9]{1,5}(:[0-9]{1,5})?$")
     source: str = "any"
+    destination: str = "any"
 
     @field_validator("port")
     @classmethod
@@ -117,7 +120,7 @@ class FleetFirewallRule(Strict):
             raise ValueError("Ports must be 1 to 65535, a range low:high")
         return value
 
-    @field_validator("source")
+    @field_validator("source", "destination")
     @classmethod
     def network(cls, value: str) -> str:
         if value == "any":

@@ -1687,7 +1687,7 @@ async def test_unreported_exposure_is_sql_null_and_reported_is_kept(database):
     async with database.connect() as conn:
         facts = (await conn.execute(text("SELECT facts FROM security_fleet_hosts"))).scalar_one()
     assert facts["firewall"]["rules"] == [
-        {"direction": "in", "action": "allow", "protocol": "tcp", "port": "443", "source": "any"}
+        {"direction": "in", "action": "allow", "protocol": "tcp", "port": "443", "source": "any", "destination": "any"}
     ]
 
 

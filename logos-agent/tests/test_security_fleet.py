@@ -186,6 +186,19 @@ def test_route_rules_and_the_routed_default_are_validated():
             InventoryInput(**inventory([host(firewall={"active": True, **bad})]))
 
 
+def test_route_rule_destinations_are_validated_and_normalised():
+    rules = [
+        {"direction": "route", "action": "allow", "port": "80", "destination": "172.18.0.5"},
+        {"direction": "route", "action": "allow", "port": "80"},
+    ]
+    firewall = InventoryInput(**inventory([host(firewall={"active": True, "rules": rules})])).hosts[0].firewall
+    assert [r.destination for r in firewall.rules] == ["172.18.0.5/32", "any"]
+    with pytest.raises(ValidationError):
+        InventoryInput(
+            **inventory([host(firewall={"active": True, "rules": [{"action": "allow", "destination": "web"}]})])
+        )
+
+
 def test_the_rule_limit_covers_both_directions():
     from app.security_fleet_models import MAX_FIREWALL_RULES
 
@@ -321,6 +334,20 @@ def test_fingerprint_is_order_independent():
     assert len(fingerprint) == 64 and int(fingerprint, 16) >= 0
     assert evidence_fingerprint(second) == fingerprint
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
+
+
+def test_fingerprint_changes_with_a_rule_direction_or_the_routed_default():
+    def evidence(rule_direction="in", default_routed=None):
+        firewall = {
+            "active": True,
+            "default_routed": default_routed,
+            "rules": [{"direction": rule_direction, "action": "allow", "port": "443"}],
+        }
+        return {"subjects": [{"hosts": [{"key": "a.example.org", "firewall": firewall}]}]}
+
+    base = evidence_fingerprint(evidence())
+    assert evidence_fingerprint(evidence(rule_direction="route")) != base
+    assert evidence_fingerprint(evidence(default_routed="deny")) != base
 
 
 def test_fingerprint_keeps_firewall_rule_order_only():
