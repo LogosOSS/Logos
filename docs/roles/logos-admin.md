@@ -702,11 +702,16 @@ Logos removes the result and the worker calibrates the model again.
 
 1. Expand the worker node.
 2. Select **Connect model**.
-3. Select a model of the Logos catalog.
-4. Select **Connect**.
+3. Open the **Model** list.
+4. Type a part of the model name in the search field, for example `qwen4`.
+5. Select the model.
+6. Select **Connect**.
 
-![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+![Connect model dialog with the Model list open and the search qwen4](/img/roles/logos-admin-node-connect-model.png)
 
+The search finds each model that contains the text at any position in its name.
+Uppercase and lowercase letters are equal.
+Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 

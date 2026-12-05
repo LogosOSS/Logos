@@ -720,18 +720,23 @@ const SHOTS = [
     user: ADMIN,
     go: async (p, ids) => {
       // The documentation catalog lists only the three models the worker already has.
-      // Add a fourth to the catalog answer, so the dialog shows a choice.
+      // Add example catalog models with organization prefixes, so the search has a choice to narrow.
+      const extra = ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen4-8B", "example-org/qwen4-coder-14b", "example-org/gemma-3-27b-it"];
       await p.route("**/api/logosdb/get_models", async (route) => {
         const response = await route.fetch();
         const models = await response.json();
-        await route.fulfill({ response, json: [...models, { ...models[0], id: 9999, name: "gemma-3-27b-it" }] });
+        const added = extra.map((name, i) => ({ ...models[0], id: 9990 + i, name }));
+        await route.fulfill({ response, json: [...models, ...added] });
       });
       await expandWorker(p);
       await button(p, "Connect model").click();
       await p.getByText("Add a model from the Logos catalog to this node.").waitFor();
-      await p.getByRole("option", { name: "Select model…" }).waitFor({ state: "attached" });
+      await p.getByRole("button", { name: "Model: Select model…" }).click();
+      await p.getByRole("searchbox", { name: "Search models" }).fill("qwen4");
+      await p.getByRole("button", { name: "Qwen/Qwen4-35B-A3B", exact: true }).waitFor();
     },
     after: async (p) => {
+      await p.keyboard.press("Escape");
       await button(p, "Cancel").evaluate((b) => b.click());
       await p.unroute("**/api/logosdb/get_models");
     },
