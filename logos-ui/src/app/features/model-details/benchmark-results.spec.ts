@@ -22,6 +22,31 @@ function run(id: number, rate: number, baseline?: number, pair = 1): ModelProvid
 }
 
 describe('Benchmark result baseline', () => {
+  it('distinguishes a successful diagnostic repeat from production adoption and shows recorded coding checks', async () => {
+    const baseline = run(1, 50, 1), trial = run(2, 55, 1);
+    Object.assign(trial.configuration['nightly'] as object, {
+      selection_policy: 'end_to_end_latency_v1', eligible_for_selection: false,
+      selection_issues: ['p95 request latency increased from 64000 to 65000 ms'],
+      p95_recheck: {
+        status: 'completed', repeat_baseline: { median_latency_ms: 35500, p95_latency_ms: 65000 },
+        repeat_candidate: { median_latency_ms: 34900, p95_latency_ms: 64990 },
+        baseline_median_spread_ms: 200, baseline_p95_spread_ms: 1000, repeat_passed: true,
+      },
+    });
+    trial.metrics.coding_quality = { passed_cases: 5, total_cases: 6, checked_requests: 2 };
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    fixture.componentRef.setInput('runs', [baseline, trial]);
+    fixture.componentRef.setInput('selectedRunId', 2);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('5 of 6 test cases passed');
+    expect(dialog.textContent).toContain('Difference between baseline runs · Median 200 ms · p95 1 s');
+    expect(dialog.textContent).toContain('64.99 s');
+    expect(dialog.textContent).toContain('The repeat passed');
+    expect(dialog.textContent).toContain('Not eligible for automatic adoption');
+  });
+
   it('groups by the frozen dataset identity across references and keeps names readable', () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const first = run(1, 40), later = run(2, 50), other = run(3, 30);
@@ -63,6 +88,22 @@ describe('Benchmark result baseline', () => {
     expect(component.visibleRows().map(row => row.run.id)).toEqual([1, 3, 2]);
   });
 
+  it('shows a baseline measurement once and links its tested variants with their parameter changes', async () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const baseline = run(10, 52, 10), trial = run(11, 51, 10), confirmation = run(12, 49, 10);
+    baseline.configuration['nightly'] = { baseline_id: 10 };
+    Object.assign(confirmation.configuration['nightly'] as object, { selection_source: 'confirmation', confirms_benchmark_id: 11 });
+    fixture.componentRef.setInput('runs', [baseline, trial, confirmation, run(13, 55, 10, 2), run(14, 58, 14)]);
+    fixture.componentRef.setInput('selectedRunId', 10);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(Array.from(dialog.querySelectorAll('thead th'), th => th.textContent.trim())).toEqual(['Metric', 'Baseline']);
+    expect(dialog.textContent).toContain('Baseline settings');
+    expect(dialog.textContent).toContain('Sequences: 4 → 8');
+    expect(Array.from(dialog.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/models/1/details?tab=performance&benchmark=11']);
+  });
+
   it('shows the linked run in a dialog without expanding history or adding a table row', async () => {
     const fixture = TestBed.createComponent(BenchmarkResults);
     const baseline = run(1, 40, 1), selected = run(2, 50, 1);
@@ -96,9 +137,9 @@ describe('Benchmark result baseline', () => {
     const metrics = Array.from(dialog.querySelectorAll('tbody tr'), row =>
       Array.from(row.querySelectorAll('th,td'), cell => cell.textContent.trim()));
     expect(metrics).toEqual([
-      ['Median response time (s)', '1.2', '0.96', '-20.0%'],
-      ['p95 response time (s)', '2.0', '2.0', '0.0%'],
-      ['Output throughput (tok/s)', '50.0', '40.0', '-20.0%'],
+      ['Median response time', '1.2 s', '960 ms', '-20.0%'],
+      ['p95 response time', '2 s', '2 s', '0.0%'],
+      ['Output (tok/s)', '50.0', '40.0', '-20.0%'],
     ]);
     expect(dialog.textContent).toContain('Passed the recorded adoption checks');
     expect(dialog.textContent).toContain('1 of 50 responses differed in length by more than 20%');
@@ -360,6 +401,12 @@ describe('Nightly progress', () => {
       id: 'coding', request_count: 50, name: 'Qwen coding pilot · 50 realistic coding conversations · v3', created_at: '2026-11-12T04:00:00Z',
     } } };
     expect(benchmarkProgress([withoutSuffix])[0].context).toBe(series.context);
+    const qualityPilot = { ...runs[0], sample_size: 52,
+      metrics: { ...runs[0].metrics, request_totals: { successful: 52, total: 52, errored: 0, incomplete: 0 } },
+      configuration: { ...runs[0].configuration, workload: {
+      id: 'checked-coding', request_count: 52, name: 'Qwen coding pilot · 50 conversations + 2 SQL checks · v4',
+    } } };
+    expect(benchmarkProgress([qualityPilot])[0].context).toBe('Qwen coding pilot v4 · 52 coding requests per run · 4 concurrent');
     const generic = { ...runs[0], configuration: { ...runs[0].configuration, workload: {
       id: 'demo', request_count: 50, name: 'Coding pilot', created_at: '2026-11-30T04:00:00Z',
     } } };
@@ -422,7 +469,7 @@ describe('Nightly progress', () => {
     expect(recordConfiguration(ngram)).toContain('N-gram · 3 draft tokens');
   });
 
-  it('separates workloads and rejects changes to input generation within a comparison', () => {
+  it('keeps different loads in timeline order and rejects changes to input generation within a comparison', () => {
     const changed = measured(7, 99, 1, 22);
     (changed.configuration['scenario'] as { spec: { seed: { value: number } } }).spec.seed.value = 99;
     const missing = measured(8, 99, 999, 22);
@@ -430,8 +477,10 @@ describe('Nightly progress', () => {
     failed.metrics.request_totals.errored = 1;
     const groups = benchmarkProgress([measured(1, 40, 1, 21), measured(2, 44, 1, 21),
       measured(3, 40, 3, 22, 8), measured(4, 48, 3, 22, 8), changed, missing, failed, run(10, 99, 1)]);
-    expect(groups).toHaveLength(2);
-    expect(groups.map(group => group.points.map(point => point.run.id))).toEqual([[3, 4], [1, 2]]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].runIds).toEqual([1, 2, 3, 4]);
+    expect(groups[0].context).not.toContain('concurrent');
+    expect(groups[0].changes.map(point => [point.run.id, point.settingsChange])).toEqual([[3, 'Concurrent requests: 4 → 8']]);
   });
 
   it('gives simultaneous measurements separate links and keeps the same scale when older runs open', () => {
@@ -464,7 +513,7 @@ describe('Nightly progress', () => {
     expect([...checks.querySelectorAll('.timeline-policy__checks strong')].map(label => label.textContent))
       .toEqual(['Matched baseline', 'Complete responses', 'Faster responses']);
     expect(checks.textContent).toContain('over 20% triggers a warning');
-    expect(checks.textContent).toContain('Answer correctness is not assessed');
+    expect(checks.textContent).toContain('every test case passed by the baseline must also pass');
     expect(checks.textContent).toContain('p95) must stay at or below baseline');
   });
 
@@ -612,14 +661,112 @@ describe.each(['logos-replay', 'guidellm'])('Fixed request reference (%s)', (too
     expect(fastest.getAttribute('aria-label')).toContain('Excluded from adoption');
   });
 
-  it('distinguishes legacy replay from GuideLLM measurements of the same dataset', () => {
+  it('marks the first run with the new context limit and keeps one timeline per frozen workload', async () => {
+    const fixture = TestBed.createComponent(BenchmarkResults);
+    const rows = Array.from({ length: 10 }, (_, index) => {
+      const id = index + 1;
+      const row = replay(id, id + 30, id < 3 ? 1 : 3);
+      delete row.configuration['serving'];
+      row.configuration[id < 3 ? 'vllm' : 'serving'] = { max_model_len: id < 3 ? 16368 : 15360 };
+      return row;
+    });
+    const mismatched = replay(12, 99, 1);
+    mismatched.configuration['measurement'] = { ended_at: '2026-11-01T04:00:00Z' };
+    mismatched.configuration['serving'] = { max_model_len: 15360 };
+    const otherDataset = replay(11, 40, 11, true, 'b');
+    for (const row of [...rows, mismatched, otherDataset]) {
+      (row.configuration['workload'] as { name?: string }).name = 'Coding pilot';
+    }
+    fixture.componentRef.setInput('runs', [mismatched, otherDataset, ...[...rows].reverse()]);
+    fixture.componentRef.setInput('deployedBenchmarkIds', new Set([2, 8]));
+    fixture.detectChanges();
+    const content = fixture.nativeElement as HTMLElement;
+    const chart = fixture.componentInstance.activeProgress()!;
+    expect(content.querySelectorAll('.timeline-dataset option')).toHaveLength(2);
+    expect(chart.runIds).toEqual(rows.map(row => row.id));
+    expect(chart.changes.map(point => point.run.id)).toEqual([3]);
+    expect(content.querySelector('.timeline-deployment')?.textContent).toContain('#8');
+    const change = content.querySelector<HTMLButtonElement>('.timeline-change')!;
+    expect(change.textContent).toContain(chart.changes[0].settingsChange);
+    const popup = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="Measurement settings change"]');
+    change.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(popup()?.textContent).toContain('#2');
+    expect(popup()?.textContent).toContain('#3');
+    expect(popup()?.textContent).toContain('16,368');
+    expect(popup()?.textContent).toContain('15,360');
+    expect(content.querySelector('.timeline-scroll')?.contains(popup())).toBe(false);
+    popup()!.querySelector<HTMLButtonElement>('.timeline-change-jump')!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(content.querySelector('[data-benchmark-id="3"]'));
+    const marker = content.querySelector<HTMLButtonElement>('.timeline-change-marker')!;
+    marker.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(marker.getAttribute('aria-expanded')).toBe('true');
+    expect(popup()?.textContent).toContain('15,360');
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await fixture.whenStable();
+    expect(popup()).toBeNull();
+    expect(document.activeElement).toBe(marker);
+    expect(content.querySelector('.timeline-settings-boundary a')?.getAttribute('aria-label')).toContain('Context limit per request');
+    expect(content.querySelector('[data-benchmark-id="4"]')?.getAttribute('aria-label')).toContain('vs. baseline #3');
+  });
+
+  it('compares both neighboring runs and separates newly recorded fields from simultaneous tuning', () => {
+    const first = replay(1, 40), lastTrial = replay(2, 42, 1), next = replay(3, 41), laterTrial = replay(4, 43, 3);
+    const ngram = '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}';
+    first.configuration['serving'] = { max_num_seqs: 4, max_num_batched_tokens: 2000, speculative_config: '' };
+    lastTrial.configuration['serving'] = { max_num_seqs: 5, max_num_batched_tokens: 2400, speculative_config: '' };
+    next.configuration['serving'] = { max_num_seqs: 10, max_num_batched_tokens: 2560, speculative_config: ngram, kv_cache_dtype: 'auto' };
+    laterTrial.configuration['serving'] = { ...next.configuration['serving'] as object, max_num_seqs: 12, speculative_config: '' };
+    const chart = benchmarkProgress([laterTrial, next, first, lastTrial])[0];
+    expect(chart.points.map(point => point.previousRunId)).toEqual([null, null, 2, null]);
+    expect(chart.changes).toHaveLength(1);
+    expect(chart.changes[0].settingsChange).toBe('KV cache dtype: Not recorded → auto');
+    expect(chart.changes[0].settingsChanges).toEqual([
+      { label: 'KV cache dtype', before: 'Not recorded', after: 'auto', boundary: true },
+      { label: 'Max sequences', before: '5', after: '10', boundary: false },
+      { label: 'Max batched tokens', before: '2,400', after: '2,560', boundary: false },
+      { label: 'Speculative decoding', before: 'Off', after: 'N-gram · 3 draft tokens', boundary: false },
+    ]);
+  });
+
+  it('preserves a missing batch limit and localizes the recorded context limits', () => {
+    const before = replay(1, 40), after = replay(2, 41);
+    before.configuration['vllm'] = { max_model_len: 16368, max_num_batched_tokens: 1792 };
+    delete before.configuration['serving'];
+    after.configuration['serving'] = { max_model_len: 15360 };
+    const point = benchmarkProgress([before, after], 'de-DE')[0].changes[0];
+    expect(point.settingsChange).toBe('Context limit per request: 16.368 → 15.360 tokens');
+    expect(point.settingsChanges).toMatchObject([
+      { label: 'Context limit per request', before: '16.368 tokens', after: '15.360 tokens', boundary: true },
+      { label: 'Max batched tokens', before: '1.792', after: 'Not recorded', boundary: false },
+    ]);
+  });
+
+  it('describes an opaque signature change without disclosing arbitrary keys or values', () => {
+    const before = replay(1, 40), after = replay(3, 42);
+    before.configuration['serving'] = { extra_args: ['--private-flag', 'first private value'] };
+    after.configuration['serving'] = { extra_args: ['--private-flag', 'second private value'] };
+    const changes = benchmarkProgress([before, after])[0].changes[0];
+    expect(changes.settingsChanges).toMatchObject([
+      { label: 'Other serving settings', before: 'Recorded', after: 'Different recorded value', boundary: true },
+    ]);
+    expect(changes.settingsChanges).toHaveLength(1);
+    expect(changes.settingsChange).not.toContain('private');
+  });
+
+  it('marks a change of measurement engine on the same saved dataset', () => {
     const first = replay(1, 40), other = replay(3, 42);
     other.configuration['tool'] = tool === 'guidellm' ? 'logos-replay' : 'guidellm';
     const charts = benchmarkProgress([first, other]);
-    expect(charts).toHaveLength(2);
-    expect(new Set(charts.map(chart => chart.label)).size).toBe(2);
-    expect(charts.map(chart => chart.label).join(' ')).toContain('GuideLLM');
-    expect(charts.map(chart => chart.label).join(' ')).toContain('Legacy replay');
+    expect(charts).toHaveLength(1);
+    expect(charts[0].changes[0].settingsChange).toMatch(/Measurement engine: .* → .*/);
+    expect(charts[0].label).toContain('GuideLLM');
+    expect(charts[0].label).toContain('Legacy replay');
   });
 
   it('shows gains against the newly measured baseline after a configuration change', () => {

@@ -4,7 +4,8 @@ import { RouterLink } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
-import { BenchmarkSelectionMetrics, selectionMetric } from '../../shared/models/node-config.model';
+import { BenchmarkSelectionMetrics, RESPONSE_TIME_POLICY, selectionMetric } from '../../shared/models/node-config.model';
+import { formatBenchmarkDuration, formatBenchmarkIssue } from '../../shared/utils/benchmark-duration';
 import { NightlyStatus } from './nightly-benchmarks';
 import { benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
 import {
@@ -101,7 +102,7 @@ export function deployedMeasurement(deployment: DeploymentSnapshot | undefined, 
 export function deployedResult(run: ModelProviderBenchmark, runs: readonly ModelProviderBenchmark[]) {
   const row = { ...benchmarkResultRow(run, runs), startingBaseline: false };
   if (run.configuration['nightly'] || row.before !== null) return row;
-  const reference = benchmarkProgress(runs).find(chart => chart.runIds.includes(run.id))?.reference;
+  const reference = benchmarkProgress(runs).flatMap(chart => chart.points).find(point => point.run.id === run.id)?.matchingBaseline;
   if (!reference) return row;
   const before = comparisonValue(reference, 'throughput');
   return { ...row, startingBaseline: true, before, baselineId: reference.id,
@@ -216,6 +217,21 @@ export class DeployedConfiguration implements OnDestroy {
   });
   readonly selection = computed(() => this.state()?.selection);
   readonly selectionMetric = selectionMetric;
+  readonly bestResults = computed(() => {
+    const selection = this.selection();
+    return [
+      { label: 'Best measured result', icon: 'pi-trophy', result: selection?.best_observed },
+      { label: 'Best passing result', icon: 'pi-check-circle', result: selection?.best_eligible },
+    ].flatMap(({ label, icon, result }) => {
+      if (!result) return [];
+      const latency = { label: 'Median response time', value: formatBenchmarkDuration(result.median_latency_ms) };
+      const rate = { label: 'Output', value: result.throughput == null ? '—' : `${result.throughput.toFixed(1)} tok/s` };
+      const metrics = result.selection_policy === RESPONSE_TIME_POLICY ? [latency, rate] : [rate, latency];
+      return [{ label, icon, id: result.benchmark_id, excluded: result.issues.length > 0, metrics }];
+    });
+  });
+
+  readonly formatSelectionIssue = formatBenchmarkIssue;
   readonly comparisonsWithNotes = computed(() => this.selection()?.comparisons.filter(comparison => comparison.issues.length || comparison.length_mismatches) ?? []);
   readonly adoption = computed(() => this.state()?.optimizer?.production_adoption);
   readonly adoptionRun = computed(() => {

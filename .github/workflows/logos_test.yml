@@ -121,10 +121,11 @@ jobs:
           coverage xml
         working-directory: logos-orchestrator
 
-      - name: Test the platform version report
+      - name: Test platform reporting and Dev rollout readiness
         run: |
           source logos-orchestrator/.venv/bin/activate
-          coverage run --include='.github/scripts/report_platform_versions.py' -m pytest -q .github/scripts/tests/test_report_platform_versions.py
+          coverage run --include='*/.github/scripts/report_platform_versions.py,*/scripts/check-dev-core-readiness.py' -m pytest -q \
+            .github/scripts/tests/test_report_platform_versions.py scripts/tests/test_dev_core_readiness.py
           coverage xml -o reports/coverage.xml
 
       - name: Exercise Go translations with the orchestrator's protocol suites

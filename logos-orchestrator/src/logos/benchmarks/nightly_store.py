@@ -7,7 +7,12 @@ from sqlalchemy import text
 
 from logos.benchmarks import optimization
 from logos.benchmarks.configuration import SPECULATIVE_LABELS, canonical_speculative_config
-from logos.benchmarks.nightly import CAPACITY_WAITING, MAX_PAIRS_PER_NIGHT, window_changed_since_last_run
+from logos.benchmarks.nightly import (
+    CAPACITY_WAITING,
+    MAX_PAIRS_PER_NIGHT,
+    P95_RECHECK_JOBS,
+    window_changed_since_last_run,
+)
 from logos.benchmarks.nightly_rotation import submitted_parameters, trial_allocation
 from logos.dbutils.dbmanager import DBManager, _init_engine
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
@@ -606,13 +611,13 @@ def journal_job(db, pair_id, job_id, kind):
     """Record the dispatch in the transaction that creates the job, including its trial debit."""
     changed = db.session.execute(
         text(
-            "UPDATE nightly_benchmarks SET recovery = jsonb_set(CASE WHEN :kind = 'trial' "
+            "UPDATE nightly_benchmarks SET recovery = jsonb_set(CASE WHEN :debit "
             "THEN jsonb_set(recovery, '{trial_jobs}', COALESCE(recovery->'trial_jobs', '[]'::jsonb) "
             "|| to_jsonb(CAST(:job AS integer))) ELSE recovery END, '{last_job_id}', to_jsonb(CAST(:job AS integer))) "
             "WHERE model_provider_id = :pair AND enabled AND recovery IS NOT NULL AND status = 'running' "
             "AND window_revision = last_run_window_revision"
         ),
-        {"pair": pair_id, "job": job_id, "kind": kind},
+        {"pair": pair_id, "job": job_id, "debit": kind == "trial" or kind in P95_RECHECK_JOBS},
     ).rowcount
     if not changed:
         raise RuntimeError("The scheduled benchmark no longer owns its maintenance window")
@@ -716,6 +721,21 @@ def record_comparison(
                     }
                 ),
             },
+        )
+        db.session.commit()
+
+
+def save_p95_recheck(pair_id, evidence):
+    """Update only the rejected candidate's diagnostic evidence, preserving its selection and measurement."""
+    with DBManager() as db:
+        db.session.execute(
+            text(
+                "UPDATE model_provider_benchmarks SET configuration = jsonb_set(configuration, "
+                "'{nightly,p95_recheck}', CAST(:evidence AS jsonb)) "
+                "WHERE model_provider_id = :pair AND id = :candidate "
+                "AND COALESCE(configuration#>>'{nightly,p95_recheck,status}', 'started') = 'started'"
+            ),
+            {"pair": pair_id, "candidate": evidence["candidate_id"], "evidence": json.dumps(evidence)},
         )
         db.session.commit()
 
@@ -949,6 +969,24 @@ def finish(pair_id, state, report, search=None, *, resume_after_recovery=False, 
                 optimizer = dict(previous)
                 if not same_session:
                     optimizer.pop("last_round_result", None)
+            if candidate_id := (row["recovery"] or {}).get("p95_recheck_for"):
+                session["p95_recheck_for"] = candidate_id
+                # A process killed between dispatch and completion leaves the last durable arm visible.
+                db.session.execute(
+                    text(
+                        "UPDATE model_provider_benchmarks SET configuration = jsonb_set(configuration, "
+                        "'{nightly,p95_recheck}', (configuration#>'{nightly,p95_recheck}') "
+                        "|| CAST(:interruption AS jsonb)) WHERE model_provider_id = :pair AND id = :candidate "
+                        "AND configuration#>>'{nightly,p95_recheck,status}' = 'started'"
+                    ),
+                    {
+                        "pair": pair_id,
+                        "candidate": candidate_id,
+                        "interruption": json.dumps(
+                            {"status": "partial", "reason": "Diagnostic measurement interrupted"}
+                        ),
+                    },
+                )
             trial_jobs = set((row["recovery"] or {}).get("trial_jobs", []))
             trial_jobs.update(item["job_id"] for item in report if item.get("kind") == "trial" and item.get("job_id"))
             session["trials_used"] = session.get("trials_used", 0) + len(trial_jobs)

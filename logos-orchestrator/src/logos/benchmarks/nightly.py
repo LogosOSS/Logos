@@ -15,6 +15,9 @@ from logos.maintenance_window import MaintenanceWindow
 NIGHTLY_CONTEXT: ContextVar[bool] = ContextVar("nightly_benchmark", default=False)
 NIGHTLY_BASELINE_CONFIG: ContextVar[dict | None] = ContextVar("nightly_baseline_config", default=None)
 NIGHTLY_JOB_KIND: ContextVar[str | None] = ContextVar("nightly_job_kind", default=None)
+P95_RECHECK_JOBS = {"p95_recheck_baseline", "p95_recheck_candidate"}
+# Child tasks write the transient comparison inputs here. The jobs persist only timing summaries.
+P95_RECHECK_RESULT: ContextVar[dict | None] = ContextVar("p95_recheck_result", default=None)
 LEASE_CHECK: ContextVar[Callable[[], bool]] = ContextVar("nightly_lease_check", default=lambda: True)
 STALL_SECONDS = 300
 PREPARATION_SECONDS = 900

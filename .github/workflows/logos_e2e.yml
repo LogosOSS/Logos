@@ -90,8 +90,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and export gateway, webservice and migration images
-        run: bash e2e/harness/stack/ci_images.sh build
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Read E2E image targets from Compose
+        run: bash e2e/harness/stack/ci_images.sh plan > "$RUNNER_TEMP/e2e-ci-bake.json"
+
+      - name: Build gateway, webservice and migration images
+        # JavaScript actions receive the runner's cache credentials. BuildKit imports matching
+        # layers from the regular image builds and builds missing layers from the checked-out source.
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await exec.exec("docker", [
+              "buildx", "bake", "--file", `${process.env.RUNNER_TEMP}/e2e-ci-bake.json`, "--load",
+              "--set", "logos-webservice.cache-from=type=gha,scope=logos-webservice",
+              "--set", "migrate.cache-from=type=gha,scope=logos-webservice",
+              // The production image never builds the migration target's JDBC layer.
+              "--set", "migrate.cache-from+=type=gha,scope=logos-e2e-migrate",
+              "--set", "migrate.cache-to=type=gha,scope=logos-e2e-migrate,mode=max,ignore-error=true",
+              "--set", "logos-gateway.cache-from=type=gha,scope=logos-gateway",
+            ]);
+
+      - name: Export shared E2E images
+        run: bash e2e/harness/stack/ci_images.sh export
 
       - name: Upload migration image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
