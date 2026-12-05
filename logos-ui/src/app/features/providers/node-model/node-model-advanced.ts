@@ -184,17 +184,17 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       help: 'Batch sizes to capture, comma separated. Ignored in eager mode.',
     },
     {
+      key: 'disable_custom_all_reduce',
+      label: 'Disable custom all-reduce',
+      kind: 'tri',
+      help: 'On turns the custom all-reduce kernel off. Use it when multi-GPU runs hang.',
+    },
+    {
       key: 'speculative_config',
       label: 'Speculative decoding',
       kind: 'text',
       placeholder: 'Off',
       help: 'The vLLM speculative config as JSON, for example {"method":"mtp","num_speculative_tokens":2}.',
-    },
-    {
-      key: 'disable_custom_all_reduce',
-      label: 'Disable custom all-reduce',
-      kind: 'tri',
-      help: 'On turns the custom all-reduce kernel off. Use it when multi-GPU runs hang.',
     },
   ]),
   ...fieldsOf('serving', 'overrides', [
