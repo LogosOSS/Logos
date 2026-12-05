@@ -104,7 +104,7 @@ class VllmConfig(BaseModel):
     kv_cache_dtype: str = Field(
         default="",
         description="KV cache dtype passed to vLLM as --kv-cache-dtype "
-        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3'). Empty (default) = "
+        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3', 'nvfp4'). Empty (default) = "
         "let vLLM use its own default ('auto'), which matches the model "
         "dtype. Set to 'fp8' to halve KV cache footprint on supported GPUs.",
     )
