@@ -114,6 +114,8 @@ def test_kv_bytes_for_dtype():
     # vLLM's --kv-cache-dtype spelling, not just the bare "fp8" alias.
     assert kv_bytes_for_dtype(32, 8, 128, "fp8_e4m3") == 2 * 32 * 8 * 128 * 1
     assert kv_bytes_for_dtype(32, 8, 128, "fp8_e5m2") == 2 * 32 * 8 * 128 * 1
+    # nvfp4: half a byte per value plus one fp8 scale per 16 values.
+    assert kv_bytes_for_dtype(32, 8, 128, "nvfp4") == 2 * 32 * 8 * 128 * 9 // 16
     assert kv_bytes_for_dtype(32, 8, 128, "unknown-future-dtype") == 2 * 32 * 8 * 128 * 2
     assert kv_bytes_for_dtype(32, 8, 128, None) == 2 * 32 * 8 * 128 * 2
 

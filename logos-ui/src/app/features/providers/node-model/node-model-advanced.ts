@@ -126,8 +126,8 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       key: 'kv_cache_dtype',
       label: 'KV cache data type',
       kind: 'select',
-      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2'),
-      help: 'fp8 shrinks the KV cache on supported GPUs.',
+      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2', 'nvfp4'),
+      help: 'fp8 shrinks the KV cache on supported GPUs. nvfp4 shrinks it further, only for models whose attention supports it.',
     },
     {
       key: 'cpu_offload_gb',
@@ -182,6 +182,13 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'vLLM default, e.g. 1,2,4,8',
       help: 'Batch sizes to capture, comma separated. Ignored in eager mode.',
+    },
+    {
+      key: 'speculative_config',
+      label: 'Speculative decoding',
+      kind: 'text',
+      placeholder: 'Off',
+      help: 'The vLLM speculative config as JSON, for example {"method":"mtp","num_speculative_tokens":2}.',
     },
     {
       key: 'disable_custom_all_reduce',
