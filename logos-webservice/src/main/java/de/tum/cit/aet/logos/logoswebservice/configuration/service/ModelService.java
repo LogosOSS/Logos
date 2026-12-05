@@ -170,6 +170,14 @@ public class ModelService {
         ensureNameDoesNotCollideWithAlias(req.name());
         ensureNameIsUniqueAcrossModels(req.name(), req.modelId());
         modelRepository.save(model);
+        if (req.moveAliases() != null) {
+            for (String raw : req.moveAliases()) {
+                String requested = requireAliasName(raw, false);
+                if (!requested.isEmpty()) {
+                    applyAliasMove(requested, model);
+                }
+            }
+        }
         saveAliases(model.getId(), req.aliases());
         orchestratorNotificationService.notifyRefresh(true);
         return Map.of("result", "Model updated");
@@ -185,44 +193,64 @@ public class ModelService {
      */
     @Transactional
     public Map<String, Object> moveAlias(String aliasName, Integer modelId) {
-        ModelNames.rejectControlCharacters(aliasName);
-        String requested = aliasName == null ? "" : aliasName.trim();
-        if (requested.isEmpty()) {
-            throw new IllegalArgumentException("alias is required");
-        }
+        String requested = requireAliasName(aliasName, true);
         if (modelId == null) {
             throw new IllegalArgumentException("model_id is required");
         }
         lockModelAliasNamespace();
-        ModelAlias alias = modelAliasRepository.findByAliasIgnoreCase(requested)
-            .orElseThrow(() -> new NotFoundException("Alias not found: " + requested));
         Model target = modelRepository.findById(modelId)
             .orElseThrow(() -> new NotFoundException("Model not found: " + modelId));
+        AliasMove move = applyAliasMove(requested, target);
+        if (move.moved()) {
+            orchestratorNotificationService.notifyRefresh(true);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("result", "Alias moved");
+        result.put("alias_id", move.aliasId());
+        result.put("from_model_id", move.fromModelId());
+        result.put("model_id", target.getId());
+        return result;
+    }
+
+    private record AliasMove(int aliasId, int fromModelId, boolean moved) {}
+
+    private static String requireAliasName(String aliasName, boolean required) {
+        ModelNames.rejectControlCharacters(aliasName);
+        String requested = aliasName == null ? "" : aliasName.trim();
+        if (required && requested.isEmpty()) {
+            throw new IllegalArgumentException("alias is required");
+        }
+        return requested;
+    }
+
+    /**
+     * Points an existing alias at {@code target} and records the move in the
+     * settings audit log. The caller holds the namespace lock and owns the
+     * transaction, so a later failure in the same transaction undoes the move.
+     */
+    private AliasMove applyAliasMove(String requested, Model target) {
+        ModelAlias alias = modelAliasRepository.findByAliasIgnoreCase(requested)
+            .orElseThrow(() -> new NotFoundException("Alias not found: " + requested));
         if (modelRepository.existsByNameIgnoreCase(alias.getAlias())) {
             throw new IllegalArgumentException(
                 "Alias '" + alias.getAlias() + "' collides with an existing model name");
         }
         int fromModelId = alias.getModelId();
-        if (fromModelId != target.getId()) {
-            String fromModelName = modelRepository.findById(fromModelId).map(Model::getName).orElse(null);
-            alias.setModelId(target.getId());
-            modelAliasRepository.saveAndFlush(alias);
-            Map<String, Object> before = new LinkedHashMap<>();
-            before.put("alias", alias.getAlias());
-            before.put("model_id", fromModelId);
-            before.put("model_name", fromModelName);
-            Map<String, Object> after = new LinkedHashMap<>(before);
-            after.put("model_id", target.getId());
-            after.put("model_name", target.getName());
-            auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
-            orchestratorNotificationService.notifyRefresh(true);
+        if (fromModelId == target.getId()) {
+            return new AliasMove(alias.getId(), fromModelId, false);
         }
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("result", "Alias moved");
-        result.put("alias_id", alias.getId());
-        result.put("from_model_id", fromModelId);
-        result.put("model_id", target.getId());
-        return result;
+        String fromModelName = modelRepository.findById(fromModelId).map(Model::getName).orElse(null);
+        alias.setModelId(target.getId());
+        modelAliasRepository.saveAndFlush(alias);
+        Map<String, Object> before = new LinkedHashMap<>();
+        before.put("alias", alias.getAlias());
+        before.put("model_id", fromModelId);
+        before.put("model_name", fromModelName);
+        Map<String, Object> after = new LinkedHashMap<>(before);
+        after.put("model_id", target.getId());
+        after.put("model_name", target.getName());
+        auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
+        return new AliasMove(alias.getId(), fromModelId, true);
     }
 
     /** Every alias with its current model and the number of team and API key grants on it. */

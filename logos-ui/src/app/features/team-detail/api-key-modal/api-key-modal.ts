@@ -106,6 +106,8 @@ export class ApiKeyModalComponent implements OnChanges {
   selectedAliasIds = signal<Set<number>>(new Set());
   /** Alias grants stored for the key when the dialog opened, to save only the difference. */
   private initialAliasIds = new Set<number>();
+  /** True when the stored alias grants must be read again before the next save. */
+  private aliasBaselineStale = false;
   aliasSearch = signal('');
 
   filteredAliases = computed(() => {
@@ -192,6 +194,7 @@ export class ApiKeyModalComponent implements OnChanges {
     this.allAliases.set([]);
     this.selectedAliasIds.set(new Set());
     this.initialAliasIds = new Set();
+    this.aliasBaselineStale = false;
     this.aliasSearch.set('');
 
     try {
@@ -318,17 +321,44 @@ export class ApiKeyModalComponent implements OnChanges {
     }
   }
 
+  /**
+   * Writes the difference between the selected and the stored alias grants.
+   * All writes settle before the method returns. The baseline takes every
+   * write that succeeded; after a failure it is read again from the server,
+   * so a retry compares against the stored grants. If that read also fails,
+   * the next save reads the stored grants before it computes the difference.
+   */
   private async saveAliasGrants(keyId: number): Promise<void> {
+    if (this.aliasBaselineStale) {
+      this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      this.aliasBaselineStale = false;
+    }
     const selected = this.selectedAliasIds();
-    const changes: Promise<void>[] = [];
+    const changes: { id: number; enabled: boolean }[] = [];
     for (const id of selected) {
-      if (!this.initialAliasIds.has(id)) changes.push(this.svc.setApiKeyAliasGrant(keyId, id, true));
+      if (!this.initialAliasIds.has(id)) changes.push({ id, enabled: true });
     }
     for (const id of this.initialAliasIds) {
-      if (!selected.has(id)) changes.push(this.svc.setApiKeyAliasGrant(keyId, id, false));
+      if (!selected.has(id)) changes.push({ id, enabled: false });
     }
-    await Promise.all(changes);
-    this.initialAliasIds = new Set(selected);
+    const results = await Promise.allSettled(
+      changes.map((change) => this.svc.setApiKeyAliasGrant(keyId, change.id, change.enabled)),
+    );
+    const baseline = new Set(this.initialAliasIds);
+    results.forEach((result, i) => {
+      if (result.status !== 'fulfilled') return;
+      if (changes[i].enabled) baseline.add(changes[i].id);
+      else baseline.delete(changes[i].id);
+    });
+    this.initialAliasIds = baseline;
+    if (results.some((result) => result.status === 'rejected')) {
+      try {
+        this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      } catch {
+        this.aliasBaselineStale = true;
+      }
+      throw new Error('Not every alias grant was saved.');
+    }
   }
 
   formatDollars(mc: number | null | undefined): string {

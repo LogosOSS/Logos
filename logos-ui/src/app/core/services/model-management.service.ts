@@ -8,7 +8,6 @@ import {
   AddModelPayload,
   UpdateModelPayload,
   ModelAliasEntry,
-  MoveModelAliasResult,
 } from '../../shared/models/model.model';
 import { ModelBenchmarkResponse, StartModelBenchmarkResponse } from '../../shared/models/provider.model';
 import { ModelAccessResponse } from '../../shared/models/model-access.model';
@@ -121,16 +120,6 @@ export class ModelManagementService {
   /** Every alias with its current model and grant counts (Logos admins). */
   getModelAliases(): Promise<ModelAliasEntry[]> {
     return firstValueFrom(this.http.post<ModelAliasEntry[]>('/api/logosdb/get_model_aliases', {}));
-  }
-
-  /**
-   * Moves an alias to another model in one transaction. The alias keeps its
-   * identity, so its team and key grants follow it to the new model.
-   */
-  moveModelAlias(alias: string, modelId: number): Promise<MoveModelAliasResult> {
-    return firstValueFrom(
-      this.http.post<MoveModelAliasResult>('/api/logosdb/move_model_alias', { alias, model_id: modelId }),
-    );
   }
 
   deleteModel(id: number): Promise<void> {

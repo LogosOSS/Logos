@@ -31,7 +31,6 @@ async function boot() {
     getModels: vi.fn().mockResolvedValue([SMALL, LARGE]),
     getModelCapabilities: vi.fn().mockResolvedValue({}),
     getModelAliases: vi.fn().mockResolvedValue(ALIASES),
-    moveModelAlias: vi.fn().mockResolvedValue({ result: 'Alias moved', alias_id: 10, from_model_id: 2, model_id: 1 }),
     updateModel: vi.fn().mockResolvedValue(undefined),
     addModel: vi.fn().mockResolvedValue(3),
   };
@@ -60,7 +59,7 @@ async function boot() {
 describe('Models alias editor', () => {
   afterEach(() => TestBed.resetTestingModule());
 
-  it('offers to move an alias of another model and moves it before saving', async () => {
+  it('offers to move an alias of another model and moves it with the edit', async () => {
     const { page, service } = await boot();
     page.openEditDialog(SMALL);
     await vi.waitFor(() => expect(page.aliasIndex().size).toBe(3));
@@ -76,11 +75,13 @@ describe('Models alias editor', () => {
     expect(page.editBlockingAliases()).toHaveLength(0);
     await page.submitEdit();
 
-    expect(service.moveModelAlias).toHaveBeenCalledWith('local-best', 1);
-    expect(service.moveModelAlias.mock.invocationCallOrder[0])
-      .toBeLessThan(service.updateModel.mock.invocationCallOrder[0]);
+    expect(service.updateModel).toHaveBeenCalledTimes(1);
     expect(service.updateModel).toHaveBeenCalledWith(
-      expect.objectContaining({ model_id: 1, aliases: ['small-best', 'old-best', 'Local-Best'] }),
+      expect.objectContaining({
+        model_id: 1,
+        aliases: ['small-best', 'old-best', 'Local-Best'],
+        move_aliases: ['local-best'],
+      }),
     );
     expect(page.editTarget()).toBeNull();
   });
@@ -127,7 +128,9 @@ describe('Models alias editor', () => {
     await page.submitAdd();
 
     expect(service.addModel).toHaveBeenCalledWith(expect.objectContaining({ aliases: ['next-best'] }));
-    expect(service.moveModelAlias).toHaveBeenCalledWith('local-best', 3);
+    expect(service.updateModel).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 3, move_aliases: ['local-best'] }),
+    );
     expect(page.addOpen()).toBe(false);
   });
 
@@ -142,5 +145,54 @@ describe('Models alias editor', () => {
     await page.submitEdit();
 
     expect(page.editError()).toBe("Alias 'local-best' is already assigned to another model");
+  });
+
+  it('keeps the staged move when the edit is rejected, because nothing was saved', async () => {
+    const { page, service } = await boot();
+    service.updateModel.mockRejectedValueOnce(new HttpErrorResponse({
+      status: 400, error: { error: "A model named 'example-large' already exists" },
+    }));
+    page.openEditDialog(SMALL);
+    await vi.waitFor(() => expect(page.aliasIndex().size).toBe(3));
+    page.editName.set('example-large');
+    page.editAliases.set('small-best, old-best, local-best');
+    page.toggleAliasMove('edit', 'local-best');
+    await page.submitEdit();
+
+    expect(page.editError()).toBe("A model named 'example-large' already exists");
+    expect(page.isAliasMoveStaged('edit', 'local-best')).toBe(true);
+    expect(page.editTarget()).not.toBeNull();
+  });
+
+  it('waits for the grant counts before it removes an alias', async () => {
+    const { page, service } = await boot();
+    service.getModelAliases.mockRejectedValueOnce(new Error('offline'));
+    page.openEditDialog(SMALL);
+    await vi.waitFor(() => expect(page.aliasIndexState()).toBe('error'));
+
+    page.editAliases.set('small-best');
+    expect(page.editAliasGrantsUnknown()).toBe(true);
+    await page.submitEdit();
+    await page.submitEdit(true);
+    expect(service.updateModel).not.toHaveBeenCalled();
+
+    page.retryAliasIndex();
+    await vi.waitFor(() => expect(page.aliasIndexState()).toBe('loaded'));
+    expect(page.editAliasGrantsUnknown()).toBe(false);
+    await page.submitEdit();
+    expect(page.removeAliasesConfirm()).toBe(true);
+    expect(service.updateModel).not.toHaveBeenCalled();
+  });
+
+  it('saves an edit that keeps every alias while the grant counts are unknown', async () => {
+    const { page, service } = await boot();
+    service.getModelAliases.mockRejectedValueOnce(new Error('offline'));
+    page.openEditDialog(SMALL);
+    await vi.waitFor(() => expect(page.aliasIndexState()).toBe('error'));
+
+    page.editDesc.set('Updated description');
+    expect(page.editAliasGrantsUnknown()).toBe(false);
+    await page.submitEdit();
+    expect(service.updateModel).toHaveBeenCalledWith(expect.objectContaining({ description: 'Updated description' }));
   });
 });

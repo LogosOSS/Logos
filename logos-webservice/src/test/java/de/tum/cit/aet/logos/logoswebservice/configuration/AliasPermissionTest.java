@@ -215,6 +215,33 @@ class AliasPermissionTest {
     }
 
     @Test
+    void modelEditMovesStagedAliasesInTheSameTransaction() throws Exception {
+        jdbc.update("INSERT INTO team_alias_permissions VALUES (2001, ?)", ALIAS);
+
+        // A rejected edit rolls the staged move back.
+        mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"name\":\"reserved-model\","
+                    + "\"aliases\":[\"team-default\"],\"move_aliases\":[\"team-default\"]}"))
+            .andExpect(status().isBadRequest());
+        assertThat(jdbc.queryForObject("SELECT model_id FROM model_aliases WHERE id = ?", Integer.class, ALIAS))
+            .isEqualTo(5001);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM audit_log WHERE target_type = 'model_alias'", Integer.class)).isZero();
+
+        mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"aliases\":[\"team-default\"],\"move_aliases\":[\"TEAM-DEFAULT\"]}"))
+            .andExpect(status().isOk());
+        assertThat(jdbc.queryForList("SELECT id, model_id FROM model_aliases WHERE alias = 'team-default'"))
+            .containsExactly(Map.of("id", ALIAS, "model_id", 5002));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM team_alias_permissions WHERE alias_id = ?",
+            Integer.class, ALIAS)).isOne();
+        assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE target_type = 'model_alias' AND target_id = ?",
+            String.class, String.valueOf(ALIAS))).containsExactly("model.alias_moved");
+    }
+
+    @Test
     void aliasGrantsAreAuditedIncludingCascadeDeletion() throws Exception {
         jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = ?", KEY);
 

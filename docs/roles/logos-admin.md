@@ -218,13 +218,16 @@ To move an alias to another model:
 
 ![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
 
-Logos moves the alias in one transaction. The alias continues to work during
+Logos saves the model and moves the alias in one transaction. If Logos rejects
+the save, then the alias stays on its model. The alias continues to work during
 the move. Its team and key grants stay on the alias, so the access moves
 to the new model. The orchestrator gets the change at once.
 
 If you remove an alias that has grants, then **Remove aliases with grants?**
 opens. It shows the number of team and key grants of each alias. Logos removes
-these grants with the alias. Select **Remove and save** to continue.
+these grants with the alias. Select **Remove and save** to continue. If the
+grants do not load, then the dialog cannot remove an alias. Select
+**Try again** to load the grants.
 
 ![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 

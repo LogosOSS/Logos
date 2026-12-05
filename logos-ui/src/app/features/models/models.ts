@@ -202,6 +202,9 @@ export class Models implements OnInit, OnDestroy {
   // ── Aliases across models ─────────────────────────────────────────────────
   /** Every alias by lower-case name; empty when the list could not be read. */
   aliasIndex = signal<Map<string, ModelAliasEntry>>(new Map());
+  /** Whether the grant counts in {@link aliasIndex} are current. */
+  aliasIndexState = signal<'loading' | 'loaded' | 'error'>('loading');
+  private aliasIndexRequest = 0;
   /** Lower-case aliases of other models that move to the edited model on save. */
   addAliasMoves = signal<Set<string>>(new Set());
   editAliasMoves = signal<Set<string>>(new Set());
@@ -230,6 +233,22 @@ export class Models implements OnInit, OnDestroy {
       (a) => a.model_id === target.id && !kept.has(a.alias.toLowerCase()) && a.team_grants + a.key_grants > 0,
     );
   });
+
+  /**
+   * True while the edit removes an alias but the grant counts are not loaded.
+   * Without the counts the dialog cannot ask before it deletes grants, so the
+   * save waits for them.
+   */
+  editAliasGrantsUnknown = computed(() => {
+    const target = this.editTarget();
+    if (!target || this.aliasIndexState() === 'loaded') return false;
+    const kept = new Set(this.parseAliases(this.editAliases()).map((a) => a.toLowerCase()));
+    return this.parseAliases(target.aliases ?? '').some((a) => !kept.has(a.toLowerCase()));
+  });
+
+  retryAliasIndex(): void {
+    void this.loadAliasIndex();
+  }
 
   grantSummary(alias: ModelAliasEntry): string {
     const parts: string[] = [];
@@ -273,24 +292,24 @@ export class Models implements OnInit, OnDestroy {
   }
 
   private async loadAliasIndex(): Promise<void> {
+    const request = ++this.aliasIndexRequest;
     this.aliasIndex.set(new Map());
+    this.aliasIndexState.set('loading');
     try {
       const aliases = await this.modelService.getModelAliases();
+      if (request !== this.aliasIndexRequest) return;
       this.aliasIndex.set(new Map(aliases.map((a) => [a.alias.toLowerCase(), a])));
+      this.aliasIndexState.set('loaded');
     } catch {
-      // Without the list the dialog offers no move; the save reports a collision.
+      // Without the list the dialog offers no move, the server rejects a
+      // collision, and a removal of an alias waits for a retry.
+      if (request === this.aliasIndexRequest) this.aliasIndexState.set('error');
     }
   }
 
-  /** Moves the staged aliases to the model; each move is one transaction. */
-  private async moveStagedAliases(entries: ModelAliasEntry[], moves: Set<string>, modelId: number): Promise<number> {
-    let moved = 0;
-    for (const entry of entries) {
-      if (!moves.has(entry.alias.toLowerCase())) continue;
-      await this.modelService.moveModelAlias(entry.alias, modelId);
-      moved++;
-    }
-    return moved;
+  /** Names of the entered aliases of other models that the admin marked to move. */
+  private stagedMoves(entries: ModelAliasEntry[], moves: Set<string>): string[] {
+    return entries.filter((entry) => moves.has(entry.alias.toLowerCase())).map((entry) => entry.alias);
   }
 
   // ── Computed ─────────────────────────────────────────────────────────────
@@ -519,9 +538,10 @@ export class Models implements OnInit, OnDestroy {
     this.addLoading.set(true);
     this.addError.set('');
 
-    // Aliases of other models move after the model exists.
-    const moving = this.addForeignAliases();
+    // Aliases of other models move after the model exists, in one transaction
+    // with the weights.
     const moves = this.addAliasMoves();
+    const moveAliases = this.stagedMoves(this.addForeignAliases(), moves);
     const payload: AddModelPayload = {
       name: this.addName().trim(),
       description: this.addDesc().trim() || undefined,
@@ -540,24 +560,24 @@ export class Models implements OnInit, OnDestroy {
 
     try {
       const newModelId = await this.modelService.addModel(payload);
-      try {
-        await this.moveStagedAliases(moving, moves, newModelId);
-      } catch (error) {
-        await this.fetchModels();
-        this.addOpen.set(false);
-        this.addLoading.set(false);
-        this.editAfterFailedMove(newModelId, this.addAliases(), error);
-        return;
-      }
-      if (hasWeights || hasProfile) {
-        await this.modelService.updateModel({
-          model_id: newModelId,
-          weight_latency: wtLatency,
-          weight_accuracy: wtAccuracy,
-          weight_cost: wtCost,
-          weight_quality: wtQuality,
-          ...(hasProfile ? { profile_ratings: profile } : {}),
-        });
+      if (moveAliases.length > 0 || hasWeights || hasProfile) {
+        try {
+          await this.modelService.updateModel({
+            model_id: newModelId,
+            weight_latency: wtLatency,
+            weight_accuracy: wtAccuracy,
+            weight_cost: wtCost,
+            weight_quality: wtQuality,
+            ...(hasProfile ? { profile_ratings: profile } : {}),
+            ...(moveAliases.length > 0 ? { move_aliases: moveAliases } : {}),
+          });
+        } catch (error) {
+          await this.fetchModels();
+          this.addOpen.set(false);
+          this.addLoading.set(false);
+          this.editAfterFailedMove(newModelId, this.addAliases(), error);
+          return;
+        }
       }
       await this.fetchModels();
       this.addOpen.set(false);
@@ -568,14 +588,15 @@ export class Models implements OnInit, OnDestroy {
     }
   }
 
-  /** The model exists but an alias did not move: continue in the editor of the new model. */
+  /** The model exists but its alias moves and weights were not saved: continue in its editor. */
   private editAfterFailedMove(modelId: number, aliasText: string, error: unknown): void {
     const created = this.models().find((m) => m.id === modelId);
     if (!created) return;
     this.openEditDialog(created);
     this.editAliases.set(aliasText);
     this.editError.set(
-      badRequestMessage(error) ?? 'The model was created, but an alias did not move. Try the move again.',
+      badRequestMessage(error) ??
+        'The model was created, but its alias moves and weights were not saved. Enter them again and save.',
     );
   }
 
@@ -604,7 +625,9 @@ export class Models implements OnInit, OnDestroy {
 
   async submitEdit(confirmedRemoval = false): Promise<void> {
     const target = this.editTarget();
-    if (!target || this.editLoading() || this.editBlockingAliases().length > 0) return;
+    if (!target || this.editLoading() || this.editBlockingAliases().length > 0 || this.editAliasGrantsUnknown()) {
+      return;
+    }
     if (!confirmedRemoval && this.editRemovedGrantedAliases().length > 0) {
       this.removeAliasesConfirm.set(true);
       return;
@@ -625,10 +648,12 @@ export class Models implements OnInit, OnDestroy {
       weight_quality: this.editWtQuality() ? Number(this.editWtQuality()) : undefined,
       profile_ratings: profile,
     };
+    // The server moves the staged aliases in the same transaction as the edit.
+    const moveAliases = this.stagedMoves(this.editForeignAliases(), this.editAliasMoves());
+    if (moveAliases.length > 0) payload.move_aliases = moveAliases;
     try {
-      const moved = await this.moveStagedAliases(this.editForeignAliases(), this.editAliasMoves(), target.id);
       await this.modelService.updateModel(payload);
-      if (moved > 0) {
+      if (moveAliases.length > 0) {
         // A move also changed the aliases of the models the aliases came from.
         await this.fetchModels();
         this.editTarget.set(null);
@@ -654,9 +679,8 @@ export class Models implements OnInit, OnDestroy {
       );
       this.editTarget.set(null);
     } catch (error) {
+      // The edit and its alias moves failed together; the staged moves stay for a retry.
       this.editError.set(badRequestMessage(error) ?? 'Failed to save changes, please try again.');
-      // A completed move stays; the refreshed list shows it.
-      void this.loadAliasIndex();
     } finally {
       this.editLoading.set(false);
     }

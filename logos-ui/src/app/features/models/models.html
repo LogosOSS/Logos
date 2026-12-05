@@ -636,6 +636,20 @@
       @if (editBlockingAliases().length > 0) {
         <p class="form-hint alias-move-hint">Move or remove the aliases of other models to save.</p>
       }
+      @if (editAliasGrantsUnknown()) {
+        @if (aliasIndexState() === 'error') {
+          <div class="alias-move alias-grants-error" role="alert">
+            <span class="alias-move-text">
+              The grants of the aliases did not load. Load them again before you remove an alias.
+            </span>
+            <button class="btn-secondary alias-move-btn" type="button" (click)="retryAliasIndex()">
+              Try again
+            </button>
+          </div>
+        } @else {
+          <p class="form-hint alias-move-hint" role="status">Loading the grants of the aliases…</p>
+        }
+      }
     </div>
 
     <p class="form-section-label form-section-label--mt">Weights</p>
@@ -732,7 +746,7 @@
     <button
       class="btn-primary"
       type="button"
-      [disabled]="editLoading() || editBlockingAliases().length > 0"
+      [disabled]="editLoading() || editBlockingAliases().length > 0 || editAliasGrantsUnknown()"
       (click)="submitEdit()"
     >
       @if (editLoading()) {

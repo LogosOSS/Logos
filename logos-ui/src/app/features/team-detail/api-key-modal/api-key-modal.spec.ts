@@ -170,6 +170,51 @@ describe('ApiKeyModalComponent', () => {
       expect(order[0]).toBe('update');
     });
 
+    it('compares a retry with the stored grants after a partly failed save', async () => {
+      await reopen();
+      component.fCustom.set(true);
+      teamService.setApiKeyAliasGrant.mockImplementation(async (_key: number, id: number) => {
+        if (id === 3) throw new Error('rejected');
+      });
+      teamService.getApiKeyAliasPermissions.mockResolvedValue([1, 2, 3]);
+      component.toggleAlias(component.allAliases()[0]);
+      component.toggleAlias(component.allAliases()[2]);
+
+      await component.save();
+      expect(component.saveError()).toBe('Failed to save, please try again.');
+
+      // The grant of alias 1 succeeded. Clearing it again must revoke it.
+      teamService.setApiKeyAliasGrant.mockClear();
+      teamService.setApiKeyAliasGrant.mockResolvedValue(undefined);
+      component.toggleAlias(component.allAliases()[0]);
+      await component.save();
+
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledTimes(2);
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledWith(42, 1, false);
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledWith(42, 3, false);
+    });
+
+    it('reads the stored grants before a retry when the reload after a failure fails too', async () => {
+      await reopen();
+      component.fCustom.set(true);
+      teamService.setApiKeyAliasGrant.mockRejectedValueOnce(new Error('rejected'));
+      teamService.getApiKeyAliasPermissions.mockRejectedValueOnce(new Error('offline'));
+      component.toggleAlias(component.allAliases()[0]);
+
+      await component.save();
+      expect(component.saveError()).toBe('Failed to save, please try again.');
+
+      // The stored grants now include alias 1, so a cleared selection revokes it.
+      teamService.getApiKeyAliasPermissions.mockResolvedValue([1, 2, 3]);
+      teamService.setApiKeyAliasGrant.mockClear();
+      teamService.setApiKeyAliasGrant.mockResolvedValue(undefined);
+      component.toggleAlias(component.allAliases()[0]);
+      await component.save();
+
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledTimes(1);
+      expect(teamService.setApiKeyAliasGrant).toHaveBeenCalledWith(42, 1, false);
+    });
+
     it('does not write alias grants for a key that inherits team permissions', async () => {
       await reopen();
       component.fCustom.set(false);

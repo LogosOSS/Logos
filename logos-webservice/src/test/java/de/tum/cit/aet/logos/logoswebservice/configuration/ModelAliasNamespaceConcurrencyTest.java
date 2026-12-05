@@ -126,7 +126,7 @@ class ModelAliasNamespaceConcurrencyTest {
             Future<?> removal = pool.submit(() -> {
                 barrier.await(10, TimeUnit.SECONDS);
                 return modelService.updateModelInfo(new de.tum.cit.aet.logos.logoswebservice.configuration.dto
-                    .UpdateModelRequestDTO(from, null, null, null, null, null, null, null, null, List.of()));
+                    .UpdateModelRequestDTO(from, null, null, null, null, null, null, null, null, List.of(), null));
             });
             removal.get(30, TimeUnit.SECONDS);
             try {
