@@ -165,13 +165,7 @@ public class RepoCredentialCrypto {
         }
         String allowDev = System.getenv(ENV_DEV_FALLBACK);
         if (allowDev == null || !allowDev.equalsIgnoreCase("true")) {
-            try {
-                return new SecretKeySpec(loadOrCreateKeyFile(keyFile), "AES");
-            }
-            catch (IOException | RuntimeException e) {
-                log.warn("Cannot read or create repository credential key file {}: {}", keyFile, e.toString());
-                return null;
-            }
+            return keyFromFile(keyFile);
         }
         if (DEV_WARNED.compareAndSet(false, true)) {
             log.warn(
@@ -189,28 +183,38 @@ public class RepoCredentialCrypto {
         }
     }
 
+    /** The generated key file's key, or {@code null} when it can neither be read nor created. */
+    static SecretKey keyFromFile(Path keyFile) {
+        try {
+            return new SecretKeySpec(loadOrCreateKeyFile(keyFile), "AES");
+        }
+        catch (IOException | RuntimeException e) {
+            log.warn("Cannot read or create repository credential key file {}: {}", keyFile, e.toString());
+            return null;
+        }
+    }
+
     /**
-     * Reads the Base64 key from {@code keyFile}, generating it first if absent. Creation is
-     * atomic, so concurrent replicas settle on the first key written.
+     * Reads the Base64 key from {@code keyFile}, generating it first if absent. The new key is
+     * written to a temporary file and hard-linked into place, which fails when the file exists,
+     * so concurrent replicas and restarts settle on the first key written.
      */
     static byte[] loadOrCreateKeyFile(Path keyFile) throws IOException {
-        if (!Files.exists(keyFile)) {
-            Files.createDirectories(keyFile.getParent());
-            byte[] raw = new byte[KEY_BYTES];
-            RANDOM.nextBytes(raw);
-            Path tmp = Files.createTempFile(keyFile.getParent(), ".aes.key", ".tmp",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-            try {
-                Files.writeString(tmp, Base64.getEncoder().encodeToString(raw) + "\n", StandardCharsets.US_ASCII);
-                Files.createLink(keyFile, tmp);
-                log.info("Generated repository credential key {}", keyFile);
-            }
-            catch (FileAlreadyExistsException e) {
-                // Another replica created it first; use that key.
-            }
-            finally {
-                Files.deleteIfExists(tmp);
-            }
+        Files.createDirectories(keyFile.getParent());
+        byte[] fresh = new byte[KEY_BYTES];
+        RANDOM.nextBytes(fresh);
+        Path tmp = Files.createTempFile(keyFile.getParent(), ".aes.key", ".tmp",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(tmp, Base64.getEncoder().encodeToString(fresh) + "\n", StandardCharsets.US_ASCII);
+            Files.createLink(keyFile, tmp);
+            log.info("Generated repository credential key {}", keyFile);
+        }
+        catch (FileAlreadyExistsException e) {
+            // Keep the existing key.
+        }
+        finally {
+            Files.deleteIfExists(tmp);
         }
         byte[] raw = Base64.getDecoder().decode(Files.readString(keyFile, StandardCharsets.US_ASCII).trim());
         if (raw.length != KEY_BYTES) {

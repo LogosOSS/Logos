@@ -72,4 +72,12 @@ class RepoCredentialCryptoTest {
         assertThatThrownBy(() -> RepoCredentialCrypto.loadOrCreateKeyFile(keyFile))
             .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void keyFromFile_returnsNullWhenTheFileCannotBeCreated(@TempDir Path dir) throws Exception {
+        Path blocker = Files.writeString(dir.resolve("not-a-directory"), "x");
+
+        assertThat(RepoCredentialCrypto.keyFromFile(blocker.resolve("aes.key"))).isNull();
+        assertThat(RepoCredentialCrypto.keyFromFile(dir.resolve("aes.key"))).isNotNull();
+    }
 }
