@@ -1531,13 +1531,19 @@ means unknown, but an empty list means none.
   example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
   over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
   orchestrator cannot tell.
-- `default_routed` is what happens to traffic to a published port that no route rule matches. It is not ufw's
-  own `default routed` policy, which Docker-published ports bypass. With the ufw-docker integration it is
-  `deny`, because its `DOCKER-USER` chain drops new connections to container addresses that no route rule
-  or trusted range lets through. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
-- Send each source that `DOCKER-USER` always lets through, such as a trusted private range, as the route rule
-  `{"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "<range>"}`, in its
-  place among the route rules.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
 
 When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
 them again, and overrides on them stop counting. The same happens when the firewall rules change, including
