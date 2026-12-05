@@ -4,9 +4,14 @@ import json
 
 import httpx
 import pytest
-from harness.benchmark_topology import BENCHMARK_ENGINE_SPECS, BENCHMARK_MODELS_5, engine_vllm_overrides
 from harness.gpusim.performance import load_timing_profile
-from harness.stack.run_performance_benchmark import build_schedule, percentile, run_requests, summarize
+from harness.stack.run_performance_benchmark import (
+    build_schedule,
+    percentile,
+    run_requests,
+    served_context,
+    summarize,
+)
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -35,57 +40,22 @@ def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     assert qwen["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
-@pytest.mark.parametrize("seed", [47054057585, 47306561029])
 @pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
-def test_offered_requests_fit_the_simulated_lane_context(seed, pattern):
+def test_every_request_fits_the_served_context(pattern):
+    """A long reasoning output drawn next to a longer prompt must not overflow the lane."""
     profile = load_timing_profile()
-    for request in build_schedule(pattern, 25, seed, 0.3, profile):
-        body = request["body"]
-        model = body["model"]
-        prompt = sum(len(message["content"].split()) for message in body["messages"])
-        output = body.get("max_completion_tokens", body["max_tokens"])
-        assert prompt == request["prompt_tokens"]
-        assert output == request["output_tokens"]
-        assert prompt in profile["models"][model]["prompt_token_samples"]
-        assert output in profile["models"][model]["output_token_samples"]
-        assert prompt + output <= engine_vllm_overrides(model)["max_model_len"]
+    for run_id in range(47375582993, 47375582993 + 40):
+        for request in build_schedule(pattern, 25, run_id, 0.3, profile):
+            assert request["prompt_tokens"] + request["output_tokens"] <= served_context(request["model"])
 
 
-def test_can_sample_the_only_fitting_pair_at_the_exact_engine_limit(monkeypatch):
-    model = BENCHMARK_MODELS_5[0]
-    monkeypatch.setitem(BENCHMARK_ENGINE_SPECS[model]["spec"], "max_model_len", 29)
-    profile = load_timing_profile()
-    profile["models"][model].update(prompt_token_samples=[0, 19, 20], output_token_samples=[0, 10, 11])
-    requests = build_schedule("mixed", 25, 42, 0.3, profile)
-    assert {(r["prompt_tokens"], r["output_tokens"]) for r in requests if r["model"] == model} == {(19, 10)}
-
-
-def test_resampling_a_prompt_preserves_the_decode_load_and_arrivals(monkeypatch):
-    profile = load_timing_profile()
-    model = BENCHMARK_MODELS_5[0]
-    profile["models"][model].update(prompt_token_samples=[4, 7], output_token_samples=[3, 6])
-    original = build_schedule("poisson", 100, 42, 0.3, profile)
-    assert any(r["model"] == model and r["prompt_tokens"] + r["output_tokens"] > 10 for r in original)
-    monkeypatch.setitem(BENCHMARK_ENGINE_SPECS[model]["spec"], "max_model_len", 10)
-    constrained = build_schedule("poisson", 100, 42, 0.3, profile)
-    for before, after in zip(original, constrained, strict=True):
-        if before["model"] == model and before["prompt_tokens"] + before["output_tokens"] > 10:
-            assert after["model"] == model
-            assert after["arrival_s"] == before["arrival_s"]
-            assert after["output_tokens"] == before["output_tokens"] == 6
-            assert after["prompt_tokens"] == 4
-        else:
-            assert after == before
-
-
-@pytest.mark.parametrize(("prompts", "outputs"), [([], [10]), ([9], []), ([20], [10])])
-def test_impossible_profile_identifies_model_and_engine_limit(monkeypatch, prompts, outputs):
-    model = BENCHMARK_MODELS_5[0]
-    monkeypatch.setitem(BENCHMARK_ENGINE_SPECS[model]["spec"], "max_model_len", 29)
-    profile = load_timing_profile()
-    profile["models"][model].update(prompt_token_samples=prompts, output_token_samples=outputs)
-    with pytest.raises(ValueError, match=rf"{model}.*29"):
-        build_schedule("mixed", 25, 42, 0.3, profile)
+def test_an_output_that_would_overflow_the_context_is_capped():
+    # This run drew a 32,510-token output next to a 285-token prompt for a
+    # 32,768-token model.
+    request = build_schedule("burst", 25, 47375582993, 0.3, load_timing_profile())[2]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == 285
+    assert request["output_tokens"] == request["body"]["max_tokens"] == served_context(request["model"]) - 285
 
 
 def test_failed_requests_do_not_become_success_latency_samples():

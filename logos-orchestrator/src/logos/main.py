@@ -1163,9 +1163,7 @@ async def start_pipeline():
     _context_resolver = ContextResolver(logosnode_registry=_logosnode_registry)
 
     # 7. Classifier
-    logger.info("Preparing request classifier")
     clf = classifier()
-    logger.info("Request classifier ready")
 
     # 8. Demand Tracker (for capacity planner)
     _demand_tracker = DemandTracker()
@@ -3095,11 +3093,18 @@ def _load_answer_cache_entries(scope: str) -> list[dict]:
 
 
 def _encode_for_answer_reuse(text: str):
-    """Embed ``text`` with the classifier's model, so stored and new questions share one space."""
+    """Embed ``text`` with the classifier's model, so stored and new questions share one space.
+
+    Returns None while the embedding model is loading or unavailable; the
+    answer cache then reports a miss and the request takes the normal path.
+    """
     pipeline = globals().get("_pipeline")
     if pipeline is None:
         raise RuntimeError("the request pipeline is not started")
-    return pipeline.classifier.laura.model.encode(text, normalize_embeddings=True, show_progress_bar=False)
+    model = pipeline.classifier.laura.model
+    if model is None:
+        return None
+    return model.encode(text, normalize_embeddings=True, show_progress_bar=False)
 
 
 def _get_answer_cache() -> AnswerCache:

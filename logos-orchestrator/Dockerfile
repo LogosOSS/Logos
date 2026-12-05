@@ -54,18 +54,26 @@ RUN mkdir -p src/logos && echo '__version__ = "0.1.0"' > src/logos/__init__.py \
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-install-project --compile-bytecode
 
-# The classifier is loaded during service startup. Fetch its pinned weights at build time.
-FROM builder AS classifier
-RUN python - <<'PY'
-import huggingface_hub
-
-huggingface_hub.snapshot_download(
-    "sentence-transformers/all-MiniLM-L6-v2",
-    revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
-    local_dir="/e2e-classifier",
-    allow_patterns=["*.json", "vocab.txt", "model.safetensors", "README.md"],
-)
-PY
+# The classifier's sentence-embedding model, baked into the image so the
+# orchestrator never downloads it at runtime: it loads from this directory
+# without network access (logos.classification.embedding_model). The same
+# revision as the gateway's answer encoder, fetched file by file over plain
+# HTTPS and checked against fixed digests. Only the files SentenceTransformer
+# reads, plus the model card and its license (no ONNX, OpenVINO, TensorFlow or
+# pickled PyTorch variants).
+FROM scratch AS classifier-model
+ADD --checksum=sha256:84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json /model/modules.json
+ADD --checksum=sha256:fc1993fde0a95c24ec6c022539d41cf6e2f7c9721e5415d6fb6897472a9cd4b7 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/sentence_bert_config.json /model/sentence_bert_config.json
+ADD --checksum=sha256:061ca9d39661d6c6d6de5ba27f79a1cd5770ea247f8d46412a68a498dc5ac9f3 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config_sentence_transformers.json /model/config_sentence_transformers.json
+ADD --checksum=sha256:953f9c0d463486b10a6871cc2fd59f223b2c70184f49815e7efbcab5d8908b41 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json /model/config.json
+ADD --checksum=sha256:4be450dde3b0273bb9787637cfbd28fe04a7ba6ab9d36ac48e92b11e350ffc23 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/1_Pooling/config.json /model/1_Pooling/config.json
+ADD --checksum=sha256:be50c3628f2bf5bb5e3a7f17b1f74611b2561a3a27eeab05e5aa30f411572037 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer.json /model/tokenizer.json
+ADD --checksum=sha256:acb92769e8195aabd29b7b2137a9e6d6e25c476a4f15aa4355c233426c61576b --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json /model/tokenizer_config.json
+ADD --checksum=sha256:303df45a03609e4ead04bc3dc1536d0ab19b5358db685b6f3da123d05ec200e3 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/special_tokens_map.json /model/special_tokens_map.json
+ADD --checksum=sha256:07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/vocab.txt /model/vocab.txt
+ADD --checksum=sha256:53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/model.safetensors /model/model.safetensors
+ADD --checksum=sha256:dcd602d2fd35c203a247304a06fec6654a12f7941b739f9221a064fe8dc3b7f0 --chmod=0444 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md /model/README.md
+COPY logos-gateway/licenses/Apache-2.0.txt /model/LICENSE
 
 # ──────────────────────────────────────────────────────────
 # Stage 2: Runtime – slim image without compilers or build tools
@@ -91,8 +99,11 @@ RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
 # Copy the pre-built virtual-env from the builder stage
 COPY --from=builder /opt/venv /opt/venv
 
-# SentenceTransformer resolves its configured model name relative to /app.
-COPY --from=classifier /e2e-classifier /app/all-MiniLM-L6-v2
+# The classifier's embedding model, read-only for the runtime user. The ADDs
+# above set the file modes; the directories they create need search access.
+COPY --from=classifier-model /model /usr/share/logos/all-MiniLM-L6-v2
+RUN find /usr/share/logos/all-MiniLM-L6-v2 -type d -exec chmod 0755 {} +
+ENV LOGOS_CLASSIFIER_MODEL_DIR=/usr/share/logos/all-MiniLM-L6-v2
 
 # Copy source code
 COPY logos-orchestrator/src/ ./src/
@@ -114,12 +125,16 @@ RUN groupadd --system --gid 10001 logos \
   && chown logos:logos /app
 ENV HOME=/home/logos
 USER 10001:10001
+RUN test -r /usr/share/logos/all-MiniLM-L6-v2/1_Pooling/config.json \
+ && test -r /usr/share/logos/all-MiniLM-L6-v2/model.safetensors
 
 EXPOSE 8080 50051
 
 CMD ["uvicorn", "logos.main:app", "--host", "0.0.0.0", "--port", "8080", "--ws-ping-interval", "60", "--ws-ping-timeout", "60", "--ws-max-size", "268435456"]
 
 FROM runtime AS e2e
+# The E2E stack recreates the orchestrator between scenarios; with the Hub
+# offline, nothing in it can wait on a download.
 ENV HF_HUB_OFFLINE=1
 
 FROM runtime AS production

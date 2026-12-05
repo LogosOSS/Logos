@@ -1,43 +1,51 @@
 import logging
 import os
 import pickle
+from typing import Optional
 
 import torch
-from sentence_transformers import SentenceTransformer, util
+from sentence_transformers import util
 
-try:
-    from huggingface_hub.utils import disable_progress_bars as hf_disable_progress_bars
-except ImportError:  # pragma: no cover
-    hf_disable_progress_bars = None
+from logos.classification.embedding_model import MODEL_ID, EmbeddingModel, shared_embedding_model
 
-try:
-    from transformers.utils import logging as transformers_logging
-except ImportError:  # pragma: no cover
-    transformers_logging = None
+
+class EmbeddingModelUnavailable(RuntimeError):
+    """The embedding model is still loading or could not be loaded."""
 
 
 # noinspection PyTypeChecker
 class LauraEmbeddingClassifier:
+    """Ranks models by the similarity of a prompt to each model's description.
+
+    The embedding model loads in the background (see
+    :mod:`logos.classification.embedding_model`); construction never waits for
+    it. Until it is ready, :attr:`ready` is False, :meth:`register_model` only
+    skips (AIClassifier embeds missing models on its next run) and
+    :meth:`classify_prompt` returns no ranking.
+    """
+
     def __init__(
         self,
-        model_name="all-MiniLM-L6-v2",
+        model_name=MODEL_ID,
         db_path="laura_embeddings.pkl",
         allowed=None,
+        embedding_model: Optional[EmbeddingModel] = None,
     ):
-        if hf_disable_progress_bars is not None:
-            hf_disable_progress_bars()
-        if transformers_logging is not None:
-            transformers_logging.set_verbosity_error()
-            disable_progress = getattr(transformers_logging, "disable_progress_bar", None)
-            if callable(disable_progress):
-                disable_progress()
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        logging.info("Loading classifier embedding model")
-        self.model = SentenceTransformer(model_name, device=str(self.device))
-        logging.info("Classifier embedding model loaded")
+        self._embedding_model = embedding_model or shared_embedding_model(model_name)
+        self._embedding_model.start()
         self.db_path = db_path
         self.model_db = self.load_db()
         self.allowed = allowed if allowed else []
+
+    @property
+    def model(self):
+        """The ``SentenceTransformer``, or None while it is loading or unavailable."""
+        return self._embedding_model.model
+
+    @property
+    def ready(self) -> bool:
+        """Whether the embedding model is loaded."""
+        return self.model is not None
 
     def remove_db(self):
         if os.path.exists(self.db_path):
@@ -58,7 +66,10 @@ class LauraEmbeddingClassifier:
         # Model descriptions can come from nullable DB fields; treat missing text as empty input.
         normalized = text.strip() if isinstance(text, str) else ""
         full_text = f"{prefix} {normalized}".strip()
-        embedding = self.model.encode(
+        model = self.model
+        if model is None:
+            raise EmbeddingModelUnavailable(f"embedding model {self._embedding_model.model_name} is not loaded")
+        embedding = model.encode(
             full_text,
             convert_to_tensor=True,
             normalize_embeddings=True,
@@ -67,7 +78,9 @@ class LauraEmbeddingClassifier:
         return embedding
 
     def register_model(self, model_id: str, description: str):
-        """Register or update a model with a 'passage:' embedding."""
+        """Register or update a model with a 'passage:' embedding; skipped while the model is not loaded."""
+        if not self.ready:
+            return
         embedding = self.encode_text(description, prefix="passage:")
         self.model_db[model_id] = embedding
         self.save_db()
@@ -78,13 +91,20 @@ class LauraEmbeddingClassifier:
             self.save_db()
 
     def classify_prompt(self, prompt: str, top_k: int = 1):
-        """Returns top-k most similar model IDs for a given prompt."""
-        if not self.model_db:
+        """Returns top-k most similar model IDs for a given prompt.
+
+        Empty while the model is not loaded, and when no registered model is
+        allowed: models are embedded on demand once the model is ready, so
+        the database can hold only models other requests were allowed.
+        """
+        if not self.model_db or not self.ready:
             return []
-        query_emb = self.encode_text(prompt, prefix="query:")
         logging.debug(f"Allowed: {self.allowed}")
         logging.debug(f"Keys: {list(self.model_db.keys())}")
         model_ids = list(i for i in self.model_db.keys() if i in self.allowed or not self.allowed)
+        if not model_ids:
+            return []
+        query_emb = self.encode_text(prompt, prefix="query:")
         model_matrix = torch.stack([self.model_db[mid] for mid in model_ids])
         sims = util.cos_sim(query_emb, model_matrix).squeeze(0)  # shape: (N,)
         top_indices = torch.topk(sims, k=min(top_k, len(model_ids))).indices.tolist()

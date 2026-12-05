@@ -21,6 +21,7 @@
  *
  *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
  *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *     roles/logos-admin-fleet-facts.png
  *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
@@ -1377,6 +1378,24 @@ const SHOTS = [
       await openFleetFinding(p, "web02.example.org", "CVE-2099-2001");
       await p.locator("textarea.answer-input").first().fill(
         "No. The configuration of web02 does not enable the option. A review of its services confirmed it.",
+      );
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-facts.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await details(p, "Standing facts");
+      await p.locator("li.note").first().waitFor();
+      const form = p.locator("form.note-form");
+      await form.getByLabel("Compose project").fill("web");
+      await form.getByLabel("Compose service").fill("nginx");
+      await form.getByLabel("Fact").fill(
+        "The nginx containers terminate TLS only. HTTP/2 is disabled in every listen directive of the web stack.",
       );
     },
   },

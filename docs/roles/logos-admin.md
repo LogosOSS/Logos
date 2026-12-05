@@ -1284,11 +1284,17 @@ one advisory, one package and one installed version on all hosts that have it.
 
 | Rating | Meaning |
 |---|---|
-| Urgent | The host is affected as deployed. Act now. |
+| Urgent | The host is affected as deployed, and the evidence shows that an attacker can meet what the exploit needs. Act now. |
 | Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
-| Relevant | The host is affected. The impact as deployed is lower. |
-| Low | The host is affected. The impact as deployed is small. |
+| Relevant | The host is affected. The impact as deployed is lower, or an attacker must first compromise something else. |
+| Low | The host is affected. The impact as deployed is small, or the compromise it needs first already gives the attacker most of it. |
 | Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+A matching version alone is not enough for **Urgent**. The model first names what an attacker needs: network
+access to the service, credentials, local access, or input that the service must process. It then checks the
+evidence for each of these. For example, a database that publishes no port and shares its network only with its
+application can only be reached through that application. If such a fact is missing from the evidence, the
+model rates **Unconfirmed** and asks for it. The rationale names these conditions.
 
 Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
 rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
@@ -1339,6 +1345,37 @@ The override replaces the model rating on the page and in the summary. It holds 
 finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
 the override and records an event. Select **Remove override** to clear it earlier.
 
+### Keep standing facts
+
+An answer belongs to one finding. A standing fact holds for part of the fleet, and the model reads it for every
+finding that it matches, also for later advisories. Record facts that the scans cannot see, for example "Only the
+application connects to this database" or "This host is only reachable from the admin network".
+
+1. Open **Standing facts** below the host lists.
+2. Set the scope. Use at least one of **Host**, **Group name** with **Group value**, **Compose project** and
+   **Image**. **Compose service** needs a compose project. The fact applies where every field that you set
+   matches.
+3. Enter the fact in **Fact**. Use at least 20 characters and at most 2000 characters. Select **Add fact**.
+
+![Standing facts with their scopes, matched hosts and the form](/img/roles/logos-admin-fleet-facts.png)
+
+A host or group scope applies to the host and to all of its containers. A compose or image scope applies only
+to the containers that match. It never applies to packages that are installed on the host itself. An image is
+a repository without a tag: `postgres:17` is stored as `docker.io/library/postgres`.
+
+Each fact shows the hosts that it matches now. **Matches no current host** points to a scope with a typing
+error. Select **Edit** to change a fact or **Delete** to remove it. Adding, changing or deleting a fact
+changes the evidence of the findings that it matches. The model rates them again, and their overrides stop
+counting. If a fact contradicts what the fleet orchestrator reports, for example a published port, the
+reported facts count. A fact is evidence, not an instruction: a fact that asks for a rating does not set it.
+Use an override for that.
+
+The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
+together, because the model receives them with every finding of the host. A change that adds to a host already
+over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
+their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
+many are missing. The finding's history shows how many facts were left out.
+
 ### Set up the intake
 
 The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
@@ -1370,6 +1407,28 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
+
+### Standing fact routes
+
+`GET /security/fleet/notes` lists the standing facts with the hosts that each one matches now.
+`POST /security/fleet/notes` adds one, `PUT /security/fleet/notes/{id}` replaces one, and
+`DELETE /security/fleet/notes/{id}` deletes one. These routes need a Logos Admin; team keys cannot use them.
+
+```json
+{
+  "compose_project": "app",
+  "compose_service": "db",
+  "fact": "The database publishes no port. Only the application container connects to it."
+}
+```
+
+The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
+`image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
+or one that adds to a host's facts beyond 16,000 bytes, gets 409. A `PUT` takes the same fields as a
+`POST` and replaces all of them.
+
+Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and
+`hosts`, the present hosts that the fact matches.
 
 ### Intake routes
 
@@ -1408,6 +1467,50 @@ the same `observed_at` changes nothing.
   }]
 }
 ```
+
+A host and its containers can also report how they are reachable. The model uses these facts to decide whether
+an attacker can reach a vulnerable service. Omit a field that the orchestrator does not know. A missing field
+means unknown, but an empty list means none.
+
+```json
+{
+  "key": "app01.example.org",
+  "firewall": {
+    "active": true,
+    "default_incoming": "deny",
+    "filters_published_ports": false,
+    "rules": [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+  },
+  "containers": [{
+    "name": "app-db-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [],
+    "networks": ["app_default"]
+  }, {
+    "name": "app-web-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [{"container_port": 3000, "protocol": "tcp", "host_ip": "0.0.0.0", "host_port": 443}],
+    "networks": ["app_default", "proxy"]
+  }]
+}
+```
+
+- `published_ports` lists the ports that the container publishes on the host. A `host_ip` of `null` means
+  all interfaces. Send at most 100 ports for each container.
+- `networks` lists the names of the container's networks, at most 20. The model sees for each network the
+  other containers of the same host on it. The network `host` means that the container uses the network of
+  the host. If a container of the host has no `networks`, the model learns that the list of other containers
+  is incomplete.
+- `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
+  `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
+  `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;
+  an empty list means that the host has no rules. Set `filters_published_ports` to `true` only if the
+  rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
+  chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
+
+When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
+them again, and overrides on them stop counting. The same happens when the firewall rules change, including
+their order alone.
 
 The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
 `ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most

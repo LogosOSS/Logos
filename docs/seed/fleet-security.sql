@@ -20,6 +20,7 @@ DELETE FROM security_fleet_host_scans WHERE host_key IN (SELECT key FROM securit
 DELETE FROM security_fleet_hosts WHERE source = 'docs-example-source';
 DELETE FROM security_fleet_images WHERE image_id IN (SELECT id FROM docs_images);
 DELETE FROM security_fleet_sources WHERE source = 'docs-example-source';
+DELETE FROM security_fleet_notes WHERE created_by = 'docs-role-screenshots';
 
 INSERT INTO security_fleet_sources (source, last_observed_at, last_complete_at)
 VALUES ('docs-example-source', now() - interval '10 minutes', now() - interval '10 minutes');
@@ -150,5 +151,20 @@ FROM security_fleet_assessments a JOIN (VALUES
   ('CVE-2099-2001', 'rated', '{"rating":"unconfirmed"}')
 ) AS e(advisory, status, detail) ON e.advisory = a.advisory_id
 WHERE a.advisory_id LIKE 'CVE-2099-%';
+
+-- Standing facts: a compose scope, a group scope, and an image scope with a typing error that
+-- matches no host.
+INSERT INTO security_fleet_notes
+  (host_key, group_name, group_value, compose_project, compose_service, image, fact, created_by, updated_by)
+VALUES
+  (NULL, NULL, NULL, 'db', 'postgres', NULL,
+   'The database publishes no port. Only the application containers on the same compose network connect to it.',
+   'docs-role-screenshots', 'docs-role-screenshots'),
+  (NULL, 'system', 'web', NULL, NULL, NULL,
+   'The web hosts sit behind the edge proxy. Only ports 80 and 443 are reachable from outside the cluster.',
+   'docs-role-screenshots', 'docs-role-screenshots'),
+  (NULL, NULL, NULL, NULL, NULL, 'registry.example.org/tools/legacy-reports',
+   'The report job runs once a night and reads only files from the internal share.',
+   'docs-role-screenshots', 'docs-role-screenshots');
 
 COMMIT;

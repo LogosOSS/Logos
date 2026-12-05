@@ -78,7 +78,7 @@ def test_timeout_aborts_and_only_emits_filtered_startup_evidence(run_deploy, cap
             return reply("state=running exit=0 oom=false restarts=0")
         if args[:2] == ["docker", "logs"]:
             return reply(
-                stderr="Loading classifier embedding model: PRIVATE_EXAMPLE\n"
+                stderr="Loading embedding model: PRIVATE_EXAMPLE\n"
                 '  File "/app/src/logos/main.py", line 123, in lifespan\n'
                 "huggingface_hub.errors.HfHubHTTPError: 403 https://huggingface.co/example?token=PRIVATE_EXAMPLE\n"
                 "POST /v1/chat/completions PRIVATE_EXAMPLE"
@@ -92,7 +92,7 @@ def test_timeout_aborts_and_only_emits_filtered_startup_evidence(run_deploy, cap
     output = capsys.readouterr().err
     assert "120 seconds" in output and reason in output
     assert "logos-orchestrator state=running" in output and "Container /health: HTTP 503" in output
-    assert "Last startup marker: Loading classifier embedding model" in output
+    assert "Last startup marker: Loading embedding model" in output
     assert "logos/main.py:123" in output and "HfHubHTTPError host=huggingface.co HTTP 403" in output
     assert all(text not in output for text in ("https://", "PRIVATE_EXAMPLE", "/v1/chat/completions"))
 
