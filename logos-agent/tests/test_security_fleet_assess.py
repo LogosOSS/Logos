@@ -237,3 +237,13 @@ async def test_poller_runs_fleet_after_repository_work(monkeypatch):
     monkeypatch.setattr(incidents, "queue_assessment", AsyncMock(side_effect=RuntimeError("database down")))
     with pytest.raises(RuntimeError, match="database down"):
         await poller.poll_once()
+
+
+def test_prompt_treats_the_configuration_checkout_generically():
+    from app.security_fleet_assess import FLEET_ANALYZE
+
+    prompt = " ".join(FLEET_ANALYZE.split())
+    assert "deployment_configuration" in FLEET_ANALYZE and "image_source" in FLEET_ANALYZE
+    assert "AGENTS.md" in FLEET_ANALYZE and "CLAUDE.md" in FLEET_ANALYZE
+    assert "never evidence for a rating" in prompt
+    assert "ansible" not in FLEET_ANALYZE.lower()

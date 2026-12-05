@@ -96,6 +96,25 @@ describe('Fleet security page', () => {
 
   afterEach(() => { http?.verify(); fixture?.destroy(); TestBed.resetTestingModule(); });
 
+  it('names the configuration repository fleet sessions read', async () => {
+    await render({ ...overview(), configuration_repository: { repo_slug: 'example-org/fleet-config', branch: 'main' },
+      configuration_reason: null });
+    expect(el.querySelector('.configuration')?.textContent?.trim())
+      .toBe('Configuration repository: example-org/fleet-config (main)');
+  });
+
+  for (const [reason, text] of [
+    ['no_ingest_team', 'No configuration repository: the security ingest team is not configured.'],
+    ['no_link', 'No configuration repository: link one on the security ingest team.'],
+    ['several_links', 'No configuration repository: the security ingest team links more than one repository.'],
+    ['no_key', 'No configuration repository: its link on the security ingest team has no active deploy key.'],
+  ]) {
+    it(`says why there is no configuration repository (${reason})`, async () => {
+      await render({ ...overview(), configuration_repository: null, configuration_reason: reason });
+      expect(el.querySelector('.configuration')?.textContent?.trim()).toBe(text);
+    });
+  }
+
   it('restricts direct navigation to Logos Admin', () => {
     const route = routes.flatMap(r => r.children ?? []).find(r => r.path === 'agents/security/fleet');
     expect(route?.title).toBe('Fleet security · Logos');

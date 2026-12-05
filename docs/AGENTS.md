@@ -234,7 +234,10 @@ Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeO
 seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
 `seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
 calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
-`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only.
+`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only. It also
+creates the team `Fleet intake` with a placeholder configuration repository. Start
+`logos-agent` with `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` set to the ID of that team, so
+that the top of the Fleet security page names the repository.
 
 For `logos-admin-agent-inference.png`, apply `seed/agent-inference.sql` on the
 same disposable database after the standard seed. The fixture selects Cloud
