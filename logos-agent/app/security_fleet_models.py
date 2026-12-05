@@ -95,8 +95,13 @@ class FleetContainer(Strict):
 
 
 class FleetFirewallRule(Strict):
-    """One inbound rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR."""
+    """One rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR.
 
+    `direction` "in" is an inbound rule for the host's own services; "route" a rule for traffic the
+    host forwards, which with Docker is traffic to published container ports.
+    """
+
+    direction: Literal["in", "route"] = "in"
     action: Literal["allow", "deny", "reject", "limit"]
     protocol: Literal["tcp", "udp", "any"] = "any"
     port: str | None = Field(default=None, pattern=r"^[0-9]{1,5}(:[0-9]{1,5})?$")
@@ -121,16 +126,18 @@ class FleetFirewallRule(Strict):
 
 
 class FleetFirewall(Strict):
-    """The host's inbound firewall as it is live, in rule order.
+    """The host's firewall as it is live, inbound and route rules in one list, in rule order.
 
-    `filters_published_ports` says whether these rules also filter ports that containers publish
-    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell. `rules` is None
-    when the source did not report them, and an empty list when the host has none.
+    `filters_published_ports` says whether the firewall filters ports that containers publish
+    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell.
+    `default_routed` is what happens to published-port traffic no route rule matched. `rules` is
+    None when the source did not report them, and an empty list when the host has none.
     """
 
     active: bool
     default_incoming: Literal["allow", "deny", "reject"] | None = None
     filters_published_ports: bool | None = None
+    default_routed: Literal["allow", "deny", "reject"] | None = None
     rules: list[FleetFirewallRule] | None = Field(default=None, max_length=MAX_FIREWALL_RULES)
 
 

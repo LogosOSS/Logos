@@ -47,11 +47,16 @@ Exposure facts, present only when the fleet reported them (an absent key means u
   containers whose networks were not reported: any of them may be on that network, so the peer
   list is incomplete and cannot show isolation. A container on network "host" shares the host's
   network stack: whatever it listens on is a host port.
-- "firewall": the host's live inbound rules in order, whether the firewall is active, its default
-  for incoming traffic, and "filters_published_ports": whether the rules also filter ports that
-  containers publish. Ports Docker publishes bypass ordinary host firewall rules (ufw included),
-  so unless that is true, the rules say nothing about a published port. A null firewall field is
-  unknown: null "rules" means the rules were not reported, an empty list means there are none.
+- "firewall": the host's live rules in order, each with a "direction", whether the firewall is
+  active, "default_incoming", "filters_published_ports" and "default_routed". Inbound rules govern
+  services of the host itself (for example sshd or a host nginx), never ports that containers
+  publish. When "filters_published_ports" is true, route rules and "default_routed" govern
+  published ports: the first route rule that matches the source and port decides, and
+  "default_routed" decides when none matches. Route rules apply after Docker translates the
+  address, so compare a route rule's port with "container_port", not "host_port". When
+  "filters_published_ports" is false, nothing filters published ports: a published port is open to
+  whatever reaches the host. A null firewall field is unknown: null "rules" means the rules were
+  not reported, an empty list means there are none.
 Each assessment names its assessment_id, advisory, package, installed version, whether the advisory
 is known to be exploited, the advisory text, administrator answers to earlier questions,
 "subjects": the subject refs carrying it, grouped by identical findings (target, fixed version,
