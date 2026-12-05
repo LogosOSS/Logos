@@ -80,4 +80,31 @@ class RepoCredentialCryptoTest {
         assertThat(RepoCredentialCrypto.keyFromFile(blocker.resolve("aes.key"))).isNull();
         assertThat(RepoCredentialCrypto.keyFromFile(dir.resolve("aes.key"))).isNotNull();
     }
+
+    @Test
+    void keyFile_existingKeyIsReadWithoutWritingToItsDirectory(@TempDir Path dir) throws Exception {
+        Path keyDir = Files.createDirectory(dir.resolve("repo-credentials"));
+        Path keyFile = keyDir.resolve("aes.key");
+        byte[] stored = RepoCredentialCrypto.loadOrCreateKeyFile(keyFile);
+        Files.setPosixFilePermissions(keyDir, PosixFilePermissions.fromString("r-x------"));
+        try {
+            assertThat(RepoCredentialCrypto.loadOrCreateKeyFile(keyFile)).isEqualTo(stored);
+        }
+        finally {
+            Files.setPosixFilePermissions(keyDir, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
+    void createKeyFileIfAbsent_keepsAKeyCreatedConcurrently(@TempDir Path dir) throws Exception {
+        Path keyFile = dir.resolve("aes.key");
+        byte[] first = RepoCredentialCrypto.loadOrCreateKeyFile(keyFile);
+
+        RepoCredentialCrypto.createKeyFileIfAbsent(keyFile);
+
+        assertThat(RepoCredentialCrypto.loadOrCreateKeyFile(keyFile)).isEqualTo(first);
+        try (var files = Files.list(dir)) {
+            assertThat(files).containsExactly(keyFile);
+        }
+    }
 }

@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -195,11 +196,30 @@ public class RepoCredentialCrypto {
     }
 
     /**
-     * Reads the Base64 key from {@code keyFile}, generating it first if absent. The new key is
-     * written to a temporary file and hard-linked into place, which fails when the file exists,
-     * so concurrent replicas and restarts settle on the first key written.
+     * Reads the Base64 key from {@code keyFile}, generating it first only if the file is missing,
+     * so an existing key stays readable even when its directory does not accept writes.
      */
     static byte[] loadOrCreateKeyFile(Path keyFile) throws IOException {
+        String encoded;
+        try {
+            encoded = Files.readString(keyFile, StandardCharsets.US_ASCII);
+        }
+        catch (NoSuchFileException e) {
+            createKeyFileIfAbsent(keyFile);
+            encoded = Files.readString(keyFile, StandardCharsets.US_ASCII);
+        }
+        byte[] raw = Base64.getDecoder().decode(encoded.trim());
+        if (raw.length != KEY_BYTES) {
+            throw new IllegalStateException(keyFile + " must hold Base64 of exactly " + KEY_BYTES + " bytes");
+        }
+        return raw;
+    }
+
+    /**
+     * Writes a random key to a temporary file and hard-links it into place. The link fails when
+     * {@code keyFile} exists, so concurrent replicas settle on the first key written.
+     */
+    static void createKeyFileIfAbsent(Path keyFile) throws IOException {
         Files.createDirectories(keyFile.getParent());
         byte[] fresh = new byte[KEY_BYTES];
         RANDOM.nextBytes(fresh);
@@ -211,15 +231,10 @@ public class RepoCredentialCrypto {
             log.info("Generated repository credential key {}", keyFile);
         }
         catch (FileAlreadyExistsException e) {
-            // Keep the existing key.
+            log.debug("Repository credential key {} was created concurrently; keeping it", keyFile);
         }
         finally {
             Files.deleteIfExists(tmp);
         }
-        byte[] raw = Base64.getDecoder().decode(Files.readString(keyFile, StandardCharsets.US_ASCII).trim());
-        if (raw.length != KEY_BYTES) {
-            throw new IllegalStateException(keyFile + " must hold Base64 of exactly " + KEY_BYTES + " bytes");
-        }
-        return raw;
     }
 }
