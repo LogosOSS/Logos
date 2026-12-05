@@ -82,7 +82,7 @@ from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
 from logos.local_handoff import constrain_local_deployment
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
-from logos.logosnode_snapshot import resolve_proxy_model_from_deployments
+from logos.logosnode_snapshot import requested_model_for_log, resolve_proxy_model_from_deployments
 from logos.middleware import APIPrefixStripperMiddleware
 from logos.model_profile_store import profile_needs_calibration, snapshot_is_metal
 from logos.monitoring import prometheus_metrics as prom
@@ -474,6 +474,25 @@ def _close_interrupted_request(
             _settle_in_flight(request_id, "error")
     except Exception:
         logger.exception("Failed to close interrupted request %s", request_id)
+
+
+def _record_requested_model(log_ref, requested_name: str, canonical_name: Optional[str]) -> None:
+    """Store the typed model name when it is not the canonical name, for example an alias.
+
+    A deferred row receives it with its INSERT. An inserted row receives an
+    UPDATE; a failure is logged and never breaks the request.
+    """
+    requested_model = requested_model_for_log(requested_name, canonical_name)
+    if requested_model is None or not log_ref:
+        return
+    if isinstance(log_ref, _PendingLog):
+        log_ref.fields["requested_model"] = requested_model
+        return
+    try:
+        with DBManager() as db:
+            db.update_log_entry_metrics(log_id=int(log_ref), requested_model=requested_model)
+    except Exception:  # noqa: BLE001 — monitoring must never break a request
+        logger.exception("Failed to record the requested model name (log_id=%s)", log_ref)
 
 
 def _insert_pending_log_row(fields: Dict[str, Any]) -> None:
@@ -2761,6 +2780,8 @@ async def _execute_proxy_mode(
             status_code=404,
             detail=f"Model '{requested_model_name}' not available for this key",
         )
+
+    _record_requested_model(log_id, requested_model_name, model_name)
 
     # Ensure payload model matches DB name (avoid user-supplied mismatch)
     body = set_payload_field(body, "model", model_name)

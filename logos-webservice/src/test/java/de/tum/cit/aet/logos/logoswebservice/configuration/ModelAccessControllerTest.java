@@ -186,6 +186,36 @@ class ModelAccessControllerTest {
     }
 
     @Test
+    void getModelAccess_showsAliasGrantsOfTheCurrentTarget() throws Exception {
+        grantTeamProvider(2001, "[6001]");
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        jdbc.update("INSERT INTO api_key_provider_permissions VALUES (3001, 6001)");
+        jdbc.update("INSERT INTO model_aliases (id, model_id, alias) VALUES (8001, 5001, 'team-default')");
+        jdbc.update("INSERT INTO team_alias_permissions VALUES (2001, 8001)");
+        jdbc.update("INSERT INTO api_key_alias_permissions VALUES (3001, 8001)");
+
+        mvc.perform(get("/admin/models/5001/access").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].model_grant").value(false))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].alias_grants[0]").value("team-default"))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].automatic_provider_ids.length()").value(0))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(true))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2002)].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.api_keys.length()").value(1))
+           .andExpect(jsonPath("$.api_keys[0].model_grant").value(false))
+           .andExpect(jsonPath("$.api_keys[0].alias_grants[0]").value("team-default"))
+           .andExpect(jsonPath("$.api_keys[0].effective_access").value(true));
+
+        jdbc.update("UPDATE model_aliases SET model_id = 5002 WHERE id = 8001");
+        mvc.perform(get("/admin/models/5001/access").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(false))
+           .andExpect(jsonPath("$.api_keys[0].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.api_keys[0].effective_access").value(false));
+    }
+
+    @Test
     void getModelAccess_flagsOrphanedModelGrant() throws Exception {
         // Model grant without any provider grant: the model can never route.
         grantTeamModel(2001, "[5001]");

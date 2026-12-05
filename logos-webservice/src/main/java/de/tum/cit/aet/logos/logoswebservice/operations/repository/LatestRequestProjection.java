@@ -5,6 +5,8 @@ import java.time.Instant;
 public interface LatestRequestProjection {
     String getRequestId();
     String getModelName();
+    /** The model name the caller sent when it differs from the resolved model, for example an alias. */
+    String getRequestedModel();
     String getProviderName();
     String getResultStatus();
     Instant getTimestampRequest();

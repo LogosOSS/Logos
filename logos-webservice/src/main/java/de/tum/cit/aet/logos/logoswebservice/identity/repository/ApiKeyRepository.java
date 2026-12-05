@@ -203,13 +203,16 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     @Query(value = """
         SELECT m.id AS model_id, p.id AS provider_id,
                m.name AS model_name, p.name AS provider_name, p.provider_type::text AS provider_type
-        FROM api_key_model_permissions akmp
-        JOIN model_provider mp ON mp.model_id = akmp.model_id
+        FROM allowed_key_provider_grants akpp
+        JOIN model_provider mp ON mp.provider_id = akpp.provider_id
         JOIN models m ON m.id = mp.model_id
         JOIN providers p ON p.id = mp.provider_id
-        JOIN allowed_key_provider_grants akpp
-          ON akpp.api_key_id = akmp.api_key_id AND akpp.provider_id = mp.provider_id
-        WHERE akmp.api_key_id = :keyId
+        WHERE akpp.api_key_id = :keyId
+          AND (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
+                       WHERE akmp.api_key_id = akpp.api_key_id AND akmp.model_id = mp.model_id)
+               OR EXISTS (SELECT 1 FROM api_key_alias_permissions akap
+                          JOIN model_aliases alias ON alias.id = akap.alias_id
+                          WHERE akap.api_key_id = akpp.api_key_id AND alias.model_id = mp.model_id))
         ORDER BY m.name, p.name
         """, nativeQuery = true)
     List<ModelAccessProjection> findAccessibleModelsByKey(@Param("keyId") int keyId);
@@ -233,10 +236,11 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     List<Integer> findEffectiveKeyIdsForModel(@Param("keyIds") List<Integer> keyIds, @Param("modelId") int modelId);
 
     /**
-     * Custom-permission keys that touch the model: a direct model grant, or a
-     * provider grant on any of the model's hosting providers. Team-level
-     * grants are ignored for these keys, so the access matrix must list them
-     * on their own.
+     * Custom-permission keys that touch the model: a direct model grant, a
+     * grant on an alias that currently points at the model, or a provider
+     * grant on any of the model's hosting providers. Team-level grants are
+     * ignored for these keys, so the access matrix must list them on their
+     * own.
      */
     @Query(value = """
         SELECT ak.id AS key_id, ak.name AS key_name, ak.is_active, ak.team_id,
@@ -249,6 +253,9 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
           AND (ak.is_active
                OR EXISTS (SELECT 1 FROM api_key_model_permissions akmp
                           WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)
+               OR EXISTS (SELECT 1 FROM api_key_alias_permissions akap
+                          JOIN model_aliases alias ON alias.id = akap.alias_id
+                          WHERE akap.api_key_id = ak.id AND alias.model_id = :modelId)
                OR EXISTS (SELECT 1 FROM allowed_key_provider_grants akpp
                           JOIN model_provider mp ON mp.provider_id = akpp.provider_id
                           WHERE akpp.api_key_id = ak.id AND mp.model_id = :modelId))

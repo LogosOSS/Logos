@@ -180,8 +180,8 @@ func (g *Gateway) serveCached(w http.ResponseWriter, r *http.Request, k *gateway
 	res, err := g.db.ExecContext(r.Context(), `WITH hit AS (
 	UPDATE answer_cache SET hit_count=hit_count+1,last_hit_at=now() WHERE id=$1 AND context_id=$2 RETURNING id)
 	INSERT INTO log_entry(timestamp_request,timestamp_response,request_id,api_key_id,team_id,user_id,environment,
-	model_id,result_status,cost_finalized,settled_cost_micro_cents,privacy_level,cache_hit,cache_entry_id,cache_similarity,cache_nearest_entry_id,cache_top_k_agreed)
-	SELECT $3,now(),'gw-'||gen_random_uuid(),$4,nullif($5,0),nullif($6,0),$7,$8,'success',true,0,$9::logging_enum,true,id,$10,id,true FROM hit`, a.entry, scope, start, k.id, k.team, k.user, k.environment, d.model, k.level, a.score)
+	model_id,result_status,cost_finalized,settled_cost_micro_cents,privacy_level,cache_hit,cache_entry_id,cache_similarity,cache_nearest_entry_id,cache_top_k_agreed,requested_model)
+	SELECT $3,now(),'gw-'||gen_random_uuid(),$4,nullif($5,0),nullif($6,0),$7,$8,'success',true,0,$9::logging_enum,true,id,$10,id,true,$11::text FROM hit`, a.entry, scope, start, k.id, k.team, k.user, k.environment, d.model, k.level, a.score, d.requestedModel())
 	if err != nil {
 		log.Printf("record cache hit: %T", err)
 		return false

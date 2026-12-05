@@ -255,6 +255,20 @@ def _resolve_exact_model_name(
     return None
 
 
+def requested_model_for_log(requested_name: Any, canonical_name: Optional[str]) -> Optional[str]:
+    """Return the value of ``log_entry.requested_model`` for a resolved request.
+
+    The typed name is kept only when it differs case-insensitively from the
+    canonical name of the resolved model, for example an alias or the
+    ``claude-`` prefixed form. A request by the canonical name, or one that
+    did not resolve to a model, records None.
+    """
+    requested = str(requested_name or "").strip()
+    if not requested or not canonical_name:
+        return None
+    return None if requested.lower() == str(canonical_name).strip().lower() else requested
+
+
 def resolve_proxy_model_from_deployments(
     deployments: list[Dict[str, Any]],
     requested_name: str,

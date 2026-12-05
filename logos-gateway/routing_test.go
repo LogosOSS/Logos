@@ -44,6 +44,29 @@ func TestPublicRouteSelection(t *testing.T) {
 	}
 }
 
+func TestResolvedRecordsTheTypedNameOnlyWhenItIsNotCanonical(t *testing.T) {
+	all := []deployment{{model: 1, provider: 1, name: "Synthetic-Large", aliases: []string{"team-default"}}}
+	for _, tc := range []struct {
+		q, want string
+	}{
+		{"Synthetic-Large", ""}, {" synthetic-large ", ""}, {"team-default", "team-default"},
+		{" TEAM-default ", "TEAM-default"}, {"claude-synthetic-large", "claude-synthetic-large"},
+		{"planner-synthetic-large", "planner-synthetic-large"},
+	} {
+		got := resolved(all, tc.q)
+		if len(got) != 1 || got[0].requested != tc.want {
+			t.Errorf("resolve %q: %+v", tc.q, got)
+			continue
+		}
+		if value := got[0].requestedModel(); (value == nil) != (tc.want == "") {
+			t.Errorf("resolve %q: requested_model %v", tc.q, value)
+		}
+	}
+	if all[0].requested != "" {
+		t.Fatal("resolution changed the shared deployment")
+	}
+}
+
 func TestResolveModelPriorityAndReplicas(t *testing.T) {
 	a := deployment{model: 1, provider: 1, name: "A/B:1", kind: "cloud", aliases: []string{"custom", "other"}}
 	a2 := a

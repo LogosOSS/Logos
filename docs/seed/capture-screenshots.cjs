@@ -538,6 +538,30 @@ const SHOTS = [
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
   {
+    // Stage the move of local-default (with its team grant) to another model. Never save.
+    file: "roles/logos-admin-model-alias-move.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.locator("#edit-aliases").fill("mistral-3.2, local-default");
+      await button(p, "Move here").click();
+      await p.getByText("Moves here on save", { exact: true }).waitFor();
+    },
+  },
+  {
+    // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
+    file: "roles/logos-admin-model-alias-remove.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model llama-3.1-8b-instruct").first().click();
+      await p.locator("#edit-aliases").fill("llama-3.1-8b");
+      await button(p, "Save").click();
+      await p.getByRole("dialog", { name: "Remove aliases with grants?" }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-model-details-access.png",
     user: ADMIN,
     full: true,
@@ -1219,7 +1243,10 @@ const SHOTS = [
       await p.getByText("docs-azure-model", { exact: true }).waitFor();
     },
   },
-  { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
+  { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
+    await teamTab(p, ids, "Models");
+    await p.getByText("local-default", { exact: true }).waitFor();
+  } },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Activity");
     await p.getByRole("button", { name: /^Filter by requester/ }).click();

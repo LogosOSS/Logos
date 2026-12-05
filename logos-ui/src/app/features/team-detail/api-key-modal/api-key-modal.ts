@@ -13,7 +13,10 @@ import {
 import { FormsModule } from '@angular/forms';
 import { ModalFormComponent } from '../../../shared/components/modal/modal-form/modal-form';
 import { TeamApiKey, TeamDetail, ApiKeyUpdatePayload } from '../../../shared/models/team.model';
-import { TeamManagementService } from '../../../core/services/team-management.service';
+import {
+  AliasCatalogEntry,
+  TeamManagementService,
+} from '../../../core/services/team-management.service';
 import { SearchInputComponent } from '../../../shared/components/search-input/search-input';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import {
@@ -96,6 +99,23 @@ export class ApiKeyModalComponent implements OnChanges {
   selectedModelIds = signal<Set<number>>(new Set());
   teamProviderIds = signal<Set<number>>(new Set());
   teamModelIds = signal<Set<number>>(new Set());
+  teamAliasIds = signal<Set<number>>(new Set());
+
+  /** Aliases the key can be granted; a grant follows the alias to its current model. */
+  allAliases = signal<AliasCatalogEntry[]>([]);
+  selectedAliasIds = signal<Set<number>>(new Set());
+  /** Alias grants stored for the key when the dialog opened, to save only the difference. */
+  private initialAliasIds = new Set<number>();
+  /** True when the stored alias grants must be read again before the next save. */
+  private aliasBaselineStale = false;
+  aliasSearch = signal('');
+
+  filteredAliases = computed(() => {
+    const q = this.aliasSearch().toLowerCase();
+    return this.allAliases().filter(
+      (a) => a.alias.toLowerCase().includes(q) || a.model_name.toLowerCase().includes(q),
+    );
+  });
 
   modelSearch = signal('');
   providerSearch = signal('');
@@ -170,15 +190,30 @@ export class ApiKeyModalComponent implements OnChanges {
     this.selectedModelIds.set(new Set());
     this.teamProviderIds.set(new Set());
     this.teamModelIds.set(new Set());
+    this.teamAliasIds.set(new Set());
+    this.allAliases.set([]);
+    this.selectedAliasIds.set(new Set());
+    this.initialAliasIds = new Set();
+    this.aliasBaselineStale = false;
+    this.aliasSearch.set('');
 
     try {
-      const [catalog, keyProviderIds, keyModelIds, teamProviderIds, teamModelIds] = await Promise.all([
-        this.svc.getApiKeyPermissionCatalog(keyId),
-        this.svc.getApiKeyProviderPermissions(keyId),
-        this.svc.getApiKeyModelPermissions(keyId),
-        this.svc.getTeamProviderPermissions(this.teamId, true),
-        this.svc.getTeamModelPermissions(this.teamId),
-      ]);
+      const [catalog, keyProviderIds, keyModelIds, teamProviderIds, teamModelIds, aliases, keyAliasIds, teamAliasIds] =
+        await Promise.all([
+          this.svc.getApiKeyPermissionCatalog(keyId),
+          this.svc.getApiKeyProviderPermissions(keyId),
+          this.svc.getApiKeyModelPermissions(keyId),
+          this.svc.getTeamProviderPermissions(this.teamId, true),
+          this.svc.getTeamModelPermissions(this.teamId),
+          this.svc.getApiKeyAliasCatalog(keyId),
+          this.svc.getApiKeyAliasPermissions(keyId),
+          this.svc.getTeamAliasPermissions(this.teamId),
+        ]);
+
+      this.allAliases.set(aliases);
+      this.initialAliasIds = new Set(keyAliasIds);
+      this.selectedAliasIds.set(new Set(keyAliasIds));
+      this.teamAliasIds.set(new Set(teamAliasIds));
 
       this.allProviders.set(catalog.map((p) => ({ id: p.id, name: p.name })));
       this.selectedProviderIds.set(new Set(keyProviderIds));
@@ -216,6 +251,22 @@ export class ApiKeyModalComponent implements OnChanges {
     const s = new Set(this.selectedProviderIds());
     s.has(id) ? s.delete(id) : s.add(id);
     this.selectedProviderIds.set(s);
+  }
+
+  toggleAlias(entry: AliasCatalogEntry): void {
+    if (!this.canToggleAlias(entry)) return;
+    const s = new Set(this.selectedAliasIds());
+    s.has(entry.alias_id) ? s.delete(entry.alias_id) : s.add(entry.alias_id);
+    this.selectedAliasIds.set(s);
+  }
+
+  isAliasSelected(id: number): boolean {
+    return this.selectedAliasIds().has(id);
+  }
+
+  /** An alias whose model is outside the team's privacy scope can only be removed. */
+  canToggleAlias(entry: AliasCatalogEntry): boolean {
+    return entry.in_scope || this.isAliasSelected(entry.alias_id);
   }
 
   isModelSelected(id: number): boolean {
@@ -267,6 +318,46 @@ export class ApiKeyModalComponent implements OnChanges {
       this.rotateError.set('Failed to rotate key, please try again.');
     } finally {
       this.rotateLoading.set(false);
+    }
+  }
+
+  /**
+   * Writes the difference between the selected and the stored alias grants.
+   * All writes settle before the method returns. The baseline takes every
+   * write that succeeded; after a failure it is read again from the server,
+   * so a retry compares against the stored grants. If that read also fails,
+   * the next save reads the stored grants before it computes the difference.
+   */
+  private async saveAliasGrants(keyId: number): Promise<void> {
+    if (this.aliasBaselineStale) {
+      this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      this.aliasBaselineStale = false;
+    }
+    const selected = this.selectedAliasIds();
+    const changes: { id: number; enabled: boolean }[] = [];
+    for (const id of selected) {
+      if (!this.initialAliasIds.has(id)) changes.push({ id, enabled: true });
+    }
+    for (const id of this.initialAliasIds) {
+      if (!selected.has(id)) changes.push({ id, enabled: false });
+    }
+    const results = await Promise.allSettled(
+      changes.map((change) => this.svc.setApiKeyAliasGrant(keyId, change.id, change.enabled)),
+    );
+    const baseline = new Set(this.initialAliasIds);
+    results.forEach((result, i) => {
+      if (result.status !== 'fulfilled') return;
+      if (changes[i].enabled) baseline.add(changes[i].id);
+      else baseline.delete(changes[i].id);
+    });
+    this.initialAliasIds = baseline;
+    if (results.some((result) => result.status === 'rejected')) {
+      try {
+        this.initialAliasIds = new Set(await this.svc.getApiKeyAliasPermissions(keyId));
+      } catch {
+        this.aliasBaselineStale = true;
+      }
+      throw new Error('Not every alias grant was saved.');
     }
   }
 
@@ -364,6 +455,9 @@ export class ApiKeyModalComponent implements OnChanges {
 
     try {
       await Promise.all(ops);
+      // Alias grants exist only per key with custom permissions, so they are
+      // saved after the key switched to custom permissions above.
+      if (this.fCustom()) await this.saveAliasGrants(key.id);
       this.saved.emit();
       this.closed.emit();
     } catch {
