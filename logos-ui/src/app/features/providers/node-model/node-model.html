@@ -284,6 +284,17 @@
 
     <div class="grid" [class.grid--single]="!hasSideColumn()" [attr.inert]="saving() ? '' : null" [attr.aria-busy]="saving()">
       <div class="stack">
+        @if (figures().length) {
+          <section class="card" aria-labelledby="figures-title">
+            <h2 id="figures-title">Figures</h2>
+            <div class="tiles">
+              @for (f of figures(); track f.caption) {
+                <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
+              }
+            </div>
+          </section>
+        }
+
         <section class="card" aria-labelledby="lane-settings-title">
           <h2 id="lane-settings-title">Serving settings</h2>
           <div class="lane-scroll">
@@ -329,17 +340,6 @@
             </table>
           </div>
         </section>
-
-        @if (figures().length) {
-          <section class="card" aria-labelledby="figures-title">
-            <h2 id="figures-title">Figures</h2>
-            <div class="tiles">
-              @for (f of figures(); track f.caption) {
-                <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
-              }
-            </div>
-          </section>
-        }
 
         @if (editing() && adv(); as a) {
           <section class="card" aria-labelledby="adv-title">

@@ -606,10 +606,10 @@ The model page shows the configuration of one model on one worker node.
 
 The page has these parts:
 
+- **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
 - **Serving settings** lists each setting once. Compare the **Configured** value with the **Reported**
   column for each lane. **Automatic** means the worker chooses the value. **Not reported** means an
   active lane omitted the field. With no active lane, the table shows the saved values and a single status.
-- **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
 - **Advanced settings**: the settings of the model that are not part of the placement.
   Select **N set** to open or close the list.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
@@ -645,7 +645,7 @@ The sliders mark the calibrated range. Changing a value shows its previous value
 The **Reported** columns continue to show what each lane is running.
 A choice of the size, the KV cache memory or the context length does not make the calibration
 outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
-The figures below the sliders follow your changes.
+The **Figures** above **Serving settings** update as you edit.
 
 If a comparable benchmark found a better placement, then the purple banner
 **Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
