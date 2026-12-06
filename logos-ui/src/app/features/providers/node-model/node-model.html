@@ -313,7 +313,7 @@
               <tbody>
                 @for (row of comparison(); track row.key) {
                   <tr>
-                    <th scope="row" [id]="'setting-' + row.key">{{ row.label }}</th>
+                    <th scope="row">{{ row.label }}</th>
                     <td data-label="Configured">
                       @if (draft()) {
                         @switch (row.key) {
@@ -644,7 +644,7 @@
 
 <ng-template #tpEditor>
   @if (draft(); as p) {
-    <div class="options" role="radiogroup" aria-labelledby="setting-tensor_parallel_size">
+    <div class="options" role="radiogroup" aria-label="Tensor parallel size">
       @for (r of tpTiles(); track r.tp) {
         <button
           type="button"
@@ -681,7 +681,7 @@
         <span class="unit-in">
           <input
             id="kv"
-            aria-labelledby="setting-kv_cache_memory"
+            aria-label="KV cache per GPU in GB"
             type="number"
             class="num"
             [min]="w.min"
@@ -742,7 +742,7 @@
       <span class="unit-in">
         <input
           id="ctx"
-          aria-labelledby="setting-max_model_len"
+          aria-label="Max. context length in tokens"
           type="number"
           class="num"
           [min]="ctxMin"
