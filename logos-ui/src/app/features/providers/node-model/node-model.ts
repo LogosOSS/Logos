@@ -55,7 +55,6 @@ import {
   formatTokens,
   kvToGb,
   mbToGb,
-  placementFigures,
   storedSettings,
   withFlag,
 } from './node-model-format';
@@ -93,9 +92,31 @@ export class NodeModel implements OnInit {
   readonly settings = computed(() => entrySettings(this.entry()));
   readonly advanced = computed(() => advancedSettings(this.entry()));
   readonly deployment = computed(() => this.insight()?.deployment);
-  readonly reportedLanes = computed(() => this.deployment()?.replicas ?? []);
-  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
-  readonly liveLaneMessage = liveLaneMessage;
+  readonly reportedLanes = computed(() => {
+    const deployment = this.deployment();
+    if (deployment) return deployment.replicas;
+    const insight = this.insight();
+    if (!this.workerOnline() || !(insight?.running || insight?.running_settings)) return [];
+    return [{ lane_id: null, configuration: { ...insight.running_settings, ...insight.running } }];
+  });
+  readonly reportedHeadings = computed(() => this.reportedLanes().map((lane, index, lanes) => {
+    const name = lane.lane_id || (lanes.length > 1 ? `Replica ${index + 1}` : '');
+    return name ? `Reported · ${name}` : 'Reported';
+  }));
+  readonly reportMessage = computed(() => liveLaneMessage(this.deployment()?.status ?? (this.workerOnline() ? 'waiting' : 'offline')));
+  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes(),
+    !this.reportedLanes().length && !this.saved() ? this.insight()?.expected : null));
+
+  placementChanged(key: string, configured: string): boolean {
+    const draft = this.draft();
+    if (!draft) return false;
+    switch (key) {
+      case 'tensor_parallel_size': return String(draft.tp) !== configured;
+      case 'kv_cache_memory': return formatGb(draft.kvGb) !== configured;
+      case 'max_model_len': return `${formatTokens(draft.ctx)} tokens` !== configured;
+      default: return false;
+    }
+  }
   readonly label = computed<CalibrationLabel | null>(() => {
     const insight = this.insight();
     return insight ? calibrationLabel(insight) : null;
@@ -195,8 +216,6 @@ export class NodeModel implements OnInit {
   });
   /** Figures that follow from the placement being edited or shown. */
   readonly figures = computed(() => this.figuresFor(this.placement()));
-  /** The same figures for what is stored: the side card shows these and changes only after a save. */
-  readonly savedFigures = computed(() => this.figuresFor(this.saved()));
 
   /**
    * The memory a placement takes. The measured total already holds the cache the calibration gave vLLM,
@@ -252,22 +271,9 @@ export class NodeModel implements OnInit {
 
   readonly selectionMetric = selectionMetric;
 
-  /** What a lane runs with now, as figures; for a model without a placement of its own. */
-  readonly runningFigures = computed(() => placementFigures(this.insight()?.running));
-
-  /** What the worker will choose when the model is loaded, as figures; from the calibration. */
-  readonly expectedFigures = computed(() => placementFigures(this.insight()?.expected));
-
-  /** The smallest KV cache the worker may choose when GPU memory is short. */
   readonly expectedKvMin = computed(() => {
     const min = this.insight()?.expected?.kv_min_mb;
     return typeof min === 'number' ? formatGb(min / 1024) : null;
-  });
-
-  /** The settings besides the placement that a lane runs with now, as text per key. */
-  readonly runningSettings = computed(() => {
-    const run = this.insight()?.running_settings;
-    return run ? advancedSettings({ model_name: '', capability: {}, overrides: run }) : [];
   });
 
   /** The tensor-parallel size of the best benchmark run. */
@@ -337,8 +343,7 @@ export class NodeModel implements OnInit {
   /** A model with no measurement has no placement to show. */
   readonly measured = computed(() => this.result() !== null);
   readonly window = computed(() => kvWindowGb(this.result()));
-  /** The right column has something to show: a benchmark, or the stored placement next to the one being edited. */
-  readonly hasSideColumn = computed(() => !!this.insight()?.benchmark || (this.editing() && this.saved() !== null));
+  readonly hasSideColumn = computed(() => !!this.insight()?.benchmark);
   readonly saved = computed<Placement | null>(() => {
     const s = this.settings();
     const kv = this.kvGb();

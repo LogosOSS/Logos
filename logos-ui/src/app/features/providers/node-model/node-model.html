@@ -93,7 +93,7 @@
       }
       <div class="pill">
         <span [class]="'status-dot status-dot--' + (workerOnline() ? 'ok' : 'warn')" aria-hidden="true"></span>
-        <div><small>Worker</small><b>{{ workerOnline() ? 'Online' : 'Offline' }}</b></div>
+        <div><small>{{ providerName() }}</small><b>{{ workerOnline() ? 'Online' : 'Offline' }}</b></div>
       </div>
     </div>
 
@@ -284,258 +284,60 @@
 
     <div class="grid" [class.grid--single]="!hasSideColumn()" [attr.inert]="saving() ? '' : null" [attr.aria-busy]="saving()">
       <div class="stack">
-        @if (measured()) {
-          <section class="card" aria-labelledby="cfg-title">
-            <h2 id="cfg-title">Configuration</h2>
-            @if (placement(); as p) {
-              <p class="sub">
-                @if (editing()) {
-                  How this model is placed on {{ providerName() }}. Only options that calibrated successfully can be chosen.
-                } @else {
-                  Current placement on {{ providerName() }}.
-                }
-              </p>
-
-              <div class="field">
-                <span class="label" id="tp-label">GPUs per instance (tensor parallel) @if (editing()) {<span class="req">*</span>}</span>
-                <div class="options" role="radiogroup" aria-labelledby="tp-label">
-                  @for (r of tpTiles(); track r.tp) {
-                    <button
-                      type="button"
-                      role="radio"
-                      class="option"
-                      [class.option--on]="p.tp === r.tp"
-                      [attr.aria-checked]="p.tp === r.tp"
-                      [disabled]="!editing()"
-                      (click)="setTp(r.tp)"
-                    >
-                      <span class="option-top">
-                        <b>TP {{ r.tp }}</b>
-                        @if (bestTp() === r.tp) {
-                          <span class="best-tag">Best</span>
-                        }
-                      </span>
-                      <small>{{ r.tp }} {{ r.tp === 1 ? 'GPU' : 'GPUs' }}@if (gpuSizeGb(r.tp); as size) { · {{ size }} GB }</small>
-                    </button>
+        <section class="card" aria-labelledby="lane-settings-title">
+          <h2 id="lane-settings-title">Serving settings</h2>
+          <div class="lane-scroll">
+            <table class="lane-settings" aria-labelledby="lane-settings-title" [class.edit-placement]="draft()">
+              <thead>
+                <tr>
+                  <th scope="col">Setting</th>
+                  <th scope="col">Configured</th>
+                  @for (heading of reportedHeadings(); track $index) {
+                    <th scope="col">{{ heading }}</th>
+                  } @empty {
+                    <th scope="col">Reported <small class="report-status">{{ reportMessage() }}</small></th>
                   }
-                </div>
-                @if (fieldError('tensor_parallel_size'); as e) {
-                  <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
-                }
-              </div>
-
-              @if (window(); as w) {
-                <div class="field">
-                  <div class="field-head">
-                    <label class="label" for="kv">KV cache memory per GPU @if (editing()) {<span class="req">*</span>}</label>
-                    <div class="field-value">
-                      @if (editing()) {
-                        @if (bestKv() !== null) {
-                          <button class="best-chip" type="button" (click)="setKv(bestKv())"><span class="best-dot"></span>Best <b>{{ bestKv() }} GB</b></button>
-                        }
-                        <span class="unit-in">
-                          <input
-                            id="kv"
-                            type="number"
-                            class="num"
-                            [min]="w.min"
-                            [max]="w.max"
-                            step="1"
-                            [value]="p.kvGb"
-                            [class.invalid]="fieldError('kv_cache_memory_bytes')"
-                            [attr.aria-invalid]="fieldError('kv_cache_memory_bytes') ? 'true' : null"
-                            (input)="setKv($any($event.target).value)"
-                          />
-                          <span class="unit">GB</span>
-                        </span>
-                      } @else {
-                        <b class="big">{{ p.kvGb }}</b>
-                        <span class="unit">GB</span>
-                      }
-                    </div>
-                  </div>
-                  <div class="sl" [class.sl--edit]="editing()">
-                    <div class="sl-track">
-                      @if (kvBand(); as band) {
-                        <div class="sl-off" [style.left.%]="0" [style.width.%]="band.left" style="border-radius: 99px 0 0 99px"></div>
-                        <div class="sl-win" [style.left.%]="band.left" [style.width.%]="band.width"></div>
-                        <div class="sl-fill" [style.left.%]="band.left" [style.width.%]="kvFill()"></div>
-                      }
-                      @if (bestKv() !== null && bestKv()! <= w.max) {
-                        <i class="sl-best" [style.left.%]="(bestKv()! / w.max) * 100" aria-hidden="true"></i>
-                      }
-                    </div>
-                    @if (editing()) {
-                      <div class="sl-thumb" [style.left.%]="(p.kvGb / w.max) * 100" aria-hidden="true"></div>
-                      <input
-                        class="sl-input"
-                        type="range"
-                        aria-label="KV cache memory per GPU"
-                        min="0"
-                        [max]="w.max"
-                        step="1"
-                        [value]="p.kvGb"
-                        (input)="setKv($any($event.target).value)"
-                      />
-                    }
-                    <div class="sl-scale" aria-hidden="true">
-                      @for (t of kvTicks(); track t.pct) {
-                        <div class="tick" [class.first]="$first" [class.last]="$last" [style.left.%]="t.pct"><span>{{ t.label }}</span></div>
-                      }
-                    </div>
-                  </div>
-                  @if (editing()) {
-                    <p class="hint">Measured range: {{ w.min }} to {{ w.max }} GB per GPU, in whole GB.</p>
-                  }
-                  @if (fieldError('kv_cache_memory_bytes'); as e) {
-                    <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
-                  }
-                </div>
-              }
-
-              <div class="field">
-                <div class="field-head">
-                  <label class="label" for="ctx">Max. context length @if (editing()) {<span class="req">*</span>}</label>
-                  <div class="field-value">
-                    @if (editing()) {
-                      @if (bestCtx() !== null) {
-                        <button class="best-chip" type="button" (click)="setCtx(bestCtx())"><span class="best-dot"></span>Best <b>{{ formatTokens(bestCtx()) }}</b></button>
-                      }
-                      <span class="unit-in">
-                        <input
-                          id="ctx"
-                          type="number"
-                          class="num"
-                          [min]="ctxMin"
-                          [max]="capacity() ?? null"
-                          step="1024"
-                          [value]="p.ctx"
-                          [class.invalid]="fieldError('max_model_len')"
-                          [attr.aria-invalid]="fieldError('max_model_len') ? 'true' : null"
-                          (change)="setCtx($any($event.target).value)"
-                        />
-                        <span class="unit">tokens</span>
-                      </span>
-                    } @else {
-                      <b class="big">{{ p.ctx }}</b>
-                      <span class="unit">tokens</span>
-                    }
-                  </div>
-                </div>
-                <div class="sl" [class.sl--edit]="editing()">
-                  <div class="sl-track">
-                    <div class="sl-win" [style.left.%]="0" [style.width.%]="ctxBand()" style="border-radius: 99px 0 0 99px"></div>
-                    <div class="sl-off" [style.left.%]="ctxBand()" [style.width.%]="100 - ctxBand()" style="border-radius: 0 99px 99px 0"></div>
-                    <div class="sl-fill" [style.left.%]="0" [style.width.%]="ctxPct(p.ctx)" style="border-radius: 99px 0 0 99px"></div>
-                    @if (bestCtx() !== null && bestCtx()! <= ctxMax()) {
-                      <i class="sl-best" [style.left.%]="ctxPct(bestCtx()!)" aria-hidden="true"></i>
-                    }
-                  </div>
-                  @if (editing()) {
-                    <div class="sl-thumb" [style.left.%]="ctxPct(p.ctx)" aria-hidden="true"></div>
-                    <input
-                      class="sl-input"
-                      type="range"
-                      aria-label="Max. context length"
-                      [min]="ctxMin"
-                      [max]="ctxMax()"
-                      step="1024"
-                      [value]="p.ctx"
-                      (input)="setCtx($any($event.target).value)"
-                    />
-                  }
-                  <div class="sl-scale" aria-hidden="true">
-                    @for (t of ctxTicks(); track t.pct) {
-                      <div class="tick" [class.first]="$first" [class.last]="$last" [style.left.%]="t.pct"><span>{{ t.label }}</span></div>
-                    }
-                  </div>
-                </div>
-                @if (editing() && capacity(); as cap) {
-                  <p class="hint">Up to about {{ formatTokens(cap) }} tokens at this KV cache size.</p>
-                }
-                @if (fieldError('max_model_len'); as e) {
-                  <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
-                }
-              </div>
-
-              @if (figures().length > 0) {
-                <div class="tiles">
-                  @for (f of figures(); track f.caption) {
-                    <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
-                  }
-                </div>
-              }
-            } @else {
-              <div class="empty">
-                <b>Automatic placement</b>
-                <span>The worker chooses TP, KV cache and context itself. Set them here to choose them yourself.</span>
-              </div>
-              @if (!deployment() && runningFigures().length > 0) {
-                <h3 class="running-title">Running now</h3>
-                <div class="tiles">
-                  @for (f of runningFigures(); track f.caption) {
-                    <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
-                  }
-                </div>
-              } @else if (!reportedLanes().length && expectedFigures().length > 0) {
-                <h3 class="running-title">Expected when loaded</h3>
-                @if (workerOnline()) {
-                  <p class="running-note">
-                    With free GPU memory the worker will use these values from the calibration.
-                    @if (expectedKvMin(); as min) {
-                      With less memory it will choose a smaller KV cache, down to {{ min }}.
-                    }
-                  </p>
-                }
-                <div class="tiles">
-                  @for (f of expectedFigures(); track f.caption) {
-                    <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
-                  }
-                </div>
-              } @else if (!deployment() && workerOnline()) {
-                <p class="running-note">No lane holds this model right now. The values it runs with appear here while it is loaded.</p>
-              }
-            }
-          </section>
-        }
-
-        @if (deployment(); as live) {
-          <section class="card" aria-labelledby="lane-settings-title">
-            <h2 id="lane-settings-title">Serving settings</h2>
-            @if (liveLaneMessage(live.status); as message) { <p class="sub">{{ message }}</p> }
-            <table class="lane-settings" aria-labelledby="lane-settings-title">
-              <thead><tr><th scope="col">Setting</th><th scope="col">Configured</th><th scope="col">Reported</th></tr></thead>
+                </tr>
+              </thead>
               <tbody>
                 @for (row of comparison(); track row.key) {
                   <tr>
-                    <th scope="row">{{ row.label }}</th><td>{{ row.configured }}</td>
-                    <td>
-                      @for (value of row.reported; track $index) {
-                        <div>
-                          @if (reportedLanes().length > 1) {
-                            <small>{{ reportedLanes()[$index].lane_id != null ? 'Lane ' + reportedLanes()[$index].lane_id : 'Replica ' + ($index + 1) }}</small>
-                          }
-                          {{ value ?? 'Not reported' }}
-                        </div>
-                      } @empty { Not reported }
+                    <th scope="row" [id]="'setting-' + row.key">{{ row.label }}</th>
+                    <td data-label="Configured">
+                      @if (draft()) {
+                        @switch (row.key) {
+                          @case ('tensor_parallel_size') { <ng-container *ngTemplateOutlet="tpEditor" /> }
+                          @case ('kv_cache_memory') { <ng-container *ngTemplateOutlet="kvEditor" /> }
+                          @case ('max_model_len') { <ng-container *ngTemplateOutlet="contextEditor" /> }
+                          @default { {{ row.configured }} }
+                        }
+                        @if (placementChanged(row.key, row.configured)) { <small>Saved: {{ row.configured }}</small> }
+                      } @else {
+                        {{ row.configured }}
+                        @if (row.expected) { <small>Expected when loaded: {{ row.expected }}</small> }
+                        @if (row.expected && row.key === 'kv_cache_memory' && expectedKvMin(); as min) {
+                          <small>With less free memory: down to {{ min }}.</small>
+                        }
+                      }
                     </td>
+                    @for (value of row.reported; track $index) {
+                      <td [attr.data-label]="reportedHeadings()[$index]">{{ value ?? 'Not reported' }}</td>
+                    } @empty { <td class="empty-report" aria-label="No reported value">—</td> }
                   </tr>
                 }
               </tbody>
             </table>
-          </section>
-        } @else if (!editing() && !insight()?.configured && runningSettings().length > 0) {
-          <section class="card" aria-labelledby="run-title">
-            <div class="card-head">
-              <h2 id="run-title">Running settings</h2>
-              <span class="count">{{ runningSettings().length }} in use</span>
-            </div>
-            <p class="sub">The settings besides the placement that the worker runs this model with now.</p>
-            <dl class="facts facts--quiet">
-              @for (a of runningSettings(); track a.key) {
-                <div><dt class="mono">{{ a.key }}</dt><dd class="mono">{{ a.value }}</dd></div>
+          </div>
+        </section>
+
+        @if (figures().length) {
+          <section class="card" aria-labelledby="figures-title">
+            <h2 id="figures-title">Figures</h2>
+            <div class="tiles">
+              @for (f of figures(); track f.caption) {
+                <div class="tile"><b>{{ f.value }}</b><span>{{ f.caption }}</span></div>
               }
-            </dl>
+            </div>
           </section>
         }
 
@@ -679,19 +481,7 @@
               }
             </section>
           }
-          @if (editing() && saved(); as p) {
-            <section class="card" aria-labelledby="cur-title">
-              <h2 id="cur-title" class="eyebrow">Current configuration</h2>
-              <dl class="facts facts--compact">
-                <div><dt>GPUs</dt><dd>TP {{ p.tp }} · {{ p.tp }} {{ p.tp === 1 ? 'GPU' : 'GPUs' }}</dd></div>
-                <div><dt>KV cache</dt><dd>{{ p.kvGb }} GB per GPU</dd></div>
-                <div><dt>Max. context</dt><dd>{{ formatTokens(p.ctx) }} tokens</dd></div>
-                @for (f of savedFigures(); track f.caption) {
-                  <div><dt>{{ f.caption.split(' · ')[0] }}</dt><dd>{{ f.value }}</dd></div>
-                }
-              </dl>
-            </section>
-          }
+
         </div>
       }
     </div>
@@ -851,3 +641,153 @@
   confirmLabel="Stop calibration"
   (confirmed)="stopCalibration()"
 />
+
+<ng-template #tpEditor>
+  @if (draft(); as p) {
+    <div class="options" role="radiogroup" aria-labelledby="setting-tensor_parallel_size">
+      @for (r of tpTiles(); track r.tp) {
+        <button
+          type="button"
+          role="radio"
+          class="option"
+          [class.option--on]="p.tp === r.tp"
+          [attr.aria-checked]="p.tp === r.tp"
+          (click)="setTp(r.tp)"
+        >
+          <span class="option-top">
+            <b>TP {{ r.tp }}</b>
+            @if (bestTp() === r.tp) {
+              <span class="best-tag">Best</span>
+            }
+          </span>
+          <small>{{ r.tp }} {{ r.tp === 1 ? 'GPU' : 'GPUs' }}@if (gpuSizeGb(r.tp); as size) { · {{ size }} GB }</small>
+        </button>
+      }
+    </div>
+
+    @if (fieldError('tensor_parallel_size'); as e) {
+      <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
+    }
+  }
+</ng-template>
+
+<ng-template #kvEditor>
+  @if (draft(); as p) {
+    @if (window(); as w) {
+      <div class="field-value">
+        @if (bestKv() !== null) {
+          <button class="best-chip" type="button" (click)="setKv(bestKv())"><span class="best-dot"></span>Best <b>{{ bestKv() }} GB</b></button>
+        }
+        <span class="unit-in">
+          <input
+            id="kv"
+            aria-labelledby="setting-kv_cache_memory"
+            type="number"
+            class="num"
+            [min]="w.min"
+            [max]="w.max"
+            step="1"
+            [value]="p.kvGb"
+            [class.invalid]="fieldError('kv_cache_memory_bytes')"
+            [attr.aria-invalid]="fieldError('kv_cache_memory_bytes') ? 'true' : null"
+            (input)="setKv($any($event.target).value)"
+          />
+          <span class="unit">GB</span>
+        </span>
+      </div>
+      <div class="sl sl--edit">
+        <div class="sl-track">
+          @if (kvBand(); as band) {
+            <div class="sl-off" [style.left.%]="0" [style.width.%]="band.left" style="border-radius: 99px 0 0 99px"></div>
+            <div class="sl-win" [style.left.%]="band.left" [style.width.%]="band.width"></div>
+            <div class="sl-fill" [style.left.%]="band.left" [style.width.%]="kvFill()"></div>
+          }
+          @if (bestKv() !== null && bestKv()! <= w.max) {
+            <i class="sl-best" [style.left.%]="(bestKv()! / w.max) * 100" aria-hidden="true"></i>
+          }
+        </div>
+        <div class="sl-thumb" [style.left.%]="(p.kvGb / w.max) * 100" aria-hidden="true"></div>
+        <input
+          class="sl-input"
+          type="range"
+          aria-label="KV cache memory per GPU"
+          min="0"
+          [max]="w.max"
+          step="1"
+          [value]="p.kvGb"
+          (input)="setKv($any($event.target).value)"
+        />
+        <div class="sl-scale" aria-hidden="true">
+          @for (t of kvTicks(); track t.pct) {
+            <div class="tick" [class.first]="$first" [class.last]="$last" [style.left.%]="t.pct"><span>{{ t.label }}</span></div>
+          }
+        </div>
+      </div>
+
+      <p class="hint">Measured range: {{ w.min }} to {{ w.max }} GB per GPU, in whole GB.</p>
+
+      @if (fieldError('kv_cache_memory_bytes'); as e) {
+        <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
+      }
+    }
+  }
+</ng-template>
+
+<ng-template #contextEditor>
+  @if (draft(); as p) {
+    <div class="field-value">
+      @if (bestCtx() !== null) {
+        <button class="best-chip" type="button" (click)="setCtx(bestCtx())"><span class="best-dot"></span>Best <b>{{ formatTokens(bestCtx()) }}</b></button>
+      }
+      <span class="unit-in">
+        <input
+          id="ctx"
+          aria-labelledby="setting-max_model_len"
+          type="number"
+          class="num"
+          [min]="ctxMin"
+          [max]="capacity() ?? null"
+          step="1024"
+          [value]="p.ctx"
+          [class.invalid]="fieldError('max_model_len')"
+          [attr.aria-invalid]="fieldError('max_model_len') ? 'true' : null"
+          (change)="setCtx($any($event.target).value)"
+        />
+        <span class="unit">tokens</span>
+      </span>
+    </div>
+    <div class="sl sl--edit">
+      <div class="sl-track">
+        <div class="sl-win" [style.left.%]="0" [style.width.%]="ctxBand()" style="border-radius: 99px 0 0 99px"></div>
+        <div class="sl-off" [style.left.%]="ctxBand()" [style.width.%]="100 - ctxBand()" style="border-radius: 0 99px 99px 0"></div>
+        <div class="sl-fill" [style.left.%]="0" [style.width.%]="ctxPct(p.ctx)" style="border-radius: 99px 0 0 99px"></div>
+        @if (bestCtx() !== null && bestCtx()! <= ctxMax()) {
+          <i class="sl-best" [style.left.%]="ctxPct(bestCtx()!)" aria-hidden="true"></i>
+        }
+      </div>
+      <div class="sl-thumb" [style.left.%]="ctxPct(p.ctx)" aria-hidden="true"></div>
+      <input
+        class="sl-input"
+        type="range"
+        aria-label="Max. context length"
+        [min]="ctxMin"
+        [max]="ctxMax()"
+        step="1024"
+        [value]="p.ctx"
+        (input)="setCtx($any($event.target).value)"
+      />
+      <div class="sl-scale" aria-hidden="true">
+        @for (t of ctxTicks(); track t.pct) {
+          <div class="tick" [class.first]="$first" [class.last]="$last" [style.left.%]="t.pct"><span>{{ t.label }}</span></div>
+        }
+      </div>
+    </div>
+    @if (capacity(); as cap) {
+      <p class="hint">Up to about {{ formatTokens(cap) }} tokens at this KV cache size.</p>
+    }
+
+    @if (fieldError('max_model_len'); as e) {
+      <p class="ferr" role="alert"><i class="pi pi-exclamation-circle" aria-hidden="true"></i>{{ e.message }}</p>
+    }
+  }
+</ng-template>

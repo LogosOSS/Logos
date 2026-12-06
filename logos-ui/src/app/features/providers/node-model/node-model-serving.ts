@@ -64,8 +64,13 @@ function servingValues(settings: Record<string, unknown>, lane?: NodeDeploymentR
 }
 
 /** Missing configured values delegate to the worker. An absent field in a lane report is unknown. */
-export function servingComparison(entry: NodeConfigEntry | undefined, replicas: NodeDeploymentReplica[]) {
+export function servingComparison(
+  entry: NodeConfigEntry | undefined,
+  replicas: NodeDeploymentReplica[],
+  expected?: Record<string, unknown> | null,
+) {
   const configured = servingValues(configuredSettings(entry));
+  const estimates = expected ? servingValues(expected) : null;
   const reports = replicas.map(lane => servingValues(lane.configuration, lane));
   const primary = reports.length ? [...PLACEMENT, ...PERFORMANCE_SETTINGS] : PLACEMENT;
   const keys = [...new Set([...primary, ...configured.keys()])];
@@ -73,7 +78,7 @@ export function servingComparison(entry: NodeConfigEntry | undefined, replicas: 
     const field = configured.get(key)!;
     const reported = reports.map(report => report.get(key)!.value);
     if (!primary.includes(key) && field.value === null && reported.every(value => value === null)) return [];
-    return [{ key, label: field.label, configured: field.value ?? 'Automatic', reported }];
+    return [{ key, label: field.label, configured: field.value ?? 'Automatic', expected: estimates?.get(key)?.value, reported }];
   });
 }
 
@@ -81,7 +86,7 @@ export function liveLaneMessage(status: string): string {
   switch (status) {
     case 'active': return '';
     case 'configured':
-    case 'no_lane': return 'No live lane is serving this model.';
+    case 'no_lane': return 'No active lane';
     case 'offline': return 'The worker is offline. Current lane settings are unavailable.';
     case 'waiting': return 'Waiting for the worker to report its lanes.';
     case 'stale': return 'The last lane report has expired.';

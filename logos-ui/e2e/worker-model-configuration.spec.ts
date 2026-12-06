@@ -74,9 +74,10 @@ test('opens the selected worker’s editor and returns to its performance overvi
   await editor.getByRole('button', { name: 'Cancel' }).click();
 
   const settings = page.getByRole('table', { name: 'Serving settings' });
-  await expect(settings.getByRole('row', { name: /Tensor parallel size/ })).toHaveText(/Automatic\s*Lane alpha\s*2\s*Lane beta\s*1/);
-  await expect(settings.getByRole('row', { name: /KV cache per GPU/ })).toHaveText(/Automatic\s*Lane alpha\s*2 GB\s*Lane beta\s*Not reported/);
-  await expect(settings.getByRole('row', { name: /Max\. context length/ })).toHaveText(/Automatic\s*Lane alpha\s*16,384 tokens\s*Lane beta\s*8,192 tokens/);
+  await expect(settings.locator('thead th')).toHaveText(['Setting', 'Configured', 'Reported · alpha', 'Reported · beta']);
+  await expect(settings.getByRole('row', { name: /Tensor parallel size/ }).locator('td')).toHaveText(['Automatic', '2', '1']);
+  await expect(settings.getByRole('row', { name: /KV cache per GPU/ }).locator('td')).toHaveText(['Automatic', '2 GB', 'Not reported']);
+  await expect(settings.getByRole('row', { name: /Max\. context length/ }).locator('td')).toHaveText(['Automatic', '16,384 tokens', '8,192 tokens']);
   await page.getByRole('link', { name: 'View performance' }).click();
   await expect(selectedWorker).toHaveAttribute('aria-pressed', 'true');
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
@@ -85,9 +86,9 @@ test('opens the selected worker’s editor and returns to its performance overvi
 test('a configured model with no live lane links back to the same worker', async ({ page }) => {
   await workerConfiguration(page, false);
   await page.goto(`/providers/${secondWorker.id}/models?model=${encodeURIComponent(model.name)}`);
-  await expect(page.getByText('No live lane is serving this model.')).toBeVisible();
+  await expect(page.getByText('No active lane')).toBeVisible();
   const settings = page.getByRole('table', { name: 'Serving settings' });
-  await expect(settings.getByRole('row', { name: /KV cache per GPU/ })).toHaveText(/KV cache per GPU\s*3 GB\s*Not reported/);
+  await expect(settings.getByRole('row', { name: /KV cache per GPU/ })).toHaveText(/KV cache per GPU\s*3 GB\s*—/);
   await page.getByRole('link', { name: 'View performance' }).click();
   const deployment = page.getByRole('region', { name: 'Currently deployed', exact: true });
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();

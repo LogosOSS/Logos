@@ -606,15 +606,10 @@ The model page shows the configuration of one model on one worker node.
 
 The page has these parts:
 
-- **Configuration**: the tile of the tensor parallel size (TP), the KV cache memory for each GPU
-  and the maximum context length. Each slider shows the measured range. A grey band marks what the
-  calibration measured. Hatching marks what it did not measure.
-- **Figures**: the GPU memory in use, the context capacity, the load times and, if a benchmark ran
-  this placement, its throughput and latencies.
-- **Serving settings** shows the **Configured** and **Reported** values for this worker and model.
-  **Automatic** means the worker chooses the value. **Not reported** means the lane did not supply the value.
-  When several replicas serve the model, use each lane's identifier to compare them.
-  If the model has no live lane, the table still shows the saved values.
+- **Serving settings** lists each setting once. Compare the **Configured** value with the **Reported**
+  column for each lane. **Automatic** means the worker chooses the value. **Not reported** means an
+  active lane omitted the field. With no active lane, the table shows the saved values and a single status.
+- **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
 - **Advanced settings**: the settings of the model that are not part of the placement.
   Select **N set** to open or close the list.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
@@ -645,7 +640,9 @@ You can edit a model that has a calibration. The worker must be online.
 
 ![Editor of a model configuration](/img/roles/logos-admin-node-model-edit.png)
 
-The **Current configuration** card shows the stored values. It changes only after you save.
+Edit TP, KV cache per GPU and maximum context length directly in the **Configured** column.
+The sliders mark the calibrated range. Changing a value shows its previous value under **Saved**.
+The **Reported** columns continue to show what each lane is running.
 A choice of the size, the KV cache memory or the context length does not make the calibration
 outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
 The figures below the sliders follow your changes.

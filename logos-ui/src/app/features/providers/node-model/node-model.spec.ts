@@ -104,14 +104,20 @@ describe('NodeModel', () => {
     };
   });
 
+  function cells(root: HTMLElement, label: string): string[] {
+    const rows = [...root.querySelectorAll('.lane-settings tbody tr')].filter(row => row.querySelector('th')?.textContent?.trim() === label);
+    expect(rows.length).toBe(1);
+    return Array.from(rows[0].querySelectorAll('td'), cell => cell.textContent!.trim());
+  }
+
   it('shows the placement and the measured values of the model', async () => {
     const root = await create();
 
     expect(root.querySelector('h1')?.textContent).toContain('org/a');
     expect(root.textContent).toContain('hochbruegge');
-    expect(root.textContent).toContain('TP 4');
+    expect(cells(root, 'Tensor parallel size')[0]).toBe('4');
     expect(root.textContent).toContain('4 GB');
-    expect(root.textContent).toContain('32768');
+    expect(root.textContent).toContain('32,768 tokens');
     expect(root.textContent).toContain('tokens');
     expect(root.textContent).not.toContain('Measured by calibration');
     // The measured 41.2 GB include 4 GB of KV cache on each of 4 GPUs, the same as chosen: nothing changes.
@@ -120,7 +126,7 @@ describe('NodeModel', () => {
     expect(root.textContent).toContain('~33k tokens');
     expect(root.textContent).toContain('55 s');
     expect(root.textContent).toContain('wake from sleep 1 s');
-    expect(root.querySelectorAll('[role="radio"]').length).toBe(1);
+    expect(root.querySelectorAll('[role="radio"]').length).toBe(0);
     expect(root.textContent).toContain('Calibrated');
     expect(root.textContent).toContain('Placement');
     expect(root.textContent).toContain('Set');
@@ -157,18 +163,16 @@ describe('NodeModel', () => {
       ] },
     })]));
     const root = await create();
-    const rows = new Map(Array.from(root.querySelectorAll('.lane-settings tbody tr')).map(row => [
-      row.querySelector('th')!.textContent!.trim(),
-      [row.children[1].textContent!.trim(), ...Array.from(row.querySelectorAll('td div'), cell => cell.textContent!.trim())],
-    ]));
-    expect(rows.get('Tensor parallel size')).toEqual(['Automatic', 'Lane a 2', 'Lane b 1']);
-    expect(rows.get('KV cache per GPU')).toEqual(['Automatic', 'Lane a 2 GB', 'Lane b 1 GB']);
-    expect(rows.get('Max. context length')).toEqual(['4,096 tokens', 'Lane a Not reported', 'Lane b 2,048 tokens']);
-    expect(rows.get('Max sequences')).toEqual(['8', 'Lane a 4', 'Lane b 8']);
-    expect(rows.get('KV cache dtype')).toEqual(['Automatic', 'Lane a fp8', 'Lane b Not reported']);
-    expect(rows.get('Pipeline parallel size')).toEqual(['2', 'Lane a Not reported', 'Lane b Not reported']);
-    expect(rows.get('Prefix caching')).toEqual(['Disabled', 'Lane a Not reported', 'Lane b Not reported']);
-    expect(rows.get('GPU devices')).toEqual(['0,1', 'Lane a 0', 'Lane b 1']);
+    const headers = Array.from(root.querySelectorAll('.lane-settings thead th'), th => th.textContent!.trim().replace(/\s+/g, ' '));
+    expect(headers).toEqual(['Setting', 'Configured', 'Reported · a', 'Reported · b']);
+    expect(cells(root, 'Tensor parallel size')).toEqual(['Automatic', '2', '1']);
+    expect(cells(root, 'KV cache per GPU')).toEqual(['Automatic', '2 GB', '1 GB']);
+    expect(cells(root, 'Max. context length')).toEqual(['4,096 tokens', 'Not reported', '2,048 tokens']);
+    expect(cells(root, 'Max sequences')).toEqual(['8', '4', '8']);
+    expect(cells(root, 'KV cache dtype')).toEqual(['Automatic', 'fp8', 'Not reported']);
+    expect(cells(root, 'Pipeline parallel size')).toEqual(['2', 'Not reported', 'Not reported']);
+    expect(cells(root, 'Prefix caching')).toEqual(['Disabled', 'Not reported', 'Not reported']);
+    expect(cells(root, 'GPU devices')).toEqual(['0,1', '0', '1']);
     expect(root.textContent).not.toContain('Running now');
   });
 
@@ -176,11 +180,11 @@ describe('NodeModel', () => {
     service['getNodeInsights'].mockResolvedValue(insights([insight({ deployment: { status: 'configured', replicas: [] } })]));
     const root = await create();
     const comparison = root.querySelector('[aria-labelledby="lane-settings-title"]')!;
-    expect(comparison.textContent).toContain('No live lane is serving this model.');
+    expect(comparison.textContent).toContain('No active lane');
     const rows = Array.from(comparison.querySelectorAll('tbody tr'), row => Array.from(row.children, cell => cell.textContent!.trim()));
-    expect(rows).toContainEqual(['Tensor parallel size', '4', 'Not reported']);
-    expect(rows).toContainEqual(['KV cache per GPU', '4 GB', 'Not reported']);
-    expect(rows).toContainEqual(['Max. context length', '32,768 tokens', 'Not reported']);
+    expect(rows).toContainEqual(['Tensor parallel size', '4', '—']);
+    expect(rows).toContainEqual(['KV cache per GPU', '4 GB', '—']);
+    expect(rows).toContainEqual(['Max. context length', '32,768 tokens', '—']);
   });
 
   it('lists what the entry sets besides the placement', async () => {
@@ -206,10 +210,11 @@ describe('NodeModel', () => {
   });
 
   it('tells a calibrated model without a placement to configure it', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
     const root = await create();
 
-    expect(root.textContent).toContain('The worker chooses TP, KV cache and context itself');
+    expect(cells(root, 'Tensor parallel size')[0]).toBe('Automatic');
   });
 
   it('says what the worker chose for a model without a placement that a lane runs', async () => {
@@ -217,21 +222,16 @@ describe('NodeModel', () => {
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running })]));
     const root = await create();
 
-    const tiles = Array.from(root.querySelectorAll('.running-title ~ .tiles .tile')).map((t) => t.textContent);
-    expect(root.textContent).toContain('Running now');
-    expect(root.textContent).not.toContain('No lane holds this model');
-    expect(root.textContent).not.toContain('Running settings');
-    expect(tiles).toEqual([
-      expect.stringContaining('TP 1'),
-      expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+
+    expect(cells(root, 'Tensor parallel size')[1]).toBe('1');
+    expect(cells(root, 'KV cache per GPU')[1]).toBe('3 GB');
+    expect(cells(root, 'Max. context length')[1]).toBe('16,368 tokens');
 
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running: null })]));
     TestBed.resetTestingModule();
     const without = await create();
     expect(without.textContent).not.toContain('Running now');
-    expect(without.textContent).toContain('No lane holds this model right now');
+    expect(cells(without, 'Tensor parallel size')[1]).toBe('—');
   });
 
   it('lists the settings besides the placement that a lane runs a model with', async () => {
@@ -246,36 +246,27 @@ describe('NodeModel', () => {
     );
     const root = await create();
 
-    const card = root.querySelector('[aria-labelledby="run-title"]')!;
-    expect(card.querySelector('h2')!.textContent).toContain('Running settings');
-    expect(card.textContent).toContain('2 in use');
-    const rows = Array.from(card.querySelectorAll('.facts > div')).map((r) => [r.querySelector('dt')?.textContent, r.querySelector('dd')?.textContent]);
-    expect(rows).toEqual([
-      ['max_num_seqs', '20'],
-      ['quantization', 'awq'],
-    ]);
+    expect(cells(root, 'Max sequences')[1]).toBe('20');
+    expect(cells(root, 'Quantization')[1]).toBe('awq');
   });
 
   it('shows what the worker will choose for an automatic model that no lane holds', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
     const expected = { tensor_parallel_size: 1, kv_cache_memory_bytes: '3072M', max_model_len: 16368, kv_min_mb: 1024 };
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running: null, expected })]));
     const root = await create();
 
     expect(root.textContent).toContain('Expected when loaded');
     expect(root.textContent).toContain('down to 1 GB');
-    const tiles = Array.from(root.querySelectorAll('.running-title ~ .tiles .tile')).map((t) => t.textContent);
-    expect(tiles).toEqual([
-      expect.stringContaining('TP 1'),
-      expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+    expect(cells(root, 'KV cache per GPU')[0]).toContain('Expected when loaded: 3 GB');
+    expect(cells(root, 'Max. context length')[0]).toContain('Expected when loaded: 16,368 tokens');
 
     // A lane that holds the model wins: its values are what the model runs with.
     TestBed.resetTestingModule();
     const running = { tensor_parallel_size: 1, kv_cache_memory_bytes: '2G', max_model_len: 10896 };
     service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running, expected })]));
     const loaded = await create();
-    expect(loaded.textContent).toContain('Running now');
+    expect(cells(loaded, 'KV cache per GPU')[1]).toBe('2 GB');
     expect(loaded.textContent).not.toContain('Expected when loaded');
   });
 
@@ -341,7 +332,7 @@ describe('NodeModel', () => {
     await settle();
 
     expect(service['getNodeConfig']).toHaveBeenCalledTimes(2);
-    expect(root.textContent).toContain('Configuration');
+    expect(root.textContent).toContain('Serving settings');
   });
 
   it('needs a model in the address', async () => {
@@ -1335,7 +1326,7 @@ describe('NodeModel', () => {
       // The measured 41.2 GB already hold 4 GB of KV cache on each of 4 GPUs of 40 GB, the cache chosen too.
       expect(root.textContent).toContain('40.2 of 160 GB');
       expect(root.textContent).toContain('119.8 GB free');
-      expect(root.textContent).toContain('4 GPUs · 160 GB');
+      expect(cells(root, 'Tensor parallel size')[0]).toBe('4');
     });
 
     it('replaces the cache of the measurement by the chosen one instead of adding it', async () => {
@@ -1406,10 +1397,10 @@ describe('NodeModel', () => {
       expect(page.kvBand()).toEqual({ left: 25, width: 75 });
     });
 
-    it('draws the range in the view without a handle and adds the handle and the input while editing', async () => {
+    it('shows the measured ranges and inputs when editing', async () => {
       const root = await create();
-      expect(root.querySelectorAll('.sl').length).toBe(2);
-      expect(root.querySelectorAll('.sl-win').length).toBe(2);
+      expect(root.querySelectorAll('.sl').length).toBe(0);
+      expect(root.querySelectorAll('.sl-win').length).toBe(0);
       expect(root.querySelector('.sl-thumb')).toBeNull();
       expect(root.querySelector('.sl-input')).toBeNull();
 
@@ -1429,7 +1420,7 @@ describe('NodeModel', () => {
       expect(page.kvFill()).toBe(75);
     });
 
-    it('marks the benchmark size as best and shows the current configuration while editing', async () => {
+    it('marks the benchmark size as best in the configured editor', async () => {
       service['getNodeInsights'].mockResolvedValue(withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '3G' }));
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
@@ -1437,8 +1428,7 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.best-tag')?.textContent).toContain('Best');
       expect(root.querySelector('.best-chip')?.textContent).toContain('3 GB');
-      expect(root.textContent).toContain('Current configuration');
-      expect(root.textContent).toContain('4 GB per GPU');
+      expect(root.querySelector('.lane-settings .best-chip')).not.toBeNull();
     });
 
     it('takes the best KV cache size when its chip is selected', async () => {
@@ -1644,37 +1634,26 @@ describe('NodeModel', () => {
     });
   });
 
-  describe('the current configuration while editing', () => {
-    const side = (root: HTMLElement): string => root.querySelector('[aria-labelledby="cur-title"]')!.textContent!;
-
-    it('keeps showing what is stored while values change and shows the new values after a save', async () => {
-      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus: [{ index: 0, name: 'A', total_mb: 40960, used_mb: 0 }] });
+  describe('inline placement editing', () => {
+    it('marks changed configured values and keeps the reported values alongside the draft', async () => {
+      service['getNodeInsights'].mockResolvedValue(insights([insight({
+        deployment: { status: 'active', replicas: [{ lane_id: 'a', configuration: { kv_cache_memory: '3G', max_model_len: 16384 } }] },
+      })]));
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
-      const before = side(root);
-      expect(before).toContain('4 GB per GPU');
-      expect(before).toContain('32,768 tokens');
+      expect(root.textContent).not.toContain('Saved:');
 
       fixture.componentInstance.setKv(2);
       fixture.componentInstance.setCtx(5120);
       fixture.detectChanges();
-
-      expect(side(root)).toBe(before);
-      expect(fixture.componentInstance.draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
-      // The tiles under the sliders follow the draft.
-      expect(root.querySelector('.tiles')!.textContent).not.toBe('');
-      expect(fixture.componentInstance.figures()).not.toEqual(fixture.componentInstance.savedFigures());
-    });
-
-    it('is not shown for a model that has no stored placement yet', async () => {
-      service['getNodeInsights'].mockResolvedValue(insights([insight({ row: false, configured: false })]));
-      service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
-      const root = await create();
-      root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
-      fixture.detectChanges();
-
-      expect(root.querySelector('[aria-labelledby="cur-title"]')).toBeNull();
+      const kv = cells(root, 'KV cache per GPU');
+      const context = cells(root, 'Max. context length');
+      expect(kv[0]).toContain('Saved: 4 GB');
+      expect(kv[1]).toBe('3 GB');
+      expect(context[0]).toContain('Saved: 32,768 tokens');
+      expect(context[1]).toBe('16,384 tokens');
+      expect(cells(root, 'Tensor parallel size')[0]).not.toContain('Saved:');
     });
 
     it('uses the full width while editing a model with neither a stored placement nor a benchmark', async () => {
@@ -1688,14 +1667,7 @@ describe('NodeModel', () => {
       expect(root.querySelectorAll('.grid > .stack').length).toBe(1);
     });
 
-    it('keeps the right column while editing a model that has a stored placement', async () => {
-      const root = await create();
-      root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
-      fixture.detectChanges();
 
-      expect(root.querySelector('.grid')!.classList).not.toContain('grid--single');
-      expect(root.querySelector('[aria-labelledby="cur-title"]')).not.toBeNull();
-    });
   });
 
   describe('what happens around a save', () => {
@@ -1788,14 +1760,4 @@ describe('NodeModel', () => {
     });
   });
 
-  it('keeps a right column while editing even for a model without a benchmark', async () => {
-    const root = await create();
-    expect(root.querySelector('.grid--single')).not.toBeNull();
-
-    root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
-    fixture.detectChanges();
-
-    expect(root.querySelector('.grid--single')).toBeNull();
-    expect(root.querySelector('[aria-labelledby="cur-title"]')).not.toBeNull();
-  });
 });
