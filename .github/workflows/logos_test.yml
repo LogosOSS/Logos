@@ -103,28 +103,15 @@ jobs:
         run: .venv/bin/coverage run --append --source=src,../scripts -m pytest --noconftest tests/integration/benchmarks/test_nightly_store.py -q
 
       - name: Run worker-node Tests
-        # The worker-node suite runs on the same runner as the master
-        # tests above — a standalone job consistently triggered
-        # "##[error]The runner has received a shutdown signal" partway
-        # through, which a chunked diagnostic on this branch isolated to
-        # tests/test_lane_manager.py.
-        #
         # Files excluded from CI (run pre-merge locally instead):
         #   - test_model_cache.py: spawns real rsync against fixtures;
         #     orphan rsync processes terminate the runner step on Ubuntu.
         #   - test_calibration.py: spawns real vLLM subprocesses.
-        #   - test_lane_manager.py: ~50 async tests around lane lifecycle
-        #     (stuck detection, recovery, restart-circuit-breaker). The
-        #     accumulated asyncio loops / monkeypatch state / temp dirs
-        #     reliably trip the GitHub-hosted runner's "received a
-        #     shutdown signal" failure mode roughly halfway through the
-        #     file. The tests pass locally on macOS and Linux.
         run: |
           source ../logos-orchestrator/.venv/bin/activate
           coverage run --source=logos_worker_node -m pytest -q --tb=short --timeout=30 \
             --ignore=tests/test_model_cache.py \
-            --ignore=tests/test_calibration.py \
-            --ignore=tests/test_lane_manager.py
+            --ignore=tests/test_calibration.py
           coverage xml -o coverage.xml
         working-directory: logos-workernode
 
@@ -140,6 +127,15 @@ jobs:
           coverage run --include='.github/scripts/report_platform_versions.py' -m pytest -q .github/scripts/tests/test_report_platform_versions.py
           coverage xml -o reports/coverage.xml
 
+      - name: Exercise Go translations with the orchestrator's protocol suites
+        run: |
+          mkdir -p reports "$RUNNER_TEMP/dialect-bridge"
+          docker run --rm -e GOTOOLCHAIN=local -v "$PWD/logos-gateway:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/dialect-bridge:/out" golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
+            go test -mod=readonly -covermode=atomic -c -o /out/gateway-dialects .
+          logos-orchestrator/.venv/bin/python benchmarks/gateway_replay/dialect_reference.py \
+            --binary "$RUNNER_TEMP/dialect-bridge/gateway-dialects" --coverprofile reports/go-dialects.out
+
       - name: Upload coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -148,6 +144,7 @@ jobs:
             logos-orchestrator/coverage.xml
             logos-workernode/coverage.xml
             reports/coverage.xml
+            reports/go-dialects.out
           retention-days: 1
 
   test-node-manager:
@@ -269,6 +266,87 @@ jobs:
             logos-webservice/target/site/jacoco/jacoco.xml
           retention-days: 1
 
+  test-gateway:
+    name: Test Go inference gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.11-trixie@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+        env:
+          POSTGRES_DB: logos_gateway_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - "127.0.0.1:15432:5432"
+        options: --health-cmd "pg_isready -U postgres -d logos_gateway_test" --health-interval 2s --health-timeout 5s --health-retries 15
+      valkey:
+        image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+        ports:
+          - "127.0.0.1:16379:6379"
+        options: --health-cmd "valkey-cli ping" --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      LOGOS_GATEWAY_TEST_DSN: postgresql://postgres@127.0.0.1:15432/logos_gateway_test?sslmode=disable
+      LOGOS_GATEWAY_CONTRACT_DSN: postgresql://postgres@127.0.0.1:15432/logos_gateway_contract_test?sslmode=disable
+      GO_GATEWAY_REDIS_ADDR: 127.0.0.1:16379
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Migrate and seed the isolated gateway database
+        run: |
+          # Changelog 000 also sets the owner of the database named logosdb.
+          # The integration tests guard writes by checking their own database name.
+          psql "$LOGOS_GATEWAY_TEST_DSN" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE logosdb'
+          docker run --rm --network host \
+            -v "$PWD/logos-webservice/src/main/resources:/resources:ro" \
+            liquibase/liquibase:4.28.0 --search-path=/resources migrate \
+            --changelog-file=liquibase/changelog/master.xml \
+            --url=jdbc:postgresql://127.0.0.1:15432/logos_gateway_test --username=postgres
+          psql "$LOGOS_GATEWAY_TEST_DSN" -X -v ON_ERROR_STOP=1 \
+            -v bench_budget_rows=10 -v bench_budget_unfinalized=0 \
+            -f benchmarks/gateway_concurrency/seed.sql -f benchmarks/gateway_concurrency/seed_budget.sql
+          psql -X -v ON_ERROR_STOP=1 postgresql://postgres@127.0.0.1:15432/postgres \
+            -c 'CREATE DATABASE logos_gateway_contract_test TEMPLATE logos_gateway_test'
+          psql "$LOGOS_GATEWAY_CONTRACT_DSN" -X -v ON_ERROR_STOP=1 \
+            -f benchmarks/gateway_replay/fixture.sql -f benchmarks/gateway_replay/contract_fixture.sql
+
+      - name: Extract the pinned model for semantic cache tests
+        run: |
+          model_dir="$RUNNER_TEMP/gateway-encoder/model"
+          mkdir -p "$model_dir"
+          docker buildx build --target answer-encoder --output "type=tar,dest=$RUNNER_TEMP/gateway-encoder.tar" logos-gateway
+          for file in model.safetensors vocab.txt; do
+            tar -xOf "$RUNNER_TEMP/gateway-encoder.tar" "model/$file" > "$model_dir/$file"
+          done
+
+      - name: Run gateway tests with the race detector
+        run: |
+          mkdir -p "$RUNNER_TEMP/gateway-coverage"
+          docker run --rm --network host -e LOGOS_GATEWAY_TEST_DSN -e GOTOOLCHAIN=local \
+            -e LOGOS_ANSWER_ENCODER_DIR=/model -v "$RUNNER_TEMP/gateway-encoder/model:/model:ro" \
+            -v "$PWD/logos-gateway:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/gateway-coverage:/coverage" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/coverage/unit.out ./...
+              CGO_ENABLED=0 go build -mod=readonly -cover -covermode=atomic -o /coverage/gateway .
+            '
+
+      - name: Verify gateway process, upstream HTTP and persisted billing contracts
+        run: |
+          python3 benchmarks/gateway_replay/coverage_contract.py \
+            --binary "$RUNNER_TEMP/gateway-coverage/gateway" --coverdir "$RUNNER_TEMP/gateway-coverage/process"
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$RUNNER_TEMP/gateway-coverage:/coverage" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
+            go tool covdata textfmt -i=/coverage/process -o=/coverage/http.out
+
+      - name: Upload gateway coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-coverage
+          path: ${{ runner.temp }}/gateway-coverage/*.out
+          retention-days: 1
+
   test-posix-wrapper:
     name: Test POSIX wrapper (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -304,7 +382,7 @@ jobs:
 
   quality:
     name: SonarQube Cloud Analysis
-    needs: [test, test-node-manager, test-agent, test-webservice, test-ui-export, test-posix-wrapper, test-windows-wrapper]
+    needs: [test, test-node-manager, test-agent, test-webservice, test-gateway, test-ui-export, test-posix-wrapper, test-windows-wrapper]
     # Pull requests from forks and from Dependabot get no repository secrets,
     # so the analysis cannot authenticate there. Dependency updates change no
     # analysed source; the push to main after the merge is analysed as usual.
@@ -337,6 +415,17 @@ jobs:
         with:
           name: agent-coverage
           path: logos-agent
+
+      - name: Download gateway coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gateway-coverage
+          path: logos-gateway/coverage
+
+      - name: Merge Go coverage from native and protocol contract tests
+        run: |
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --out logos-gateway/coverage/gateway.coverage \
+            logos-gateway/coverage/unit.out logos-gateway/coverage/http.out reports/go-dialects.out
 
       - name: Download web service build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

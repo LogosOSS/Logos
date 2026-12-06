@@ -43,8 +43,8 @@ from logos.anthropic_compat import (
 )
 from logos.asyncio_tasks import cancel_and_collect
 from logos.auth import AuthContext, authenticate_api_key, initialize_rate_limits, resolve_log_level
-from logos.batch_api import batch_reconciler_loop, handle_batch_api_request
-from logos.batch_local import local_batch_runner_loop
+from logos.batch_api import handle_batch_api_request
+from logos.batch_local import LOCAL_BATCH_PRIORITY
 from logos.benchmarks.guidellm_runner import (
     BENCHMARK_JOB_HEADER,
     BENCHMARK_PHASE_HEADER,
@@ -80,6 +80,7 @@ from logos.image_generation_tool import image_tool_access_error
 from logos.inference_paths import require_inference_path
 from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
+from logos.local_handoff import constrain_local_deployment
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
 from logos.logosnode_snapshot import resolve_proxy_model_from_deployments
 from logos.middleware import APIPrefixStripperMiddleware
@@ -161,8 +162,6 @@ logger = logging.getLogger("LogosLogger")
 _grpc_server = None
 # Settles batches that finished while nobody polled them (see logos.batch_api),
 # and runs the batches Logos executes itself (see logos.batch_local).
-_batch_reconciler_task = None
-_local_batch_runner_task = None
 _background_tasks: Set[asyncio.Task] = set()
 _benchmark_tasks: Set[asyncio.Task] = set()
 _benchmark_tasks_by_job: dict[int, asyncio.Task] = {}
@@ -753,7 +752,7 @@ async def lifespan(app: FastAPI):
     # abort loudly instead of scheduling around them.
     _assert_no_ollama_typed_providers()
 
-    async with provider_spend.refreshing():
+    async with provider_spend.admission_client():
         # Start Pipeline
         await start_pipeline()
 
@@ -764,15 +763,6 @@ async def lifespan(app: FastAPI):
         _grpc_server.add_insecure_port("[::]:50051")
         await _grpc_server.start()
 
-        # A client may fire a batch and never poll it to completion. Without this
-        # pass its cost would never be booked, so the ledger would understate what
-        # the provider actually charged.
-        global _batch_reconciler_task, _local_batch_runner_task
-        _batch_reconciler_task = asyncio.create_task(batch_reconciler_loop())
-        # Batches Logos runs itself: started here, and picked up again after a
-        # restart that interrupted one mid-file.
-        _local_batch_runner_task = asyncio.create_task(local_batch_runner_loop())
-
         yield
 
     # Shutdown logic: stop every background producer first — cancelling a
@@ -781,10 +771,6 @@ async def lifespan(app: FastAPI):
     # has stopped (the drain is a blocking thread join, so it runs off the
     # event loop; in-flight HTTP requests are already finished by the time
     # the lifespan shutdown runs).
-    for batch_task in (_batch_reconciler_task, _local_batch_runner_task):
-        if batch_task:
-            batch_task.cancel()
-            await asyncio.gather(batch_task, return_exceptions=True)
     if _nightly_scheduler:
         await _nightly_scheduler.stop()
     benchmark_tasks = list(_benchmark_tasks)
@@ -2750,7 +2736,11 @@ async def _execute_proxy_mode(
     if not requested_model_name:
         raise HTTPException(status_code=400, detail="Proxy mode requires 'model' in payload")
 
-    is_internal_benchmark = auth.environment == "model-provider-benchmark" and required_provider_id is not None
+    is_internal_benchmark = (
+        auth.key_type == "internal"
+        and auth.environment == "model-provider-benchmark"
+        and required_provider_id is not None
+    )
     if is_internal_benchmark:
         matching_deployments = [
             deployment for deployment in deployments if deployment["provider_id"] == required_provider_id
@@ -3103,11 +3093,18 @@ def _load_answer_cache_entries(scope: str) -> list[dict]:
 
 
 def _encode_for_answer_reuse(text: str):
-    """Embed ``text`` with the classifier's model, so stored and new questions share one space."""
+    """Embed ``text`` with the classifier's model, so stored and new questions share one space.
+
+    Returns None while the embedding model is loading or unavailable; the
+    answer cache then reports a miss and the request takes the normal path.
+    """
     pipeline = globals().get("_pipeline")
     if pipeline is None:
         raise RuntimeError("the request pipeline is not started")
-    return pipeline.classifier.laura.model.encode(text, normalize_embeddings=True, show_progress_bar=False)
+    model = pipeline.classifier.laura.model
+    if model is None:
+        return None
+    return model.encode(text, normalize_embeddings=True, show_progress_bar=False)
 
 
 def _get_answer_cache() -> AnswerCache:
@@ -3200,8 +3197,7 @@ def _may_answer_from_cache(
 ) -> bool:
     """Whether a stored answer may stand in for this request's normal path.
 
-    A request pinned to one provider is an internal benchmark and must reach
-    that provider. A request naming a model may only be answered if the key
+    A request pinned to a worker must reach that worker. A request naming a model may only be answered if the key
     may use that model: the normal path checks this in proxy mode and rejects
     it with a 404, and a cached answer must not skip that check. Any failure
     here counts as "no", so the normal path decides.
@@ -3772,10 +3768,9 @@ async def handle_sync_request(path: str, request: Request):
             _live_streams.start(request_id, prompt_tokens=estimate_prompt_tokens(body), prompt_estimated=True)
 
             required_provider_id = _benchmark_provider_affinity(headers, body, raw_deployments)
-            if required_provider_id is not None:
-                raw_deployments = [
-                    deployment for deployment in raw_deployments if deployment["provider_id"] == required_provider_id
-                ]
+            raw_deployments, required_provider_id = constrain_local_deployment(
+                headers, raw_deployments, required_provider_id
+            )
             with perf_trace.phase(request_id, "setup.filter_logosnode"):
                 deployments = await _filter_logosnode_deployments(raw_deployments, payload=body)
         except HTTPException as e:
@@ -3894,6 +3889,11 @@ async def auth_parse_log(request: Request, use_profile_auth: bool = False, reque
     client_ip = get_client_ip(request)
     with perf_trace.phase(request_id, "auth.api_key"):
         auth = authenticate_api_key(headers, client_ip=client_ip) if use_profile_auth else None
+        priority_signature = headers.pop("x-logos-internal-batch-priority", "")
+        if priority_signature and auth and _INTERNAL_SECRET:
+            expected = hmac.digest(_INTERNAL_SECRET.encode(), f"batch-low:{auth.api_key_id}".encode(), "sha256").hex()
+            if hmac.compare_digest(priority_signature.encode(), expected.encode()):
+                auth.default_priority = LOCAL_BATCH_PRIORITY
 
     # OpenAI-compatible audio uploads use multipart/form-data. Other inference
     # operations retain the existing JSON request contract.
@@ -4129,7 +4129,15 @@ async def execute_proxy_job(
                 # Deployment rows are permission data — read fresh in this
                 # session, never from the ref cache .
                 raw_deployments, allowed_models = request_setup(headers, auth.api_key_id, db=db)
+            benchmark_provider = _benchmark_provider_affinity(headers, json_data, raw_deployments)
+            raw_deployments, required_provider_id = constrain_local_deployment(
+                headers, raw_deployments, benchmark_provider
+            )
             deployments = await _filter_logosnode_deployments(raw_deployments, payload=json_data)
+        except HTTPException as err:
+            _record_log_failure(log_id, request_id, str(err.detail), result_status="error")
+            _, error_body = coerce_upstream_error(err.status_code, {"error": str(err.detail)})
+            return {"status_code": err.status_code, "data": error_body}
         except PermissionError as e:
             _record_log_failure(log_id, request_id, str(e), result_status="error")
             _, err_body = coerce_upstream_error(401, {"error": str(e)})
@@ -4160,6 +4168,7 @@ async def execute_proxy_job(
             log_id=log_id,
             is_async_job=True,
             request_id=request_id,
+            required_provider_id=required_provider_id,
         )
     finally:
         # A job never streams, so nothing here hands the entry on: every way

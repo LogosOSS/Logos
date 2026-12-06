@@ -160,15 +160,6 @@ class GatewayCloudBillingEndToEndTest {
     }
 
     @Test
-    void nightlyProposalPassesThroughTheInternalBearerSecurityChain() throws Exception {
-        mvc.perform(post(NightlyProposalController.PATH).contentType("application/json").content("{}"))
-            .andExpect(MockMvcResultMatchers.status().isUnauthorized());
-        mvc.perform(post(NightlyProposalController.PATH).contentType("application/json").content("{}")
-                .header("Authorization", "Bearer local-spend-test-secret"))
-            .andExpect(MockMvcResultMatchers.status().isBadRequest());
-    }
-
-    @Test
     void softCapUsesExistingFinalizedCostsAndLetsAnAdmittedRequestFinish() throws Exception {
         Fixture f = seedPricedDeployment();
         String modelName = "fixture-model-for-provider-cap";

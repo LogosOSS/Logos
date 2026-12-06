@@ -60,6 +60,188 @@ def test_inventory_limits():
         InventoryInput(**inventory(extra_field=1))
 
 
+def container(**extra):
+    return {"name": "db", "image_id": IMAGE, **extra}
+
+
+def port(host_port=5432, **extra):
+    return {"container_port": 5432, "host_port": host_port, **extra}
+
+
+def test_exposure_is_optional_and_unreported_differs_from_none():
+    plain = InventoryInput(**inventory([host(containers=[container()])])).hosts[0]
+    assert plain.firewall is None
+    assert (plain.containers[0].published_ports, plain.containers[0].networks) == (None, None)
+    reported = InventoryInput(**inventory([host(containers=[container(published_ports=[], networks=[])])]))
+    assert (reported.hosts[0].containers[0].published_ports, reported.hosts[0].containers[0].networks) == ([], [])
+
+
+def test_omitted_firewall_rules_are_unknown_and_differ_from_none():
+    unknown = InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny"})]))
+    assert unknown.hosts[0].firewall.rules is None
+    assert unknown.hosts[0].firewall.model_dump()["rules"] is None
+    empty = InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny", "rules": []})]))
+    assert empty.hosts[0].firewall.rules == []
+
+
+def test_published_ports_and_networks_are_normalised():
+    ports = [
+        port(8443, host_ip="0:0::0", protocol="udp"),
+        port(80, host_ip=""),
+        port(80, host_ip=""),
+        port(8443, host_ip="::"),
+    ]
+    parsed = (
+        InventoryInput(
+            **inventory([host(containers=[container(published_ports=ports, networks=["web", "app_default", "web"])])])
+        )
+        .hosts[0]
+        .containers[0]
+    )
+    assert [(p.host_port, p.protocol, p.host_ip) for p in parsed.published_ports] == [
+        (80, "tcp", None),
+        (8443, "tcp", "::"),
+        (8443, "udp", "::"),
+    ]
+    assert parsed.networks == ["app_default", "web"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"published_ports": [port(0)]},
+        {"published_ports": [port(host_ip="localhost")]},
+        {"published_ports": [port(protocol="icmp")]},
+        {"published_ports": [port(i) for i in range(1, 102)]},
+        {"networks": [""]},
+        {"networks": [f"n{i}" for i in range(21)]},
+    ],
+)
+def test_invalid_container_exposure_is_rejected(extra):
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(containers=[container(**extra)])]))
+
+
+def test_firewall_rules_are_validated_and_sources_normalised():
+    rules = [
+        {"action": "allow", "protocol": "tcp", "port": "443"},
+        {"action": "allow", "port": "8000:8010", "source": "192.0.2.7/24"},
+        {"action": "deny", "source": "2001:db8::1/32"},
+    ]
+    firewall = (
+        InventoryInput(**inventory([host(firewall={"active": True, "default_incoming": "deny", "rules": rules})]))
+        .hosts[0]
+        .firewall
+    )
+    assert [(r.action, r.protocol, r.port, r.source) for r in firewall.rules] == [
+        ("allow", "tcp", "443", "any"),
+        ("allow", "any", "8000:8010", "192.0.2.0/24"),
+        ("deny", "any", None, "2001:db8::/32"),
+    ]
+    assert firewall.filters_published_ports is None
+    for rule in (
+        {"action": "allow", "port": "443:80"},
+        {"action": "allow", "port": "70000"},
+        {"action": "allow", "port": "http"},
+        {"action": "allow", "source": "everywhere"},
+        {"action": "accept"},
+    ):
+        with pytest.raises(ValidationError):
+            InventoryInput(**inventory([host(firewall={"active": True, "rules": [rule]})]))
+
+
+def test_route_rules_and_the_routed_default_are_validated():
+    rules = [
+        {"action": "allow", "protocol": "tcp", "port": "22"},
+        {"direction": "route", "action": "allow", "protocol": "tcp", "port": "443"},
+        {"direction": "route", "action": "allow", "source": "10.0.0.0/8"},
+    ]
+    firewall = (
+        InventoryInput(
+            **inventory(
+                [
+                    host(
+                        firewall={
+                            "active": True,
+                            "filters_published_ports": True,
+                            "default_routed": "deny",
+                            "rules": rules,
+                        }
+                    )
+                ]
+            )
+        )
+        .hosts[0]
+        .firewall
+    )
+    assert [(r.direction, r.port, r.source) for r in firewall.rules] == [
+        ("in", "22", "any"),
+        ("route", "443", "any"),
+        ("route", None, "10.0.0.0/8"),
+    ]
+    assert firewall.default_routed == "deny"
+    assert InventoryInput(**inventory([host(firewall={"active": True})])).hosts[0].firewall.default_routed is None
+    for bad in ({"rules": [{"direction": "out", "action": "allow"}]}, {"default_routed": "limit"}):
+        with pytest.raises(ValidationError):
+            InventoryInput(**inventory([host(firewall={"active": True, **bad})]))
+
+
+def test_route_rule_destinations_are_validated_and_normalised():
+    rules = [
+        {"direction": "route", "action": "allow", "port": "80", "destination": "172.18.0.5"},
+        {"direction": "route", "action": "allow", "port": "80"},
+    ]
+    firewall = InventoryInput(**inventory([host(firewall={"active": True, "rules": rules})])).hosts[0].firewall
+    assert [r.destination for r in firewall.rules] == ["172.18.0.5/32", "any"]
+    with pytest.raises(ValidationError):
+        InventoryInput(
+            **inventory([host(firewall={"active": True, "rules": [{"action": "allow", "destination": "web"}]})])
+        )
+
+
+def test_the_rule_limit_covers_both_directions():
+    from app.security_fleet_models import MAX_FIREWALL_RULES
+
+    half = MAX_FIREWALL_RULES // 2
+    rules = [{"action": "allow", "port": "22"}] * half + [{"direction": "route", "action": "allow"}] * half
+    InventoryInput(**inventory([host(firewall={"active": True, "rules": rules})]))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(firewall={"active": True, "rules": rules + [rules[-1]]})]))
+
+
+def test_host_facts_keep_route_rules_in_order_with_their_direction():
+    from app.security_fleet import _facts
+
+    rules = [{"direction": "route", "action": "allow", "port": "443"}, {"action": "allow", "port": "22"}]
+    reported = InventoryInput(
+        **inventory([host(firewall={"active": True, "default_routed": "deny", "rules": rules})])
+    ).hosts[0]
+    firewall = _facts(reported)["firewall"]
+    assert firewall["default_routed"] == "deny"
+    assert [(r["direction"], r["port"]) for r in firewall["rules"]] == [("route", "443"), ("in", "22")]
+
+
+def test_network_evidence_lists_other_peers_and_caps_them():
+    from app.security_fleet import MAX_PEERS, _network_evidence
+
+    members = {("h", "app"): ["db", "web"], ("h", "big"): [f"c{i:02}" for i in range(MAX_PEERS + 3)]}
+    assert _network_evidence("h", "db", "app", members, {}) == {"name": "app", "peers": ["web"]}
+    assert _network_evidence("h", "db", "other", members, {}) == {"name": "other", "peers": []}
+    assert _network_evidence("h", "db", "host", members, {}) == {"name": "host"}
+    big = _network_evidence("h", "c00", "big", members, {})
+    assert len(big["peers"]) == MAX_PEERS and big["more_peers"] == 2 and "c00" not in big["peers"]
+
+
+def test_network_evidence_counts_containers_with_unknown_networks():
+    from app.security_fleet import _network_evidence
+
+    members = {("h", "app"): ["db"]}
+    unknown = {"h": 2, "other": 5}
+    assert _network_evidence("h", "db", "app", members, unknown) == {"name": "app", "peers": [], "unknown_peers": 2}
+    assert _network_evidence("h", "db", "host", members, unknown) == {"name": "host"}
+    assert _network_evidence("h", "db", "app", members, {"h": 0}) == {"name": "app", "peers": []}
+
+
 async def post(path, headers=None, content=b"{}"):
     import httpx
     from app import main
@@ -154,6 +336,35 @@ def test_fingerprint_is_order_independent():
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
 
 
+def test_fingerprint_changes_with_a_rule_direction_or_the_routed_default():
+    def evidence(rule_direction="in", default_routed=None):
+        firewall = {
+            "active": True,
+            "default_routed": default_routed,
+            "rules": [{"direction": rule_direction, "action": "allow", "port": "443"}],
+        }
+        return {"subjects": [{"hosts": [{"key": "a.example.org", "firewall": firewall}]}]}
+
+    base = evidence_fingerprint(evidence())
+    assert evidence_fingerprint(evidence(rule_direction="route")) != base
+    assert evidence_fingerprint(evidence(default_routed="deny")) != base
+
+
+def test_fingerprint_keeps_firewall_rule_order_only():
+    deny = {"action": "deny", "protocol": "tcp", "port": "5432", "source": "any"}
+    allow = {"action": "allow", "protocol": "any", "port": None, "source": "any"}
+    containers = [{"name": "app-db-1"}, {"name": "app-web-1"}]
+
+    def evidence(rules, items):
+        firewall = {"active": True, "default_incoming": "deny", "rules": rules}
+        return {"subjects": [{"hosts": [{"key": "a.example.org", "firewall": firewall, "containers": items}]}]}
+
+    fingerprint = evidence_fingerprint(evidence([deny, allow], containers))
+    assert evidence_fingerprint(evidence([deny, allow], containers[::-1])) == fingerprint
+    assert evidence_fingerprint(evidence([allow, deny], containers)) != fingerprint
+    assert evidence_fingerprint(evidence(None, containers)) != evidence_fingerprint(evidence([], containers))
+
+
 def test_fingerprint_ignores_the_advisory_description_but_not_the_title():
     evidence = {"advisory_id": "CVE-2026-1234", "advisory": {"title": "Overflow", "description": "Old text."}}
     fingerprint = evidence_fingerprint(evidence)
@@ -201,7 +412,16 @@ async def test_fleet_views_reject_non_logos_admins(role, monkeypatch):
     monkeypatch.setattr(auth, "current_principal", non_admin)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
-            for path in ["/security/fleet", "/security/fleet/hosts/a.example.org", "/security/fleet/summary"]:
+            for path in [
+                "/security/fleet",
+                "/security/fleet/hosts/a.example.org",
+                "/security/fleet/summary",
+                "/security/fleet/notes",
+            ]:
                 assert (await client.get(path)).status_code == 403, path
+            note = {"host": "a.example.org", "fact": "The database publishes no port at all."}
+            assert (await client.post("/security/fleet/notes", json=note)).status_code == 403
+            assert (await client.put("/security/fleet/notes/1", json=note)).status_code == 403
+            assert (await client.delete("/security/fleet/notes/1")).status_code == 403
     finally:
         main.app.dependency_overrides.clear()

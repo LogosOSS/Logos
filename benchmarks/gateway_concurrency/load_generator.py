@@ -1,33 +1,19 @@
 """Concurrency-ramp leg: how many held-open streaming requests the gateway
 tolerates, where the limit comes from, and its behaviour at the limit.
 
-Ramps concurrency in steps; each step fires ``n`` streaming
-``POST /v1/chat/completions`` requests at once (``asyncio.gather``) while the
-fake upstream pins its completions open, samples peak
-``StreamingResponseBody`` occupancy on every webservice replica, then
-releases the hold and waits for all of them to finish or fail.
-
-The hold is what makes the step a concurrency measurement: the fake
-upstream's completion lasts about a second, so an unsynchronised wave lets
-early streams close before the last ones are admitted, and its size would
-say nothing about how much the gateway held at once. The hold lives in the
-upstream; the count lives in each webservice
-(``GatewayRelayOccupancy`` around the relay task itself). Counting at the
-upstream over-counts: ``GatewayCloudForwarder.forward()`` opens the
-upstream response before ``StreamingResponseBody`` runs, so bytes can sit
-buffered in the socket without an executor slot. Each step therefore
-reports ``peak_concurrent_relays`` — sum of per-replica peaks — next to
-``n``.
+Each step fires a wave of streaming chat completions. The fake provider holds
+the streams open after their first chunk. Each Go gateway counts attached
+downstream relays from the arrival of provider headers until the client
+disconnects or the response completes. The load generator samples those
+counters before releasing the provider and records the sum of replica peaks.
 Stops a fixed number of steps after the first one whose failure rate crosses
 the threshold — far enough to see *how* it degrades (graceful backpressure
 vs. hangs/crashes), not so far that a runaway client outlives the point of
 the test.
 
-Response callbacks use a virtual thread per task. An optional gateway
-in-flight limit bounds request/provider I/O, including detached usage drains.
-Zero disables this limit; measurement steps remain finite.
-Report that live limit when available; environment/default fallback is labeled
-explicitly. Background executor pool settings do not bound response concurrency.
+The gateway handles requests in goroutines. Its optional in-flight limit
+also covers detached provider drains. Zero disables the limit. Live replica
+statistics supply the configured limits when available.
 With a positive limit, the ramp reaches 1.5x the aggregate configured limit.
 Without a limit, it measures 8, 64, 256, 512 and 1024 held responses.
 
@@ -84,7 +70,7 @@ def _replica_count() -> int:
     if override:
         return max(1, int(override))
     try:
-        return len(gw.webservice_containers()) or 1
+        return len(gw.gateway_containers()) or 1
     except Exception:  # noqa: BLE001 — docker absent, not the local stack, ...
         return 1
 
@@ -123,11 +109,8 @@ async def _run_step(
 ) -> Dict[str, Any]:
     """One ramp step: hold upstream, fire ``n``, sample gateway relay peak.
 
-    Occupancy is counted inside each webservice around the
-    ``StreamingResponseBody`` callback — the Spring task-executor slot itself.
-    The upstream only pins completions open; counting there would include
-    connections whose first bytes are still buffered before any relay task
-    starts.
+    Each replica counts its own downstream relays while the fake provider
+    holds the completions open.
     """
     await asyncio.to_thread(gw.reset_gateway_relay_stats)
     await gw.arm_upstream_step(client, hold_timeout_s)
@@ -180,7 +163,7 @@ def _configured_ceiling(replicas: int) -> Dict[str, Any]:
     except Exception:  # noqa: BLE001 — remote/non-compose target
         entries = []
     if len(entries) == replicas and all(
-        r.get("executor_kind") == "virtual-per-task" and "limit" in r and int(r["limit"]) >= 0 for r in entries
+        r.get("executor_kind") == "goroutine" and "limit" in r and int(r["limit"]) >= 0 for r in entries
     ):
         limits = [int(r["limit"]) for r in entries]
         source = "live gateway stats"
@@ -191,7 +174,7 @@ def _configured_ceiling(replicas: int) -> Dict[str, Any]:
         limits = [limit] * replicas
         source = "environment/default fallback; verify against running replicas"
     return {
-        "executor_kind": "virtual-per-task",
+        "executor_kind": "goroutine",
         "gateway_max_in_flight_per_replica": limits,
         "configured_admission_ceiling": None if 0 in limits else sum(limits),
         "replicas": replicas,
@@ -250,10 +233,7 @@ async def run() -> Dict[str, Any]:
     return {
         "steps": step_results,
         "onset_concurrency": onset_concurrency,
-        # The headline number: StreamingResponseBody tasks the gateway
-        # replicas had open at the same time, counted around the relay task
-        # itself. onset_concurrency is the size of the wave that first broke,
-        # only an upper bound on that.
+        # Largest sum of per-replica relay peaks in a held-open step.
         "max_concurrent_relays": peak_held,
         "hold_timeout_s": hold_timeout_s,
         "fail_threshold": fail_threshold,

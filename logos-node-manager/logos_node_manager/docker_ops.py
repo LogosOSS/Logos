@@ -351,18 +351,23 @@ class ProjectDocker(Docker):
             args += ["--scale", f"{self._settings.scale_service}={replicas}"]
         return self._runner.run(self._compose(*args), timeout_s=self._settings.swap_timeout_s, env=self._tag_env(tag))
 
-    def replicas(self) -> int:
-        """How many copies of the scaled service the ``.env`` file asks for. One if it is missing or not a number."""
-        raw = read_env_value(self._settings.env_file, self._settings.replicas_variable)
+    def replicas(self, service: str | None = None) -> int:
+        """Expected number of running copies of a core Compose service."""
+        variable = self._settings.replicas_variable
+        if service is not None and service != self._settings.scale_service:
+            if service != "logos-gateway":
+                return 1
+            variable = "LOGOS_GATEWAY_REPLICAS"
+        raw = read_env_value(self._settings.env_file, variable)
         if raw is None or not raw.strip():
             return 1
         try:
             count = int(raw.strip())
         except ValueError:
-            logger.warning("%s is not a whole number; using 1", self._settings.replicas_variable)
+            logger.warning("%s is not a whole number; using 1", variable)
             return 1
         if count < 1:
-            logger.warning("%s must be at least 1; using 1", self._settings.replicas_variable)
+            logger.warning("%s must be at least 1; using 1", variable)
             return 1
         return count
 

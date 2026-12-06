@@ -1,6 +1,5 @@
 package de.tum.cit.aet.logos.logoswebservice.auth;
 
-import de.tum.cit.aet.logos.logoswebservice.gateway.NightlyProposalController;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
@@ -13,7 +12,6 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import de.tum.cit.aet.logos.logoswebservice.common.RequestTiming;
-import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayRelayCleanup;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -22,7 +20,6 @@ public class WebConfig implements WebMvcConfigurer {
 
     private final JwtAuthInterceptor jwtAuthInterceptor;
     private final AsyncTaskExecutor gatewayResponseExecutor;
-    private final GatewayRelayCleanup relayCleanup = new GatewayRelayCleanup();
 
     public WebConfig(
             JwtAuthInterceptor jwtAuthInterceptor,
@@ -33,8 +30,6 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(relayCleanup)
-            .addPathPatterns("/v1", "/v1/**", "/openai", "/openai/**", "/jobs", "/jobs/**");
         registry.addInterceptor(jwtAuthInterceptor)
             // get_model_health and models_discovered authenticate API key /
             // internal secret in their controllers, not a JWT. The inference
@@ -42,7 +37,7 @@ public class WebConfig implements WebMvcConfigurer {
             .excludePathPatterns(
                 "/error", "/info", "/public/stats", "/ws/**",
                 "/logosdb/get_model_health", "/internal/models_discovered",
-                "/internal/notifications", "/internal/provider-spend/status", NightlyProposalController.PATH,
+                "/internal/notifications", "/internal/provider-spend/status",
                 "/internal/gateway_relay_stats", "/internal/gateway_relay_stats/**",
                 // The deployers of the hosts authenticate with their own key in the controller.
                 "/deployments/deployer/**",
@@ -60,9 +55,6 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void configureAsyncSupport(AsyncSupportConfigurer configurer) {
-        // A cloud relay's upstream reader starts before the relay task runs;
-        // this closes it however the async request ends.
-        configurer.registerCallableInterceptors(relayCleanup);
         configurer.setTaskExecutor(gatewayResponseExecutor);
     }
 

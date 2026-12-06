@@ -22,6 +22,7 @@ on:
       - ".dockerignore"
       - "logos-webservice/src/main/resources/liquibase/**"
       - "benchmarks/residency_simulation/**"
+      - "benchmarks/aisim/**"
       - ".github/workflows/logos_benchmark-simulation.yml"
 
 concurrency:
@@ -72,8 +73,35 @@ jobs:
           overwrite: true
           retention-days: 30
 
+  build-aisim-lane:
+    name: Build AISim lane scheduler
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          persist-credentials: false
+
+      - name: Test and export the lane scheduler
+        run: |
+          docker build --output "type=local,dest=$RUNNER_TEMP/aisim-lane" benchmarks/aisim
+          cd "$RUNNER_TEMP/aisim-lane"
+          sha256sum logos-aisim-lane > logos-aisim-lane.sha256
+
+      - name: Upload run-local lane scheduler
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sim-aisim-lane
+          path: ${{ runner.temp }}/aisim-lane
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   simulate:
-    needs: build-migration-image
+    needs: [build-migration-image, build-aisim-lane]
     name: Simulate (${{ matrix.residency_policy }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -150,6 +178,7 @@ jobs:
         # it must never substitute for the integrated junit.xml gate.
         run: |
           .venv/bin/python -m pytest \
+            tests/gpu/test_aisim_lane.py tests/gpu/test_performance_benchmark.py \
             tests/gpu/test_benchmark_topology.py tests/gpu/test_simulation_migration_image.py \
             -v --timeout=120 \
             --junitxml="../benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}/junit-gpu.xml"
@@ -210,13 +239,27 @@ jobs:
             --junit "../benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}/junit.xml"
         working-directory: e2e
 
+      - name: Download run-local lane scheduler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sim-aisim-lane
+          path: ${{ runner.temp }}/aisim-lane
+
+      - name: Verify lane scheduler
+        run: |
+          cd "$RUNNER_TEMP/aisim-lane"
+          sha256sum --check logos-aisim-lane.sha256
+          chmod +x logos-aisim-lane
+
       - name: Run short synthetic performance comparison
+        env:
+          E2E_AISIM_LANE_BINARY: ${{ runner.temp }}/aisim-lane/logos-aisim-lane
         run: |
           export E2E_PERF_IMAGE_PROJECT="$E2E_COMPOSE_PROJECT"
           .venv/bin/python -m harness.stack.compose down --benchmark-topology
           .venv/bin/python -m harness.stack.run_performance_benchmark \
             --project "logos-e2e-perf-ci-${{ matrix.residency_policy }}" \
-            --policy "${{ matrix.residency_policy }}" --seed 42 \
+            --policy "${{ matrix.residency_policy }}" --seed "$GITHUB_RUN_ID" \
             --requests-per-pattern 25 \
             --out "../benchmarks/residency_simulation/reports/${{ matrix.residency_policy }}/performance.json"
           .venv/bin/python ../benchmarks/residency_simulation/attach_performance.py \
@@ -260,7 +303,7 @@ jobs:
   # a write token while executing pull-request Python.
   aggregate:
     name: Aggregate and render
-    needs: [build-migration-image, simulate]
+    needs: [build-migration-image, build-aisim-lane, simulate]
     if: always()
     outputs:
       comment-uploaded: ${{ steps.upload_comment.outcome == 'success' }}
@@ -287,7 +330,7 @@ jobs:
         id: download
         # Failed full reruns may still have report artifacts from an earlier
         # attempt. Never use them when the migration image builder failed.
-        if: needs.build-migration-image.result == 'success'
+        if: needs.build-migration-image.result == 'success' && needs.build-aisim-lane.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -333,12 +376,13 @@ jobs:
           LOGOS_BENCH_PR_COMMENT_DRY_RUN: "1"
           LOGOS_SIM_REQUIRE_PERFORMANCE: "1"
           SIM_MIGRATION_BUILD_RESULT: ${{ needs.build-migration-image.result }}
+          AISIM_BUILD_RESULT: ${{ needs.build-aisim-lane.result }}
         run: |
           set +e
           mkdir -p benchmarks/residency_simulation/reports
           OUT=benchmarks/residency_simulation/reports/comment.md
           : > "$OUT"
-          if [ "$SIM_MIGRATION_BUILD_RESULT" = success ]; then
+          if [ "$SIM_MIGRATION_BUILD_RESULT" = success ] && [ "$AISIM_BUILD_RESULT" = success ]; then
             python benchmarks/residency_simulation/pr_comment.py > "$OUT"
             code=$?
           else
@@ -361,7 +405,9 @@ jobs:
               echo "## ❌ FAIL — GPU-less residency simulation (functional)"
               echo
               if [ "$SIM_MIGRATION_BUILD_RESULT" != success ]; then
-                echo "The migration image did not build; the simulation matrix did not run."
+                echo "The migration image build failed."
+              elif [ "$AISIM_BUILD_RESULT" != success ]; then
+                echo "The AISim lane scheduler build failed."
               else
                 echo "Simulation report missing (startup or artifact failure). **Times are not GPU performance.**"
               fi
@@ -373,6 +419,7 @@ jobs:
             code=1
           fi
           echo "gate_exit=$code" >> "$GITHUB_OUTPUT"
+          cat "$OUT" >> "$GITHUB_STEP_SUMMARY"
           echo "$code" > benchmarks/residency_simulation/reports/gate_exit.txt
           exit 0
 

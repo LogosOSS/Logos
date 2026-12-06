@@ -64,6 +64,20 @@ def test_replicas_come_from_the_env_file_and_default_to_one(settings, tmp_path, 
     assert docker.replicas() == expected
 
 
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [("", 1), ("LOGOS_GATEWAY_REPLICAS=2", 2), ("LOGOS_GATEWAY_REPLICAS=", 1)],
+)
+def test_gateway_and_webservice_replicas_are_independent(settings, tmp_path, extra, expected):
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"LOGOS_WEBSERVICE_REPLICAS=3\n{extra}\n", encoding="utf-8")
+    docker, _ = project_with(settings, env_file=env_file)
+
+    assert docker.replicas("logos-gateway") == expected
+    assert docker.replicas("logos-webservice") == 3
+    assert docker.replicas("logos-db") == 1
+
+
 def test_services_are_the_lines_of_compose_config(settings):
     docker, runner = project_with(settings, ok("logos-webservice\n\nlogos-ui\n"))
 

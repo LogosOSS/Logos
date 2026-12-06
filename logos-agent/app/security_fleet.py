@@ -10,7 +10,7 @@ from typing import Any, Literal
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from . import db
+from . import db, security_fleet_notes
 from .config import SEVERITY_NAMES, settings
 from .security_fleet_models import AnswerInput, FleetHost, InventoryInput, OverrideInput
 
@@ -48,12 +48,21 @@ class BodyLimitMiddleware:
 
 
 def _facts(host: FleetHost) -> dict[str, Any]:
-    return {
+    facts = {
         "os": host.os.model_dump() if host.os else None,
         "kernel": host.kernel,
         "packages": host.packages,
         "docker": host.docker.model_dump() if host.docker else None,
     }
+    # Present only when reported, so hosts of a source without firewall facts stay unchanged.
+    if host.firewall is not None:
+        facts["firewall"] = host.firewall.model_dump()
+    return facts
+
+
+def _json_or_null(value: Any) -> str | None:
+    """JSON text, or None for SQL NULL: an unreported value must not become a JSON null."""
+    return None if value is None else json.dumps(value)
 
 
 def _by_name(row: dict) -> str:
@@ -70,6 +79,8 @@ def _container_rows(host: FleetHost) -> list[dict[str, Any]]:
                 "repo_digests": c.repo_digests,
                 "compose_project": c.compose_project,
                 "compose_service": c.compose_service,
+                "published_ports": (None if c.published_ports is None else [p.model_dump() for p in c.published_ports]),
+                "networks": c.networks,
             }
             for c in host.containers
         ),
@@ -119,7 +130,8 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
         for row in (
             (
                 await conn.execute(
-                    text("""SELECT host_key, name, image_id, image_ref, repo_digests, compose_project, compose_service
+                    text("""SELECT host_key, name, image_id, image_ref, repo_digests, compose_project, compose_service,
+                                   published_ports, networks
                             FROM security_fleet_containers WHERE host_key = ANY(:keys)"""),
                     {"keys": keys},
                 )
@@ -184,10 +196,20 @@ async def ingest_inventory(body: InventoryInput, by: str) -> dict:
             if containers:
                 await conn.execute(
                     text("""INSERT INTO security_fleet_containers (host_key, name, image_id, image_ref, repo_digests,
-                                compose_project, compose_service)
+                                compose_project, compose_service, published_ports, networks)
                             VALUES (:host_key, :name, :image_id, :image_ref, CAST(:repo_digests AS jsonb),
-                                :compose_project, :compose_service)"""),
-                    [{**c, "host_key": host.key, "repo_digests": json.dumps(c["repo_digests"])} for c in containers],
+                                :compose_project, :compose_service, CAST(:published_ports AS jsonb),
+                                CAST(:networks AS jsonb))"""),
+                    [
+                        {
+                            **c,
+                            "host_key": host.key,
+                            "repo_digests": json.dumps(c["repo_digests"]),
+                            "published_ports": _json_or_null(c["published_ports"]),
+                            "networks": _json_or_null(c["networks"]),
+                        }
+                        for c in containers
+                    ],
                 )
 
         removed = 0
@@ -441,17 +463,29 @@ def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _canonical(value: Any) -> Any:
-    """The value with every list sorted by its items' canonical JSON."""
+def _canonical(value: Any, key: str | None = None) -> Any:
+    """The value with every list sorted by its items' canonical JSON, except firewall rules.
+
+    A firewall applies the first rule that matches, so swapping two overlapping rules can open a
+    port: the order of `firewall.rules` is evidence and is kept.
+    """
     if isinstance(value, dict):
-        return {k: _canonical(v) for k, v in value.items()}
+        return {
+            k: (
+                [_canonical(rule) for rule in v]
+                if key == "firewall" and k == "rules" and isinstance(v, list)
+                else _canonical(v, k)
+            )
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return sorted((_canonical(v) for v in value), key=_canonical_json)
     return value
 
 
 def evidence_fingerprint(evidence: dict) -> str:
-    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count.
+    """SHA-256 of the canonical JSON of the evidence; the order of list items does not count, except
+    for firewall rules.
 
     The advisory description is left out: Trivy database updates reword it often, and a new
     wording alone must not queue every pair again or clear its override. The session task
@@ -483,7 +517,7 @@ def _answers(stored: list | None) -> list[dict]:
 
 
 def _host_evidence(row) -> dict:
-    return {
+    host = {
         "key": row["key"],
         "kind": row["kind"],
         "groups": row["groups"],
@@ -491,10 +525,54 @@ def _host_evidence(row) -> dict:
         "kernel": row["kernel"],
         "containers": [],
     }
+    # Exposure keys appear only when reported, so evidence without them keeps its fingerprint.
+    if row["firewall"] is not None:
+        host["firewall"] = row["firewall"]
+    return host
 
 
 HOST_EVIDENCE_COLUMNS = """h.key, h.kind, h.groups, h.facts->'os'->>'id' AS os_id,
-    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel"""
+    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel, h.facts->'firewall' AS firewall"""
+
+# Networks whose members are not peers: the host's own network stack, and no network at all.
+UNSHARED_NETWORKS = ("host", "none")
+MAX_PEERS = 20
+
+
+def _network_evidence(
+    host: str, container: str, network: str, members: dict[tuple[str, str], list[str]], unknown: dict[str, int]
+) -> dict:
+    """A network of a container, with the other containers of its host on it (at most `MAX_PEERS`).
+
+    `unknown_peers` counts the host's containers whose networks were not reported: any of them may
+    be on this network, so the peer list is incomplete whenever it is present.
+    """
+    entry: dict[str, Any] = {"name": network}
+    if network in UNSHARED_NETWORKS:
+        return entry
+    peers = [name for name in members.get((host, network), []) if name != container]
+    entry["peers"] = peers[:MAX_PEERS]
+    if len(peers) > MAX_PEERS:
+        entry["more_peers"] = len(peers) - MAX_PEERS
+    if unknown.get(host):
+        entry["unknown_peers"] = unknown[host]
+    return entry
+
+
+def _container_evidence(row, members: dict[tuple[str, str], list[str]], unknown: dict[str, int]) -> dict:
+    container = {
+        "name": row["name"],
+        "image_ref": row["image_ref"],
+        "compose_project": row["compose_project"],
+        "compose_service": row["compose_service"],
+    }
+    if row["published_ports"] is not None:
+        container["published_ports"] = row["published_ports"]
+    if row["networks"] is not None:
+        container["networks"] = [
+            _network_evidence(row["key"], row["name"], network, members, unknown) for network in row["networks"]
+        ]
+    return container
 
 
 async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> dict[PairKey, dict]:
@@ -519,12 +597,11 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
     hosts = sorted({f["subject_key"] for f in findings if f["subject_kind"] == "host"})
     advisories = sorted({k[0] for k in keys})
 
-    image_hosts: dict[str, dict[str, dict]] = {}
-    for row in (
+    container_rows = (
         (
             await conn.execute(
                 text(f"""SELECT c.image_id, c.name, c.image_ref, c.compose_project, c.compose_service,
-                                {HOST_EVIDENCE_COLUMNS}
+                                c.published_ports, c.networks, {HOST_EVIDENCE_COLUMNS}
                          FROM security_fleet_containers c
                          JOIN security_fleet_hosts h ON h.key = c.host_key AND h.removed_at IS NULL
                          WHERE c.image_id = ANY(:images)"""),
@@ -533,16 +610,22 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
         )
         .mappings()
         .all()
+    )
+    members: dict[tuple[str, str], list[str]] = {}
+    unknown: dict[str, int] = {}
+    for row in await conn.execute(
+        text("""SELECT host_key, name, networks FROM security_fleet_containers
+                WHERE host_key = ANY(:hosts) ORDER BY host_key, name"""),
+        {"hosts": sorted({row["key"] for row in container_rows if row["networks"]})},
     ):
+        if row.networks is None:
+            unknown[row.host_key] = unknown.get(row.host_key, 0) + 1
+        for network in row.networks or ():
+            members.setdefault((row.host_key, network), []).append(row.name)
+    image_hosts: dict[str, dict[str, dict]] = {}
+    for row in container_rows:
         entry = image_hosts.setdefault(row["image_id"], {}).setdefault(row["key"], _host_evidence(row))
-        entry["containers"].append(
-            {
-                "name": row["name"],
-                "image_ref": row["image_ref"],
-                "compose_project": row["compose_project"],
-                "compose_service": row["compose_service"],
-            }
-        )
+        entry["containers"].append(_container_evidence(row, members, unknown))
     host_facts = {
         row["key"]: _host_evidence(row)
         for row in (
@@ -599,6 +682,7 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
             {"target": f["target"], "fixed_version": f["fixed_version"], "severity": f["severity"]}
         )
 
+    matcher = security_fleet_notes.Matcher(await security_fleet_notes.stored(conn))
     evidence = {}
     for key in keys:
         listed = sorted(subjects[key].values(), key=lambda s: (s["kind"], s["key"]))
@@ -613,6 +697,10 @@ async def _evidence(conn, keys: list[PairKey], answers: dict[PairKey, list]) -> 
             "subjects": listed,
             "answers": _answers(answers.get(key)),
         }
+        # Present only when a note matches, so a pair without notes keeps its fingerprint.
+        matched = matcher.for_subjects(listed)
+        if matched:
+            evidence[key]["notes"] = matched
     return evidence
 
 

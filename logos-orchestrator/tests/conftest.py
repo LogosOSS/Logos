@@ -363,8 +363,12 @@ def _sync_write_queue():
 
 
 @pytest.fixture(autouse=True)
-def _uncapped_cloud_by_default(monkeypatch):
-    """Cloud tests without a Java service start with a healthy uncapped lease."""
+def _uncapped_cloud_by_default(monkeypatch, request):
+    """Isolate pipeline tests from the real gateway admission service."""
+    if request.path.name == "test_provider_spend.py":
+        return
+    from unittest.mock import AsyncMock
+
     from logos.billing import provider_spend
 
-    monkeypatch.setattr(provider_spend, "_snapshot", provider_spend.SpendSnapshot(frozenset(), float("inf")))
+    monkeypatch.setattr(provider_spend, "check", AsyncMock(return_value=None))

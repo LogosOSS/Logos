@@ -17,9 +17,10 @@
   color: rgb(var(--color-text-accent));
 }
 
-// A quiet red for an action that stops something: the outline of a secondary button in the colour of an error,
+// A quiet red for an action that stops something, or acts beside the solid button of an error banner: the outline of a secondary button in the colour of an error,
 // with a light tint. It takes the lighter red of the dark theme from the token, so neither theme glares.
-.btn-stop {
+.btn-stop,
+.btn-retry {
   color: rgb(var(--color-error));
   border-color: rgb(var(--color-error) / 0.4);
   background: rgb(var(--color-error) / 0.08);
@@ -687,4 +688,22 @@
     font-size: var(--font-size-sm);
     color: inherit;
   }
+}
+
+// The actions of a banner in one row below its text; they wrap on a narrow screen.
+.banner .banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+
+  .banner-action {
+    margin-top: 0;
+  }
+}
+
+// The quiet red action of an error banner next to its solid one; the icon takes the text colour.
+.banner .btn-retry i {
+  font-size: var(--font-size-sm);
+  color: inherit;
 }

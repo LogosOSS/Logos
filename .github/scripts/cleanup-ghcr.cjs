@@ -1,6 +1,7 @@
 const packages = Object.freeze([
   'logos-orchestrator',
   'logos-webservice',
+  'logos-gateway',
   'logos-ui',
   'logos-db',
   'logos-workernode-vllm',
