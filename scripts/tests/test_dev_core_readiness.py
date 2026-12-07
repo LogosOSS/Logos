@@ -42,7 +42,12 @@ def run_deploy(monkeypatch):
 @pytest.mark.parametrize(
     "routed,check_inventory",
     [
+        (health("UP", "UP", "UP", 200), False),
         (health("UP", "UP", "DOWN", 200), False),
+        (health("DEGRADED", "DOWN", "UP", 503), False),
+        (health("DEGRADED", "DOWN", "DEGRADED", 503), False),
+        (health("DEGRADED", "UP", "DEGRADED", 503), False),
+        (health("DEGRADED", "UP", "DOWN", 503), False),
         (health("DOWN", "DOWN", "UP", 503), False),
         (health("DOWN", "DOWN", "DOWN", 503), True),
     ],
@@ -65,6 +70,8 @@ def test_rollout_waits_for_the_published_port_and_recovers_from_a_502(run_deploy
     [
         (reply("Bad gateway\n502"), "HTTP 502"),
         (reply('{"status":"UP"}\n200'), "HTTP 200"),
+        (health("DEGRADED", "DOWN", "DOWN", 503), "HTTP 503"),
+        (health("DEGRADED", "DOWN", "UP", 200), "HTTP 200"),
         (health("DOWN", "DOWN", "DOWN", 503), "inventory read failed"),
     ],
 )

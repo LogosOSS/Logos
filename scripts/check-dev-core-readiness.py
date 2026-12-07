@@ -44,6 +44,14 @@ def wait_for_core():
                     if code == b"200" and state in (("UP", "UP", "UP"), ("UP", "UP", "DOWN")):
                         print("Orchestrator ready. Routed /health reports UP.")
                         return True
+                    if code == b"503" and state in (
+                        ("DEGRADED", "DOWN", "UP"),
+                        ("DEGRADED", "DOWN", "DEGRADED"),
+                        ("DEGRADED", "UP", "DEGRADED"),
+                        ("DEGRADED", "UP", "DOWN"),
+                    ):
+                        print(f"Orchestrator ready. /health reports DEGRADED (local={state[1]}, cloud={state[2]}).")
+                        return True
                     if code == b"503" and state == ("DOWN", "DOWN", "UP"):
                         print("Orchestrator ready. Cloud inventory is available. Local models are offline.")
                         return True
