@@ -1,8 +1,8 @@
-"""Failover-under-load leg: kill one webservice replica mid-run under real
+"""Failover-under-load leg: kill one gateway replica mid-run under real
 concurrent streaming load, not the light polling
 ``scripts/gateway-failover-demo.sh`` uses for its quick manual/ops check.
 
-Requires >=2 ``logos-webservice`` containers already running under the
+Requires >=2 ``logos-gateway`` containers already running under the
 target compose file (this script does not own the stack's lifecycle, same
 philosophy as ``e2e/tests/conftest.py`` — start it yourself first).
 
@@ -109,11 +109,11 @@ async def _worker(
 
 async def run() -> Dict[str, Any]:
     compose_file = gw.compose_file()
-    containers = gw.webservice_containers(compose_file)
+    containers = gw.gateway_containers(compose_file)
     if len(containers) < 2:
         raise RuntimeError(
-            f"need >=2 running logos-webservice replicas under {compose_file} (found {len(containers)}). "
-            f"Start with: docker compose -f {compose_file} up -d --scale logos-webservice=2"
+            f"need >=2 running logos-gateway replicas under {compose_file} (found {len(containers)}). "
+            f"Start with: docker compose -f {compose_file} up -d --scale logos-gateway=2"
         )
     kill_target = containers[0]
 
@@ -150,7 +150,11 @@ async def run() -> Dict[str, Any]:
             subprocess.run(["docker", "kill", kill_target], check=True, capture_output=True)
             killed_at_s = time.monotonic() - start
 
-        await asyncio.gather(*workers, _kill_at(kill_after_s))
+        try:
+            await asyncio.gather(*workers, _kill_at(kill_after_s))
+        finally:
+            if killed_at_s is not None:
+                subprocess.run(["docker", "start", kill_target], check=True, capture_output=True)
 
     summary = _classify([result for _, _, result in results])
     summary["killed_container"] = kill_target[:12]

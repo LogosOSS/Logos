@@ -9,7 +9,7 @@
 --   #139 1.0.0   succeeded
 --   #140 1.0.1   rolled back (the new worker container did not connect)
 --   #141 1.0.12  failed (the image of the tag does not exist)
---   #142 1.0.2   succeeded
+--   #142 4b7e9d2 succeeded: a build of main, tagged with its commit hash
 -- The deployment that runs (#143) is not here. capture-screenshots.cjs adds it with deployments-running.sql for one
 -- shot and removes it again, because a running deployment switches the button Deploy off.
 BEGIN;
@@ -177,26 +177,34 @@ BEGIN
          'Not started: the core did not succeed.',
          NULL, base + interval '8 seconds', base + interval '8 seconds', '[]'::jsonb, '{}'::jsonb);
 
-    -- #142: 1.0.2 succeeded: the last deployment, and the one that the page shows when nothing runs.
+    -- #142: a build of main succeeded: the last deployment, and the one that the page shows when nothing runs.
     plan := gen_random_uuid();
     base := now() - interval '5 hours';
     INSERT INTO deployment_plans (id, number, tag, status, initiator, created_at, finished_at, last_activity_at)
-    VALUES (plan, 142, '1.0.2', 'succeeded', 'Tobias Wasner', base, base + interval '221 seconds',
-            base + interval '221 seconds');
+    VALUES (plan, 142, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', 'succeeded', 'Tobias Wasner', base,
+            base + interval '221 seconds', base + interval '221 seconds');
     INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status, phase,
                                   started_at, finished_at, last_activity_at, events, details)
     VALUES
         (gen_random_uuid(), plan, 0, 'core', core_id, 'Docs core host', 'succeeded', 'done',
          base + interval '3 seconds', base + interval '98 seconds', base + interval '98 seconds',
-         pg_temp.core_events(base, '1.0.2'), '{}'::jsonb),
+         pg_temp.core_events(base, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c'), '{}'::jsonb),
         (gen_random_uuid(), plan, 1, 'worker', worker_id, 'Docs Local Worker', 'succeeded', 'done',
          base + interval '102 seconds', base + interval '221 seconds', base + interval '221 seconds',
-         pg_temp.worker_start_events(base, 102, '1.0.2', '1.0.0', 12)
+         pg_temp.worker_start_events(base, 102, '4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c', '1.0.0', 12)
          || jsonb_build_array(
                 pg_temp.ev(base, 221, 'verifying', 'the worker is connected to the orchestrator'),
                 pg_temp.ev(base, 221, 'done',
-                           'succeeded: now running ghcr.io/logososs/logos-workernode-vllm:1.0.2')),
-         jsonb_build_object('drained_requests', 2, 'drain_seconds', 12, 'sole_replica_models', sole));
+                           'succeeded: now running ghcr.io/logososs/logos-workernode-vllm:4b7e9d2c1f0a8b6c5d3e2f1a0b9c8d7e6f5a4b3c')),
+         jsonb_build_object('drained_requests', 2, 'drain_seconds', 12, 'sole_replica_models', sole)),
+        (gen_random_uuid(), plan, 2, 'agent_worker', NULL, 'Docs agent host', 'succeeded', 'done',
+         base + interval '101 seconds', base + interval '130 seconds', base + interval '130 seconds',
+         jsonb_build_array(
+             pg_temp.ev(base, 101, 'queued', 'using the compose file agent-worker.yaml of the selected build'),
+             pg_temp.ev(base, 102, 'pulling', 'pulling the runner and workspace images'),
+             pg_temp.ev(base, 108, 'swapping', 'starting the services with the selected image digests'),
+             pg_temp.ev(base, 115, 'verifying', 'waiting for the selected images and service health: agent-worker'),
+             pg_temp.ev(base, 130, 'done', 'succeeded: now running the selected build')), '{}'::jsonb);
 END $$;
 
 -- The next deployment gets the number after the last one.

@@ -9,10 +9,26 @@ the policy build their own.
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from app import controls, conventions, db, docker_engine, memory_budget, model_policy, sessions, upstream
+from app import controls, conventions, db, docker_engine, egress_grants, memory_budget, model_policy, sessions, upstream
+
+
+@pytest.fixture
+async def grant_socket(monkeypatch):
+    async def lookup(path, arguments):
+        assert path == "store/egress_grant"
+        return await db.egress_grant(arguments["session_id"])
+
+    monkeypatch.setattr(egress_grants.worker_client, "post", lookup)
+    # Unix socket paths have a platform-dependent length limit.
+    with tempfile.TemporaryDirectory() as directory:
+        monkeypatch.setenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", str(Path(directory) / "grants.sock"))
+        async with egress_grants.listen():
+            yield
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +62,21 @@ def owned_session_rows(monkeypatch):
         return True
 
     monkeypatch.setattr(db, "session_is_starting", still_starting)
+
+
+@pytest.fixture(autouse=True)
+def no_saved_inference_choice(monkeypatch):
+    """Before an operator saves a global setting, preserve the legacy local default."""
+
+    async def selection():
+        return {}
+
+    monkeypatch.setattr(db, "agent_inference_selection", selection)
+
+    async def catalog():
+        return []
+
+    monkeypatch.setattr(db, "agent_cloud_deployments", catalog)
 
 
 @pytest.fixture(autouse=True)
@@ -133,10 +164,14 @@ def nothing_queued_by_default(monkeypatch):
     admission provide their own answer, together with the claim it precedes.
     """
 
-    async def none(*, include_triggered: bool = True):
+    async def none(*, include_triggered: bool = True, remote: bool = False):
         return None
 
+    async def no_remote():
+        return False
+
     monkeypatch.setattr(db, "next_queued_session", none)
+    monkeypatch.setattr(db, "has_waiting_remote_sessions", no_remote)
 
 
 @pytest.fixture(autouse=True)

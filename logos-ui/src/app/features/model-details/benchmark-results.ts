@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
+import { afterNextRender, inject, Injector, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
@@ -7,7 +7,7 @@ import { benchmarkConfigurationItems, benchmarkDatasetLabel, servingConfiguratio
 import { comparisonValue } from './benchmark-comparison';
 import { benchmarkProgress, recordConfiguration } from './benchmark-progress';
 import { batchingSignature } from './benchmark-isolation';
-import { benchmarkResultRow } from './benchmark-result-row';
+import { benchmarkResultRow, SavedNightlyComparison } from './benchmark-result-row';
 
 type ResultColumn = 'runId' | 'measuredFrom' | 'before' | 'after' | 'delta';
 
@@ -26,14 +26,24 @@ export class BenchmarkResults {
   readonly workerName = input<string | null>(null);
   readonly deployedBenchmarkIds = input<ReadonlySet<number>>(new Set<number>());
   readonly lastAdoptionId = input<number | null>(null);
-  readonly deploymentNote = input<string | null>(null);
+  private readonly injector = inject(Injector);
   readonly selectedRunId = input<number | null>(null);
   readonly loading = input(false);
   readonly loadError = input(false);
   readonly closeSelectedRun = output<void>();
   readonly showProgress = input(true);
   readonly showHistory = input(true);
-  readonly selectedRow = computed(() => this.rows().find(row => row.run.id === this.selectedRunId()) ?? null);
+  readonly selectedRow = computed(() => {
+    const row = this.rows().find(item => item.run.id === this.selectedRunId());
+    if (!row) return null;
+    const confirmation = row.isNightlyTrial && !row.isConfirmation && row.baselineId
+      ? this.runs().find(candidate => {
+        const replay = candidate.configuration['nightly'] as SavedNightlyComparison | undefined;
+        return candidate.model_provider_id === row.run.model_provider_id && replay?.confirms_benchmark_id === row.run.id
+          && replay.baseline_id === row.baselineId;
+      }) : undefined;
+    return { ...row, confirmationId: confirmation?.id };
+  });
   private readonly timelineScroll = viewChild<ElementRef<HTMLElement>>('timelineScroll');
   readonly progress = computed(() => benchmarkProgress(this.runs()));
   readonly progressKey = signal('');
@@ -65,9 +75,7 @@ export class BenchmarkResults {
     const chart = this.activeProgress();
     if (!chart) return [];
     if (this.expandedTimeline() === chart.key) return chart.points;
-    const latest = chart.points.slice(-this.timelineLimit);
-    const highlighted = this.deployedPoint() ?? this.lastAdoptionPoint();
-    return highlighted && !latest.includes(highlighted) ? [highlighted, ...latest.slice(1)] : latest;
+    return chart.points.slice(-this.timelineLimit);
   });
   readonly showAll = signal(false);
   readonly sort = signal<{ key: ResultColumn; direction: 'ascending' | 'descending' } | null>(null);
@@ -109,10 +117,32 @@ export class BenchmarkResults {
       : { key, direction: 'ascending' });
   }
 
+  toggleTimeline(key: string): void {
+    if (this.expandedTimeline() === key) {
+      this.expandedTimeline.set(null);
+      return;
+    }
+    this.expandedTimeline.set(key);
+    afterNextRender(() => {
+      const timeline = this.timelineScroll()?.nativeElement;
+      if (timeline && this.expandedTimeline() === key && this.activeProgress()?.key === key) {
+        timeline.scrollLeft = timeline.scrollWidth - timeline.clientWidth;
+      }
+    }, { injector: this.injector });
+  }
+
   focusTimelineBenchmark(id: number): void {
-    const link = this.timelineScroll()?.nativeElement.querySelector<HTMLAnchorElement>(`.timeline-run[data-benchmark-id="${id}"]`);
-    link?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    link?.focus({ preventScroll: true });
+    const focusRun = () => {
+      const link = this.timelineScroll()?.nativeElement.querySelector<HTMLAnchorElement>(`.timeline-run[data-benchmark-id="${id}"]`);
+      link?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      link?.focus({ preventScroll: true });
+    };
+    if (this.timelineRuns().some(point => point.run.id === id)) {
+      focusRun();
+    } else if (this.activeProgress()?.runIds.includes(id)) {
+      this.expandedTimeline.set(this.activeProgress()!.key);
+      afterNextRender(focusRun, { injector: this.injector });
+    }
   }
 
   readonly topRuns = computed(() => {

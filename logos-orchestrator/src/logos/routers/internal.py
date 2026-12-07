@@ -33,6 +33,7 @@ from logos.benchmarks.huggingface_datasets import dataset_metadata, search_datas
 from logos.benchmarks.nightly import (
     NIGHTLY_BASELINE_CONFIG,
     NIGHTLY_CONTEXT,
+    NIGHTLY_JOB_KIND,
     PROGRESS,
     NightlyCapacityDeferred,
     NightlyStopped,
@@ -44,6 +45,8 @@ from logos.benchmarks.nightly import (
 from logos.benchmarks.progress import observe_response
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.benchmarks.worker_limits import validate_worker_overrides, worker_limits
+from logos.billing import provider_spend
+from logos.calibrated_context import parse_vllm_cache_bytes
 from logos.capacity.capacity_planner import RestoreRecordError
 from logos.client_tags import cancel as cancel_client_tag
 from logos.dbutils.dbmanager import DBManager
@@ -60,11 +63,13 @@ from logos.dbutils.dbrequest import (
     InternalDeleteLaneRequest,
     InternalDrainLaneRequest,
     InternalLaneLoadStatusRequest,
+    InternalNodeConfigInsightsRequest,
     InternalNodeConfigReplaceRequest,
     InternalNodeConfigRequest,
     InternalNodeSettingsReplaceRequest,
     InternalReleaseCalibrationClaimRequest,
     InternalReleaseRecoveryRequest,
+    InternalRetryCalibrationRequest,
     InternalSleepLaneRequest,
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
@@ -99,10 +104,17 @@ from logos.main import (
     refresh_pipeline_runtime_state,
 )
 from logos.model_profile_store import effective_profile
+from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import _load_node_config, _load_node_settings, save_node_config, save_node_settings
+from logos.routers.logosnode import (
+    _load_node_config,
+    _load_node_settings,
+    clear_unsupported_in_db,
+    save_node_config,
+    save_node_settings,
+)
 
 logger = logging.getLogger("LogosLogger")
 
@@ -672,115 +684,138 @@ async def internal_run_model_benchmark(data: InternalBenchmarkRequest, request: 
         if settings.text_column not in checked_datasets[key]["text_columns"]:
             raise HTTPException(status_code=400, detail="Select a valid text column for the dataset.")
 
-    # One orchestrator process owns benchmark execution. Serialize the short
-    # check-and-create section in memory so simultaneous starts cannot both
-    # admit a benchmark for the same provider.
-    if not NIGHTLY_CONTEXT.get() and (
-        (_main._calibration_orchestrator and _main._calibration_orchestrator.benchmarks_must_wait())
-        or any(_main._logosnode_registry.is_calibrating(pid) for pid in _main._logosnode_registry.active_provider_ids())
-    ):
-        raise HTTPException(status_code=409, detail="Calibration has priority over benchmarks")
-    with _benchmark_admission_lock, DBManager() as db:
-        if NIGHTLY_CONTEXT.get() and not can_start(local_now()):
-            raise NightlyStopped("window_closed")
-        target = db.get_model_provider_benchmark_target(data.model_provider_id)
-        if target is None:
-            raise HTTPException(status_code=404, detail="Provider-model pair not found")
-        provider_id = int(target["provider_id"])
-        if not NIGHTLY_CONTEXT.get() and not nightly_store.manual_admission(db, provider_id):
-            raise HTTPException(status_code=409, detail="Maintenance capacity or the selected worker is reserved")
-        provider_type = _normalize_provider_type(str(target.get("provider_type") or ""))
-        for settings in configurations:
-            if settings.workload_id:
-                from logos.benchmarks import workloads
-
-                if provider_type != "logosnode":
-                    raise HTTPException(status_code=400, detail="Request replay requires a Logos worker")
-                try:
-                    workload = workloads.load(settings.workload_id, target["model_id"])
-                    if settings.samples != workload["request_count"]:
-                        raise ValueError("Sample size must equal the frozen request count")
-                except ValueError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if any(s.serving_overrides.model_dump(exclude_none=True) for s in configurations) and (
-            provider_type != "logosnode" or _main._capacity_planner is None
+    checked_cloud_target = None
+    while True:
+        # One orchestrator process owns benchmark execution. Serialize the short
+        # check-and-create section in memory so simultaneous starts cannot both
+        # admit a benchmark for the same provider.
+        if not NIGHTLY_CONTEXT.get() and (
+            (_main._calibration_orchestrator and _main._calibration_orchestrator.benchmarks_must_wait())
+            or any(
+                _main._logosnode_registry.is_calibrating(pid) for pid in _main._logosnode_registry.active_provider_ids()
+            )
         ):
-            raise HTTPException(
-                status_code=400, detail="Serving overrides require a Logos worker with capacity planning"
-            )
-        if provider_type == "logosnode" and _main._capacity_planner is None:
-            raise HTTPException(status_code=503, detail="Benchmark lane preparation is unavailable")
-        endpoint = str(target.get("target") or "").strip()
-        if provider_type != "logosnode" and not endpoint.startswith(("http://", "https://")):
-            raise HTTPException(status_code=409, detail="Provider-model pair has no valid endpoint")
-        api_key = str(target.get("api_key") or "").strip()
-        if provider_type != "logosnode" and api_key and not credential_transport_is_secure(endpoint):
-            raise HTTPException(
-                status_code=409,
-                detail="Provider credentials require HTTPS (plain HTTP is allowed only on loopback)",
-            )
-
-        owner = benchmark_reservations.provider_owner(provider_id)
-        owns_nightly_reservation = NIGHTLY_CONTEXT.get() and owner == -data.model_provider_id
-        if provider_type == "logosnode" and owner is not None and not owns_nightly_reservation:
-            raise HTTPException(
-                status_code=409, detail="A benchmark still owns this worker. Wait for cleanup to finish."
-            )
-        active = db.find_active_model_benchmark_job(provider_id)
-        if active is not None:
-            return JSONResponse(
-                status_code=409,
-                content=jsonable_encoder(
-                    {
-                        "error": f"A benchmark is already running on {target['provider_name']}",
-                        "job_id": active["id"],
-                        "status": active["status"],
-                    }
-                ),
-            )
-        runtime_snapshot = _main._logosnode_registry.peek_runtime_snapshot(provider_id)
-        if provider_type == "logosnode":
-            if runtime_snapshot is None or not _logosnode_snapshot_is_connected(runtime_snapshot):
-                raise HTTPException(status_code=503, detail=f"Provider {target['provider_name']} is offline")
-            if not runtime_snapshot.get("first_status_received"):
-                raise HTTPException(status_code=503, detail="Provider has not sent its first status yet")
-
-        model_name = str(target["model_name"])
-        pinned_lane = benchmark_reservations.pinned_lane(provider_id, model_name) if owns_nightly_reservation else None
-        if provider_type == "logosnode" and NIGHTLY_CONTEXT.get() and pinned_lane is None:
-            raise HTTPException(status_code=409, detail="Nightly benchmark no longer owns its pinned lane")
-        try:
-            baseline_config = NIGHTLY_BASELINE_CONFIG.get() if owns_nightly_reservation else None
-            limits = worker_limits(runtime_snapshot, model_name, lane_id=pinned_lane, baseline_config=baseline_config)
+            raise HTTPException(status_code=409, detail="Calibration has priority over benchmarks")
+        with _benchmark_admission_lock, DBManager() as db:
+            if NIGHTLY_CONTEXT.get() and not can_start(local_now()):
+                raise NightlyStopped("window_closed")
+            target = db.get_model_provider_benchmark_target(data.model_provider_id)
+            if target is None:
+                raise HTTPException(status_code=404, detail="Provider-model pair not found")
+            provider_id = int(target["provider_id"])
+            if not NIGHTLY_CONTEXT.get() and not nightly_store.manual_admission(db, provider_id):
+                raise HTTPException(status_code=409, detail="Maintenance capacity or the selected worker is reserved")
+            provider_type = _normalize_provider_type(str(target.get("provider_type") or ""))
+            target_identity = (provider_id, target["model_id"]) if provider_type == "cloud" else None
+            if checked_cloud_target is not None and checked_cloud_target != target_identity:
+                raise HTTPException(
+                    status_code=409, detail="Benchmark target changed during admission. Retry the request."
+                )
             for settings in configurations:
-                validate_worker_overrides(settings.serving_overrides, limits, nightly=owns_nightly_reservation)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        serving_configuration = limits["current"]
-        job_payload = {
-            "nightly": NIGHTLY_CONTEXT.get(),
-            "model_provider_id": data.model_provider_id,
-            "provider_id": provider_id,
-            "provider_name": target["provider_name"],
-            "model_id": target["model_id"],
-            "model_name": model_name,
-            **data.model_dump(exclude={"model_provider_id", "samples", "max_output_tokens"}),
-            "samples": data.samples,
-            "max_output_tokens": data.max_output_tokens,
-            "provider_session_id": runtime_snapshot.get("session_id") if runtime_snapshot else None,
-        }
-        job_id = db.create_job_record(
-            payload=job_payload,
-            api_key_id=None,
-            team_id=None,
-            user_id=None,
-            environment="model-provider-benchmark",
-        )
+                if settings.workload_id:
+                    from logos.benchmarks import workloads
 
-        if not NIGHTLY_CONTEXT.get() and _main._maintenance_coordinator:
-            nightly_store.claim_benchmark(db, job_id, provider_id)
+                    if provider_type != "logosnode":
+                        raise HTTPException(status_code=400, detail="Request replay requires a Logos worker")
+                    try:
+                        workload = workloads.load(settings.workload_id, target["model_id"])
+                        if settings.samples != workload["request_count"]:
+                            raise ValueError("Sample size must equal the frozen request count")
+                    except ValueError as exc:
+                        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if any(s.serving_overrides.model_dump(exclude_none=True) for s in configurations) and (
+                provider_type != "logosnode" or _main._capacity_planner is None
+            ):
+                raise HTTPException(
+                    status_code=400, detail="Serving overrides require a Logos worker with capacity planning"
+                )
+            if provider_type == "logosnode" and _main._capacity_planner is None:
+                raise HTTPException(status_code=503, detail="Benchmark lane preparation is unavailable")
+            endpoint = str(target.get("target") or "").strip()
+            if provider_type != "logosnode" and not endpoint.startswith(("http://", "https://")):
+                raise HTTPException(status_code=409, detail="Provider-model pair has no valid endpoint")
+            api_key = str(target.get("api_key") or "").strip()
+            if provider_type != "logosnode" and api_key and not credential_transport_is_secure(endpoint):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Provider credentials require HTTPS (plain HTTP is allowed only on loopback)",
+                )
+
+            owner = benchmark_reservations.provider_owner(provider_id)
+            owns_nightly_reservation = NIGHTLY_CONTEXT.get() and owner == -data.model_provider_id
+            if provider_type == "logosnode" and owner is not None and not owns_nightly_reservation:
+                raise HTTPException(
+                    status_code=409, detail="A benchmark still owns this worker. Wait for cleanup to finish."
+                )
+            active = db.find_active_model_benchmark_job(provider_id)
+            if active is not None:
+                return JSONResponse(
+                    status_code=409,
+                    content=jsonable_encoder(
+                        {
+                            "error": f"A benchmark is already running on {target['provider_name']}",
+                            "job_id": active["id"],
+                            "status": active["status"],
+                        }
+                    ),
+                )
+            runtime_snapshot = _main._logosnode_registry.peek_runtime_snapshot(provider_id)
+            if provider_type == "logosnode":
+                if runtime_snapshot is None or not _logosnode_snapshot_is_connected(runtime_snapshot):
+                    raise HTTPException(status_code=503, detail=f"Provider {target['provider_name']} is offline")
+                if not runtime_snapshot.get("first_status_received"):
+                    raise HTTPException(status_code=503, detail="Provider has not sent its first status yet")
+
+            model_name = str(target["model_name"])
+            pinned_lane = (
+                benchmark_reservations.pinned_lane(provider_id, model_name) if owns_nightly_reservation else None
+            )
+            if provider_type == "logosnode" and NIGHTLY_CONTEXT.get() and pinned_lane is None:
+                raise HTTPException(status_code=409, detail="Nightly benchmark no longer owns its pinned lane")
+            try:
+                baseline_config = NIGHTLY_BASELINE_CONFIG.get() if owns_nightly_reservation else None
+                limits = worker_limits(
+                    runtime_snapshot, model_name, lane_id=pinned_lane, baseline_config=baseline_config
+                )
+                for settings in configurations:
+                    validate_worker_overrides(settings.serving_overrides, limits, nightly=owns_nightly_reservation)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except RuntimeError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            serving_configuration = limits["current"]
+            job_payload = {
+                "nightly": NIGHTLY_CONTEXT.get(),
+                "model_provider_id": data.model_provider_id,
+                "provider_id": provider_id,
+                "provider_name": target["provider_name"],
+                "model_id": target["model_id"],
+                "model_name": model_name,
+                **data.model_dump(exclude={"model_provider_id", "samples", "max_output_tokens"}),
+                "samples": data.samples,
+                "max_output_tokens": data.max_output_tokens,
+                "provider_session_id": runtime_snapshot.get("session_id") if runtime_snapshot else None,
+            }
+            if provider_type != "cloud" or checked_cloud_target is not None:
+                job_id = db.create_job_record(
+                    payload=job_payload,
+                    api_key_id=None,
+                    team_id=None,
+                    user_id=None,
+                    environment="model-provider-benchmark",
+                    commit=NIGHTLY_JOB_KIND.get() is None,
+                )
+                if kind := NIGHTLY_JOB_KIND.get():
+                    nightly_store.journal_job(db, data.model_provider_id, job_id, kind)
+                if not NIGHTLY_CONTEXT.get() and _main._maintenance_coordinator:
+                    nightly_store.claim_benchmark(db, job_id, provider_id)
+                break
+
+        # A cloud benchmark can make several billable calls. Check spend
+        # before starting it. Repeat the synchronous checks after I/O:
+        # another start may have created a job or the deployment may have moved.
+        await provider_spend.check(provider_id)
+        checked_cloud_target = target_identity
 
     is_internal_worker_benchmark = provider_type == "logosnode"
     benchmark_target = (
@@ -1015,6 +1050,7 @@ async def internal_model_benchmark_completion(job_id: int, path: str, request: R
             log_level=auth.log_level,
             input_payload=sanitized_payload_for_logging(body),
             request_id=request_id,
+            benchmark_job_id=job_id,
         )
     log_id = int(log_result["log-id"])
     response = await _execute_cancelling_on_disconnect(
@@ -1122,13 +1158,27 @@ def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]
 
 
 @router.post("/internal/logosnode/node_config/insights", tags=["admin"])
-async def internal_logosnode_node_config_insights(data: InternalNodeConfigRequest, request: Request):
+async def internal_logosnode_node_config_insights(data: InternalNodeConfigInsightsRequest, request: Request):
     """Measured and benchmarked values of a node's models (Spring)."""
     _require_internal_secret(request)
     config = await asyncio.to_thread(_load_node_config, data.provider_id)
     if config is None:
         return admin_error_response(404, f"Provider {data.provider_id} not found")
-    return await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    insights = await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    if data.lane_model:
+        selected = next((model for model in insights["models"] if model["model_name"] == data.lane_model), None)
+        if selected is not None:
+            planner = _main._capacity_planner
+            planned = planner.manual_lane_default(data.provider_id, data.lane_model) if planner is not None else {}
+            configured_kv = selected["configured_kv"]
+            if isinstance(configured_kv, str):
+                # The worker normalizes saved overrides before passing them to vLLM.
+                configured_kv = configured_kv.strip().upper()
+            selected["manual_lane_default_kv_bytes"] = parse_vllm_cache_bytes(
+                configured_kv or planned.get("kv_cache_memory_bytes")
+            )
+            selected["manual_lane_default_context"] = selected["configured_context"] or planned.get("max_model_len")
+    return insights
 
 
 def _why_not_calibrated(model: str, snapshot: Dict[str, Any], needing: List[str], skip_models: List[str]) -> str | None:
@@ -1164,11 +1214,7 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
     if not snap.get("first_status_received"):
         return admin_error_response(503, "Worker has not sent its first status yet")
     models = _find_uncalibrated_models_on_provider(data.provider_id)
-    skip_models = (
-        sorted(_main._calibration_orchestrator._capacity_skip_models(data.provider_id))
-        if _main._calibration_orchestrator is not None
-        else []
-    )
+    skip_models = _capacity_skip_models(data.provider_id)
     if data.model:
         reason = _why_not_calibrated(data.model, snap, models, skip_models)
         if reason:
@@ -1176,29 +1222,51 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         models = [data.model]
     if not models:
         return {"message": "No uncalibrated models on this worker", "count": 0, "models": []}
+    return await _start_calibration_session(data.provider_id, models, skip_models, only_these=bool(data.model))
+
+
+def _capacity_skip_models(provider_id: int) -> list[str]:
+    if _main._calibration_orchestrator is None:
+        return []
+    return sorted(_main._calibration_orchestrator._capacity_skip_models(provider_id))
+
+
+async def _start_calibration_session(
+    provider_id: int,
+    models: List[str],
+    skip_models: List[str],
+    *,
+    only_these: bool,
+    extra: Dict[str, Any] | None = None,
+):
+    """Ask the worker to calibrate; with only_these, exactly ``models``, otherwise whatever needs it.
+
+    ``extra`` goes into the answer, the error answers included.
+    """
+    extra = extra or {}
     sleep_level = (
         _main._calibration_orchestrator._config.sleep_level if _main._calibration_orchestrator is not None else 1
     )
-    pname = _resolve_provider_name(data.provider_id)
+    pname = _resolve_provider_name(provider_id)
     try:
         await _main._logosnode_registry.send_command(
-            data.provider_id,
+            provider_id,
             "start_calibration_session",
             params={
                 "sleep_level": sleep_level,
                 "skip_models": skip_models,
-                **({"models": models} if data.model else {}),
+                **({"models": models} if only_these else {}),
             },
             timeout_seconds=30,
         )
     except LogosNodeOfflineError as exc:
         logger.warning("Internal calibrate-uncalibrated: provider=%s offline: %s", pname, exc)
-        return admin_error_response(503, "Worker not connected")
+        return _admin_error(503, "Worker not connected", extra)
     except LogosNodeCommandError as exc:
         logger.warning(
             "Internal calibrate-uncalibrated: start_calibration_session refused on provider=%s: %s", pname, exc
         )
-        return admin_error_response(409, str(exc))
+        return _admin_error(409, str(exc), extra)
     logger.info(
         "Internal calibrate-uncalibrated: session started on provider=%s (%d candidate model(s))", pname, len(models)
     )
@@ -1206,7 +1274,72 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         "message": f"Calibration session started on {pname} ({len(models)} candidate model(s))",
         "count": len(models),
         "models": models,
+        **extra,
     }
+
+
+def _admin_error(status_code: int, message: str, extra: Dict[str, Any]) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"error": message, **extra})
+
+
+def _snapshot_marks_unsupported(snapshot: Dict[str, Any], model: str) -> bool:
+    profiles = (snapshot.get("runtime") or {}).get("model_profiles")
+    profile = profiles.get(model) if isinstance(profiles, dict) else None
+    return isinstance(profile, dict) and bool(profile.get("calibration_unsupported"))
+
+
+@router.post("/internal/logosnode/retry_calibration", tags=["admin"])
+async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationRequest, request: Request):
+    """Drop a node's unsupported verdict for one model and calibrate the model again.
+
+    For a verdict that no longer holds, such as an architecture that a newer
+    vLLM build implements. The node's runtime snapshot keeps the verdict until
+    its next status, so a separate calibrate request right after the clear would
+    still be refused: this endpoint starts the calibration itself.
+
+    The worker skips a model as long as its own copy of the verdict stands, so
+    the cleared profile must reach it before the calibration starts. When that
+    delivery fails, a second request delivers it again, even though the stored
+    verdict is gone by then. Every answer says in ``verdict_cleared`` whether
+    this request removed the stored verdict, for the audit trail of the caller.
+    """
+    _require_internal_secret(request)
+    if benchmark_reservations.is_nightly_reserved(data.provider_id):
+        raise HTTPException(status_code=409, detail="Worker is reserved for nightly benchmarks")
+    snap = _main._logosnode_registry.peek_runtime_snapshot(data.provider_id)
+    if snap is None:
+        return admin_error_response(503, "Worker not connected")
+    if not snap.get("first_status_received"):
+        return admin_error_response(503, "Worker has not sent its first status yet")
+    configured = snap.get("configured_models") or snap.get("capabilities_models") or []
+    if data.model not in configured:
+        return {"message": f"{data.model} is not configured on this worker.", "count": 0, "models": []}
+    pname = _resolve_provider_name(data.provider_id)
+    cleared = await asyncio.to_thread(clear_unsupported_in_db, data.provider_id, data.model) is not None
+    if not cleared and not _snapshot_marks_unsupported(snap, data.model):
+        return admin_error_response(404, f"{data.model} is not marked unsupported on this worker")
+    extra = {"verdict_cleared": cleared}
+    if cleared:
+        logger.info("Internal retry-calibration: cleared the unsupported verdict of %s on %s", data.model, pname)
+    profile_sync.write_cache.forget(data.provider_id, data.model)
+    try:
+        await profile_sync.push_profiles(data.provider_id, [data.model], strict=True)
+    except ProfileDeliveryError as exc:
+        logger.warning("Internal retry-calibration: profile of %s not delivered to %s: %s", data.model, pname, exc)
+        return _admin_error(
+            503, f"The worker did not confirm the cleared verdict ({exc}). Retry the calibration again.", extra
+        )
+    skip_models = _capacity_skip_models(data.provider_id)
+    if data.model in skip_models:
+        return {
+            "message": (
+                f"{data.model} needs more memory than this node is known to have, so it cannot be calibrated here."
+            ),
+            "count": 0,
+            "models": [],
+            **extra,
+        }
+    return await _start_calibration_session(data.provider_id, [data.model], skip_models, only_these=True, extra=extra)
 
 
 @router.post("/internal/logosnode/stop_calibration", tags=["admin"])
@@ -1384,6 +1517,24 @@ async def internal_logosnode_add_lane(data: InternalAddLaneRequest, request: Req
     if rejection is not None:
         raise HTTPException(status_code=409, detail=rejection)
 
+    kv_cache_mib = data.lane.get("kv_cache_mib")
+    if kv_cache_mib is not None:
+        if isinstance(kv_cache_mib, bool) or not isinstance(kv_cache_mib, int) or kv_cache_mib <= 0:
+            raise HTTPException(status_code=422, detail="KV cache must be a positive integer in MiB.")
+        from logos.node_config_insights import configured_engine_value
+
+        config = await asyncio.to_thread(_load_node_config, data.provider_id)
+        if config is None:
+            raise HTTPException(status_code=404, detail="Worker model configuration is unavailable.")
+        entry = next((entry for entry in config.get("entries", []) if entry.get("model_name") == model), None)
+        if configured_engine_value(entry, "kv_cache_memory_bytes") not in (None, ""):
+            raise HTTPException(status_code=409, detail="This model has a fixed node KV cache. Clear it first.")
+        context = _main._capacity_planner.manual_kv_context(data.provider_id, model, kv_cache_mib)
+        if context is None:
+            raise HTTPException(status_code=422, detail="Select a calibrated KV cache point for this worker and model.")
+        if configured_engine_value(entry, "max_model_len") not in (None, "", context, str(context)):
+            raise HTTPException(status_code=409, detail="The selected KV point does not match the fixed node context.")
+
     # Admit before answering 202: the check-and-claim is atomic on the event
     # loop, so a second click for the same model — or a load the planner is
     # already bringing up — meets the marker now and gets a 409 the operator
@@ -1406,7 +1557,8 @@ async def internal_logosnode_add_lane(data: InternalAddLaneRequest, request: Req
     # open that long per load is its own problem. So kick it off and return: the
     # lane appears in the lane-status stream the statistics page already
     # subscribes to, which is where the operator watches it come up.
-    task = asyncio.create_task(_main._capacity_planner.load_lane_manually(data.provider_id, model))
+    load_options = {} if kv_cache_mib is None else {"kv_cache_mib": kv_cache_mib}
+    task = asyncio.create_task(_main._capacity_planner.load_lane_manually(data.provider_id, model, **load_options))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     # 202, not 200: the lane is not loaded when this returns, only scheduled.

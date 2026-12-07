@@ -106,4 +106,23 @@
     <include file="liquibase/changelog/099_requested_model_use_policy.xml"/>
     <include file="liquibase/changelog/100_nightly_rotation_window.xml"/>
     <include file="liquibase/changelog/101_nightly_window_revision.xml"/>
+    <include file="liquibase/changelog/106_manual_agent_session_memory.xml"/>
+    <include file="liquibase/changelog/107_azure_team_model_availability.xml"/>
+    <include file="liquibase/changelog/108_log_entry_benchmark_source.xml"/>
+    <include file="liquibase/changelog/110_provider_monthly_spend_cap.xml"/>
+    <include file="liquibase/changelog/111_agent_inference_settings.xml"/>
+    <include file="liquibase/changelog/112_fleet_security.xml"/>
+    <include file="liquibase/changelog/120_team_local_provider_access.xml"/>
+    <include file="liquibase/changelog/121_reserved_local_providers.xml"/>
+    <include file="liquibase/changelog/122_model_profile_source_cleanup.xml"/>
+    <include file="liquibase/changelog/123_global_maintenance_window.xml"/>
+    <include file="liquibase/changelog/124_cloud_provider_order.xml"/>
+    <include file="liquibase/changelog/125_image_usage_accounting.xml"/>
+    <include file="liquibase/changelog/126_agent_workers.xml"/>
+    <include file="liquibase/changelog/127_agent_worker_sessions.xml"/>
+    <include file="liquibase/changelog/128_agent_worker_deployer.xml"/>
+    <include file="liquibase/changelog/129_fleet_container_exposure.xml"/>
+    <include file="liquibase/changelog/130_fleet_notes.xml"/>
+    <include file="liquibase/changelog/131_model_alias_permissions.xml"/>
+    <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
 </databaseChangeLog>

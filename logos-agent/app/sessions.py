@@ -10,8 +10,7 @@ concerns that have to stay together to be correct:
    GPUs back, and resume when it does not. Pausing freezes the process tree,
    so a session resumes mid-task rather than starting over.
 3. **Settlement.** When a container exits, its result file is read, the
-   outcome recorded, a pull request and a dev deploy triggered if asked for,
-   and the container removed.
+   outcome recorded, a pull request opened if requested, and the container removed.
 
 The scheduler loop is a single task; per-session supervision runs as one task
 each, so a slow session cannot hold up admission of the others.
@@ -31,8 +30,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-import httpx
-
 from . import (
     attachments,
     capacity,
@@ -44,11 +41,14 @@ from . import (
     egress_proxy,
     github,
     github_broker,
+    inference_settings,
     memory_budget,
     memory_usage,
     model_policy,
     repository_context,
     upstream,
+    verification_scratch,
+    worker_runtime,
 )
 from .artifacts import read_artifact_text
 from .asyncio_tasks import cancel_and_wait
@@ -61,6 +61,7 @@ from .config import (
     REVIEWED_SHA_FILE,
     settings,
 )
+from .db import cache_volume_for
 from .schemas import TERMINAL_STATUSES, EventKind, SessionStatus
 
 logger = logging.getLogger(__name__)
@@ -292,17 +293,41 @@ def _memory_of(session: dict[str, Any] | None) -> int:
     return int((session or {}).get("memory_mb") or settings.session_memory_mb)
 
 
+def held_memory_mb() -> int:
+    return sum(_held_memory.values())
+
+
 async def reserved_memory_mb() -> int:
     """The memory live sessions and the held containers of finished ones reserve."""
-    return await db.reserved_memory_mb(settings.session_memory_mb) + sum(_held_memory.values())
+    return await db.reserved_memory_mb(settings.session_memory_mb) + held_memory_mb()
 
 
-async def memory_admission_block(control: controls.Controls) -> str:
+async def memory_admission_block(control: controls.Controls, *, override_mb: int | None = None) -> str:
     """Why the host's memory budget has no room for one more session, or an empty string."""
     budget = memory_budget.current()
+    if override_mb is not None:
+        ceiling = memory_budget.override_ceiling_mb()
+        if ceiling is None:
+            return "the runner memory budget is unavailable for a custom RAM limit"
+        if override_mb > ceiling:
+            return f"the requested {override_mb} MiB exceeds this runner's {ceiling} MiB limit"
     if budget is None:
         return ""
-    return budget.admission_block(reserved_mb=await reserved_memory_mb(), session_mb=control.session_memory_mb)
+    return budget.admission_block(
+        reserved_mb=await reserved_memory_mb(), session_mb=override_mb or control.session_memory_mb
+    )
+
+
+async def remote_admission_block(control: controls.Controls, *, active: int, override_mb: int | None = None) -> str:
+    """Why new remote sessions cannot start; local GPU measurements are irrelevant."""
+    if not inference_settings.remote_transport_configured():
+        return "The remote inference relay is not configured"
+    blocked = control.admission_block(override_mb)
+    if blocked:
+        return blocked
+    if active >= control.parallel_for(override_mb):
+        return "The runner has reached its parallel session limit"
+    return await memory_admission_block(control, override_mb=override_mb)
 
 
 # The memory each session was started with, from the claim or, after a
@@ -324,11 +349,6 @@ async def _session_memory_mb(session_id: int) -> int | None:
     if value:
         _session_memory[session_id] = int(value)
     return value
-
-
-def cache_volume_for(workspace: dict[str, Any]) -> str:
-    """The workspace's cache volume: toolchains and downloads kept between its sessions."""
-    return f"logos_agent_cache_{workspace['name']}"
 
 
 def _proxy_url(base: str, session_id: int, token: str) -> str:
@@ -364,8 +384,15 @@ def _fork_environment(push_repo_slug: str | None) -> dict[str, str]:
 
 
 def _uses_repository_sandbox(session: dict[str, Any]) -> bool:
-    """Whether a session works on a linked repository (cache, proxy, GitHub requests)."""
-    return bool(session.get("repo_slug")) and session.get("team_repository_id") is not None
+    """Whether a session works on a linked repository (cache, proxy, GitHub requests).
+
+    Never a fleet session: it holds the whole fleet's evidence, and its link only supplies a checkout.
+    """
+    return (
+        bool(session.get("repo_slug"))
+        and session.get("team_repository_id") is not None
+        and session.get("trigger_kind") != "security-fleet"
+    )
 
 
 def container_name(session_id: int) -> str:
@@ -382,9 +409,10 @@ def _sessions_lane(
     embedding or speech lane that reports no engine observation — must not
     make that reading unknown and pause, or hold back, unrelated work.
     """
-    if not sessions:
+    local = [session for session in sessions if not inference_settings.is_remote(session)]
+    if not local:
         return None
-    lanes = [policy.lane(policy.resolve(session.get("model"))) or frozenset() for session in sessions]
+    lanes = [policy.lane(policy.resolve(session.get("model"))) or frozenset() for session in local]
     return frozenset().union(*lanes)
 
 
@@ -398,6 +426,8 @@ def _ours_by_model(running: list[dict[str, Any]], policy: model_policy.ModelPoli
     """
     counted: dict[str, int] = {}
     for session in running:
+        if inference_settings.is_remote(session):
+            continue
         # Under the name the platform's own figures use: a session created
         # with an alias would otherwise be counted under a key that matches
         # no lane, and the discount would quietly do nothing.
@@ -617,13 +647,6 @@ class SessionManager:
         # Serialises admission so two scheduler passes cannot both decide there
         # is room for the last slot.
         self._admission_lock = asyncio.Lock()
-        # The dev environment is shared by every session on this runner, so
-        # the sequence that changes it and then observes it — dispatch a
-        # deploy, wait for the run the dispatch created, wait for the
-        # environment to serve, take the screenshots — must not interleave
-        # across sessions: an interleaved pair would each settle against the
-        # other's run and photograph the other's revision.
-        self._deploy_screenshot_lock = asyncio.Lock()
         # Serialises posting a session's answer: the settlement and the reply
         # sweep can reach the same session at the same moment, and without
         # this both would read reply_posted_at as unset and post twice.
@@ -641,6 +664,7 @@ class SessionManager:
     # --- lifecycle --------------------------------------------------------
 
     async def start(self) -> None:
+        await worker_runtime.bind_engine()
         # The session network is internal: no external egress at all, so the
         # only peer an agent container can reach is the model gateway that
         # sits on the same network. The egress network exists for the
@@ -664,9 +688,17 @@ class SessionManager:
         await cancel_and_wait(self._memory_task)
         await cancel_and_wait(self._maintenance_task)
         await cancel_and_wait(self._github_broker_task)
-        await self._stand_down()
-        for task in list(self._supervisors.values()):
+        passes = list(self._requested_passes)
+        for task in passes:
             task.cancel()
+        await asyncio.gather(*passes, return_exceptions=True)
+        await self._stand_down()
+        supervisors = list(self._supervisors.values())
+        for task in supervisors:
+            task.cancel()
+        # The next worker may acquire the installation lock as soon as stop
+        # returns. Finish removing interrupted helpers before that handover.
+        await asyncio.gather(*supervisors, return_exceptions=True)
         await db.dispose()
 
     async def _stand_down(self) -> None:
@@ -792,10 +824,21 @@ class SessionManager:
             else:
                 await self._remove_recovered_leftover(container["Id"], active_session=sid in active_ids)
 
+        unstarted = []
         for status, session in occupying:
             sid = session["id"]
             container = live.pop(sid, None)
             if container is None:
+                if (
+                    status is SessionStatus.STARTING
+                    and worker_runtime.active()
+                    and not (state_dir(sid) / "agent-create-intent").exists()
+                ):
+                    # The claim can commit before the worker receives its reply.
+                    # Only preparation may have run. Recover the same assignment
+                    # after adopting all the other containers on this engine.
+                    unstarted.append(session)
+                    continue
                 if status is SessionStatus.FINALIZING:
                     # The agent already exited cleanly — finalizing is only
                     # ever claimed on a clean exit — and the restart killed
@@ -893,6 +936,12 @@ class SessionManager:
                 # finalizing edge.
                 _, exit_code = await docker_engine.container_state(container_id)
                 await self._settle(sid, exit_code=exit_code, error=None)
+
+        if any(not inference_settings.is_remote(session) for session in unstarted):
+            # A fresh worker process has no cached local model policy yet.
+            await model_policy.refresh()
+        for session in unstarted:
+            await self._launch(session)
 
     @staticmethod
     async def _remove_recovered_leftover(container_id: str, *, active_session: bool) -> None:
@@ -1024,12 +1073,15 @@ class SessionManager:
         """Carry out what the given sessions asked of GitHub (see github_broker)."""
         for session in sessions:
             link = session.get("team_repository_id")
-            if link is None or not session.get("repo_slug"):
+            if link is None or not session.get("repo_slug") or session.get("trigger_kind") == "security-fleet":
                 # The platform repository's sessions answer through the
                 # runner's settlement only, as they always have.
                 continue
             sid = int(session["id"])
             permissions = await db.sandbox_permissions(int(link), str(session["repo_slug"]))
+            # Manual private sessions can discover issues through this broker,
+            # but must leave neither commits nor comments on the remote.
+            manual_private = bool(session.get("no_push")) and not session.get("trigger_kind")
 
             async def record(line: str, sid: int = sid) -> None:
                 await db.add_event(sid, EventKind.LOG, {"lines": [line]})
@@ -1040,7 +1092,7 @@ class SessionManager:
                         session,
                         artifacts=artifact_dir(sid),
                         state=state_dir(sid),
-                        may_comment=bool(permissions["agent_may_comment"]),
+                        may_comment=bool(permissions["agent_may_comment"]) and not manual_private,
                         record=record,
                     )
             except Exception:
@@ -1099,7 +1151,8 @@ class SessionManager:
             # interrupted or cancelled upstream a second time.
             running = await db.sessions_in_status(SessionStatus.RUNNING)
             for session in running:
-                await self._pause(session, why)
+                if control.paused or not inference_settings.is_remote(session):
+                    await self._pause(session, why)
         return True
 
     async def _capacity_watch_pass(self) -> None:
@@ -1107,7 +1160,11 @@ class SessionManager:
         policy = await model_policy.refresh()
         control = await controls.current()
         running = await db.sessions_in_status(SessionStatus.RUNNING)
-        lane = _sessions_lane(running, policy)
+        # With nothing running, the watch's observations still update the
+        # resume quiet window. Use the scheduler's paused lanes so unrelated
+        # waiters elsewhere in the key's policy cannot keep resetting it.
+        watched = running or await db.sessions_in_status(SessionStatus.PAUSED)
+        lane = _sessions_lane(watched, policy)
         measured, reading = await capacity.read_load_pair(
             lane=lane if lane is not None else policy.lane(),
             ours=_ours_by_model(running, policy),
@@ -1115,7 +1172,9 @@ class SessionManager:
         )
         self._last_reading = measured
         self._observe_capacity(reading)
-        await self._yield_for_capacity(reading, control, running=bool(running))
+        await self._yield_for_capacity(
+            reading, control, running=any(not inference_settings.is_remote(row) for row in running)
+        )
 
     async def _capacity_watch_loop(self) -> None:
         while not self._stopping.is_set():
@@ -1152,6 +1211,57 @@ class SessionManager:
         task.add_done_callback(self._requested_passes.discard)
 
     async def scheduler_pass(self) -> None:
+        if await db.has_waiting_remote_sessions():
+            await self._honor_cancel_requests()
+            if await self._advance_remote_sessions():
+                return
+        await self._schedule_local_capacity()
+
+    async def _advance_remote_sessions(self) -> bool:
+        """Use the regular global controls and memory limits, not local GPU load."""
+        async with self._admission_lock:
+            control = await controls.current()
+            if not control.may_resume():
+                return False
+            running = await db.sessions_in_status(SessionStatus.RUNNING)
+            paused = await db.sessions_in_status(SessionStatus.PAUSED)
+            for session in paused:
+                if inference_settings.is_remote(session) and len(running) < control.parallel_for(
+                    session.get("memory_override_mb")
+                ):
+                    if await self._resume(session, "remote inference does not occupy local GPUs"):
+                        return True
+
+            candidate = await db.next_queued_session(remote=True)
+            if candidate is None:
+                return False
+            override_mb = candidate.get("memory_override_mb")
+            ceiling = control.parallel_for(override_mb)
+            if await remote_admission_block(control, active=len(running) + len(paused), override_mb=override_mb):
+                return False
+            limit_mb = override_mb or control.session_memory_mb
+            budget = memory_budget.current()
+            memory_claim = (
+                {
+                    "memory_budget_mb": budget.budget_mb - sum(_held_memory.values()),
+                    "legacy_default_mb": settings.session_memory_mb,
+                }
+                if budget is not None
+                else {}
+            )
+            taken = await db.claim_session(int(candidate["id"]), max_active=ceiling, memory_mb=limit_mb, **memory_claim)
+            if not taken:
+                return False
+            taken = {**taken, "memory_mb": limit_mb}
+            _remember_memory(taken)
+            self._register_launch(taken["id"])
+            await db.add_event(
+                taken["id"], EventKind.CAPACITY, {"decision": "start", "reason": "pinned remote Agent inference"}
+            )
+            await self._launch(taken)
+            return True
+
+    async def _schedule_local_capacity(self) -> None:
         # Permissions first, then the measurement they describe: a key moved
         # to another model — or stripped of its local one while a session was
         # paused — must not have its old lane decide whether that session is
@@ -1204,10 +1314,13 @@ class SessionManager:
         # 1. Give capacity back first. Yielding always takes precedence over
         #    admitting, so a burst of user traffic is never met by the runner
         #    starting another session in the same pass.
-        if await self._yield_for_capacity(reading, control, running=bool(running)):
+        if await self._yield_for_capacity(
+            reading, control, running=any(not inference_settings.is_remote(row) for row in running)
+        ):
             return
 
         # 2. Resume what was paused, oldest first.
+        paused = [row for row in paused if not inference_settings.is_remote(row)]
         if paused and reading.dynamic:
             # A fresh engine sample buys at most one transition. Quiet time
             # and a newer measurement are both required after yielding.
@@ -1215,10 +1328,16 @@ class SessionManager:
                 policy = await model_policy.refresh()
                 control = await controls.current()
                 running = await db.sessions_in_status(SessionStatus.RUNNING)
-                paused = await db.sessions_in_status(SessionStatus.PAUSED)
-                if not policy.ok or not control.may_resume() or len(running) >= control.max_parallel:
+                paused = [
+                    row
+                    for row in await db.sessions_in_status(SessionStatus.PAUSED)
+                    if not inference_settings.is_remote(row)
+                ]
+                if not policy.ok or not control.may_resume():
                     return
                 for session in paused:
+                    if len(running) >= control.parallel_for(session.get("memory_override_mb")):
+                        continue
                     wanted = policy.resolve(session.get("model"))
                     measured, candidate_reading = await capacity.read_load_pair(
                         lane=policy.lane(wanted), ours=_ours_by_model(running, policy), own_api_key_id=own_key
@@ -1247,13 +1366,12 @@ class SessionManager:
                 live = len(running)
                 woken = 0
                 for session in paused:
-                    if live >= control.max_parallel:
+                    parallel = control.parallel_for(session.get("memory_override_mb"))
+                    if live >= parallel:
                         logger.info(
-                            "not resuming session %s: %s sessions is the ceiling in force",
-                            session["id"],
-                            control.max_parallel,
+                            "not resuming session %s: %s sessions is the ceiling in force", session["id"], parallel
                         )
-                        break
+                        continue
                     if not await self._resume(session, why):
                         # It stayed paused, or it was settled because its
                         # container had gone. Either way it took no capacity
@@ -1308,7 +1426,7 @@ class SessionManager:
             # The queue prefers claimable manual work. If none is waiting,
             # automated work can use the same capacity instead of reserving it.
             candidate = await db.next_queued_session()
-            if candidate is None:
+            if candidate is None or inference_settings.is_remote(candidate):
                 return
             wanted = admission_policy.resolve(candidate.get("model"))
             running = await db.sessions_in_status(SessionStatus.RUNNING)
@@ -1316,7 +1434,9 @@ class SessionManager:
             # As measured: adding to a lane is a question about the lane.
             reading = await capacity.read_load(lane=admission_policy.lane(wanted))
             self._last_reading = reading
-            blocked = control.admission_block()
+            override_mb = candidate.get("memory_override_mb")
+            max_parallel = control.parallel_for(override_mb)
+            blocked = control.admission_block(override_mb)
             if blocked:
                 # Draining, paused, or a ceiling of zero: nothing new starts.
                 return
@@ -1324,12 +1444,12 @@ class SessionManager:
                 reading,
                 running=len(running),
                 paused=len(paused),
-                max_parallel=control.max_parallel,
+                max_parallel=max_parallel,
             )
             if not may_start:
                 return
             # The host's memory: what live sessions reserved, plus this one.
-            if await memory_admission_block(control):
+            if await memory_admission_block(control, override_mb=override_mb):
                 return
             if not self._capacity_sample_available(reading):
                 return
@@ -1342,12 +1462,22 @@ class SessionManager:
             # The memory is written by the claim itself, so the next admission
             # counts it, and kept for the session's life: a later change of
             # the per-session memory applies to sessions started later.
+            limit_mb = override_mb or control.session_memory_mb
+            budget = memory_budget.current()
+            memory_claim = (
+                {
+                    "memory_budget_mb": budget.budget_mb - sum(_held_memory.values()),
+                    "legacy_default_mb": settings.session_memory_mb,
+                }
+                if budget is not None
+                else {}
+            )
             taken = await db.claim_session(
-                int(candidate["id"]), max_active=control.max_parallel, memory_mb=control.session_memory_mb
+                int(candidate["id"]), max_active=max_parallel, memory_mb=limit_mb, **memory_claim
             )
             if taken:
                 self._spend_capacity_sample(reading)
-                taken = {**taken, "memory_mb": control.session_memory_mb}
+                taken = {**taken, "memory_mb": limit_mb}
                 _remember_memory(taken)
             claimed = [taken] if taken else []
             # The claim is what makes these rows this pass's to launch, so
@@ -1384,10 +1514,12 @@ class SessionManager:
         # than when each answer is done. The agent sees a network error on
         # resume and retries, which is the cheapest possible way to lose an
         # in-flight answer.
-        await self._detach_from_model_gateway(sid, container_id)
+        if inference_settings.is_remote(session):
+            await self._detach_from_model_gateway(sid, container_id, remote=True)
+        else:
+            await self._detach_from_model_gateway(sid, container_id)
         self._say_it_was_interrupted(sid)
-        if await db.transition_session(sid, SessionStatus.PAUSED):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "pause", "reason": reason})
+        if await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason=reason):
             logger.info("paused session %s: %s", sid, reason)
 
     def _say_it_was_interrupted(self, session_id: int) -> None:
@@ -1433,7 +1565,19 @@ class SessionManager:
             # giving capacity back matters more than being able to explain it.
             logger.info("could not mark session %s as interrupted: %s", session_id, exc)
 
-    async def _detach_from_model_gateway(self, session_id: int, container_id: str) -> None:
+    async def _detach_from_model_gateway(self, session_id: int, container_id: str, *, remote: bool = False) -> None:
+        if remote:
+            # Remote streams need no local worker cancellation request. The
+            # detached connection closes and any later binding must be new.
+            try:
+                await docker_engine.disconnect_network(inference_settings.remote_network(), container_id)
+            except Exception:
+                logger.warning("Could not detach the remote agent session %s", session_id, exc_info=True)
+            try:
+                await db.clear_agent_inference_client_tag(session_id)
+            except Exception:
+                logger.warning("Could not clear the remote Agent client binding for session %s", session_id)
+            return
         # The address is read before the detach takes it away: it is what
         # the gateway tagged this session's requests with.
         try:
@@ -1481,13 +1625,25 @@ class SessionManager:
         # Attach first: a session thawed without its network would fail on
         # its next model call, which is worse than staying paused one more
         # tick.
+        remote = inference_settings.is_remote(session)
         try:
-            attached = await docker_engine.connect_network(settings.session_network, container_id)
+            if remote:
+                if not await inference_settings.permits_pin(session):
+                    await self._settle(sid, exit_code=None, error="The pinned remote Agent model is no longer eligible")
+                    return False
+                await db.clear_agent_inference_client_tag(sid)
+            attached = await docker_engine.connect_network(inference_settings.session_network(session), container_id)
         except Exception as exc:
             logger.error("could not reattach session %s to the session network: %s", sid, exc)
             return False
         if not attached:
             logger.error("session %s could not be reattached to the session network; leaving it paused", sid)
+            return False
+        if remote and not await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
+            # On remote sessions the relay checks the row before accepting
+            # a request. Publish its running state before thaw, while the
+            # authenticated container cannot make a request yet.
+            await self._detach_from_model_gateway(sid, container_id, remote=True)
             return False
         if session.get("active_seconds") is not None:
             self._publish_active_origin(sid, time.time() - session["active_seconds"])
@@ -1498,12 +1654,14 @@ class SessionManager:
             # pass down with it: everything behind this session — resuming,
             # admitting, sweeping — would stop with it.
             logger.error("could not resume session %s: %s", sid, exc)
-            return False
+            thawed = False
         if not thawed:
+            if remote:
+                await db.transition_session(sid, SessionStatus.PAUSED, capacity_reason="Container could not resume")
+                await self._detach_from_model_gateway(sid, container_id, remote=True)
             logger.info("session %s could not be resumed; its container is not running", sid)
             return False
-        if await db.transition_session(sid, SessionStatus.RUNNING):
-            await db.add_event(sid, EventKind.CAPACITY, {"decision": "resume", "reason": reason})
+        if remote or await db.transition_session(sid, SessionStatus.RUNNING, capacity_reason=reason):
             logger.info("resumed session %s: %s", sid, reason)
             return True
         return False
@@ -1597,26 +1755,24 @@ class SessionManager:
             )
             return
 
-        # The model is checked again here, against the policy this pass
-        # established: a session queued while its model was local must not
-        # start after that model gained a cloud deployment. This is the last
-        # point before a container is given the gateway's address.
-        policy = model_policy.current()
-        if not policy.allows(session.get("model")):
-            await self._settle(sid, exit_code=None, error=policy.refusal(session.get("model")))
-            return
-        # What the session will actually be driven by, recorded on the row:
-        # everything it publishes names this model, and "the default" says
-        # nothing once the default has changed.
-        resolved = policy.resolve(session.get("model"))
-        if resolved and resolved != session.get("model"):
-            session = {**session, "model": resolved}
-            try:
-                await db.update_session(sid, model=resolved)
-            except Exception as exc:
-                # Publishing falls back to the policy's default; the launch
-                # does not fail over a record.
-                logger.info("could not record the model of session %s: %s", sid, exc)
+        remote = inference_settings.is_remote(session)
+        if remote:
+            if not await self._remote_pin_is_eligible(session):
+                await self._settle(sid, exit_code=None, error="The pinned remote Agent model is no longer eligible")
+                return
+        else:
+            # Local grants may change after the session was queued.
+            policy = model_policy.current()
+            if not policy.allows(session.get("model")):
+                await self._settle(sid, exit_code=None, error=policy.refusal(session.get("model")))
+                return
+            resolved = policy.resolve(session.get("model"))
+            if resolved and resolved != session.get("model"):
+                session = {**session, "model": resolved}
+                try:
+                    await db.update_session(sid, model=resolved)
+                except Exception as exc:
+                    logger.info("could not record the model of session %s: %s", sid, exc)
 
         container_id: str | None = None
         try:
@@ -1652,7 +1808,12 @@ class SessionManager:
             # screenshot is unreadable to the sandbox otherwise. Analysis
             # tasks embed owner-controlled path text and must not trigger
             # authenticated fetches against the shared bot identity.
-            if str(session.get("trigger_kind") or "") in {"analysis", "security-analysis", "security-fix"}:
+            if str(session.get("trigger_kind") or "") in {
+                "analysis",
+                "security-analysis",
+                "security-fix",
+                "security-fleet",
+            }:
                 images: list[str] = []
             else:
                 images = await self._collect_attachments(sid, str(session.get("task") or ""))
@@ -1721,6 +1882,29 @@ class SessionManager:
             except Exception as exc:
                 logger.info("could not record what session %s was told: %s", sid, exc)
 
+            network = {}
+            grant_env = {}
+            if remote:
+                # Checkout can take minutes: revalidate immediately before
+                # granting access. The digest commits before the container can
+                # connect. The only recipient of the random plaintext is its env.
+                if not await self._remote_pin_is_eligible(session):
+                    await self._settle(sid, exit_code=None, error="The pinned remote Agent model is no longer eligible")
+                    return
+                await docker_engine.ensure_network(inference_settings.remote_network(), internal=True)
+                if launch.cancelled:
+                    return
+                grant = await inference_settings.issue_remote_grant(sid)
+                if grant is None or launch.cancelled:
+                    return
+                grant_env = {"inference_grant": grant}
+                network = {"network": inference_settings.remote_network()}
+
+            if worker_runtime.active():
+                # Recovery may replay an interrupted checkout, but once Docker
+                # could have run the agent a missing container is ambiguous.
+                # Preserve this runner-owned marker across worker restarts.
+                worker_runtime.mark_agent_creation(state_dir(sid))
             container_id = await docker_engine.create_session_container(
                 name=container_name(sid),
                 image=settings.workspace_image,
@@ -1732,6 +1916,7 @@ class SessionManager:
                     notes=notes,
                     egress_token=egress_token,
                     sandboxed=sandboxed,
+                    **grant_env,
                 ),
                 workspace_volume=workspace["volume_name"],
                 artifact_host_path=artifact_host_path,
@@ -1744,6 +1929,7 @@ class SessionManager:
                 session_id=sid,
                 cache_volume=cache_volume_for(workspace) if sandboxed else None,
                 memory_mb=session.get("memory_mb"),
+                **network,
             )
             # Boundary: the container exists but has not run. Give it back
             # rather than starting an agent for a cancelled session.
@@ -1757,17 +1943,21 @@ class SessionManager:
                 # The failure is the cancellation working: the helper was
                 # stopped under the launch. The row is already terminal, so
                 # settling it again would only record a spurious error.
-                logger.info("launch of cancelled session %s ended: %s", sid, exc)
+                logger.info("launch of cancelled session %s ended: %s", sid, type(exc).__name__ if remote else exc)
                 if container_id:
                     await self._relinquish_container(container_id, _memory_of(session))
                 return
-            logger.exception("failed to launch session %s", sid)
+            if remote:
+                logger.warning("Failed to launch remote Agent session %s (%s)", sid, type(exc).__name__)
+            else:
+                logger.exception("failed to launch session %s", sid)
             # Settlement removes the container by the id stored in the
             # database, which is still null on a failed start — remove the
             # created container here or it survives until a reconcile.
             if container_id:
                 await _remove_held_container(_hold(_memory_of(session)), container_id)
-            await self._settle(sid, exit_code=None, error=f"launch failed: {exc}")
+            error = "remote Agent container launch failed" if remote else f"launch failed: {exc}"
+            await self._settle(sid, exit_code=None, error=error)
             return
 
         if launch.cancelled:
@@ -1860,6 +2050,14 @@ class SessionManager:
             logger.info("session %s was given %s image(s) from its request", session_id, len(paths))
         return paths
 
+    async def _remote_pin_is_eligible(self, session: dict[str, Any]) -> bool:
+        try:
+            return await inference_settings.permits_pin(session)
+        except Exception:
+            # The failure body never contains the endpoint or any credentials.
+            logger.warning("Could not verify Agent inference deployment for session %s", session["id"])
+            return False
+
     def _session_env(
         self,
         session: dict[str, Any],
@@ -1870,18 +2068,22 @@ class SessionManager:
         notes: str = "",
         egress_token: str = "",
         sandboxed: bool = False,
+        inference_grant: str = "",
     ) -> dict[str, str]:
         """The environment the untrusted agent phase runs with.
 
-        Nothing reusable: no GitHub token (the helper phases do the
-        authenticated work), no model credential (the gateway injects it —
-        the placeholder only keeps the CLI from refusing to start without a
-        token). No workflow scope, no production URL, no internal secret.
+        No GitHub or upstream-provider keys. Trusted helpers handle GitHub.
+        Local inference uses the credential-injecting gateway. A remote
+        session receives only its own short-scope gateway grant.
         """
         # The policy resolves what "no model named" means — the configured
         # default, or the single local model of a one-model deployment — and
         # it has already refused anything that is not served locally.
-        model = model_policy.current().resolve(session.get("model"))
+        remote = inference_settings.is_remote(session)
+        if remote and not inference_grant:
+            raise ValueError("A pinned remote session requires a gateway grant")
+        model = session.get("model") if remote else model_policy.current().resolve(session.get("model"))
+        model_url = inference_settings.REMOTE_GATEWAY if remote else settings.session_model_url
         env = {
             "LOGOS_SESSION_PHASE": "agent",
             # Set when the preparation restored this workspace's earlier
@@ -1902,8 +2104,8 @@ class SessionManager:
             # the internal session network reaches only the gateway, and the
             # gateway replaces whatever credential the container sends with
             # the real one — the container holds none.
-            "ANTHROPIC_BASE_URL": settings.session_model_url,
-            "ANTHROPIC_AUTH_TOKEN": "injected-by-logos-agent-gateway",
+            "ANTHROPIC_BASE_URL": model_url,
+            "ANTHROPIC_AUTH_TOKEN": inference_grant if remote else "injected-by-logos-agent-gateway",
             "ANTHROPIC_API_KEY": "",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "LOGOS_SESSION_ID": str(session["id"]),
@@ -1930,7 +2132,7 @@ class SessionManager:
             env["LOGOS_CACHE_DIR"] = "/cache"
         if egress_token:
             proxy = _proxy_url(settings.egress_proxy_url, int(session["id"]), egress_token)
-            gateway = urlsplit(settings.session_model_url).hostname or ""
+            gateway = urlsplit(model_url).hostname or ""
             # HTTPS goes through the allowlisting proxy, which refuses hosts
             # the repository was not granted. Plain HTTP is not proxied at all
             # (the proxy only tunnels HTTPS), so the model gateway, reached
@@ -1958,6 +2160,41 @@ class SessionManager:
         workspace_volume: str,
         artifact_host_path: str,
         cache_volume: str | None = None,
+    ) -> int | None:
+        kwargs = {
+            "phase": phase,
+            "session_id": session_id,
+            "env": env,
+            "workspace_volume": workspace_volume,
+            "artifact_host_path": artifact_host_path,
+            "cache_volume": cache_volume,
+        }
+        if phase != "verify":
+            return await self._run_helper_container(**kwargs)
+        try:
+            async with verification_scratch.reserve(
+                settings.verification_scratch_volume,
+                settings.verification_scratch_max_gib,
+                settings.verification_scratch_min_free_gib,
+                timeout_s=settings.helper_timeout_s,
+            ) as scratch:
+                return await self._run_helper_container(**kwargs, scratch=scratch)
+        except (OSError, RuntimeError) as exc:
+            # A failed admission is a failed verification, not a tmpfs
+            # retry or permission to mark the tree verified.
+            self._last_helper_output[session_id] = f"[verify] disk scratch unavailable: {exc}"
+            return 1
+
+    async def _run_helper_container(
+        self,
+        *,
+        phase: str,
+        session_id: int,
+        env: dict[str, str],
+        workspace_volume: str,
+        artifact_host_path: str,
+        cache_volume: str | None = None,
+        scratch: verification_scratch.Scratch | None = None,
     ) -> int | None:
         """Run one trusted one-shot helper container to completion, remove it.
 
@@ -2020,13 +2257,14 @@ class SessionManager:
                     artifact_host_path=artifact_host_path,
                     session_id=session_id,
                     network="none" if phase == "verify" else settings.session_egress_network,
-                    labels={"logos.agent.helper": phase},
+                    labels={"logos.agent.helper": phase, **({verification_scratch.LABEL: "true"} if scratch else {})},
                     ssh_known_hosts_host_path=known_hosts_host_path,
                     ssh_key_host_path=ssh_key_host_path,
                     # Only verification reads the workspace cache, read-only;
                     # credential-bearing helpers never mount it.
                     cache_volume=cache_volume if phase == "verify" else None,
                     memory_mb=memory_mb,
+                    **({"verification_scratch": (scratch.volume, scratch.slot, scratch.marker)} if scratch else {}),
                 )
                 helper.container_id = container_id
             finally:
@@ -2043,14 +2281,19 @@ class SessionManager:
                 # removes it.
                 helper.started.set()
                 return 137
-            try:
-                await docker_engine.start_container(container_id)
-            finally:
-                # The start has settled: from here on a stop is a real
-                # stop, not a 304 against a container that is not running
-                # yet.
-                helper.started.set()
-            code = await docker_engine.wait_container(container_id, timeout_s=settings.helper_timeout_s)
+
+            async def start_and_wait() -> int | None:
+                try:
+                    # Disk admission and scheduling the monitored task can
+                    # yield after the initial post-create cancellation check.
+                    if self._helpers.get(session_id) is not helper:
+                        return 137
+                    await docker_engine.start_container(container_id)
+                finally:
+                    helper.started.set()
+                return await docker_engine.wait_container(container_id, timeout_s=settings.helper_timeout_s)
+
+            code = await scratch.monitor(start_and_wait) if scratch else await start_and_wait()
             if code is None:
                 logger.warning("helper %s for session %s timed out; stopping it", phase, session_id)
                 await docker_engine.stop_container(container_id)
@@ -2067,6 +2310,7 @@ class SessionManager:
                 )
             return code
         finally:
+            helper.started.set()
             remaining = helper.container_id
             try:
                 if remaining:
@@ -2166,6 +2410,7 @@ class SessionManager:
     ) -> None:
         """Phase one: the helper that makes the working copy trustworthy."""
         pr_base = ""
+        publication = {}
         workspace_id = session.get("workspace_id")
         if workspace_id is not None:
             try:
@@ -2178,6 +2423,37 @@ class SessionManager:
                 # transient failure to update the workspace row after recording it.
                 await db.set_workspace_base_branch(int(workspace_id), branch)
                 workspace = {**workspace, "base_branch": branch}
+        is_analysis = str(session.get("trigger_kind") or "") == "analysis"
+        target = session.get("workflow_analysis_target") if is_analysis else None
+        base_branch = str((session.get("repo_base_branch") if target else None) or workspace["base_branch"])
+        # Fleet evidence for an image with no registered repository has
+        # nothing to clone: the helper builds an empty repository and the
+        # session holds no credential at all.
+        no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        # Fleet evidence with the fleet's configuration repository: cloned
+        # with that link's read-only deploy key, never with the bot token.
+        # The trigger_ref marks it even after the link is deleted and its
+        # team_repository_id is NULL; the key request then fails closed.
+        fleet_configuration = str(session.get("trigger_kind") or "") == "security-fleet" and (
+            session.get("team_repository_id") is not None
+            or str(session.get("trigger_ref") or "").endswith(":configuration")
+        )
+        push_env = {} if no_checkout else await self._push_environment(session)
+        checkout_fork = None
+        if (
+            session.get("no_push")
+            and not is_analysis
+            and workspace_id is not None
+            and _uses_repository_sandbox(session)
+        ):
+            # Private sessions can read a previously published branch without
+            # acquiring a push target or creating another fork.
+            checkout_fork = await db.published_checkout_fork(
+                int(workspace_id),
+                str(session["repo_slug"]),
+                base_branch,
+                has_publication_receipt=publication.get("branch") == base_branch,
+            )
         env = {
             "LOGOS_SESSION_PHASE": "prepare",
             # Carries the conversation across the home wipe, and nothing
@@ -2186,41 +2462,64 @@ class SessionManager:
             "LOGOS_SESSION_CONTINUE": "1" if continuing else "",
             "LOGOS_SESSION_ID": str(session["id"]),
             "LOGOS_SESSION_BRANCH": branch,
-            "LOGOS_SESSION_BASE_BRANCH": workspace["base_branch"],
+            "LOGOS_SESSION_BASE_BRANCH": base_branch,
             "LOGOS_SESSION_PR_BASE_BRANCH": pr_base,
             "LOGOS_SESSION_REPOSITORY_BRANCH": session.get("repo_base_branch") or "",
             "LOGOS_REPO_URL": session.get("repo_url") or settings.repo_url,
             "LOGOS_REPO_SLUG": session.get("repo_slug") or settings.repo_slug,
             "LOGOS_ARTIFACT_DIR": "/artifacts",
-            **(await self._push_environment(session)),
+            **push_env,
             # A workspace that continues published agent work starts from
             # that branch, which lives on the fork when the session uses one.
             "LOGOS_SESSION_BASE_ON_FORK": (
-                "1"
-                if session.get("push_repo_slug") and str(workspace["base_branch"]).startswith(settings.branch_prefix)
-                else ""
+                "1" if session.get("push_repo_slug") and base_branch.startswith(settings.branch_prefix) else ""
             ),
             # The account the session's commits belong to. The helper
             # configures git with it, and the finalizer refuses to push if
             # the token turns out to be somebody else's.
             "LOGOS_AGENT_GITHUB_LOGIN": settings.github_login,
         }
+        if target:
+            env["LOGOS_SESSION_ANALYSIS_TARGET_SHA"] = target["sha"]
+        if no_checkout:
+            env["LOGOS_SESSION_NO_CHECKOUT"] = "1"
+            env["LOGOS_REPO_URL"] = ""
+            env["LOGOS_REPO_SLUG"] = ""
+        if checkout_fork:
+            env["LOGOS_CHECKOUT_FORK_URL"] = f"https://github.com/{checkout_fork}.git"
         # Application analysis must not inherit the shared bot token — even
         # after unlink nulls team_repository_id while repo_url/repo_slug remain.
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
-        is_analysis = str(session.get("trigger_kind") or "") == "analysis"
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis:
+        if settings.session_github_token and not is_analysis and not no_checkout and not fleet_configuration:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
         # into trusted helpers, then removed before the agent starts.
         key_runner_path: Path | None = None
-        if is_analysis and team_repo_id is not None:
+        if no_checkout:
+            pass
+        elif fleet_configuration:
             from . import repo_credentials
 
-            pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
+            pem = None
+            if session.get("team_repository_id") is not None:
+                pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
+            if not pem:
+                raise RuntimeError("the fleet configuration repository changed or has no usable deploy key")
+            env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
+            key_runner_path = state_dir(int(session["id"])) / "deploy_key"
+            repo_credentials.write_deploy_key_file(pem, key_runner_path)
+            _give_to_session_user(key_runner_path)
+            env["LOGOS_SSH_DEPLOY_KEY"] = "1"
+        elif is_analysis and team_repo_id is not None:
+            from . import repo_credentials, worker_rpc
+
+            if worker_rpc.enabled:
+                pem = await repo_credentials.analysis_checkout_key(int(session["id"]))
+            else:
+                pem = await repo_credentials.load_deploy_key_pem(int(team_repo_id))
             if pem:
                 env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
                 key_runner_path = state_dir(int(session["id"])) / "deploy_key"
@@ -2260,6 +2559,8 @@ class SessionManager:
         if code != 0:
             said = self._last_helper_output.pop(session["id"], "")
             raise RuntimeError(f"checkout preparation failed (exit {code}){f': {said}' if said else ''}")
+        if target and self._read_result(int(session["id"])).get("checkout_sha") != target["sha"]:
+            raise RuntimeError("checkout preparation did not prove the pinned analysis commit")
         self._capture_checkout_baseline(int(session["id"]))
         if str(session.get("trigger_kind") or "") == "review-request":
             # Read now, while only the trusted helper has written the result
@@ -2302,8 +2603,8 @@ class SessionManager:
 
     async def _verify_before_push(
         self, session_id: int, workspace: dict[str, Any], env: dict[str, str], artifact_host_path: str
-    ) -> dict[str, str]:
-        """Snapshot with trusted Git, execute checks without credentials, bind their result to the tree."""
+    ) -> dict[str, str] | None:
+        """Verify the trusted candidate, or return None for a fresh branch with nothing to publish."""
         try:
             baseline = json.loads((state_dir(session_id) / _CHECKOUT_BASELINE_FILE).read_text())
             sha, branch_sha = baseline["checkout_sha"], baseline["branch_sha"]
@@ -2348,6 +2649,13 @@ class SessionManager:
         row = await db.get_session(session_id)
         if not row or row.get("status") in {state.value for state in TERMINAL_STATUSES}:
             raise RuntimeError("session was cancelled before verification")
+        if not branch_sha and sha == comparison_sha and not paths and tree == candidate.get("comparison_tree"):
+            output = "No changes against the prepared base; skipping verification and publication."
+            (state_dir(session_id) / "verification.json").write_text(
+                json.dumps({"tree": tree, "status": "skipped", "exit_code": None, "output": output})
+            )
+            await db.add_event(session_id, EventKind.LOG, {"text": output})
+            return None
         code = await self._run_helper(
             phase="verify",
             session_id=session_id,
@@ -2452,7 +2760,15 @@ class SessionManager:
             if str(session.get("trigger_kind") or "") == "analysis":
                 from . import analysis_ingest
 
-                await analysis_ingest.ingest_session(session)
+                if session.get("workflow_analysis_target"):
+                    try:
+                        prepared = json.loads((state_dir(session_id) / _CHECKOUT_BASELINE_FILE).read_text())
+                        proof = prepared["checkout_sha"]
+                    except (OSError, ValueError, KeyError, TypeError):
+                        proof = None
+                    await analysis_ingest.ingest_session(session, trusted_sha=proof)
+                else:
+                    await analysis_ingest.ingest_session(session)
             return True
         if not session.get("branch_name"):
             logger.warning("no branch recorded for session %s; cannot finalize", session_id)
@@ -2524,6 +2840,8 @@ class SessionManager:
         except RuntimeError as exc:
             self._last_helper_output[session_id] = str(exc)
             return False
+        if env is None:
+            return True
         code = await self._run_helper(
             phase="finalize",
             session_id=session_id,
@@ -2562,11 +2880,16 @@ class SessionManager:
                 )
             )
             temporary.replace(path)
+            # Never point the workspace at a branch without a trusted publication receipt.
             await db.set_workspace_base_branch(int(session["workspace_id"]), str(session["branch_name"]))
         if code == 0 and env.get("LOGOS_SESSION_VERIFICATION") == "failed":
-            self._last_helper_output[session_id] = (
-                "compile/type checks failed; changes were published only as a draft for repair: "
-                + env.get("LOGOS_SESSION_VERIFICATION_OUTPUT", "")
+            publication = (
+                "changes were published only as a draft for repair"
+                if published.get("pr_url")
+                else "no draft pull request was published"
+            )
+            self._last_helper_output[session_id] = f"verification failed; {publication}: " + env.get(
+                "LOGOS_SESSION_VERIFICATION_OUTPUT", ""
             )
             return False
         return code == 0
@@ -2833,7 +3156,7 @@ class SessionManager:
         request has had its three goes": the first is worth waiting for, the
         second would keep a settled session owing an answer forever.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return False
         ref = str(session.get("trigger_ref") or "")
         if not ref:
@@ -2864,7 +3187,7 @@ class SessionManager:
         """
         # Security work can target other repositories and owns its assessment
         # lifecycle. The general watcher uses the runner's default repository.
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return
         branch = str(session.get("branch_name") or "")
         if not branch or not session.get("trigger_ref"):
@@ -2986,7 +3309,9 @@ class SessionManager:
             # that blinked, which the next pass tries again.
             await self._checks_settled(int(session["id"]))
 
-    async def take_up_again(self, session: dict[str, Any], *, by: str = "the runner", note: str = "") -> int | None:
+    async def take_up_again(
+        self, session: dict[str, Any], *, by: str = "the runner", note: str = "", wake_scheduler: bool = True
+    ) -> int | None:
         """Queue this session's work once more, from where it came from.
 
         The same task, workspace, branch, thread and urgency; a new row, so
@@ -2996,7 +3321,13 @@ class SessionManager:
 
         Returns the new session's id, or None when it was not taken up.
         """
-        if session.get("trigger_kind") in {"security-analysis", "security-fix"}:
+        from . import worker_rpc
+
+        if worker_rpc.enabled:
+            from .worker_store import retry_session
+
+            return await retry_session(int(session["id"]), note)
+        if session.get("trigger_kind") in {"security-analysis", "security-fix", "security-fleet"}:
             return None
         ref = str(session.get("trigger_ref") or "")
         if ref:
@@ -3034,15 +3365,18 @@ class SessionManager:
                 team_repository_id=session.get("team_repository_id"),
                 verification_command=session.get("verification_command"),
                 repo_base_branch=session.get("repo_base_branch"),
+                workflow_analysis_target=session.get("workflow_analysis_target"),
                 retry_analysis_session_id=session.get("id") if session.get("trigger_kind") == "analysis" else None,
                 point_workspace_at=resumption_base(session),
+                retry_inference_session_id=int(session["id"]),
             )
         except Exception as exc:
             logger.warning("could not take session %s up again: %s", session.get("id"), exc)
             return None
         await db.add_event(new_id, EventKind.STATUS, {"status": "queued", "retry_of": session.get("id")})
         logger.info("session %s queued as another attempt at %s", new_id, ref or session.get("id"))
-        self.request_scheduler_pass()
+        if wake_scheduler:
+            self.request_scheduler_pass()
         return new_id
 
     async def _react(self, session: dict[str, Any] | None, content: str) -> None:
@@ -3122,7 +3456,7 @@ class SessionManager:
             # finalizer. It repeats verification against the original baseline
             # and recognizes its exact already-pushed snapshot, so restarting
             # neither loses base changes nor overwrites another push.
-            # Failed verification may publish a draft but must never deploy.
+            # Failed verification may publish a draft but still fails the session.
             if not await self._finalize(session_id):
                 said = self._last_helper_output.pop(session_id, "")
                 error = "finalization did not pass"
@@ -3169,10 +3503,7 @@ class SessionManager:
             _release_in_background(token, container_id)
 
         if moved and succeeded:
-            # Keep dispatch, the wait for that deployment and its screenshots together.
-            async with self._deploy_screenshot_lock:
-                deploy, after_run_id = await self._maybe_deploy(session_id, result)
-                await self._capture_screenshots(session_id, deploy, after_run_id)
+            await self._capture_screenshots(session_id)
 
     async def _record_outcome(
         self, session_id: int, succeeded: bool, fields: dict[str, Any], result: dict[str, Any]
@@ -3190,23 +3521,6 @@ class SessionManager:
 
         if result.get("pr_url"):
             await db.add_event(session_id, EventKind.PULL_REQUEST, {"url": result["pr_url"]})
-
-        workspace_id, settled_branch = session_row.get("workspace_id"), session_row.get("branch_name")
-        if succeeded and workspace_id and settled_branch and not session_row.get("no_push"):
-            # The workspace now belongs to this branch. That is what lets a
-            # review on the pull request find this working copy again — and
-            # with it the conversation that produced the change — instead of
-            # starting somewhere else from main.
-            #
-            # A read-only session's branch exists nowhere but the volume it
-            # was worked in: pointing the workspace at it would make the
-            # next session's preparation fetch a ref the remote never had.
-            # The workspace keeps the base it was created with — the pull
-            # request it was created to read.
-            try:
-                await db.set_workspace_base_branch(int(workspace_id), str(settled_branch))
-            except Exception as exc:
-                logger.info("could not point workspace %s at its branch: %s", workspace_id, exc)
 
         if not succeeded:
             # Somebody is looking at a thread that has been marked as picked
@@ -3295,6 +3609,12 @@ class SessionManager:
         for workspace in disposable:
             name, volume = workspace.get("name"), workspace.get("volume_name")
             if await self._still_wanted(workspace):
+                continue
+            if worker_runtime.active():
+                # Core retires this exact volume generation under the queue
+                # lock. The worker's cleanup loop retries its removal.
+                if await db.archive_workspace(int(workspace["id"]), expected_volume=volume):
+                    logger.info("retired finished workspace '%s' and queued its volumes for removal", name)
                 continue
             # The volume goes first, the row is retired second: a failure in
             # between leaves the workspace un-archived, so the next sweep
@@ -3964,156 +4284,21 @@ class SessionManager:
             logger.warning("unreadable result file for session %s: %s", session_id, exc)
         return {}
 
-    async def _maybe_deploy(self, session_id: int, result: dict[str, Any]) -> tuple[str | None, int | None]:
-        """Dispatch the dev deploy if the session asked for one.
-
-        Returns ``(outcome, pre_dispatch_run_id)``. The outcome is
-        ``"dispatched"``, ``"skipped"``, ``"failed"``, or ``None`` when the
-        session did not request a deploy — callers that have to happen
-        *after* the deploy (the screenshots) key off it. The
-        ``pre_dispatch_run_id`` is the newest run of the deploy workflow
-        that existed *before* the dispatch; the screenshots wait for a run
-        newer than it, so a deploy that predates this dispatch — or one of
-        a session that dispatched earlier — cannot be settled as this
-        session's.
-        """
+    async def _capture_screenshots(self, session_id: int) -> None:
+        """Capture the Dev instance already running; never deploy session changes."""
         session = await db.get_session(session_id)
-        if session and session.get("repo_slug"):
-            return None, None
-        if not session or not session.get("deploy_to_dev"):
-            return None, None
-        if not settings.deploy_enabled:
-            await db.add_event(
-                session_id,
-                EventKind.DEPLOY,
-                {"status": "skipped", "reason": "deploys are disabled on this runner"},
-            )
-            return "skipped", None
-        try:
-            # Dispatched from here, never from the container: the workflow-scoped
-            # token stays in this service, and the workflow itself is pinned to
-            # the dev environment. The dispatch carries the prebuilt image tag
-            # and nothing else branch-derived: the workflow checks out the
-            # repository to copy the compose file to the dev host, so it runs
-            # on a fixed trusted ref, never the session's agent-editable
-            # branch. The tag is the pull request build's, never latest:
-            # branch pushes never build, and latest still points at main, so
-            # a latest dispatch would deploy the old revision.
-            image_tag = await self._wait_for_session_image(session_id, result, session.get("branch_name") or "main")
-            if image_tag is None:
-                return "failed", None
-            # The pre-dispatch marker: whatever run exists on the trusted
-            # ref right now is older than the one this dispatch creates.
-            after_run_id = await github.latest_dev_deploy_run_id()
-            run_url = await github.dispatch_dev_deploy(image_tag=image_tag)
-            await db.update_session(session_id, deployed_at=datetime.now(timezone.utc))
-            await db.add_event(
-                session_id,
-                EventKind.DEPLOY,
-                {
-                    "status": "dispatched",
-                    "environment": settings.allowed_environment,
-                    "url": run_url,
-                    "image_tag": image_tag,
-                },
-            )
-            return "dispatched", after_run_id
-        except Exception as exc:
-            logger.warning("dev deploy for session %s failed: %s", session_id, exc)
-            await db.add_event(session_id, EventKind.DEPLOY, {"status": "failed", "error": str(exc)})
-            return "failed", None
-
-    async def _wait_for_session_image(self, session_id: int, result: dict[str, Any], branch: str) -> str | None:
-        """The image tag a deploy of this session must pull — or None.
-
-        The build workflow only runs when the session's pull request opens,
-        and PR builds publish ``pr-<number>`` images, never ``latest``. A
-        deploy of the session's own code therefore waits for that run and
-        uses the exact tag it published. Without a pull request no image of
-        the branch exists at all, so the deploy is refused with a visible
-        reason instead of falling back to main's stale ``latest`` images —
-        which would report the session's work deployed while serving the
-        old revision.
-        """
-        pr_number = github.pr_number_from_url(result.get("pr_url") or "")
-        if pr_number is None:
-            await db.add_event(
-                session_id,
-                EventKind.DEPLOY,
-                {
-                    "status": "failed",
-                    "error": "session opened no pull request, so no image of its branch exists to deploy",
-                },
-            )
-            return None
-        pushed_sha = str(result.get("pushed_sha") or "").strip()
-        if not pushed_sha:
-            # Without the pushed commit the build could not be pinned to a
-            # revision: the branch may carry an earlier, already-built
-            # commit, and the run of that commit would be mistaken for the
-            # build of this session's work.
-            await db.add_event(
-                session_id,
-                EventKind.DEPLOY,
-                {"status": "failed", "error": "the finalizer recorded no pushed commit, so the build cannot be pinned"},
-            )
-            return None
-        status, detail = await github.wait_for_pr_builds(branch, pushed_sha)
-        if status != "success":
-            await db.add_event(
-                session_id,
-                EventKind.DEPLOY,
-                {"status": "failed", "error": f"image builds did not succeed ({status}): {detail}"},
-            )
-            return None
-        return f"pr-{pr_number}"
-
-    async def _capture_screenshots(self, session_id: int, deploy: str | None, after_run_id: int | None = None) -> None:
-        """Capture the session's requested dev pages, after everything else.
-
-        Running this in settlement — and only after a requested dev deploy has
-        finished and the environment serves again — is what makes the photos
-        show the revision the session just deployed. A session container would
-        see the previous revision: it exits long before the deploy dispatch
-        is even made. A requested deploy that failed or was skipped skips the
-        photos too, for the same reason: the environment would still be
-        serving the previous revision.
-
-        ``after_run_id`` is the pre-dispatch run marker the dispatch
-        recorded: the wait accepts only a run of the deploy workflow newer
-        than it, so a completed deploy from before this dispatch cannot end
-        the wait and make the photos pass for the revision this session put
-        in the environment.
-        """
-        session = await db.get_session(session_id)
-        paths = (session or {}).get("screenshot_paths") or []
+        if not session or session.get("no_push") or session.get("repo_slug"):
+            return
+        paths = session.get("screenshot_paths") or []
         if not paths:
             return
-
-        if deploy == "dispatched":
-            status, detail = await github.wait_for_dev_deploy(after_run_id=after_run_id)
-            if status != "success":
-                await db.add_event(
-                    session_id,
-                    EventKind.SCREENSHOT,
-                    {"status": "skipped", "reason": f"dev deploy did not succeed ({status}): {detail}"},
-                )
-                return
-            if not await self._wait_dev_ready():
-                await db.add_event(
-                    session_id,
-                    EventKind.SCREENSHOT,
-                    {"status": "skipped", "reason": "dev environment was not serving after the deploy"},
-                )
-                return
-        elif deploy in ("failed", "skipped"):
-            # The session asked for a deploy that did not land (the dispatch
-            # failed, the build did not succeed, or deploys are disabled):
-            # the pages would show the old revision under this session's name.
+        if session.get("deploy_to_dev"):
+            # Older rows requested screenshots of a specific deploy. Showing
+            # the current shared version instead would mislabel their result.
             await db.add_event(
                 session_id,
                 EventKind.SCREENSHOT,
-                {"status": "skipped", "reason": f"requested dev deploy did not land ({deploy})"},
+                {"status": "skipped", "reason": "The requested automatic Dev deployment is no longer supported."},
             )
             return
 
@@ -4138,30 +4323,6 @@ class SessionManager:
                     return _hold(memory_mb)
             if loop.time() >= deadline:
                 return None
-            await asyncio.sleep(poll_s)
-
-    async def _wait_dev_ready(self, *, timeout_s: float = 5 * 60, poll_s: float = 5.0) -> bool:
-        """Wait until the dev environment serves the freshly deployed revision.
-
-        The deploy workflow ends as soon as compose has started the stack, so
-        the first moments after it are a half-started deployment. Any answer
-        from the dev host means the new revision is up and serving; whether
-        the models behind it have finished loading is a matter of what the
-        page shows, not of whether it is the new one.
-        """
-        url = settings.dev_base_url.rstrip("/") + "/"
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_s
-        while True:
-            try:
-                async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-                    response = await client.get(url)
-                if response.status_code < 400:
-                    return True
-            except Exception:
-                pass
-            if loop.time() >= deadline:
-                return False
             await asyncio.sleep(poll_s)
 
     async def _take_screenshots(self, session_id: int, paths: list[str]) -> list[str]:

@@ -53,6 +53,12 @@ public class Provider {
     @Column(nullable = false)
     private boolean euProcessingVerified;
 
+    @Column(nullable = false)
+    private boolean reserved;
+
+    public boolean isReserved() { return reserved; }
+    public void setReserved(boolean reserved) { this.reserved = reserved; }
+
     public boolean isEuProcessingVerified() { return euProcessingVerified; }
     public void setEuProcessingVerified(boolean value) { euProcessingVerified = value; }
 

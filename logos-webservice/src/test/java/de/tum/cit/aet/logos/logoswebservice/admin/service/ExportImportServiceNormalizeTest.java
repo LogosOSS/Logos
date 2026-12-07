@@ -23,6 +23,17 @@ class ExportImportServiceNormalizeTest {
             org.mockito.Mockito.mock(de.tum.cit.aet.logos.logoswebservice.audit.PermissionAuditContext.class));
 
     @Test
+    void importPreservesConfiguredCloudPositionsAndInitializesLegacyExports() {
+        var rows = service.normalizeImportRows("providers", List.of(
+            Map.of("id", 91, "provider_type", "cloud", "cloud_routing_position", 1),
+            Map.of("id", 32, "provider_type", "cloud"),
+            Map.of("id", 10, "provider_type", "logosnode")));
+        assertEquals(1, rows.get(0).get("cloud_routing_position"));
+        assertEquals(32, rows.get(1).get("cloud_routing_position"));
+        assertFalse(rows.get(2).containsKey("cloud_routing_position"));
+    }
+
+    @Test
     void normalizeModelsFillsMissingProfileRatings() {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("id", 1);

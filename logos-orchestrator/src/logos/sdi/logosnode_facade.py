@@ -170,6 +170,18 @@ class LogosNodeSchedulingDataFacade:
             raise KeyError(f"Provider '{provider_id}' not found")
         return self._providers[int(provider_id)].get_capacity_info()
 
+    def get_ready_peer_lanes(self, view: ModelSchedulerView) -> list[LaneSchedulerSignals]:
+        """Only lanes available to the resolver contribute ready capacity to peer ranking."""
+        if self._runtime_registry is None:
+            return []
+        ready = self._runtime_registry.ready_lanes_for_model(view.provider_id, view.model_name)
+        ids = {str(lane["lane_id"]) for lane in ready}
+        return [lane for lane in view.lanes if lane.lane_id in ids]
+
+    def get_peer_occupancy(self, model_id: int, provider_id: int, reported: int) -> tuple[int, int]:
+        """Reconcile worker-reported load with local bookings since that observation."""
+        return self._get_provider_for_model(model_id, provider_id).get_peer_occupancy(model_id, reported)
+
     def get_parallel_capacity(self, model_id: int, provider_id: int) -> tuple[int, str]:
         """Get a worker's local ledger ceiling, separate from live admission."""
         provider = self._get_provider_for_model(model_id, provider_id)
@@ -345,11 +357,18 @@ class LogosNodeSchedulingDataFacade:
         with self._lock:
             providers: Dict[str, Dict] = {}
             for provider_id, provider in self._providers.items():
+                models = provider.get_debug_state()
+                # Do not hold the provider lock while reading reservations:
+                # request admission takes the locks in the opposite order.
+                for model in models.values():
+                    model["benchmark_reserved"] = (
+                        benchmark_reservations.owner(provider_id, model["model_name"]) is not None
+                    )
                 providers[str(provider_id)] = {
                     "name": provider.name,
                     "base_url": provider.base_url,
                     "runtime": provider.get_runtime_debug_state(),
-                    "models": provider.get_debug_state(),
+                    "models": models,
                 }
             now = time.time()
             tracked_requests: Dict[str, Dict] = {}

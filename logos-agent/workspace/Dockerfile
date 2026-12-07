@@ -7,14 +7,17 @@
 # Resolve the same Maven toolchain and project dependencies as the application
 # image while build-time network access is available. Running test-compile
 # warms compiler/plugin dependencies that dependency:go-offline can miss.
-FROM maven:3.10-eclipse-temurin-25@sha256:4ed0327629de542aefd6ea9fd5da0c52e80143bf8405e5dc32ac2bde55d70d88 AS java-verification
+FROM maven:3-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8 AS java-verification
 COPY logos-webservice/install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
 WORKDIR /build/logos-webservice
 COPY logos-webservice/pom.xml ./pom.xml
 COPY logos-webservice/src ./src
-RUN mvn --batch-mode --no-transfer-progress \
+# Same Central-to-mirror failover as the application image.
+COPY logos-webservice/maven-central /opt/maven-central
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=2"
+RUN /opt/maven-central/mvn.sh --batch-mode --no-transfer-progress \
       -Dmaven.repo.local=/opt/logos-verification/maven-repository test-compile
 RUN --network=none rm -rf target \
   && mvn --offline --batch-mode --no-transfer-progress \
@@ -23,7 +26,7 @@ RUN --network=none rm -rf target \
 # Keep the content-addressed npm cache so npm ci can validate each session's
 # actual lockfile offline; changed dependency versions fail instead of using
 # node_modules from a different revision.
-FROM node:22-bookworm-slim@sha256:66cb8ef75184df13dc0dcf866330488996b485d404db60555756865300ced4a5 AS ui-verification
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS ui-verification
 WORKDIR /build/logos-ui
 COPY logos-ui/package.json logos-ui/package-lock.json ./
 RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
@@ -36,7 +39,7 @@ RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \
   && node node_modules/@angular/cli/bin/ng.js test --watch=false
 
-FROM node:22-bookworm-slim@sha256:66cb8ef75184df13dc0dcf866330488996b485d404db60555756865300ced4a5
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
@@ -45,41 +48,29 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # read-only root filesystem still permits at build time.
     PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 
-# apt installs exact versions from a fixed Debian archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting. The snapshot is fetched over HTTPS, and the
-# slim Node.js base has no CA bundle yet (the ca-certificates package below
-# installs the real one), so borrow the bundle of a digest-pinned image; the
-# packages themselves are still verified against Debian's signed InRelease.
-COPY --from=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 \
-     /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-ARG APT_SNAPSHOT=20261117T000000Z
-RUN sed -i -E \
-      -e "s#https?://deb\.debian\.org/debian-security/?#https://snapshot.debian.org/archive/debian-security/${APT_SNAPSHOT}/#g" \
-      -e "s#https?://deb\.debian\.org/debian/?#https://snapshot.debian.org/archive/debian/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/debian.sources \
-  && ! grep -q deb.debian.org /etc/apt/sources.list.d/debian.sources \
-  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      git=1:2.39.5-0+deb12u3 \
-      openssh-client=1:9.2p1-2+deb12u10 \
-      ca-certificates=20250419~deb12u2 \
-      curl=7.88.1-10+deb12u15 \
-      gnupg=2.2.40-1.1+deb12u2 \
-      jq=1.6-2.1+deb12u3 \
-      ripgrep=13.0.0-4+b2 \
-      python3=3.11.2-1+b1 \
-      python3-venv=3.11.2-1+b1 \
-      python3-pip=23.0.1+dfsg-1 \
-      # Chromium's runtime dependencies. Installed explicitly rather than via
-      # `playwright install-deps` so the layer is reproducible.
-      libnss3=2:3.87.1-1+deb12u4 libnspr4=2:4.35-1 libatk1.0-0=2.46.0-5 \
-      libatk-bridge2.0-0=2.46.0-5 libcups2=2.4.2-3+deb12u9 libdrm2=2.4.114-1+b1 \
-      libxkbcommon0=1.5.0-1 libxcomposite1=1:0.4.5-1 libxdamage1=1:1.1.6-1 \
-      libxfixes3=1:6.0.0-2 libxrandr2=2:1.5.2-2+b1 libgbm1=22.3.6-1+deb12u2 \
-      libpango-1.0-0=1.50.12+ds-1 libcairo2=1.16.0-7 libasound2=1.2.8-1+b1 \
+# System packages come from the current Debian archive without version pins:
+# Debian drops superseded versions from its archive, so exact pins only resolve
+# through snapshot.debian.org, and snapshot services failed builds for hours.
+# The base image stays pinned by digest; apt verifies the archive's signatures.
+RUN apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update \
+  && apt-get install -y --no-install-recommends \
+      git \
+      openssh-client \
+      ca-certificates \
+      curl \
+      gnupg \
+      jq \
+      ripgrep \
+      python3 \
+      python3-venv \
+      python3-pip \
+      # Chromium's runtime dependencies, installed here so that sessions need
+      # no `playwright install-deps`.
+      libnss3 libnspr4 libatk1.0-0 \
+      libatk-bridge2.0-0 libcups2 libdrm2 \
+      libxkbcommon0 libxcomposite1 libxdamage1 \
+      libxfixes3 libxrandr2 libgbm1 \
+      libpango-1.0-0 libcairo2 libasound2 \
   && rm -rf /var/lib/apt/lists/*
 
 # A JDK, so a session can build and test logos-webservice. It targets Java 25
@@ -133,18 +124,23 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN uv python install 3.13.18 3.12.16 && chmod -R a+rX /opt/uv-python
 
-# The coding agent itself — this image exists to run Claude Code — and
-# Playwright for screenshots. Both pinned so a session's behaviour does not
-# change under us between builds; bump them deliberately.
-ARG CLAUDE_CODE_VERSION=2.1.245
-ARG PLAYWRIGHT_VERSION=1.62.1
-RUN npm install -g \
-      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-      "playwright@${PLAYWRIGHT_VERSION}" \
-  && npm cache clean --force
-
-RUN npx --yes playwright@${PLAYWRIGHT_VERSION} install chromium \
+# Dependabot updates the exact workspace CLI versions and their lockfile.
+# Install Chromium with the same Playwright that the screenshot helper loads.
+ENV PATH=/opt/logos-workspace-tools/node_modules/.bin:$PATH \
+    NODE_PATH=/opt/logos-workspace-tools/node_modules \
+    DISABLE_AUTOUPDATER=1
+COPY logos-agent/workspace/package.json logos-agent/workspace/package-lock.json /opt/logos-workspace-tools/
+# Do not run dependency lifecycle hooks automatically. Claude's locked
+# wrapper explicitly links the native binary from its locked platform package.
+RUN npm ci --prefix /opt/logos-workspace-tools --omit=dev --include=optional --ignore-scripts --no-audit --no-fund \
+  && node /opt/logos-workspace-tools/node_modules/@anthropic-ai/claude-code/install.cjs \
+  && npm cache clean --force \
+  && playwright install chromium \
   && chmod -R a+rX /opt/playwright
+# Fail the image build if npm omitted the native CLI or the locked browser is absent.
+RUN --network=none claude --version \
+  && playwright --version \
+  && node -e 'const fs = require("node:fs"); fs.accessSync(require("playwright").chromium.executablePath(), fs.constants.X_OK)'
 
 # The repository's own linters, installed at build time because a session has
 # no network to install them with. Without this an agent cannot run what the
@@ -188,8 +184,9 @@ RUN chmod -R a+rX /usr/share/maven /opt/logos-verification
 # /cache is the mount point of a linked repository's workspace cache. Docker
 # fills an empty named volume from the image directory it is mounted over,
 # ownership included, so a fresh cache volume belongs to the session user.
+# The verifier mounts a separately reserved private scratch directory.
 RUN useradd --create-home --shell /bin/bash --uid 10001 agent \
-  && mkdir -p /workspace /artifacts /cache \
+  && mkdir -p /workspace /artifacts /cache /logos-verifier-scratch \
   && chown -R agent:agent /workspace /artifacts /cache /home/agent
 
 COPY logos-agent/workspace/session_activity.py /usr/local/lib/session_activity.py
@@ -218,7 +215,6 @@ WORKDIR /workspace
 # seeded database, whose rows point back at the hook environments in /opt —
 # reading those is all pre-commit does with them once they are installed.
 ENV HOME=/workspace/.home \
-    PRE_COMMIT_HOME=/workspace/.home/pre-commit \
-    NODE_PATH=/usr/local/lib/node_modules
+    PRE_COMMIT_HOME=/workspace/.home/pre-commit
 
 ENTRYPOINT ["python3", "/usr/local/lib/run_session.py"]

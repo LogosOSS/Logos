@@ -6,7 +6,7 @@ import { DeployedConfiguration, deployedMeasurement, deployedResult, DeploymentS
 import { benchmarkResultRow, displayParameterChange } from './benchmark-result-row';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 
-const deployment: DeploymentSnapshot = { available: true, maintenance: false, series_key: 'series', configuration: { max_num_seqs: 4, max_num_batched_tokens: 2048 } };
+const deployment: DeploymentSnapshot = { available: true, maintenance: false, series_key: 'series', configuration: { max_num_seqs: 4, max_num_batched_tokens: 2048, kv_cache_dtype: 'auto', enable_prefix_caching: false, speculative_config: '' } };
 function run(id: number): ModelProviderBenchmark {
   return { id, model_provider_id: 1, model_id: 1, provider_id: 1, model_name: 'Model', provider_name: 'Worker',
     recorded_at: `2026-11-0${id}T00:00:00Z`, dataset: 'requests/a', sample_size: 1,
@@ -33,7 +33,8 @@ describe('Deployment status on Overview', () => {
     const limits = () => Array.from(content.querySelectorAll('.key-parameters > div'), row =>
       [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent].join(' '));
 
-    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens Not reported']);
+    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens Not reported', 'KV cache dtype Not reported',
+      'Prefix caching Not reported', 'Speculative decoding Not reported']);
     expect(fixture.componentInstance.measurement()).toBeNull();
     expect(fixture.componentInstance.deployedRun()).toBeNull();
     const lastAdoption = content.querySelector('section[aria-label="Last confirmed adoption"]')!;
@@ -46,12 +47,12 @@ describe('Deployment status on Overview', () => {
       ...state!, deployment: { ...deployment, configuration: { max_num_seqs: 0, max_num_batched_tokens: 2048 } },
     }));
     fixture.detectChanges();
-    expect(limits()).toEqual(['Max sequences Auto', 'Max batched tokens 2048']);
+    expect(limits().slice(0, 2)).toEqual(['Max sequences Auto', 'Max batched tokens 2048']);
     expect(fixture.componentInstance.measurement()).toBeNull();
 
     fixture.componentInstance.state.update(state => ({ ...state!, deployment }));
     fixture.detectChanges();
-    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens 2048']);
+    expect(limits()).toEqual(['Max sequences 4', 'Max batched tokens 2048', 'KV cache dtype Auto', 'Prefix caching Disabled', 'Speculative decoding Off']);
     expect(fixture.componentInstance.measurement()?.id).toBe(1);
     expect(content.querySelector('section[aria-label="Last confirmed adoption"]')).toBeNull();
 
@@ -65,8 +66,109 @@ describe('Deployment status on Overview', () => {
     }));
     fixture.detectChanges();
     expect(fixture.componentInstance.measurement()).toBeNull();
-    expect(fixture.componentInstance.deployedRun()?.id).toBe(1);
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
+    expect(fixture.componentInstance.historicalMeasurement()?.id).toBe(2);
     fixture.destroy();
+    http.verify();
+  });
+
+  it('shows the worker-confirmed cache mode and N-gram details and identifies an incomplete historical run', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    const config = { ...deployment.configuration, speculative_config:
+      '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}' };
+    const previous = run(2);
+    const previousSettings: Record<string, unknown> = { ...config };
+    delete previousSettings['kv_cache_dtype'];
+    previous.configuration['serving'] = previousSettings;
+    fixture.componentRef.setInput('runs', [previous]);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
+      deployment: { ...deployment, configuration: config, resolved_kv_cache_dtype: 'float16' },
+    });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const content: HTMLElement = fixture.nativeElement;
+    expect(content.querySelector('.key-parameters')?.textContent).toContain('Auto (float16)');
+    expect(content.querySelector('.key-parameters')?.textContent).toContain('N-gram · 3 draft tokens');
+    expect(content.querySelector('.serving-settings')?.textContent).toContain('2–5 tokens');
+    expect(content.querySelector('.deployment-match')?.textContent).toContain('Benchmark #2 has incomplete settings: KV cache dtype');
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
+
+    const complete = run(3);
+    complete.configuration['serving'] = config;
+    fixture.componentRef.setInput('runs', [previous, complete]);
+    fixture.detectChanges();
+    expect(content.querySelector('.deployment-match a')?.getAttribute('href')).toContain('benchmark=3');
+    fixture.destroy();
+    http.verify();
+  });
+
+  it('prefers a complete historical match and only names partial runs with corroborating settings', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    const partial = (id: number, serving: Record<string, unknown>) => {
+      const row = run(id);
+      row.configuration['serving'] = serving;
+      return row;
+    };
+    const legacy = [partial(4, {}), partial(5, { command: 'vllm serve' }), partial(6, { unknown: true })];
+    fixture.componentRef.setInput('runs', legacy);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ deployment });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const caption = () => fixture.nativeElement.querySelector('.deployment-match')?.textContent;
+    expect(caption()).toContain('No verified benchmark');
+
+    const candidates = [...legacy, partial(7, { max_num_seqs: 4 }),
+      partial(8, { max_num_seqs: 4, max_num_batched_tokens: 2048 }),
+      partial(9, { max_num_seqs: 4, max_num_batched_tokens: 2048, kv_cache_dtype: 'fp8' })];
+    fixture.componentRef.setInput('runs', candidates);
+    fixture.detectChanges();
+    expect(caption()).toContain('Benchmark #8 has incomplete settings');
+
+    const historical = run(1);
+    historical.configuration['nightly'] = { baseline_id: 1, series_key: 'previous-release' };
+    fixture.componentRef.setInput('runs', [...candidates, historical]);
+    fixture.detectChanges();
+    expect(caption()).toContain('Historical settings match · benchmark #1');
+    expect(fixture.componentInstance.incompleteRun()).toBeNull();
+    fixture.destroy();
+    http.verify();
+  });
+
+  it('only probes stale telemetry while the overview and document are visible', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Example worker');
+    fixture.componentRef.setInput('runs', []);
+    fixture.componentRef.setInput('visible', false);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    const endpoint = '/api/logosdb/model_benchmarks/nightly/status';
+    http.expectNone(endpoint);
+    fixture.componentRef.setInput('visible', true);
+    fixture.detectChanges();
+    const pending = http.expectOne(endpoint);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      pending.flush({ deployment: { ...deployment, available: false, status: 'stale' } });
+      await Promise.resolve();
+      http.expectNone(endpoint);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      http.expectOne(endpoint).flush({ deployment });
+      await Promise.resolve();
+      http.expectNone(endpoint);
+    } finally { hidden.mockRestore(); fixture.destroy(); }
     http.verify();
   });
 
@@ -87,15 +189,16 @@ describe('Deployment status on Overview', () => {
     await Promise.resolve();
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Model sleeping');
-    expect(component.configuredParameters().map(item => item.key)).toContain('max_num_seqs');
-    expect(component.parameters()).toHaveLength(0);
+    const content: HTMLElement = fixture.nativeElement;
+    expect(content.querySelector('[aria-label="Worker-configured settings"]')?.textContent).toContain('Max sequences4');
+    expect(content.querySelector('[aria-label="Active serving settings"]')).toBeNull();
     const set = (update: Partial<DeploymentSnapshot>) => component.state.update(state => ({
       ...state!, deployment: { ...deployment, ...update },
     }));
     set({ active_replicas: 2 });
-    expect(component.workerStatus()).toBe('Active · 2 replicas');
+    expect(component.workerStatus()).toBe('Serving · 2 replicas');
     set({});
-    expect(component.workerStatus()).toBe('Active');
+    expect(component.workerStatus()).toBe('Serving');
     set({ maintenance: true });
     expect(component.workerStatus()).toBe('Benchmark maintenance');
     set({ available: false, status: 'offline' });
@@ -108,53 +211,80 @@ describe('Deployment status on Overview', () => {
     http.verify();
   });
 
-  it('puts the active or latest saved changes before the collapsed serving settings', async () => {
+  it('keeps current worker settings visible despite a conflicting saved trial and separates temporary settings', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
     const fixture = TestBed.createComponent(DeployedConfiguration);
-    const baseline = run(1), variant = run(2), other = { ...run(3), model_provider_id: 2 };
-    variant.configuration['nightly'] = { baseline_id: 1,
-      parameters: { max_num_seqs: 2, max_num_batched_tokens: 2048 },
-      original: { max_num_seqs: 4, max_num_batched_tokens: 2048 } };
-    other.configuration['nightly'] = { ...variant.configuration['nightly'] as object };
+    const variant = run(2);
+    variant.configuration['nightly'] = { baseline_id: 1, parameters: { max_num_seqs: 128 }, original: { max_num_seqs: 4 } };
+    variant.configuration['serving'] = { ...deployment.configuration, max_num_seqs: 128 };
     fixture.componentRef.setInput('pairId', 1);
     fixture.componentRef.setInput('providerName', 'Worker');
-    fixture.componentRef.setInput('runs', [other, variant, baseline]);
+    fixture.componentRef.setInput('runs', [variant, run(1)]);
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
-      deployment, active_trial: { baseline_id: null, changes: [] },
+      deployment: { ...deployment, observed_at: '2026-12-01T10:00:00Z' },
     });
     await Promise.resolve();
     fixture.detectChanges();
     const content: HTMLElement = fixture.nativeElement;
-    const summary = () => content.querySelector('section[aria-label="Parameter changes"]')!;
-    expect(summary().textContent).toContain('Measuring baseline');
-    expect(summary().textContent).toContain('No parameter changes');
-    expect(summary().querySelector('a')).toBeNull();
+    const active = content.querySelector('[aria-label="Active serving settings"]')!;
+    expect(active.querySelector('dd')?.textContent).toBe('4');
+    expect(active.closest('details')).toBeNull();
+    expect(content.textContent).not.toContain('128');
+    expect(content.querySelector('time')?.dateTime).toBe('2026-12-01T10:00:00Z');
+    expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
+    expect(content.querySelector('[aria-label="Benchmark measurement"]')?.closest('details')?.open).toBe(false);
 
-    const component = fixture.componentInstance;
-    component.state.update(state => ({ ...state!, active_trial: { baseline_id: 1,
-      changes: [{ parameter: 'max_num_seqs', before: 4, after: 2 }] } }));
+    fixture.componentInstance.state.update(state => ({ ...state!,
+      deployment: { ...deployment, maintenance: true, configuration: variant.configuration['serving'] as Record<string, unknown> },
+      active_trial: { baseline_id: 1, changes: [{ parameter: 'max_num_seqs', before: 4, after: 128 }] },
+    }));
     fixture.detectChanges();
-    expect(summary().textContent).toContain('Testing against baseline #1');
-    expect(summary().querySelector('dt')?.textContent).toBe('Sequences');
-    expect(summary().querySelector('dd')?.textContent).toMatch(/4\s+→.*2/);
-
-    component.state.update(state => ({ ...state!, active_trial: null }));
-    fixture.detectChanges();
-    expect(summary().textContent).toContain('Baseline #1');
-    expect(summary().querySelector('a')?.getAttribute('href')).toContain('benchmark=2');
-    expect(summary().querySelectorAll('dt')).toHaveLength(1);
-    expect(content.querySelector('.key-parameters')).toBeNull();
-    const serving = content.querySelector<HTMLDetailsElement>('.serving-settings')!;
-    expect(serving.open).toBe(false);
-    expect(serving.querySelector('summary')?.textContent).toBe('Serving settings');
-    expect(serving.textContent).toContain('Max batched tokens');
+    expect(content.querySelector('[aria-label="Active serving settings"]')).toBeNull();
+    expect(content.querySelector('[aria-label="Settings during maintenance"] dd')?.textContent).toBe('128');
+    expect(content.querySelector('.trial-changes')?.textContent).toMatch(/Testing against baseline #1.*4.*128/s);
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
     fixture.destroy();
     http.verify();
   });
 
-  it('keeps selection details collapsed and lists only runs with exclusion reasons', async () => {
+  it('refreshes directly from the selected worker and clears stale or unavailable settings', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 31);
+    fixture.componentRef.setInput('providerName', 'Worker');
+    fixture.componentRef.setInput('runs', []);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    const endpoint = '/api/logosdb/model_benchmarks/nightly/status';
+    http.expectOne(endpoint).flush({ deployment: { available: false, status: 'stale', maintenance: false, configuration: {} } });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const content: HTMLElement = fixture.nativeElement;
+    expect(content.querySelector('[aria-label="Refresh worker status"]')).toBeNull();
+    const request = http.expectOne(endpoint);
+    expect(request.request.body).toEqual({ model_provider_id: 31, refresh_deployment: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    http.expectNone(endpoint);
+    request.flush({ deployment: { available: false, status: 'unreachable', maintenance: false, configuration: {} } });
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(content.querySelector('.key-parameters')).toBeNull();
+    expect(content.textContent).toContain('Worker unreachable');
+    document.dispatchEvent(new Event('visibilitychange'));
+    http.expectOne(endpoint).flush({ deployment: { available: false, status: 'configured', configuration: {},
+      configured_settings: { tensor_parallel_size: 2 } } });
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(content.textContent).toContain('Configured · no active replica');
+    expect(content.querySelector('.key-parameters')?.textContent).toContain('Tensor parallel size2');
+    expect(content.textContent).not.toContain('Not reported');
+    fixture.destroy();
+    http.verify();
+  });
+
+  it('shows differing replica settings by lane without promoting either to a shared configuration', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
     const fixture = TestBed.createComponent(DeployedConfiguration);
     fixture.componentRef.setInput('pairId', 1);
@@ -162,7 +292,32 @@ describe('Deployment status on Overview', () => {
     fixture.componentRef.setInput('runs', [run(1)]);
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
-    const eligible = { benchmark_id: 1, baseline_id: 1, throughput: 29, issues: [] };
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ deployment: { ...deployment, configuration: {},
+      active_replicas: 2, mixed_configuration: true, replicas: [
+        { lane_id: 'a', configuration: deployment.configuration },
+        { lane_id: 'b', configuration: { max_num_seqs: 8 } },
+      ] } });
+    await Promise.resolve();
+    fixture.detectChanges();
+    const content: HTMLElement = fixture.nativeElement;
+    expect(Array.from(content.querySelectorAll('.reported-settings__group'), group =>
+      [group.querySelector('h6')?.textContent, group.querySelector('dd')?.textContent]))
+      .toEqual([['Lane a', '4'], ['Lane b', '8']]);
+    expect(fixture.componentInstance.deployedRun()).toBeNull();
+    fixture.destroy();
+    http.verify();
+  });
+
+  it('shows per-request warnings for passing trials and keeps historical exclusion reasons', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
+    const fixture = TestBed.createComponent(DeployedConfiguration);
+    fixture.componentRef.setInput('pairId', 1);
+    fixture.componentRef.setInput('providerName', 'Worker');
+    fixture.componentRef.setInput('runs', [run(1)]);
+    fixture.detectChanges();
+    const http = TestBed.inject(HttpTestingController);
+    const eligible = { benchmark_id: 3, baseline_id: 1, throughput: 29, issues: [], selection_policy: 'end_to_end_latency_v1',
+      median_latency_ms: 720, length_mismatches: 1 };
     const excluded = { benchmark_id: 2, baseline_id: 1, throughput: 31,
       issues: ['4 answer lengths differ by more than 20% from baseline', 'p95 increased'], length_mismatches: 4 };
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
@@ -174,7 +329,10 @@ describe('Deployment status on Overview', () => {
     const content: HTMLElement = fixture.nativeElement;
     expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
     expect(content.querySelector<HTMLDetailsElement>('.excluded-runs')?.open).toBe(false);
-    expect(content.querySelectorAll('.exclusion')).toHaveLength(1);
+    expect(content.querySelectorAll('.exclusion')).toHaveLength(2);
+    expect(content.querySelector('.selection-results')?.textContent).toContain('0.72 s median');
+    expect(content.querySelectorAll('.answer-length-details')).toHaveLength(2);
+    expect(content.querySelectorAll('.exclusion')[1].querySelector('.exclusion__reasons')).toBeNull();
     expect(Array.from(content.querySelectorAll('.exclusion__reasons li'), reason => reason.textContent?.trim())).toEqual(excluded.issues);
     const details = content.querySelector<HTMLDetailsElement>('.answer-length-details')!;
     expect(details.open).toBe(false);
@@ -215,7 +373,7 @@ describe('Deployment status on Overview', () => {
     const status = '/api/logosdb/model_benchmarks/nightly/status';
     http.expectOne(status).flush({ deployment });
     await Promise.resolve();
-    expect(component.excludedComparisons()).toEqual([]);
+    expect(component.comparisonsWithNotes()).toEqual([]);
 
     const loading = component.loadAnswerLengthDetails(2);
     const request = http.expectOne(status);
@@ -235,7 +393,7 @@ describe('Deployment status on Overview', () => {
     http.verify();
   });
 
-  it('discards length details that arrive after switching workers', async () => {
+  it('discards a runtime probe and length details that arrive after switching workers', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
     const fixture = TestBed.createComponent(DeployedConfiguration);
     fixture.componentRef.setInput('pairId', 1);
@@ -245,7 +403,10 @@ describe('Deployment status on Overview', () => {
     const component = fixture.componentInstance;
     const http = TestBed.inject(HttpTestingController);
     const status = '/api/logosdb/model_benchmarks/nightly/status';
-    http.expectOne(status).flush({ deployment });
+    http.expectOne(status).flush({ deployment: { ...deployment, status: 'stale', available: false } });
+    await Promise.resolve();
+    const oldProbe = http.expectOne(status);
+    expect(oldProbe.request.body).toEqual({ model_provider_id: 1, refresh_deployment: true });
 
     const oldDetails = component.loadAnswerLengthDetails(2);
     const oldRequest = http.expectOne(status);
@@ -253,10 +414,12 @@ describe('Deployment status on Overview', () => {
     fixture.detectChanges();
     const newRequest = http.expectOne(status);
     expect(newRequest.request.body).toEqual({ model_provider_id: 4 });
-    newRequest.flush({ deployment });
+    newRequest.flush({ deployment: { ...deployment, configuration: { max_num_seqs: 24 } } });
+    oldProbe.flush({ deployment });
     oldRequest.flush({ selection: { comparisons: [{ benchmark_id: 2, length_changes: [] }] } });
     await oldDetails;
     expect(component.answerLengthDetails().has(2)).toBe(false);
+    expect(component.deployment()?.configuration['max_num_seqs']).toBe(24);
     fixture.destroy();
     http.verify();
   });
@@ -289,6 +452,10 @@ describe('Current deployment measurement', () => {
     expect(deployedMeasurement({ ...deployment, available: false }, [run(1)])).toBeNull();
     expect(deployedMeasurement({ ...deployment, maintenance: true }, [run(1)])).toBeNull();
     expect(deployedMeasurement({ ...deployment, mixed_configuration: true }, [run(1)])).toBeNull();
+    const customRun = run(1);
+    const custom = { ...deployment.configuration, speculative_config: 'custom' };
+    customRun.configuration['serving'] = custom;
+    expect(deployedMeasurement({ ...deployment, configuration: custom }, [customRun])).toBeNull();
     const incomplete = run(1); incomplete.metrics.request_totals.incomplete = 1;
     expect(deployedMeasurement(deployment, [incomplete])).toBeNull();
   });

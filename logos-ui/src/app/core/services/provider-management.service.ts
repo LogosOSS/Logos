@@ -6,6 +6,8 @@ import {
   ModelConnection,
   AddProviderPayload,
   UpdateProviderPayload,
+  ProviderSpendStatus,
+  ProviderSpendChange,
 } from '../../shared/models/provider.model';
 import {
   NodeConfig,
@@ -24,16 +26,38 @@ export class ProviderManagementService {
     return firstValueFrom(this.http.post<Provider[]>('/api/logosdb/get_providers', {}));
   }
 
+  setCloudProviderOrder(expectedIds: number[], providerIds: number[]): Promise<void> {
+    return firstValueFrom(this.http.put<void>('/api/logosdb/providers/cloud-order', {
+      expected_provider_ids: expectedIds,
+      provider_ids: providerIds,
+    }));
+  }
+
+  getMonthlySpendCap(id: number): Promise<ProviderSpendStatus> {
+    return firstValueFrom(this.http.get<ProviderSpendStatus>(
+      `/api/logosdb/providers/${id}/monthly-spend-cap`,
+    ));
+  }
+
+  updateMonthlySpendCap(id: number, change: ProviderSpendChange): Promise<ProviderSpendStatus> {
+    return firstValueFrom(this.http.put<ProviderSpendStatus>(
+      `/api/logosdb/providers/${id}/monthly-spend-cap`, change,
+    ));
+  }
+
   addProvider(payload: AddProviderPayload): Promise<any> {
     return firstValueFrom(this.http.post<any>('/api/logosdb/add_provider', {
       provider_name:      payload.name,
-      base_url:           payload.base_url ?? null,
-      api_key:            payload.api_key ?? null,
-      auth_name:          payload.auth_name ?? null,
-      auth_format:        payload.auth_format ?? null,
+      ...(payload.provider_type === 'cloud' ? {
+        base_url: payload.base_url ?? null,
+        api_key: payload.api_key ?? null,
+        auth_name: payload.auth_name ?? null,
+        auth_format: payload.auth_format ?? null,
+      } : {}),
       provider_type:      payload.provider_type,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,
+      reserved:           payload.reserved,
       privacy_level:      payload.privacy_level,
     }));
   }
@@ -42,13 +66,16 @@ export class ProviderManagementService {
     return firstValueFrom(this.http.post<any>('/api/logosdb/update_provider', {
       provider_id:        payload.provider_id,
       provider_name:      payload.name ?? null,
-      base_url:           payload.base_url ?? null,
-      api_key:            payload.api_key,
-      auth_name:          payload.auth_name,
-      auth_format:        payload.auth_format,
+      ...(payload.provider_type !== 'logosnode' ? {
+        base_url: payload.base_url ?? null,
+        api_key: payload.api_key,
+        auth_name: payload.auth_name,
+        auth_format: payload.auth_format,
+      } : {}),
       provider_type:      payload.provider_type ?? null,
       cloud_provider_type: payload.cloud_provider_type ?? null,
       eu_processing_verified: payload.eu_processing_verified,
+      reserved:           payload.reserved,
       privacy_level:      payload.privacy_level ?? null,
     }));
   }
@@ -142,6 +169,19 @@ export class ProviderManagementService {
   calibrateModel(providerId: number, model: string): Promise<{ message?: string; count?: number }> {
     return firstValueFrom(
       this.http.post<{ message?: string; count?: number }>('/api/logosdb/providers/logosnode/calibrate_uncalibrated', {
+        provider_id: providerId,
+        model,
+      }),
+    );
+  }
+
+  /**
+   * Drops the verdict "unsupported" of one model and calibrates it again in the same request; the server does both
+   * so that the worker's state, which still names the model unsupported for a moment, cannot refuse the start.
+   */
+  retryCalibration(providerId: number, model: string): Promise<{ message?: string; count?: number; models?: string[] }> {
+    return firstValueFrom(
+      this.http.post<{ message?: string; count?: number; models?: string[] }>('/api/logosdb/node_config/retry_calibration', {
         provider_id: providerId,
         model,
       }),

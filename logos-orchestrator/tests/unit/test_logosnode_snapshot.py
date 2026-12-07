@@ -151,3 +151,28 @@ def test_scheduler_signals_leave_out_disk_space_that_is_unknown():
         provider = _build_logosnode_scheduler_signals(runtime)["provider"]
         assert "disk_free_mb" not in provider
         assert "disk_total_mb" not in provider
+
+
+def test_lane_kv_cache_uses_the_effective_config_of_each_loaded_lane():
+    heartbeat = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    snapshot = _snapshot(heartbeat, heartbeat)
+    snapshot["runtime"]["lanes"] = [
+        {
+            "lane_id": lane_id,
+            "model": "org/model",
+            "runtime_state": state,
+            "lane_config": {"vllm_config": {"kv_cache_memory_bytes": size}},
+        }
+        for lane_id, state, size in [
+            ("first", "running", "8G"),
+            ("second", "loaded", "4.5g"),
+            ("starting", "starting", "16G"),
+            ("unknown", "running", None),
+        ]
+    ]
+    signals = _build_live_local_provider_sample({}, snapshot)["scheduler_signals"]["lanes"]
+    assert signals["first"]["kv_cache_bytes_per_gpu"] == 8 * 1024**3
+    assert signals["first"]["gpu_cache_usage_percent"] is None
+    assert signals["second"]["kv_cache_bytes_per_gpu"] == 4_500_000_000
+    assert signals["starting"]["kv_cache_bytes_per_gpu"] is None
+    assert signals["unknown"]["kv_cache_bytes_per_gpu"] is None

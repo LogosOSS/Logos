@@ -27,9 +27,10 @@ public class ExportImportService {
         // What an admin set for each node. Importing providers truncates them with CASCADE,
         // so they travel with the export.
         "node_model_config", "node_config_state", "node_settings",
-        "models",
+        "models", "model_aliases",
         "model_provider", "team_model_permissions", "api_key_model_permissions",
-        "team_provider_permissions", "api_key_provider_permissions", "policies",
+        "team_alias_permissions", "api_key_alias_permissions",
+        "team_provider_permissions", "team_azure_model_auto_access", "api_key_provider_permissions", "policies",
         "team_provider_budgets",
         "ai_workflow_analyses", "ai_workflows", "ai_llm_call_recommendations",
         "log_entry", "token_types", "usage_tokens", "token_prices", "jobs"
@@ -38,11 +39,12 @@ public class ExportImportService {
 
     /** Tables added after exports already existed; an export without one restores it empty. */
     private static final Set<String> OPTIONAL_TABLES = Set.of(
-        "team_provider_budgets", "node_model_config", "node_config_state", "node_settings");
+        "team_provider_budgets", "team_azure_model_auto_access", "node_model_config", "node_config_state", "node_settings",
+        "model_aliases", "team_alias_permissions", "api_key_alias_permissions");
 
     private static final List<String> SEQUENCE_TABLES = List.of(
         "users", "teams", "team_repositories", "api_keys", "providers", "node_model_config", "models",
-        "model_provider", "policies",
+        "model_aliases", "model_provider", "policies",
         "ai_workflow_analyses", "ai_workflows", "ai_llm_call_recommendations",
         "log_entry", "token_types", "usage_tokens", "token_prices", "jobs"
     );
@@ -211,6 +213,10 @@ public class ExportImportService {
                     continue;
                 }
                 copy.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            if ("providers".equals(table) && "cloud".equals(copy.get("provider_type"))) {
+                // Older exports used provider ID order for named cloud requests.
+                copy.putIfAbsent("cloud_routing_position", copy.get("id"));
             }
             if ("models".equals(table) && copy.get("profile_ratings") == null) {
                 copy.put("profile_ratings", Map.of());

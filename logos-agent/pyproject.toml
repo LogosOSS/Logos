@@ -4,11 +4,11 @@ version = "0.1.0"
 description = "Runs coding agents in isolated containers on capacity Logos is not otherwise using"
 requires-python = ">=3.13,<4.0"
 dependencies = [
-    "fastapi[standard]==0.165.0",
+    "fastapi[standard]==0.165.1",
     # Pinned explicitly: starlette arrives transitively through fastapi.
     "starlette==1.10.0",
-    "uvicorn[standard]==0.54.0",
-    "httpx==0.28.1",
+    "uvicorn[standard]==0.55.0",
+    "httpx==0.29.0",
     "sqlalchemy[asyncio]==2.1.9",
     "asyncpg==0.32.0",
     "pydantic==2.14.4",
@@ -20,7 +20,7 @@ dependencies = [
     # turn pins opentelemetry-api exactly. Declaring only the exporter keeps
     # the trio on one release line and lets a single version bump move all
     # three; separate pins cannot be bumped one at a time.
-    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.3",
 ]
 
 [project.optional-dependencies]
@@ -28,7 +28,7 @@ dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     # Coverage of the test run, imported by the SonarQube Cloud analysis.
-    "coverage[toml]==7.17.4",
+    "coverage[toml]==7.18.0",
     "black==26.10.1",
     "flake8==7.5.0",
     "isort==9.0.2",

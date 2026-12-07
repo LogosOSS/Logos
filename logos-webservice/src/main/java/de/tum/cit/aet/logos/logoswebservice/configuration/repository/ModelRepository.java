@@ -133,24 +133,29 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
             ORDER BY le.timestamp_request DESC, le.id DESC
             LIMIT 1
         ) dp ON true
-        ORDER BY m.id
+        ORDER BY last_used_at DESC NULLS LAST, m.id
         """, nativeQuery = true)
     List<ModelWithPriceProjection> findAllWithPricing();
 
     String EFFECTIVE_MODELS_FOR_USER = """
         WITH effective_model_ids AS (
-            SELECT DISTINCT m.id
-            FROM models m
-            JOIN team_model_permissions tmp ON m.id = tmp.model_id
-            JOIN team_members tm ON tmp.team_id = tm.team_id
-            JOIN model_provider mp ON m.id = mp.model_id
-            JOIN allowed_team_provider_grants tpp ON mp.provider_id = tpp.provider_id AND tpp.team_id = tm.team_id
+            SELECT DISTINCT d.model_id AS id
+            FROM allowed_team_model_deployments d
+            JOIN team_members tm ON d.team_id = tm.team_id
             WHERE tm.user_id = :userId
             UNION
             SELECT DISTINCT akmp.model_id
             FROM api_key_model_permissions akmp
             JOIN api_keys ak ON akmp.api_key_id = ak.id
             JOIN model_provider mp ON akmp.model_id = mp.model_id
+            JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
+            WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
+            UNION
+            SELECT DISTINCT alias.model_id
+            FROM api_key_alias_permissions akap
+            JOIN model_aliases alias ON alias.id = akap.alias_id
+            JOIN api_keys ak ON akap.api_key_id = ak.id
+            JOIN model_provider mp ON alias.model_id = mp.model_id
             JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
             WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
         )
@@ -160,10 +165,7 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
     boolean isModelAccessibleToUser(@Param("userId") int userId, @Param("modelId") int modelId);
 
     @Query(value = EFFECTIVE_MODELS_FOR_USER + """
-        -- last_used_at is deliberately not computed here: it is only exposed to
-        -- Logos admins (see ModelService), so the per-model MAX subselect would
-        -- be wasted work on every other model list request.
-        SELECT DISTINCT m.id, m.name, m.weight_latency, m.weight_accuracy, m.weight_cost,
+        SELECT m.id, m.name, m.weight_latency, m.weight_accuracy, m.weight_cost,
                m.weight_quality, m.tags, m.description,
                m.profile_ratings::text AS profile_ratings_json,
                (SELECT string_agg(a.alias, ', ' ORDER BY a.alias)
@@ -198,9 +200,7 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
                ) AS output_usd_per_million
         FROM models m
         JOIN effective_model_ids em ON m.id = em.id
-        -- Same most-recently-routed-provider pick as findAllWithPricing, for the
-        -- same reason. This is a LIMIT 1 index seek, not the per-model MAX the
-        -- comment above rules out.
+        -- Same indexed provider pick as findAllWithPricing.
         LEFT JOIN LATERAL (
             SELECT le.provider_id
             FROM log_entry le
@@ -208,7 +208,10 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
             ORDER BY le.timestamp_request DESC, le.id DESC
             LIMIT 1
         ) dp ON true
-        ORDER BY m.id
+        -- Use platform recency for ordering only; never project it for non-admins.
+        ORDER BY (
+            SELECT MAX(le.timestamp_request) FROM log_entry le WHERE le.model_id = m.id
+        ) DESC NULLS LAST, m.id
         """, nativeQuery = true)
     List<ModelWithPriceProjection> findAllWithPricingForUser(@Param("userId") Integer userId);
 }

@@ -57,16 +57,17 @@ Each run preserves the source prompts, inference controls and output limits.
 The Hugging Face dataset, prompt column, seed and output-limit controls do not apply to these runs.
 Select **Concurrent** and set **Concurrent requests** to use the same load for each configuration.
 Batch configurations keep the selected saved dataset. They cannot vary its request count, seed or output limits.
-Under **Performance → Overview → Automatic benchmarks**, select the worker tile.
+Under **Performance → Overview → Workers**, select a worker and open **Edit schedule**.
 Create a saved dataset under **Request workload** before selecting it here.
 
 ![Manual benchmark with a saved request dataset](/img/roles/logos-admin-benchmark-saved-requests.png)
 
 ### Desktop Example
 
-**Performance → Overview** shows **Automatic benchmarks**, **Currently deployed** and **Timeline**.
-If the model has more than one worker, then use **Worker** to change **Currently deployed** and **Timeline**.
-Read **Parameter changes** under **Currently deployed** to compare the trial settings with the baseline.
+In **Performance → Overview**, select a worker under **Workers** to change **Currently deployed** and **Timeline** together.
+Read **Currently deployed** for the selected worker's reported state and settings.
+The open overview updates the worker report automatically.
+The chart shows the dataset, requests per run and concurrency. Select a trial to compare it with its baseline.
 Select **Benchmarks** to configure a manual run.
 Select **Request measurements** for production request times, or **Analysis** for comparisons and saved configurations.
 Expand **Overview → Benchmark runs** for the history. Active jobs remain visible in every section.
@@ -140,7 +141,8 @@ Worker disconnects and orchestrator restarts stop the job. Batches do not resume
 Expand **Performance → Benchmark runs** to see runs, changed parameters, measurement times and throughput.
 Open **Performance → Analysis → Compare parameter values**.
 Select a **Reference run**, **Parameter** and **Metric**.
-The chart shows one parameter at a time: sequence limit, batch token limit, tensor parallelism or concurrent requests.
+The chart shows one parameter at a time. Select the sequence limit, batch token limit, tensor parallelism, concurrent requests, prefix caching or N-gram decoding.
+Prefix caching and N-gram decoding appear when the reference has matching runs with different values for that setting.
 Other captured settings must match the reference.
 The dashed line marks the reference measurement. Labels show recorded values and percentage changes.
 For repeated runs, the box shows the middle 50% and the line marks the median.

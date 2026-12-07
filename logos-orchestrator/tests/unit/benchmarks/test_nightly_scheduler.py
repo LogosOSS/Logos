@@ -84,42 +84,42 @@ def scheduler(monkeypatch):
     monkeypatch.setattr(module.store, "finish_recovery_jobs", lambda _: None)
     planner._facade.reserve_model_for_drain.side_effect = benchmark_reservations.reserve_nightly
     monkeypatch.setattr(module.store, "record_comparison", MagicMock())
-    service.trial_rates = {}
+    service.trial_medians = {}
 
     def round_measurements(_pair, ids):
         measurements = []
         for identifier in ids:
-            parameters = next(
+            comparison = next(
                 (
-                    call.args[2]
+                    call
                     for call in reversed(module.store.record_comparison.call_args_list)
                     if call.args[0] == identifier
                 ),
-                {},
+                None,
             )
-            search = (
-                next(
-                    (
-                        call.kwargs.get("search")
-                        for call in reversed(module.store.record_comparison.call_args_list)
-                        if call.args[0] == identifier
-                    ),
-                    None,
-                )
-                or {}
-            )
+            parameters = comparison.args[2] if comparison else {}
+            search = (comparison.kwargs.get("search") if comparison else None) or {}
             measurements.append(
                 {
                     "id": identifier,
                     "sample_size": 1,
                     "configuration": {
                         "workload": {"id": search.get("workload_id")},
-                        "nightly": {"series_key": search.get("series_key"), "parameters": parameters},
+                        "nightly": {
+                            "selection_policy": module.optimization.SELECTION_POLICY,
+                            "baseline_id": comparison.args[1] if comparison else None,
+                            "series_key": search.get("series_key"),
+                            "parameters": parameters,
+                        },
                     },
                     "metrics": {
-                        "aggregate_output_tokens_per_second": service.trial_rates.get(identifier, 40),
+                        "aggregate_output_tokens_per_second": 55 if identifier == 1 else 40,
                         "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
-                        "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+                        "request_latency_ms": {
+                            "successful": {
+                                "percentiles": {"p50": service.trial_medians.get(identifier, 500), "p95": 1000}
+                            }
+                        },
                         "replay_samples": [{"source_log_id": 8, "output_tokens": 100, "finish_reason": "stop"}],
                     },
                 }
@@ -144,7 +144,12 @@ def scheduler(monkeypatch):
 
 
 def adoption():
-    return {"benchmark_id": 2, "baseline_id": 1, "parameters": {"max_num_seqs": 20, "max_num_batched_tokens": 5120}}
+    return {
+        "selection_policy": module.optimization.SELECTION_POLICY,
+        "benchmark_id": 2,
+        "baseline_id": 1,
+        "parameters": {"max_num_seqs": 20, "max_num_batched_tokens": 5120},
+    }
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -163,7 +168,7 @@ async def test_improvement_is_journaled_and_confirmed_before_production_is_relea
             "provenance": "synthetic",
         },
     )
-    scheduler.trial_rates.update({2: 55, 6: 52})
+    scheduler.trial_medians.update({2: 400, 6: 425})
     submitted = []
 
     async def submit(_pair, settings):
@@ -368,6 +373,51 @@ async def test_confirmation_failure_keeps_worker_reserved_until_original_setting
     assert module.store.save.call_args.kwargs["adoption_failure"] == report[0]
 
 
+async def test_recovery_restores_original_settings_for_an_adoption_from_a_previous_policy(scheduler):
+    previous = adoption()
+    previous.pop("selection_policy")
+    journal = {"provider_id": 20, "adoption": previous}
+    report = []
+    await scheduler.settle(31, journal, report)
+    assert "adoption" not in journal
+    scheduler.restore.assert_awaited_once_with(31, journal)
+    assert report == []
+
+
+async def test_recovery_discards_confirmed_adoption_after_worker_reconnects(scheduler, rotation):
+    row = rotation[0][0]
+    search = {
+        "state": {"selection_policy": module.optimization.SELECTION_POLICY},
+        "workload": {"id": "a" * 64, "request_count": 1},
+        "worker_session": "previous-session",
+        "baseline_key": "b" * 64,
+        "baseline_id": 1,
+    }
+    journal = {
+        "provider_id": 20,
+        "model": "model",
+        "lane_id": "lane",
+        "vllm_config": {},
+        "adoption": adoption(),
+        "search": search,
+    }
+    row.update(recovery=journal, report=[], last_run_date=module.local_now().date())
+    scheduler.registry.peek_runtime_snapshot.return_value["session_id"] = "replacement-session"
+    scheduler.recovery_worker_idle = AsyncMock(return_value=True)
+
+    assert await scheduler.recover(row, MagicMock())
+
+    scheduler.restore.assert_awaited_once_with(31, journal)
+    assert "adoption" not in journal
+    assert search["baseline_id"] is None
+    assert row["report"] == [
+        {**adoption(), "status": "adoption_failed", "reason": "The benchmark environment changed before adoption"}
+    ]
+    module.store.finish.assert_called_once_with(
+        31, "interrupted_recovered", row["report"], search, resume_after_recovery=True
+    )
+
+
 async def test_pending_adoption_is_completed_after_restart(scheduler):
     journal = {"provider_id": 20, "adoption": adoption()}
     report = []
@@ -397,10 +447,11 @@ async def test_stall_retries_once_and_requires_a_successful_baseline(scheduler, 
         assert calls[0] == calls[1]
         assert scheduler.saved[-1][1] == "failed"
     else:
-        assert len(calls) == 6
+        # The retry consumes a submitted trial from the four-job budget.
+        assert len(calls) == 5
         assert calls[1] == calls[2]
         assert calls[3] != calls[2]
-        assert scheduler.saved[-1][1] == "continuing"
+        assert scheduler.saved[-1][1] == "completed"
     assert scheduler.saved[-1][3] is None
     assert benchmark_reservations.owner(20, "other") is None
     scheduler._restore_lane.assert_awaited()
@@ -495,7 +546,7 @@ def rotation(scheduler, monkeypatch):
     monkeypatch.setattr(module.store, "has_active_benchmarks", lambda **kwargs: False)
     monkeypatch.setattr(module.store, "claimed_today", lambda day: len(claimed))
 
-    def claim(pair, day, *, window):
+    def claim(pair, day, *, window, worker_id, worker_plan):
         if pair in claimed:
             return False
         claimed.add(pair)
@@ -515,25 +566,23 @@ async def test_rotation_admits_two_pairs_sequentially_and_keeps_daily_cap(schedu
     assert [call.args[0] for call in scheduler.run_schedule.await_args_list] == [31, 32]
 
 
-async def test_rotation_admits_only_the_pair_with_an_open_custom_window(scheduler, rotation, monkeypatch):
+async def test_rotation_admits_every_eligible_pair_inside_the_edited_global_window(scheduler, rotation, monkeypatch):
     rows, claimed = rotation
-    rows[1].update(window_start=time(12), window_end=time(13))
+    monkeypatch.setattr(MaintenanceWindow, "current", lambda: MaintenanceWindow(time(12), time(13)))
     monkeypatch.setattr(module, "local_now", lambda: datetime.fromisoformat("2026-11-25T12:05:00+01:00"))
 
     await scheduler.tick()
 
-    assert claimed == {32}
-    assert scheduler.run_schedule.await_args.args[0] == 32
+    assert claimed == {31, 32}
 
 
 async def test_rotation_can_claim_an_edited_window_after_a_failed_round_today(scheduler, rotation, monkeypatch):
     rows, _ = rotation
     now = datetime.fromisoformat("2026-11-25T13:10:00+01:00")
+    monkeypatch.setattr(MaintenanceWindow, "current", lambda: MaintenanceWindow(time(13, 10), time(13, 30)))
     rows[0].update(
         last_run_date=now.date(),
         status="failed",
-        window_start=time(13, 10),
-        window_end=time(13, 30),
         window_revision=2,
         last_run_window_revision=1,
     )
@@ -560,11 +609,13 @@ async def test_metal_worker_does_not_claim_a_nightly_slot(scheduler, rotation):
 
 async def test_unavailable_pair_does_not_consume_a_nightly_slot(scheduler, rotation):
     _, claimed = rotation
-    scheduler.target_lane.side_effect = [
-        RuntimeError("Worker is offline"),
-        ({"provider_id": 32}, {}, {}),
-        ({"provider_id": 33}, {}, {}),
-    ]
+
+    def target(pair):
+        if pair == 31:
+            raise RuntimeError("Worker is offline")
+        return {"provider_id": pair}, {}, {}
+
+    scheduler.target_lane.side_effect = target
     await scheduler.tick()
     assert claimed == {32, 33}
     assert scheduler.saved[0][1] == "unavailable"
@@ -585,7 +636,9 @@ async def test_capacity_deferral_retries_after_cooldown_during_the_same_window(s
 
     monkeypatch.setattr(module, "local_now", lambda: claimed_at + timedelta(seconds=CAPACITY_RETRY_SECONDS))
     await scheduler.tick()
-    claim.assert_called_once_with(31, claimed_at.date(), window=MaintenanceWindow.from_env())
+    claim.assert_called_once_with(
+        31, claimed_at.date(), window=MaintenanceWindow.from_env(), worker_id=31, worker_plan=[31]
+    )
     assert scheduler.run_schedule.await_args.args[0] == 31
 
 
@@ -613,7 +666,9 @@ async def test_claimed_round_can_retry_after_worker_reconnects(scheduler, rotati
     now += timedelta(seconds=15)
     await scheduler.tick()
 
-    claim.assert_called_once_with(31, claimed_at.date(), window=MaintenanceWindow.from_env())
+    claim.assert_called_once_with(
+        31, claimed_at.date(), window=MaintenanceWindow.from_env(), worker_id=20, worker_plan=[31]
+    )
     scheduler.run_schedule.assert_awaited_once()
 
 
@@ -674,7 +729,7 @@ async def test_recent_user_mode_uses_fifty_frozen_requests_in_every_configuratio
     binding.assert_called_once_with(31, "a" * 64)
     assert len(settings_sent) == 5
     assert all(settings.samples == 50 and settings.workload_id == source["id"] for settings in settings_sent)
-    assert scheduler.saved[-1][1] == "continuing"
+    assert scheduler.saved[-1][1] == "completed"
 
 
 async def test_manual_benchmark_does_not_consume_pending_calibration_attempt(scheduler, monkeypatch):
@@ -893,7 +948,7 @@ async def test_explicit_single_worker_maintenance_runs_and_restores(scheduler, m
     assert await scheduler.run_schedule(31, MagicMock())
     assert scheduler.submit.await_count == 5
     scheduler.restore.assert_awaited_once()
-    assert scheduler.saved[-1][1] == "continuing"
+    assert scheduler.saved[-1][1] == "completed"
     assert benchmark_reservations.owner(20, "other") is None
 
 
@@ -1081,30 +1136,66 @@ async def test_recovery_completes_although_the_orchestrator_counter_is_stale(sch
     assert benchmark_reservations.owner(20, "model") is None
 
 
-async def test_restored_rounds_rotate_without_admitting_a_third_pair(scheduler, rotation, monkeypatch):
+async def test_finishes_both_planned_models_on_first_worker_before_switching(scheduler, rotation, monkeypatch):
     rows, claimed = rotation
-    day = module.local_now().date()
+    monkeypatch.setattr(module, "MAX_PAIRS_PER_NIGHT", 3)
+    workers = {31: 1, 32: 2, 33: 1}
+    scheduler.target_lane.side_effect = lambda pair: ({"provider_id": workers[pair]}, {}, {})
+    plans = []
 
-    def claim(pair, date, *, window):
+    def claim(pair, day, *, window, worker_id, worker_plan):
         row = next(item for item in rows if item["model_provider_id"] == pair)
-        if pair in claimed and row.get("status") != "continuing":
-            return False
         claimed.add(pair)
-        row.update(last_run_date=date, status="running")
+        plans.append((pair, worker_plan))
+        row.update(
+            last_run_date=day,
+            status="running",
+            optimizer={"nightly_session": {"date": str(day), "worker_id": worker_id, "worker_plan": worker_plan}},
+        )
         return True
 
-    async def restored(pair, connection):
-        row = next(item for item in rows if item["model_provider_id"] == pair)
-        row.update(status="continuing", recovery=None)
+    async def finish(pair, connection):
+        next(item for item in rows if item["model_provider_id"] == pair)["status"] = "completed"
         return True
 
     monkeypatch.setattr(module.store, "claim", claim)
-    scheduler.run_schedule.side_effect = restored
+    scheduler.run_schedule.side_effect = finish
+
     await scheduler.tick()
-    await scheduler.tick()
+
+    assert plans == [(31, [31, 33]), (33, [31, 33]), (32, [32])]
+
+
+async def test_worker_blocks_resume_before_another_worker_is_admitted(scheduler, rotation, monkeypatch):
+    rows, claimed = rotation
+    day = module.local_now().date()
+    rounds = {31: 3, 32: 2}
+
+    def claim(pair, date, *, window, worker_id, worker_plan):
+        row = next(item for item in rows if item["model_provider_id"] == pair)
+        claimed.add(pair)
+        row.update(
+            last_run_date=date,
+            status="running",
+            optimizer={"nightly_session": {"date": str(date), "worker_id": worker_id, "worker_plan": worker_plan}},
+        )
+        return True
+
+    async def restore_for_adoption(pair, connection):
+        row = next(item for item in rows if item["model_provider_id"] == pair)
+        rounds[pair] -= 1
+        row.update(status="continuing" if rounds[pair] else "completed")
+        # A fresh queue snapshot puts unclaimed workers first.
+        rows.sort(key=lambda item: (item["last_run_date"] is not None, item["model_provider_id"]))
+        return True
+
+    monkeypatch.setattr(module.store, "claim", claim)
+    scheduler.run_schedule.side_effect = restore_for_adoption
+    for _ in range(5):
+        await scheduler.tick()
     assert claimed == {31, 32}
-    assert [call.args[0] for call in scheduler.run_schedule.await_args_list] == [31, 32, 31, 32]
-    assert all(row["last_run_date"] == day for row in rows[:2])
+    assert [call.args[0] for call in scheduler.run_schedule.await_args_list] == [31, 31, 31, 32, 32]
+    assert all(row["last_run_date"] == day for row in rows if row["model_provider_id"] in claimed)
 
 
 async def test_a_round_that_finishes_at_window_end_restores_and_reports_completion(scheduler, monkeypatch):
@@ -1142,12 +1233,45 @@ async def test_failed_baseline_stops_variants_and_restores_production(scheduler,
     assert count == 1
     scheduler.restore.assert_awaited_once()
     assert scheduler.saved[-1][1] == "failed"
+    [baseline] = scheduler.saved[-1][2]
+    assert baseline["status"] == "failed"
+    assert baseline["reason"] == ("Baseline measurement failed" if raises else "No baseline measurement was recorded")
     assert benchmark_reservations.allows(20, "model", "production")
 
 
-@pytest.mark.parametrize("confirmed_rate", [40, 52])
+@pytest.mark.parametrize("frozen", [False, True])
+async def test_rejected_baseline_is_journaled_as_failed_with_its_measurement_reason(scheduler, monkeypatch, frozen):
+    if frozen:
+        target, snapshot, lane = scheduler.target_lane(31)
+        scheduler.target_lane = lambda _: ({**target, "model_id": 1}, snapshot, lane)
+        monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "workload_id": "a" * 64})
+        monkeypatch.setattr(
+            module.workloads,
+            "load",
+            lambda *_: {"id": "a" * 64, "name": "Frozen", "request_count": 1, "provenance": "synthetic"},
+        )
+    scheduler.trial_medians[1] = None
+    scheduler.submit = AsyncMock(return_value=(4, asyncio.create_task(asyncio.sleep(0, result=1))))
+    snapshots = []
+    monkeypatch.setattr(
+        module.store, "save", lambda _id, _status, report, _recovery: snapshots.append(copy.deepcopy(report))
+    )
+    assert await scheduler.run_schedule(31, MagicMock())
+    scheduler.submit.assert_awaited_once()
+    _, status, report, _ = scheduler.saved[-1]
+    assert status == "failed"
+    [baseline] = report
+    assert (baseline["benchmark_id"], baseline["status"], baseline["reason"]) == (
+        1,
+        "failed",
+        "Comparable median request latency is missing",
+    )
+    assert [row["status"] for snapshot in snapshots for row in snapshot] == ["failed"]
+
+
+@pytest.mark.parametrize("confirmed_median", [450, 505])
 async def test_adaptive_trials_use_previous_measurement_and_require_confirmation(
-    scheduler, monkeypatch, confirmed_rate
+    scheduler, monkeypatch, confirmed_median
 ):
     target, snapshot, lane = scheduler.target_lane(31)
     target["model_id"] = 1
@@ -1158,18 +1282,20 @@ async def test_adaptive_trials_use_previous_measurement_and_require_confirmation
         "load",
         lambda *args: {"id": "a" * 64, "name": "Frozen", "request_count": 10, "provenance": "synthetic"},
     )
-    scheduler.trial_rates.update({2: 55, 6: confirmed_rate})
+    scheduler.trial_medians.update({2: 400, 6: confirmed_median})
     measured = []
 
     async def propose(*, excluded_worker_id, candidates, observations, remaining_seconds, limits):
         assert excluded_worker_id == 20
         assert len(observations) == len(measured)
         if len(observations) == 1:
-            assert observations[0]["baseline"] and observations[0]["throughput"] == 40
+            assert observations[0]["baseline"] and observations[0]["median_latency_ms"] == 500
+            assert observations[0]["throughput"] == 55
             return 1
         assert measured[1] not in candidates
         assert observations[1]["parameters"] == measured[1]
-        assert observations[1]["throughput"] == 55
+        assert observations[1]["median_latency_ms"] == 400
+        assert observations[1]["throughput"] == 40
         return None
 
     monkeypatch.setattr(module.nightly_proposer, "propose", propose)
@@ -1193,7 +1319,7 @@ async def test_adaptive_trials_use_previous_measurement_and_require_confirmation
     ]
     assert report[5]["confirms_benchmark_id"] == 2
     assert measured[5] == measured[1]
-    assert any(row["status"] == "adopted" for row in report) == (confirmed_rate > 40)
+    assert any(row["status"] == "adopted" for row in report) == (confirmed_median < 500)
     assert module.NIGHTLY_BASELINE_CONFIG.get() is None
 
 
@@ -1320,7 +1446,7 @@ async def test_nightly_reuses_and_restores_the_only_warm_locked_lane(scheduler):
         ("reconfigure_lane", "lane"),
         ("release_nightly_gpu_budget", "lane"),
     ]
-    assert scheduler.saved[-1][1] == "continuing"
+    assert scheduler.saved[-1][1] == "completed"
     assert benchmark_reservations.allows(20, "model", "production")
 
 
@@ -1395,7 +1521,7 @@ async def test_capacity_deferral_during_a_trial_restores_without_adopting(schedu
         "load",
         lambda *args: {"id": "a" * 64, "name": "Saved requests", "request_count": 10, "provenance": "synthetic"},
     )
-    scheduler.trial_rates[2] = 55
+    scheduler.trial_medians[2] = 450
     original = lane_status("lane")
     runtime, events = simulate_worker(scheduler, [original])
     submitted = 0
@@ -1584,3 +1710,84 @@ async def test_startup_fences_recovery_journals_using_their_saved_scope(schedule
     finally:
         await scheduler.stop()
         benchmark_reservations.release(-32)
+
+
+async def test_scheduler_shutdown_restores_and_resumes_the_claimed_block(scheduler, monkeypatch):
+    day = module.local_now().date()
+    monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "last_run_date": day})
+    started = asyncio.Event()
+
+    async def submit(*_):
+        started.set()
+        return 7, asyncio.create_task(asyncio.Event().wait())
+
+    scheduler.submit = submit
+    scheduler.task = asyncio.create_task(scheduler.run_schedule(31, object()))
+    await asyncio.wait_for(started.wait(), timeout=3)
+    await scheduler.stop()
+    scheduler.restore.assert_awaited_once()
+    assert module.store.finish.call_args.args[1] == "interrupted_recovered"
+    assert module.store.finish.call_args.kwargs["resume_after_recovery"]
+    assert benchmark_reservations.allows(20, "model", "production")
+
+
+async def test_round_keeps_time_for_confirmation_before_requesting_a_new_candidate(scheduler, monkeypatch):
+    target, snapshot, lane = scheduler.target_lane(31)
+    scheduler.target_lane = lambda _: ({**target, "model_id": 1}, snapshot, lane)
+    monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "workload_id": "a" * 64})
+    monkeypatch.setattr(
+        module.workloads,
+        "load",
+        lambda *_: {"id": "a" * 64, "name": "Frozen", "request_count": 1, "provenance": "test"},
+    )
+    moments = iter([0.0, 60.0, 60.0])
+    monkeypatch.setattr(module, "monotonic", lambda: next(moments))
+    monkeypatch.setattr(scheduler, "_remaining_seconds", lambda: 90.0)
+    scheduler.submit = AsyncMock(return_value=(4, asyncio.create_task(asyncio.sleep(0, result=1))))
+    assert await scheduler.run_schedule(31, object())
+    scheduler.submit.assert_awaited_once()
+    module.nightly_proposer.propose.assert_not_awaited()
+    scheduler.restore.assert_awaited_once()
+
+
+async def test_resumed_exhausted_budget_skips_the_worker_hold(scheduler, monkeypatch):
+    monkeypatch.setattr(
+        module.store,
+        "status",
+        lambda _: {"enabled": True, "optimizer": {"nightly_session": {"trials_used": 6, "trial_budget": 6}}},
+    )
+    assert await scheduler.run_schedule(31, object())
+    scheduler.planner._facade.reserve_model_for_drain.assert_not_called()
+    scheduler.registry.send_command.assert_not_awaited()
+    assert scheduler.saved[-1][1] == "completed"
+
+
+@pytest.mark.parametrize("config_changed", [False, True])
+async def test_default_dataset_resumes_submitted_parameters_after_a_fresh_baseline(
+    scheduler, monkeypatch, config_changed
+):
+    _, _, lane = scheduler.target_lane(31)
+    key = module.trial_start_key(lane["lane_config"], lane)
+    first, second = {"max_num_seqs": 17}, {"max_num_seqs": 18}
+    session = {
+        "trial_budget": 12,
+        "trials_used": 11,
+        "default_dataset_trials": {"start_key": key, "parameters": [first]},
+    }
+    monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "optimizer": {"nightly_session": session}})
+    if config_changed:
+        lane["lane_config"]["vllm_config"]["max_num_batched_tokens"] = 8192
+
+    async def propose(pid, current, limits, choices, attempted, leading, observations):
+        return next(params for params in (first, second) if params not in attempted), "rule"
+
+    measured = []
+
+    async def submit(pair, settings):
+        measured.append(settings.serving_overrides.model_dump(exclude_none=True))
+        return len(measured), asyncio.sleep(0, result=len(measured))
+
+    scheduler._next_trial = propose
+    scheduler.submit = submit
+    assert await scheduler.run_schedule(31, MagicMock())
+    assert measured == [{}, first if config_changed else second]

@@ -20,12 +20,14 @@ so the runner does not pause itself for its own work.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 import httpx
 
+from . import worker_runtime
 from .config import settings
 from .live_capacity import prepare as prepare_live_capacity
 
@@ -105,7 +107,7 @@ async def read_load(
     not. ``discount_own=False`` still reports ``own_slots`` but leaves the
     load figure as measured — admission must not subtract our share.
     """
-    if not settings.internal_secret:
+    if not settings.internal_secret and not worker_runtime.active():
         return Reading(
             load=1.0,
             busy_slots=0,
@@ -117,20 +119,27 @@ async def read_load(
 
     url = f"{settings.orchestrator_url.rstrip('/')}/logosdb/scheduler_state"
     try:
-        async with httpx.AsyncClient(
-            timeout=timeout_s if timeout_s is not None else settings.capacity_timeout_s
-        ) as client:
-            response = await client.get(url, headers={"Authorization": f"Bearer {settings.internal_secret}"})
-        if response.status_code != 200:
-            return Reading(
-                load=1.0,
-                busy_slots=0,
-                total_slots=0,
-                queue_total=0,
-                ok=False,
-                detail=f"scheduler_state returned {response.status_code}",
-            )
-        payload = response.json()
+        if worker_runtime.active():
+            from . import worker_client
+
+            # Admission needs a fresh reading; an unavailable Core yields UNKNOWN.
+            async with asyncio.timeout(timeout_s if timeout_s is not None else settings.capacity_timeout_s):
+                payload = await worker_client.post("capacity/snapshot", {})
+        else:
+            async with httpx.AsyncClient(
+                timeout=timeout_s if timeout_s is not None else settings.capacity_timeout_s
+            ) as client:
+                response = await client.get(url, headers={"Authorization": f"Bearer {settings.internal_secret}"})
+            if response.status_code != 200:
+                return Reading(
+                    load=1.0,
+                    busy_slots=0,
+                    total_slots=0,
+                    queue_total=0,
+                    ok=False,
+                    detail=f"scheduler_state returned {response.status_code}",
+                )
+            payload = response.json()
     except Exception as exc:  # network, JSON, anything
         # Named, not just stringified: a timeout and a refused connection
         # both carry an empty message, and "capacity read failed: " with
@@ -187,14 +196,19 @@ def _queue_parts(model: dict) -> tuple[int, int]:
     figure stand in for the other is how a waiting user became invisible.
     The caller counts the depth once per model and adds the wait per
     deployment — an asleep model still contributes both, since waking a lane
-    takes the VRAM the running sessions are sitting on.
+    takes the VRAM the running sessions are sitting on. The internal benchmark
+    subset of the model backlog is not user demand.
     """
     signals = model.get("scheduler_signals") or {}
     if not isinstance(signals, dict):
         signals = {}
     reported = signals.get("queue_waiting_current")
     wait = max(0, int(reported)) if isinstance(reported, (int, float)) else 0
-    return max(0, int(model.get("queue_depth") or 0)), wait
+    depth = max(0, int(model.get("queue_depth") or 0))
+    benchmark_depth = model.get("benchmark_queue_depth")
+    if type(benchmark_depth) is int and 0 <= benchmark_depth <= depth:
+        depth -= benchmark_depth
+    return depth, wait
 
 
 def _slots(model: dict) -> int:

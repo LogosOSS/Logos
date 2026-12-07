@@ -28,6 +28,10 @@ public interface TeamModelPermissionRepository
               SELECT DISTINCT mp.model_id FROM model_provider mp
               JOIN team_provider_permissions tpp ON mp.provider_id = tpp.provider_id
               WHERE tpp.team_id = :teamId
+              UNION
+              SELECT mp.model_id FROM model_provider mp
+              JOIN allowed_team_provider_grants tpp ON mp.provider_id = tpp.provider_id
+              WHERE tpp.team_id = :teamId
           )
         """, nativeQuery = true)
     void deleteCascadeForTeam(@Param("teamId") int teamId);
@@ -42,15 +46,26 @@ public interface TeamModelPermissionRepository
     @Query(value = """
         SELECT t.id AS teamId,
                t.name AS teamName,
+               t.privacy_scope AS privacyScope,
+               t.all_local_providers AS allLocalProviders,
+               (eligible.provider_id IS NOT NULL) AS providerEligible,
+               (t.all_local_providers AND p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL'
+                AND NOT p.reserved AND eligible.provider_id IS NOT NULL) AS inheritedLocal,
                (tmp.model_id IS NOT NULL) AS modelGrant,
                mp.provider_id AS providerId,
-               (tpp.provider_id IS NOT NULL) AS providerGrant
+               (tpp.provider_id IS NOT NULL) AS providerGrant,
+               (effective.provider_id IS NOT NULL) AS deploymentAccess
         FROM teams t
         LEFT JOIN model_provider mp ON mp.model_id = :modelId
+        LEFT JOIN providers p ON p.id = mp.provider_id
+        LEFT JOIN team_privacy_providers eligible ON eligible.team_id = t.id AND eligible.provider_id = mp.provider_id
         LEFT JOIN team_model_permissions tmp
                ON tmp.team_id = t.id AND tmp.model_id = :modelId
         LEFT JOIN allowed_team_provider_grants tpp
                ON tpp.team_id = t.id AND tpp.provider_id = mp.provider_id
+        LEFT JOIN allowed_team_model_deployments effective
+               ON effective.team_id = t.id AND effective.model_id = :modelId
+              AND effective.provider_id = mp.provider_id
         ORDER BY t.id, mp.provider_id NULLS LAST
         """, nativeQuery = true)
     List<ModelAccessMatrixProjection> findModelAccessMatrix(@Param("modelId") Integer modelId);

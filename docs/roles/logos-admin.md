@@ -32,13 +32,22 @@ the entries with the most requests first.
 
 ![Requesters list with people and application keys](/img/roles/logos-admin-statistics-requesters.png)
 
-The time range and every filter apply to the whole tab at once. The totals,
-the charts and the recent requests always show the same requests. This is also
-true when you drag across the request volume chart to select a time range. Only
-the state filter applies to the recent requests alone.
+The time range and all filters, including state, apply to the whole **Requests** tab.
+For example, select **Error** to see failed requests and timeouts in the list, totals and charts.
+Drag across the **Request volume** chart to select a time range.
 
-On the **Local Providers** tab, each worker node has its own section. The
-section shows memory, lane health and GPU metrics. Next to the name of the
+If a request uses an alias, then **Recent requests** shows the model and
+**via** with the alias, for example **via mistral-3.2**. Use this label to find
+the applications that use an alias before you move it.
+
+Internal Logos benchmarks appear only in **Recent requests** with a **Benchmark** badge.
+They must match the same filters and are included in the list count.
+The totals and charts exclude benchmark requests.
+
+![The Statistics Requests tab with a queued request that has the Benchmark badge](/img/roles/logos-admin-statistics.png)
+
+The **Local Providers** tab shows live worker state, memory and GPU metrics.
+The **Requests** filters do not change this view. Each worker node has its own section. Next to the name of the
 worker, the page shows `version: <commit>` and an info icon. `<commit>` is the
 commit from which the image was built. To see the full commit, hold the
 pointer over the icon, or tap it on a touch screen. Use the button there to
@@ -48,7 +57,13 @@ The icon then shows the reason.
 
 ### Maintenance Status
 
-Above the workers, the **Maintenance** box shows what holds the maintenance
+Open **Statistics → Maintenance** to manage the daily window for automatic calibration and nightly benchmarks across all workers.
+Use **Typical hourly request load** to find quieter hours, then choose the start and end in the displayed time zone and select **Save window**.
+The end must be more than ten minutes after the start on the same day. Saving updates the deployment without a restart.
+
+![Statistics Maintenance with the daily window and hourly request load](/img/roles/logos-admin-maintenance-window.png)
+
+The **Maintenance** box shows what holds the maintenance
 slot. Calibration, benchmarks and nightly recovery share this slot. While one
 of them holds it, the others cannot start. The box shows the kind of work, the
 worker and the time when the work started. If nothing holds the slot, the box
@@ -88,7 +103,7 @@ By default, a deployment can hold it for at most 2 hours, even with renewals.
 CAUTION: Stop the deployment on the node before you release its lease.
 The node can receive requests again after the release.
 
-1. Open **Statistics → Local Providers**.
+1. Open **Statistics → Maintenance**.
 2. Find the worker and deployment ID in **Maintenance**.
 3. Click **Release node lease**.
 4. Check the worker in the confirmation dialog.
@@ -127,6 +142,22 @@ The **Sleep** action on a locked lane still puts the lane to sleep. Use it only
 if you must make memory free at once. The planner then wakes the locked lane
 again.
 
+### Load a lane with a calibrated KV cache
+
+1. Open **Statistics → Local Providers**.
+2. Click **Load lane** and select the model.
+3. Keep the preselected worker default or select another calibrated size under **KV cache per GPU**.
+4. Click **Load**.
+
+Each calibrated option shows a size per GPU, a context length and an estimate of parallel requests at that length.
+The estimate does not show live capacity. The worker default previews the current placement plan and can change before
+the load starts if available GPU memory changes. A fixed worker KV cache takes priority over this choice.
+Once the lane is loaded, its reported budget appears beside **KV cache** in GiB per GPU. The percentage and bar show current usage when available.
+Manually unloading a lane clears that lane’s lock; a new load must be locked again if it should stay warm.
+A worker-wide lock is unaffected.
+
+![Manual lane load with a calibrated cache option selected](/img/roles/logos-admin-statistics-manual-lane-kv.png)
+
 ### Worker Locks
 
 To keep all lanes of a worker as they are, lock the worker. Above the lane list
@@ -150,8 +181,6 @@ loads two lanes at the same time only if they use different GPUs. If the only
 GPUs that fit are in use by a lane that loads, the second lane waits until the
 first lane has started.
 
-![Statistics page](/img/roles/logos-admin-statistics.png)
-
 ## Models
 
 The **Active models** tab shows the model catalogue of the deployment. It shows tags, aliases,
@@ -170,6 +199,37 @@ Point to a status for the worker and date. Select it to open **Performance**.
 The preview depends on current worker availability. It does not reserve a worker.
 
 ![Models page](/img/roles/logos-admin-models.png)
+
+### Model Aliases
+
+An alias is a second name of a model, for example `local-default`. An
+application can send the alias in the `model` field. Logos sends the request to
+the model that has the alias now. Team owners can grant an alias to a team or to
+a key with custom permissions (see [Alias Grants](app-admin.md#alias-grants)). Such a grant
+follows the alias to its current model.
+
+To move an alias to another model:
+
+1. Select the pencil icon (**Edit model**) of the model that must get the alias.
+2. Enter the alias in **Aliases**.
+3. If the alias belongs to another model, then a note names that model and the
+   grants of the alias. Select **Move here**. The note shows **Moves here on save**.
+4. Select **Save**.
+
+![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
+
+Logos saves the model and moves the alias in one transaction. If Logos rejects
+the save, then the alias stays on its model. The alias continues to work during
+the move. Its team and key grants stay on the alias, so the access moves
+to the new model. The orchestrator gets the change at once.
+
+If you remove an alias that has grants, then **Remove aliases with grants?**
+opens. It shows the number of team and key grants of each alias. Logos removes
+these grants with the alias. Select **Remove and save** to continue. If the
+grants do not load, then the dialog cannot remove an alias. Select
+**Try again** to load the grants.
+
+![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 
 ### Model requests
 
@@ -192,34 +252,43 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 
 ### Model details
 
+#### Access
+
+Open **Model Details → Access** to see which teams and custom keys can use the model.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+Select **Model** to grant the model separately from its providers.
+Use a provider checkbox to grant or revoke that provider.
+A lock in a provider cell identifies the team privacy rule that prevents the grant.
+Use the same controls for keys with custom permissions. A custom key can use a **Reserved** worker only after its team has an explicit grant for it. An error appears in the row that you change.
+
+![Model Details Access with local coverage, privacy restrictions and editable custom keys](/img/roles/logos-admin-model-details-access.png)
+
+#### Performance
+
 Open **Model Details → Performance → Request measurements** to inspect request times.
-This view uses timing metadata. It does not use prompt or response content.
-The view shows local and cloud providers. It has one row for each
-provider of the model and for each reasoning effort. A **Local** or **Cloud** tag
-next to the provider name shows the provider type. The row shows these values,
-each as the median (p50) and as the 95th percentile (p95):
+Use the time range bar to select the period. The view uses timing metadata and excludes prompt and response content.
 
-- **Logos wait**: the time from the arrival of the request at Logos until the
-  call to the provider. This includes the authentication, the rate limit, the
-  budget check and the scheduling.
-- **Provider**: the time from the call to the provider until the end of the
-  response.
-- **TTFT**: the time from the arrival of the request until the first token.
-  **TTFT N** shows how many requests these values come from: only requests
-  that sent a first token count. If this number is less than **Requests**,
-  the cell also shows the number of requests (for example, "5 of 60").
+- Select **Workers** and a reasoning effort to compare workers. For models with cloud providers, select **Providers**.
+- Select **Reasoning efforts** and a worker or provider to compare efforts. The chart uses the effort that Logos sent.
+- Look for **default** when the request has no specified effort.
 
-The **Effort** column shows the reasoning effort that Logos sent to the
-provider. Some local models accept only some effort levels. For these models,
-Logos changes the effort of the client to the nearest level that the model
-accepts. The column then shows the changed level, not the level of the client.
-The value `default` shows that the request did not contain an effort.
+Some local models support only certain effort levels. Logos maps the requested effort to the closest level that the model supports.
 
-If the **Logos wait** values increase, Logos itself slows the requests down.
-Use the time range bar to select the period.
-The bar chart shows p50 and p95 separately for each metric. Do not add these percentiles.
+Read the three phases in order.
 
-![Request measurements and timing chart](/img/roles/logos-admin-model-request-measurements.png)
+1. **Logos latency** starts when Logos receives the request and ends when Logos calls the provider.
+2. **Provider TTFT** starts at the provider call and ends at the first response signal that Logos records.
+3. **Response tail** starts at that signal and ends when the provider completes the response.
+
+The first signal can be a chunk without visible text. For a non-streaming request, it can be the complete response.
+All three phases use the same requests. Logos excludes failures and requests with missing or out-of-order timestamps.
+
+Each phase has one time scale for all rows. The points show P50 and P95.
+The count beside each name shows how many requests have complete timing out of all finished requests.
+
+In the example, both workers use low effort. Example Worker B takes longer to send its first signal.
+
+![Low-effort request measurements for Example Worker A and Example Worker B](/img/roles/logos-admin-model-request-measurements.png)
 
 ### Model Benchmarks
 
@@ -232,7 +301,7 @@ Select **Stop benchmark** to cancel the active batch.
 ![Running benchmark status and progress](../static/img/roles/logos-admin-benchmark-status.png)
 
 **Stopped · benchmark window ended** means fewer than half of the test's requests completed successfully before the scheduled end.
-The status card shows how many requests completed when that count is available.
+In **Overview**, expand the last attempt to see its completed request count. The nightly summary shows the result across rounds.
 The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
 Expand **View stop details & configuration** to read the technical reason.
 This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
@@ -241,7 +310,7 @@ This stop alone does not confirm that the worker is ready. Actual worker errors 
 
 The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirmation dialog, single-run charts, batches and failed-model retries.
 
-The **Performance → Overview** section shows **Automatic benchmarks**, **Currently deployed** and **Timeline**.
+The **Performance → Overview** section shows **Workers**, **Currently deployed** and **Timeline**.
 Select **Benchmarks** for manual runs, **Request measurements** for request times, or **Analysis** for comparisons.
 Expand **Benchmark runs** to read saved runs grouped by dataset.
 Without a nightly series, expand **Benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
@@ -266,49 +335,56 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-If the model has more than one worker, then use **Worker** above **Currently deployed** to select one.
+Under **Workers**, select the worker for this model. Each option shows the connection and nightly rotation status.
 This selection changes **Currently deployed** and **Timeline** together.
 Logos gives priority to an online worker with saved measurements.
-The **Timeline** shows up to 6 complete runs for the selected worker and workload.
-It includes the current deployment when a matching measurement is available.
+The **Timeline** initially shows the six most recent completed runs for the selected worker and workload.
 Read the runs from left to right in completion order.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
-A blue ring marks the benchmark for the active configuration. Select **Deployed** to find it in a long timeline.
+A blue ring marks a benchmark with the same settings as the active worker.
+Select **Matches active settings** to find it in a long timeline.
 Select **Last adoption** when available to find the last confirmed adoption if the live settings cannot be matched.
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
-Select **Show all** to see older runs.
-Expand **What does Logos check?** for the nightly adoption checks and examples of the request latency limit.
+Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
+Expand **What does Logos check?** to see how Logos selects a trial.
+Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
+Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
+The confirmation run must meet both latency limits. Output throughput is a separate measurement.
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
 
-![Performance overview with nightly rotation tiles, a worker selection, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+![Worker selection, nightly rotation status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
 
-Read **Currently deployed** below **Automatic benchmarks** in **Performance → Overview**.
-**Parameter changes** shows the values that differ from the round baseline for the active or latest saved trial.
-If no trial changes are available, then the summary shows the live batching limits.
-Expand **Configuration & selection details** for **Run selection**.
-Expand **Serving settings** to see the full worker configuration.
-The view identifies measurements with matching settings and the same measurement environment.
-Measurements from another environment appear with a historical label. They do not verify current performance.
-If a batching limit is unavailable, it shows **Not reported**.
-If no benchmark matches, then **Last confirmed adoption** can show the last adopted result and link to its benchmark.
-If a limit is unavailable and there is no saved adoption, then the summary shows **Live benchmark unverified**.
-The measurement includes its benchmark number, baseline throughput, result throughput and percentage change.
-Temporary benchmark settings and recovery states do not establish the production configuration.
-The status distinguishes an offline worker, a sleeping model and a model waiting to start. A sleeping model can still show its configured settings. Active replicas with different settings are identified separately.
-Manual measurements can show their change from the first comparable dataset baseline. The summary labels this baseline as **Starting baseline**.
-**Run selection** shows the fastest measured run, the fastest run that passed the checks and the last confirmed adoption when those results are available.
-Expand **Why other runs were excluded** to read the reasons by run. When per-request counts were recorded, **Answer length changes** shows the baseline and trial token counts and the percentage change for each answer outside the allowed range.
+Read **Currently deployed** below **Workers** in **Performance → Overview**.
+Check which worker reported the state and when it sent its runtime report.
+The open overview updates the report automatically.
+For an active replica, check the following settings.
+
+- The maximum number of sequences.
+- The maximum number of tokens per batch.
+- The KV cache data type. **Auto** means vLLM selects the type. The card includes the resolved precision when available.
+- The prefix caching setting.
+- The speculative decoding configuration.
+
+A sleeping or stopped lane can still report configured values.
+If the model has no active lane, then only configured values can appear.
+**Not reported** identifies settings missing from an active replica's report.
+The card identifies temporary benchmark settings and differences between replicas.
+
+Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+Select a run in **Timeline** to compare its parameters with the round baseline.
+Expand **Warnings and exclusions** to see warnings and failed checks for each run.
+Open **Answer length changes** to see the token counts for each answer with a length warning.
 A fresh comparison must verify a historical candidate before automatic adoption.
 
-![Current worker configuration and its measured result](../static/img/roles/logos-admin-deployed-configuration.png)
+![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-Configuration details and benchmark history start closed on desktop and mobile.
+The reported settings are visible on desktop and mobile. Benchmark history starts closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
-The chart shows one parameter at a time, with a dashed reference line and measured changes.
+The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.
 A single parameter value shows an explanation instead of an empty comparison chart.
 
@@ -336,36 +412,45 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 
 1. Open a model from **Models**.
 2. Select **Performance**.
-3. Under **Automatic benchmarks**, select the tile for the worker.
+3. Under **Workers**, select the worker and open **Edit schedule**.
 4. Check the time window and **Request workload**. Apply any dataset change.
 5. Select **Enable automatic benchmarks**. If the button is unavailable, then read the message.
 
 ![Nightly schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
 
-The worker tile then shows **Enabled** with a green dot.
+The worker then shows **Nightly enabled**.
 The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
 Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 
-Use **Request workload** to select a saved dataset for the nightly schedule.
-Choose **Recent FULL request logs**, keep **Latest 100 requests** and click **Create and apply dataset**. On production, this saves up to 100 replayable requests for the model from the production log. You can also select a time window. Each dataset has a 5 MB limit.
+**Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
+If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
+This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
+
 ![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
 
 The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
 Each night measures production settings and searches around the previous winner.
 Eligible improvements over the current baseline apply automatically after the worker confirms its configuration and model readiness.
-Otherwise, production settings return after each round. The pairs take turns until the window ends.
+The scheduler tests each worker’s selected models in sequence.
+Rounds for the same model can share the measured baseline within the window.
+The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The notification shows the result and the last interruption reason, if available.
+The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
 Select **View benchmark** with its number to open the benchmark dialog.
 The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
 
-A direct link opens the same dialog. It shows the selected benchmark when new results arrive.
+Open the notification to see the recorded measurements and any recovery details.
+
+![Full text of a nightly benchmark notification](../static/img/roles/logos-admin-benchmark-notification-details.png)
+
+A direct benchmark link opens the measurement dialog. It shows the selected benchmark when new results arrive.
 If the measurement is deleted, then the dialog shows that the benchmark is unavailable.
 Close the dialog to return to the same worker and timeline position.
 
@@ -374,11 +459,7 @@ Close the dialog to return to the same worker and timeline position.
 
 ![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
-Select the worker tile to see the workload and maintenance window.
-Select **Edit schedule** to set the daily start and end time for this model and worker.
-The default is 05:00–08:00 in Europe/Berlin. Select **Save window** to apply the change to future rounds.
-
-![Editor with the daily start and end time for the selected worker](../static/img/roles/logos-admin-nightly-edit.png)
+Open **Edit schedule** for the selected worker to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
 Logos checks GPU memory for the benchmark lane and its warm-up before the round.
 If the worker needs more GPU memory, then the schedule shows **Waiting for GPU capacity**.
@@ -395,12 +476,12 @@ See [deployment-specific request sources](../admin/nightly-benchmarks.md#deploym
 
 To remove the pair from the nightly rotation:
 
-1. Under **Automatic benchmarks**, select the tile for the worker.
-2. Select **Edit schedule**, then **Disable automatic benchmarks**.
-3. Read the dialog and select **Disable automatic benchmarks**.
-4. Check for **Disabled** and a gray dot on the worker tile.
+1. Under **Workers**, select a worker and open **Edit schedule**.
+2. Select **Disable nightly runs**.
+3. Read the dialog and select **Disable**.
+4. Check that the selected worker shows **Nightly disabled**.
 
-Select **Cancel** to keep the schedule active.
+Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.
 
 ![Confirmation dialog to disable nightly benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
@@ -410,11 +491,51 @@ Deactivation stops an active benchmark and restores the worker configuration bef
 This page shows each provider that the deployment knows, in two lists.
 **Cloud Providers** lists the cloud providers (Azure, OpenAI, Anthropic and
 others) with their vendor. **Local Providers** lists the connected worker
-nodes. For each provider, the page shows the privacy level and the base URL.
+nodes, with **Reserved** marked next to the provider type. For each provider, the page shows the privacy level and the base URL.
 Expand a provider for its connected models, or for the worker control actions
 (calibrate, sleep, wake, lane management).
 
-![Providers page](/img/roles/logos-admin-providers.png)
+For a named cloud request, Logos reads **Cloud Providers** from top to bottom.
+It selects the first provider that serves the model and meets the key permissions and privacy requirements.
+In **Routing order**, select **Move up** or **Move down** to change the order.
+Each change applies to the next request.
+New cloud providers appear last.
+
+For an Azure image tool request, put a provider with both the chat model and the image model first.
+
+![Providers page with controls to change the cloud routing order](/img/roles/logos-admin-providers.png)
+
+<span id="schedule-a-monthly-cloud-spend-cap" />
+
+### Set a monthly cloud spend cap
+
+1. Expand a cloud provider in **Providers**.
+2. In **Monthly spend cap**, select **Edit spend cap**.
+3. Select **Enable cap** and enter the **Monthly maximum (USD)**.
+4. Select **Save changes**.
+
+To remove the cap, clear **Enable cap** and select **Save changes**.
+Changes are saved for the current UTC month and continue each month unless a scheduled change replaces them.
+A limit of $0 blocks new billable requests through Logos.
+
+The section shows the current limit, the next scheduled change, and recorded charges for this month.
+Logos adds positive, finalized costs from the provider's request logs in the current UTC billing month.
+This total includes recorded costs from periods without a cap when you enable or re-enable it.
+The total includes booked estimates for successful cloud requests. A batch line with an unknown cost adds nothing to the total.
+The provider invoice can also include spend outside Logos.
+
+When recorded charges reach the limit, Logos blocks new requests.
+Admission checks can take up to 5 seconds to pick up a limit change, newly recorded charges, or the UTC month rollover.
+Requests already in progress can finish. The final total can exceed the limit.
+
+![Monthly spend cap editor for a cloud provider](/img/roles/logos-admin-provider-spend-cap.png)
+
+The administrator API also accepts GET and PUT at `/logosdb/providers/{providerId}/monthly-spend-cap`.
+Use the provider record ID, not the vendor account ID.
+To set the current limit, send `{"enabled": true, "limit_usd": "400"}`.
+To remove the current limit, send `{"enabled": false}`.
+To schedule a separate change for the next UTC month, send the same payload to
+`PUT /logosdb/providers/{providerId}/monthly-spend-cap/scheduled`.
 
 ### Add a Provider
 
@@ -428,13 +549,22 @@ Select **Add Provider**. The dialog asks for the classification first:
    **other (OpenAI-compatible)** for an endpoint of no listed vendor.
 3. Select the **Privacy Level**: where the provider processes the data, for
    example **Cloud in the EU, US provider**.
-4. Check the **Base URL**. For OpenAI, Anthropic, DeepSeek and Groq, the dialog
-   proposes the public endpoint of the vendor. Replace it for a proxy or a
-   regional endpoint. A URL that you typed stays when you change the vendor.
-5. Enter the **Name**. For a cloud provider, enter its **API Key**. Leave **Header Name** and **Format**
-   empty to use the vendor default that the placeholders show.
+4. For a worker, choose **Worker Access**. **Shared** is the default.
+   **Reserved (team opt-in)** requires an explicit provider grant for each team,
+   including teams using **All local providers**.
+5. Enter the **Name**.
+6. For a cloud provider, check the **Base URL** and enter its **API Key**.
+   For OpenAI, Anthropic, DeepSeek and Groq, the dialog shows the default endpoint.
+   Change it for a proxy or a regional endpoint. A URL that you enter stays when you change the vendor.
+   Leave **Header Name** and **Format** empty to use the vendor defaults.
+
+A worker connects to Logos with its worker key. Its dialog does not show **Base URL** or **Auth** fields.
 
 ![Add Provider dialog with Anthropic selected](/img/roles/logos-admin-add-provider.png)
+
+![Add Provider dialog for a reserved worker](/img/roles/logos-admin-add-reserved-worker.png)
+
+You can change **Worker Access** under **Edit Provider**. Switching an existing worker to **Reserved** stops inherited coverage; any explicit team provider grants stay in place. Team privacy and model grants still apply. A reserved worker is not a hardware or queue capacity guarantee.
 
 Open **Edit Provider** to see the masked key. The key can show up to its last 3 characters.
 For an existing cloud provider, open **Providers → Edit Provider**. Verify the processing commitment for its actual base URL, every connected deployment and any fallback with the provider. Select the applicable EU privacy level, set the regional **Base URL**, check **I verified EU processing for all deployments on this endpoint, including routing and fallback**, then save. Editing the base URL clears the confirmation. An unconfirmed provider remains unavailable to EU-scoped teams. Configure separate providers for endpoints with different regional guarantees. Provider-native batch has a separate processing path and is available to worldwide teams. EU-scoped teams can use the Logos-managed batch path.
@@ -597,18 +727,26 @@ Select **Stop calibration** and confirm to end the calibration of the node. The 
 
 If the page shows **Calibration not supported**, the worker cannot load the model.
 Select **Open the error report** to see the **Error report** for that model.
+The worker keeps this result. It does not calibrate the model again on its own.
+If the cause is gone, for example after an upgrade of vLLM, select **Retry calibration** and confirm.
+Logos removes the result and the worker calibrates the model again.
 
-![Unsupported calibration with the link to the model error report](/img/roles/logos-admin-node-model-unsupported.png)
+![Unsupported calibration with the link to the model error report and the Retry calibration button](/img/roles/logos-admin-node-model-unsupported.png)
 
 ### Connect a model
 
 1. Expand the worker node.
 2. Select **Connect model**.
-3. Select a model of the Logos catalog.
-4. Select **Connect**.
+3. Open the **Model** list.
+4. Type a part of the model name in the search field, for example `qwen4`.
+5. Select the model.
+6. Select **Connect**.
 
-![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+![Connect model dialog with the Model list open and the search qwen4](/img/roles/logos-admin-node-connect-model.png)
 
+The search finds each model that contains the text at any position in its name.
+Uppercase and lowercase letters are equal.
+Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 
@@ -623,7 +761,7 @@ expanded worker node.
 |---|---|---|
 | **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
 | **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
-| **Node care** | `auto_reboot_on_stuck_gpu` | Restarts the host if all lanes failed and a GPU holds unused memory. The worker uses a new value after the next start. |
+| **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
 | **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). |
 
 An empty field keeps the value of the `config.yml` file of the worker.
@@ -641,7 +779,7 @@ to install the deployers.
 
 If no deployer is set up, the page says so, and the button **Deploy** is off.
 
-![Deployments page](/img/roles/logos-admin-deployments.png)
+![Deployments page](../static/img/roles/logos-admin-deployments.png)
 
 The page has these parts:
 
@@ -652,35 +790,47 @@ The page has these parts:
   **View details** to open the page of the deployment. Click **Abandon deployment**
   to stop the next steps of a deployment that this Logos started. Without a
   running deployment, the part shows the last one.
-* **New deployment.** Enter an image tag and click **Deploy**.
-  Prod shows a red banner. When you click **Deploy** on Prod, a dialog asks you
-  to confirm: click **Deploy** in the dialog to start, or **Cancel** to not
-  start. Dev and Test start at once. The button is off, with a reason, when the
-  core deployer is not online or a deployment runs.
+* **New deployment.** Choose a build, or enter an image tag, and click
+  **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
+  dialog asks you to confirm: click **Deploy** in the dialog to start, or
+  **Cancel** to not start. Dev and Test start at once, unless the check of the tag
+  has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
 * **Deployers.** The deployers of this Logos, when each was seen, and its
-  version. A worker appears in this list when its node manager asks Logos for
-  orders for the first time. It uses its worker key. Click **Add a core
-  deployer** to make the core deployer. Logos shows its key once.
+  version. A GPU worker appears in this list when its node manager asks Logos for
+  orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
 
 ### Start a deployment
 
-1. Enter an image tag in **Image tag**. The list suggests `latest` and the tags
-   of the last deployments.
+1. Choose a build in **Build or image tag**, or enter another tag, such as
+   `1.0.2`. The field starts with the newest build of `main`. The list shows the
+   title, the time and the short commit hash of each build. Dev and Test also list
+   the builds of open pull requests, with their numbers. To search, type a part of
+   the title, the commit hash or the number. To read the list again, click the
+   refresh button.
 2. Click **Deploy**.
 3. On a protected Logos, a dialog asks you to confirm. Click **Deploy** in the
-   dialog to start. Click **Cancel** to not start.
+   dialog to start. Click **Cancel** to not start. Dev and Test show the dialog
+   only if the check of the tag has a warning.
 4. Logos opens the page of the new deployment.
 
-![Confirmation dialog of a protected Logos](/img/roles/logos-admin-deployments-confirm.png)
+![List of builds in a new deployment](../static/img/roles/logos-admin-deployments-picker.png)
+
+![Confirmation dialog of a protected Logos](../static/img/roles/logos-admin-deployments-confirm.png)
 
 A protected Logos shows the red banner **Deployments on this Logos affect live
-users**. It accepts only `latest` and release versions such as `1.0.2`. Prod is
-protected. Dev and Test are not, so they start at once.
+users**. It accepts only builds of `main` and release versions such as `1.0.2`.
+Prod is protected. Dev and Test are not.
+
+A protected Logos refuses a build that lacks a database change of the version
+that runs, and the page says why. Dev and Test warn instead. See
+[Builds that lack a database change](../deployment.md#builds-that-lack-a-database-change).
+
+![A protected Logos refuses an older build](../static/img/roles/logos-admin-deployments-refused.png)
 
 ### Follow a deployment
 
@@ -689,7 +839,20 @@ orchestrator keeps only one worker out of service at a time. The bar of a node
 has four parts: **Pull**, **Drain**, **Swap** and **Verify**. The bar shows how
 far the node is.
 
-![Current deployment with a worker that drains](/img/roles/logos-admin-deployments-running.png)
+A worker downloads its new image while it waits for the core. The part **Pull**
+and the second line of the status show this download:
+
+| State of the download | Part **Pull** | Second line of the status |
+|---|---|---|
+| The download runs | Flashes slowly | *downloading the image* |
+| The image is on the host | Full | *image downloaded* |
+| The download failed | Empty | *early download failed* |
+
+If the download failed, the node also shows a warning with the reason. A failed
+download does not stop the deployment. The worker downloads the image again when
+its own part of the deployment starts.
+
+![Current deployment with a worker that drains](../static/img/roles/logos-admin-deployments-running.png)
 
 In the figure, the core succeeded. The worker waits in the part **Drain** until
 the requests of its node end. The page updates itself.
@@ -703,7 +866,9 @@ Click a row of the history, or **View details**, to open the page of a
 deployment. The page shows the events of each node in the order that they
 happened.
 
-![Page of a deployment that succeeded](/img/roles/logos-admin-deployment-detail.png)
+![Page of a deployment that succeeded](../static/img/roles/logos-admin-deployment-detail.png)
+
+The **Agent worker** row records the update of its runner and workspace image. Read the Verify events to see which checks passed.
 
 If the node takes its compose file from the image of the tag, the first event
 names the file. The next events show the pull, the drain, the swap and the
@@ -714,25 +879,28 @@ If the new container of a worker does not come up, the node manager starts the
 previous version again. The node then has the status **Rolled back**. The page
 shows the reason and the end of the container log of the new container.
 
-![Page of a deployment that was rolled back](/img/roles/logos-admin-deployment-rolled-back.png)
+![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
 started**. A core deployment has no automatic rollback. Fix the cause and deploy
 again.
 
-### Add a core deployer
+### Add a core or agent worker deployer
 
-1. In the part **Deployers**, click **Add a core deployer**.
-2. Enter the name of the core host.
+1. In the part **Deployers**, click **Add a deployer**.
+2. Select **Core node** or **Agent worker** and enter its name.
 3. Click **Make the deployer**.
 4. Copy the key. Logos shows the key one time.
 5. Click **I have copied the key**.
 
-![Dialog with the key of a new core deployer](/img/roles/logos-admin-deployer-key.png)
+Choose **Agent worker** for the host that runs agent sessions. Use the resulting key for the node manager on that host.
 
-Store the key as `LOGOS_DEPLOYER_KEY` in the `.env` file of the core host. If you lose a
-key, click **New key** for the deployer. The old key stops at once. A worker
-needs no key. It appears in the list when its node manager asks Logos for
+![Agent worker selected in the deployer form](../static/img/roles/logos-admin-deployer-agent-worker.png)
+
+![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
+
+Store the key as `LOGOS_DEPLOYER_KEY` in the `.env` file of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
+key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
 orders.
 
 
@@ -743,6 +911,21 @@ This page shows the costs for each team, model and provider. Logos calculates
 the costs from the usage logs and from the configured catalogue prices.
 
 ![Billing page](/img/roles/logos-admin-billing.png)
+
+### Cloud billing notifications
+
+Open **Notifications** in the top bar to see successful cloud requests that need a billing check.
+**Estimated charge booked** shows the amount Logos recorded for successful cloud requests outside a batch when usage or prices were incomplete.
+For each request, Logos uses the configured positive reservation amount. If reservations are disabled, Logos uses 0.01 USD per request.
+A measured charge of zero stays zero and does not trigger a notification.
+
+**No charge could be calculated** means the total remains unknown. For example, a successful batch line can lack a price for its image tool.
+Open a card to see the affected model, provider, reason and UTC time window.
+Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
+
+Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+
+![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 
 ## Users
 
@@ -781,6 +964,16 @@ For the tabs Overview to Settings, see [App Admin → Teams](app-admin.md#teams)
 Logos Admins also get a **Providers** tab. This tab shows which cloud
 providers and worker providers the team can use.
 
+Select **All local providers** to include current and future shared local Logos workers.
+Reserved workers, third-party workers and cloud providers are not included. Select them separately if the team privacy rule permits them.
+Select individual models in **Models**. This setting does not grant all models or change keys with custom permissions.
+Clear the option to remove the automatic coverage. Explicit provider grants and model grants remain.
+
+For an assigned Azure provider, select **Auto-allow synced Azure models** to give default team keys access to its synced deployments.
+The option is off by default. It applies only to this team and provider.
+The team privacy setting still applies. The option does not change custom key permissions.
+Clear the option to remove automatic access. Manually granted models keep their access.
+
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 
 ## Permission Audit
@@ -805,6 +998,8 @@ The URL keeps the filters when you share or bookmark the page.
 If you delete a team or API key, its history remains available from **Permission Audit**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
+Alias grants appear with the alias name and the label **Alias**.
+If you remove an alias, then the log records the removal of its grants.
 History starts when permission auditing is enabled.
 The page does not change permissions.
 
@@ -823,7 +1018,11 @@ The page has these parts, from top to bottom:
 - **Status tiles.** **Runner** shows the mode of the runner. **Sessions** shows
   the running sessions and the limit, and the sessions that wait. **Memory**
   shows the memory that the sessions reserve and the memory budget of the
-  host. **Platform capacity** shows if a new session can start, and the reason.
+  host. **Platform capacity** shows local GPU load and if a local session can start.
+  **Cloud admission** shows if a cloud session can start, and the reason.
+  Both capacity tiles show the dedicated agent worker and the UTC time of its last contact.
+  When the worker is offline, new sessions stay in **Queue**.
+  The cloud decision does not use local GPU load or slots. Both tiles appear when the queues contain both types of session.
 - **Runner controls.** In **Mode**, select **Run**, **Stop new sessions** or
   **Pause everything**. **Stop new sessions** lets the running sessions
   finish. **Pause everything** pauses the running sessions and gives the
@@ -834,9 +1033,15 @@ The page has these parts, from top to bottom:
 - **Sessions at once** sets the maximum number of sessions that run at the
   same time. The maximum is the number of sessions that the memory budget
   holds. You can only set a lower value. The value 0 starts no new session.
+- **Model inference** sets where new sessions send model requests. Only Logos Admins can change this setting.
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  The session log records the worker that accepted the session.
+  A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
+  **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
+  updates during a pause, and stays visible when the session resumes or finishes. **Run** excludes recorded
+  pause time. Older sessions may lack some pause records.
   **RAM now** shows the latest total for the session containers, including helpers and file cache.
   The runner samples about every 2 seconds. A short peak between samples can be higher.
   **Observed peak** keeps the highest sample after the session ends or the runner restarts.
@@ -849,24 +1054,64 @@ The page has these parts, from top to bottom:
   Pausing freezes the countdown. An elapsed forecast or 20 active minutes without a new report displays
   **Awaiting updated estimate**. Session status records the actual outcome.
 - **Automatic work**, **Workspaces** and **What every session is told** are
-  at the bottom of the page.
+  at the bottom of the page. **Workspaces** shows the disk use of each checkout and its cache.
+  **Runner artifact disk** shows the capacity and free space of the filesystem that stores agent artifacts.
+  Docker volumes can use a different filesystem. This view does not set disk limits.
 
 Select a session to read **Agent messages** as the agent works. **Agent** identifies
 the parent. **Subagent** and a short identifier distinguish child messages.
-Each message keeps its paragraphs, lists and code. Open **Diagnostic log** to
-see tool activity and runner output, including the logs of older sessions.
+Short messages are visible inline. Select a long message preview to expand
+its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
+and runner output, including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
 ![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
-Each night, they run again for repositories that have new commits. **Analyze
+Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
+Without a new release, it analyses a changed linked branch after 30 days since
+the last successful analysis by default. **Analyze
 enabled repositories** in **Automatic work** immediately queues an analysis for
 every repository with **Automatic workflow analysis** enabled, even if there are no new commits. Use it, for
 example, after an improvement of the analysis. It does not change repositories
 that already have an analysis that is queued or that runs. The results go to
 the teams as proposals on their **Workflows** tab
 ([Team detail](app-admin.md#workflows)).
+
+### Choose a model for new sessions
+
+1. Open **Agents** and go to **Runner controls**.
+2. In **Model inference**, select **Local** or **Cloud**.
+3. For **Local**, select the **Inference model**. For **Cloud**, select the **Cloud provider and model**.
+4. Select **Save inference settings**.
+
+For **Local**, select a model served by Logos. The selector does not pin a worker.
+Select **Runner default (per-session model)** to keep the model picker in **New session**.
+If you set a model in **Runner controls**, the new session shows this model instead of a picker.
+
+For **Cloud**, choose a registered Logos provider that serves the Messages API and has a connected model.
+If the list is empty, open [**Providers**](#providers).
+Set **Provider Type** to `cloud` and **Cloud Provider** to `logos`.
+Enter the destination's HTTPS **Base URL** and **API Key**.
+Use the HTTPS origin or its `/v1` path.
+Then connect the model.
+Other provider types do not appear in the Agent selector.
+The agent sends inference through this environment's Logos gateway to the selected provider and model.
+The **Model inference** section does not display or accept a provider URL or an API key.
+
+Use a destination API key that permits only the necessary models.
+Make sure the repository data can go to the destination.
+The team's privacy setting still applies to its linked repositories.
+The destination Logos environment meters calls against the destination API key.
+
+If the provider's base URL changes, review the new destination in **Providers**.
+Then return to **Agents** and save the target again for new sessions.
+Existing sessions keep their original target and do not use the new URL.
+
+Changes apply to new sessions only. A session keeps the environment where it starts, such as Dev or Test.
+Selecting cloud inference does not move the session or its work to another Logos environment.
+
+![Cloud admission with a registered Logos provider and model selected](/img/roles/logos-admin-agent-inference.png)
 
 ### Start a Session
 
@@ -879,16 +1124,26 @@ To queue a manual session, do these steps:
      `owner/name (branch)`.
 3. In **Workspace**, select a workspace. One workspace runs one session at a time.
 4. In **Task**, write the change that you want.
-5. Select **Queue session**.
+5. Optionally set **RAM limit (MiB)** for this session. Leave it blank to use
+   the runner default. A custom request waits for enough memory to be free;
+   it does not change the default for other sessions.
+6. To keep the result in Logos, select **Private session: no GitHub writes**.
+7. Select **Queue session**.
 
 ![Start a session form with the linked repository docs-example/sample-app selected](/img/roles/logos-admin-agents-new-session.png)
 
 The example shows the linked repository `docs-example/sample-app` with the
 branch `develop`. For a linked repository, the session works on that
-repository and its branch. The form disables **Deploy to the dev environment
-afterwards** and **Screenshot paths**, because these options are available
-only for the platform repository. A note below the check boxes gives this
-reason.
+repository and its branch. The form disables **Screenshot paths** for linked
+repositories. A platform session can capture pages on the Dev instance that
+already runs. These screenshots do not deploy session changes. An operator
+[deploys changes separately](../deployment.md#deploy-from-github).
+
+In a private session, the agent can read issues from the linked repository.
+It cannot create a fork, push a branch, post a comment, or open a pull request.
+It cannot capture Dev screenshots.
+In **Task**, ask for the issue link, the proposed change, and the checks in the final response.
+Expand the session and open **Agent messages** to review the result.
 
 The session list and the session details show the repository of a session on
 a linked repository. In the session list, the repository shows below the task,
@@ -997,3 +1252,385 @@ Image scanners can send critical Trivy findings through the admin API. The impor
 retains the image digest, scan time and findings without a fix. See the
 [agent service guide](https://github.com/LogosOSS/Logos/tree/main/logos-agent#scanner-evidence)
 for the request format and other source options.
+
+## Fleet security
+
+Open **Security incidents**, then select **Fleet security →**. Only Logos Admins can open this page. The
+examples below are illustrative. They use `example.org` names and do not show a real fleet.
+
+The page answers one question: which hosts are critically vulnerable now? The fleet orchestrator sends the
+list of hosts and the Trivy findings of all severities. The model rates each important finding for this
+fleet. A Trivy severity alone does not show if a finding matters on your hosts.
+
+![Fleet security with the configuration repository, host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+
+### Host classes
+
+On this page, a finding is one advisory in one package at one installed version. Logos counts a finding one
+time, also if many hosts or images have it. An armed finding has the rating **Urgent** or **Unconfirmed**.
+Armed findings make a host critical.
+
+The first four totals at the top count hosts. **Pending** counts findings. Each host is in exactly one class.
+
+| Class | Meaning |
+|---|---|
+| Critical | The host has an armed finding. This includes a critical finding that has no rating yet. |
+| Relevant | The host has no armed finding. It has a finding that the model rated **Relevant**. |
+| Clean | The coverage is `ok`, and Logos scanned every image and package set that the orchestrator reported for the host. Logos found no armed and no relevant finding. |
+| Unknown | The coverage is not `ok`, or Logos did not scan an image or the package set of the host. |
+| Pending | A finding that the model must rate has no rating yet. This includes a critical finding without a rating, which is also armed. |
+
+Clean does not tell that Logos examined the host itself. A host with coverage `ok`, no containers and no
+packages in the inventory is clean. An unknown host is never shown as clean. A host with an armed finding stays
+critical, also if its coverage is not `ok`. Critical hosts come first. They are sorted by the number of armed
+findings, and **critical findings** on a host counts findings in the same way.
+The lists **Image coverage gaps** and **Removed in the last 30 days** show images that Logos did not scan and
+hosts that left the inventory.
+
+Use **Rating**, **Severity** and the search field to filter the page. Use **Group** to group the hosts
+by kind or by a group of the inventory, for example `cluster`. The page refreshes every 15 seconds.
+
+### How ratings work
+
+The model always rates each finding that has the severity `CRITICAL`, and each known exploited vulnerability.
+By default, it also rates `HIGH` findings. Other findings show their Trivy severity only. A rating applies to
+one advisory, one package and one installed version on all hosts that have it.
+
+| Rating | Meaning |
+|---|---|
+| Urgent | The host is affected as deployed, and the evidence shows that an attacker can meet what the exploit needs. Act now. |
+| Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
+| Relevant | The host is affected. The impact as deployed is lower, or an attacker must first compromise something else. |
+| Low | The host is affected. The impact as deployed is small, or the compromise it needs first already gives the attacker most of it. |
+| Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+A matching version alone is not enough for **Urgent**. The model first names what an attacker needs: network
+access to the service, credentials, local access, or input that the service must process. It then checks the
+evidence for each of these. For example, a database that publishes no port and shares its network only with its
+application can only be reached through that application. If such a fact is missing from the evidence, the
+model rates **Unconfirmed** and asks for it. The rationale names these conditions.
+
+Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
+rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
+**Default** in the table. A high finding without a rating shows **Pending**.
+
+An **Unconfirmed** finding stays armed until an answer or an override removes the risk. A question names one
+fact that can remove the risk, and the hosts that it applies to. For example: "Is `http2` enabled in any
+nginx `listen` directive?" The model rates the finding again when the evidence changes.
+
+A rating applies only to the evidence that the model saw. If the evidence changes, for example if one more host
+runs the image, the old rating stops counting. Until the model rates the finding again, the finding has no
+rating, as described above. An override from an admin stays in effect until the evidence changes.
+
+### Read a host
+
+Select a host. The page shows the operating system, the kernel, the containers with their images, and the
+findings of all severities.
+
+![A host with its containers and findings](/img/roles/logos-admin-fleet-host.png)
+
+Select an advisory ID to read the details. The details show the Trivy severity, the rating, the rationale and
+the recommended action. They also show open questions, earlier answers, the override and the event history.
+If an agent session rated the finding, a link opens that session on the **Agents** page.
+
+### Answer a question
+
+1. Select the host, then select the advisory ID of an **Unconfirmed** finding.
+2. Read the question and the hosts it applies to.
+3. Check the fact on the hosts. Do not guess.
+4. Enter the answer in **Answer**. Use at least 20 characters and at most 2000 characters.
+5. Select **Submit answer**.
+
+![An open question with an answer and the override form](/img/roles/logos-admin-fleet-question.png)
+
+Logos stores the answer with your name and the time. The answer is evidence. The model rates the finding
+again, and the new rating can remove the risk. You can answer only a question that the current rating asks.
+
+### Override a rating
+
+Use an override when you know the right rating for your hosts. Do not use an override when an answer to a
+question is enough.
+
+1. Open the finding.
+2. In **Override the rating**, select a rating.
+3. Enter the reason. Use at least 20 characters. Select **Set override**.
+
+The override replaces the model rating on the page and in the summary. It holds until the evidence of the
+finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
+the override and records an event. Select **Remove override** to clear it earlier.
+
+### Keep standing facts
+
+An answer belongs to one finding. A standing fact holds for part of the fleet, and the model reads it for every
+finding that it matches, also for later advisories. Record facts that the scans cannot see, for example "Only the
+application connects to this database" or "This host is only reachable from the admin network".
+
+1. Open **Standing facts** below the host lists.
+2. Set the scope. Use at least one of **Host**, **Group name** with **Group value**, **Compose project** and
+   **Image**. **Compose service** needs a compose project. The fact applies where every field that you set
+   matches.
+3. Enter the fact in **Fact**. Use at least 20 characters and at most 2000 characters. Select **Add fact**.
+
+![Standing facts with their scopes, matched hosts and the form](/img/roles/logos-admin-fleet-facts.png)
+
+A host or group scope applies to the host and to all of its containers. A compose or image scope applies only
+to the containers that match. It never applies to packages that are installed on the host itself. An image is
+a repository without a tag: `postgres:17` is stored as `docker.io/library/postgres`.
+
+Each fact shows the hosts that it matches now. **Matches no current host** points to a scope with a typing
+error. Select **Edit** to change a fact or **Delete** to remove it. Adding, changing or deleting a fact
+changes the evidence of the findings that it matches. The model rates them again, and their overrides stop
+counting. If a fact contradicts what the fleet orchestrator reports, for example a published port, the
+reported facts count. A fact is evidence, not an instruction: a fact that asks for a rating does not set it.
+Use an override for that.
+
+The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
+together, because the model receives them with every finding of the host. A change that adds to a host already
+over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
+their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
+many are missing. The finding's history shows how many facts were left out.
+
+### Set up the intake
+
+The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
+account.
+
+1. Create a team in Logos. Make an admin the owner of the team.
+2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
+3. Create one API key for the team. Give this key to the orchestrator.
+4. In the `.env` file next to `docker-compose.yaml`, set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team.
+   If it is not set, key intake is off.
+5. Deploy again. A new `.env` file takes effect at the next deployment.
+
+Set the other settings in the table below in the same `.env` file.
+
+The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
+it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
+nginx drops header names with an underscore. Thus the rate gateway drops `logos_key`.
+
+The key must be active and belong to the team. A blank header counts as no header. A missing or unknown key
+gets 401. A key of another team gets 403. The key can use only the three routes below.
+
+| Setting | Default | Use |
+|---|---|---|
+| `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` | not set | The team whose API keys can send intake data. |
+| `LOGOS_AGENT_FLEET_ASSESS_SEVERITIES` | `CRITICAL,HIGH` | More severities that the model rates: `HIGH`, `MEDIUM` or `LOW`. The model always rates `CRITICAL` findings and known exploited vulnerabilities. Logos ignores an unknown name and writes a warning to the log. |
+| `LOGOS_AGENT_FLEET_MAX_ACTIVE` | `2` | The maximum number of fleet rating sessions that run at the same time. |
+
+Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
+limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
+proxy in front of the agent service too.
+
+### Link a configuration repository
+
+The model reads files only in a repository checkout. An image with a registered repository gets the checkout
+of that repository. Upstream images such as `postgres` and host packages have no repository of their own. For
+these findings, the model can read the repository that holds the fleet's deployment configuration, for example
+compose files and firewall rules. It can then answer many questions itself, such as which services hold the
+credentials of a database.
+
+The configuration repository is the repository linked on the security ingest team:
+
+1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions run on local
+   models in any case; the setting keeps it that way for everything else that uses the team.
+3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
+4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
+   not an application.
+
+Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. The
+settings of the link for the coding agent, such as internet access and comments, do not apply to fleet
+sessions. These sessions have no internet access and do not use GitHub.
+
+The session clones the repository with the deploy key before the model starts. The model never gets the key,
+and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
+session fails, and the finding is rated again later. The session never clones the repository in another way.
+
+Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
+say where the configuration of each compose project is. The model reads this file first. The file describes
+the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
+the reported facts count.
+
+A push to the repository does not cause new ratings, and neither does linking it. Each rating records the
+commit that the model read. Findings get the checkout when the model rates them again, for example after their
+evidence changes.
+
+### Standing fact routes
+
+`GET /security/fleet/notes` lists the standing facts with the hosts that each one matches now.
+`POST /security/fleet/notes` adds one, `PUT /security/fleet/notes/{id}` replaces one, and
+`DELETE /security/fleet/notes/{id}` deletes one. These routes need a Logos Admin; team keys cannot use them.
+
+```json
+{
+  "compose_project": "app",
+  "compose_service": "db",
+  "fact": "The database publishes no port. Only the application container connects to it."
+}
+```
+
+The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
+`image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
+or one that adds to a host's facts beyond 16,000 bytes, gets 409. A `PUT` takes the same fields as a
+`POST` and replaces all of them.
+
+Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and
+`hosts`, the present hosts that the fact matches.
+
+### Intake routes
+
+All three routes accept the `logos-key` header. Use `example.org` names only in examples.
+
+**`POST /security/inventory`** sends one snapshot of the fleet in each run. A source owns its hosts. If
+`complete` is `true`, then the hosts of the source that are not in the request are marked as removed. If
+`complete` is `false`, then nothing is removed. A request with an older `observed_at` gets 409. A request with
+the same `observed_at` changes nothing.
+
+```json
+{
+  "source": "fleet-orchestrator",
+  "observed_at": "2026-11-30T10:00:00Z",
+  "complete": true,
+  "hosts": [{
+    "key": "app01.example.org",
+    "kind": "vm",
+    "display_name": "app01",
+    "groups": {"cluster": "cluster-a", "system": "web"},
+    "coverage": "ok",
+    "os": {"id": "debian", "version_id": "12"},
+    "kernel": "6.1.0-28-amd64",
+    "packages": {"openssl": "3.0.15-1"},
+    "containers": [{
+      "name": "web-nginx-1",
+      "image_ref": "registry.example.org/web/nginx:1.27",
+      "image_id": "sha256:<64 hexadecimal characters>"
+    }]
+  }],
+  "images": [{
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "repositories": ["registry.example.org/web/nginx"],
+    "scan": "scanned",
+    "scanned_at": "2026-11-30T09:55:00Z"
+  }]
+}
+```
+
+A host and its containers can also report how they are reachable. The model uses these facts to decide whether
+an attacker can reach a vulnerable service. Omit a field that the orchestrator does not know. A missing field
+means unknown, but an empty list means none.
+
+```json
+{
+  "key": "app01.example.org",
+  "firewall": {
+    "active": true,
+    "default_incoming": "deny",
+    "filters_published_ports": true,
+    "default_routed": "deny",
+    "rules": [
+      {"action": "allow", "protocol": "tcp", "port": "22", "source": "192.0.2.0/24"},
+      {"direction": "route", "action": "allow", "protocol": "tcp", "port": "3000", "source": "any"},
+      {"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "10.0.0.0/8"}
+    ]
+  },
+  "containers": [{
+    "name": "app-db-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [],
+    "networks": ["app_default"]
+  }, {
+    "name": "app-web-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [{"container_port": 3000, "protocol": "tcp", "host_ip": "0.0.0.0", "host_port": 443}],
+    "networks": ["app_default", "proxy"]
+  }]
+}
+```
+
+- `published_ports` lists the ports that the container publishes on the host. A `host_ip` of `null` means
+  all interfaces. Send at most 100 ports for each container.
+- `networks` lists the names of the container's networks, at most 20. The model sees for each network the
+  other containers of the same host on it. The network `host` means that the container uses the network of
+  the host. If a container of the host has no `networks`, the model learns that the list of other containers
+  is incomplete.
+- `firewall` describes the live rules of the host in their order. `direction` is `in` (the default) for a rule
+  that governs a service of the host itself or of a container on the network `host`, or `route` for a rule
+  that governs forwarded traffic, which with Docker is traffic to published container ports. `action` is
+  `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
+  For a route rule, the port is the container port, because the rule applies after Docker translates the
+  address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
+  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
+  rules.
+- Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for
+  example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
+  over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
+  orchestrator cannot tell.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
+
+When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
+them again, and overrides on them stop counting. The same happens when the firewall rules change, including
+their order alone.
+
+The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
+`ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most
+2000 hosts, 300 containers for each host, 300 packages for each host and 5000 images.
+
+The orchestrator must list every image that its containers reference in the `images` array. Logos has no scan
+status for an image that is not listed. Such an image stays a coverage gap, and its hosts stay unknown. Use
+`"scan": "gap"` and a `gap_reason` for an image that the orchestrator cannot scan.
+
+**`POST /security/scans/trivy`** sends the full Trivy report of one target. It replaces the stored findings
+of that target. Send exactly one of `image_digest` (the image ID) and `host`. All severities are stored.
+
+```json
+{
+  "host": "app01.example.org",
+  "scanned_at": "2026-11-30T09:58:00Z",
+  "report": {"Results": [{
+    "Target": "debian",
+    "Vulnerabilities": [{
+      "VulnerabilityID": "CVE-2099-0001",
+      "PkgName": "openssl",
+      "InstalledVersion": "3.0.15-1",
+      "FixedVersion": "3.0.16-1",
+      "Severity": "HIGH"
+    }]
+  }]}
+}
+```
+
+A report has at most 100 results and 20 000 rows. A scan with an older `scanned_at` gets 409.
+
+**`GET /security/fleet/summary`** returns counts for alerts. It returns the host classes, the number of
+findings for each rating, the number of pending findings, and a list of armed findings. Each armed finding
+has `rated`. The value is `false` if the rating is only the default for a critical finding. Alert on armed
+findings with `rated` set to `true`.
+
+The list of armed findings has at most 1000 entries. Rated entries come first, then urgent before
+unconfirmed, then by advisory ID, package and installed version. `armed_total` gives the number of all armed findings. If
+`armed_truncated` is `true`, then the list is not complete.
+
+```json
+{
+  "hosts": {"total": 8, "critical": 3, "relevant": 1, "clean": 2, "unknown": 2},
+  "pending": 2,
+  "armed_total": 1,
+  "armed_truncated": false,
+  "armed": [{"advisory_id": "CVE-2099-0001", "package": "openssl",
+             "installed_version": "3.0.15-1", "rating": "unconfirmed", "rated": true}]
+}
+```

@@ -421,6 +421,45 @@ class TestPreparingTheRefTheTaskPointsAt:
 
         assert result.data["checkout_sha"] == tip
 
+    def test_prepare_without_checkout_creates_empty_repository(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        _patch_workspace(monkeypatch, workspace)
+        # A leftover link from an earlier attempt must be replaced, not followed.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (workspace / "repo").symlink_to(elsewhere)
+        monkeypatch.setenv("LOGOS_SESSION_NO_CHECKOUT", "1")
+        monkeypatch.setenv("LOGOS_REPO_URL", "")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/fleet-1")
+        calls = []
+        real_run = run_session.run
+
+        def recording_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr(run_session, "run", recording_run)
+        monkeypatch.setattr(run_session, "prepare_checkout", lambda *a, **k: pytest.fail("no checkout must not clone"))
+        result = run_session.Result()
+
+        run_session.run_prepare(result)
+
+        checkout = workspace / "repo"
+        assert not checkout.is_symlink()
+        assert list(elsewhere.iterdir()) == []
+        head = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        assert len(head) in (40, 64) and set(head) <= set("0123456789abcdef")
+        assert result.data["checkout_sha"] == head
+        assert result.data["checkout_branch_sha"] == ""
+        assert result.data["checkout_comparison_sha"] == head
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=checkout).stdout.strip() == "agent/fleet-1"
+        assert _git("rev-list", "--count", "HEAD", cwd=checkout).stdout.strip() == "1"
+        assert _git("remote", cwd=checkout).stdout.strip() == ""
+        assert not any(c[:2] == ["git", "clone"] or "fetch" in c or "ls-remote" in c for c in calls)
+
     def test_a_merge_base_beyond_the_shallow_history_is_deepened_into_view(self, tmp_path, monkeypatch):
         # A pull request that branched from an old main and has sat since is
         # older than the shallow history the preparation starts from: its
@@ -1588,6 +1627,59 @@ class TestKnowingItWasFrozen:
         assert not interrupted and not frozen
 
 
+class TestClientRequestTimeout:
+    _TIMEOUT = (
+        "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, "
+        "set API_TIMEOUT_MS above the limit in force (600000 by default)."
+    )
+
+    @pytest.mark.parametrize("stream_json", [False, True])
+    def test_exact_cli_timeout_continues_the_existing_conversation(self, tmp_path, monkeypatch, stream_json):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        monkeypatch.setenv("LOGOS_SESSION_ENVIRONMENT_NOTES", "notes")
+        monkeypatch.delenv("LOGOS_SESSION_CONTINUE", raising=False)
+        calls = []
+        failure = self._TIMEOUT
+        if stream_json:
+            failure = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": failure}]}})
+
+        def popen(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeProcess(failure, 1) if len(calls) == 1 else FakeProcess("", 0)
+
+        class FakeProcess:
+            def __init__(self, line, code):
+                self.stdout = iter([line])
+                self.code = code
+
+            def wait(self):
+                return self.code
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", popen)
+
+        run_session.run_agent("Check one Lean lemma.")
+
+        assert len(calls) == 2
+        assert "--continue" not in calls[0]
+        assert "--continue" in calls[1]
+
+    def test_tool_output_containing_the_timeout_is_not_an_interruption(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": self._TIMEOUT}]}}
+
+        class FakeProcess:
+            stdout = iter([json.dumps(event)])
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", lambda *a, **k: FakeProcess())
+
+        _code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
+
+        assert not interrupted and not frozen
+
+
 class TestHowOftenASessionMayComeBack:
     """Two kinds of interruption, two numbers.
 
@@ -1939,6 +2031,41 @@ def test_main_reports_success_only_after_result_is_persisted(tmp_path, monkeypat
 class TestSuccessiveSessionsOnAFork:
     """A second session in a workspace whose first session published to the agent's fork."""
 
+    def test_private_session_reuses_a_fork_checkout_without_a_push_remote(self, tmp_path, monkeypatch):
+        origin, _ = _remote_with_a_feature(tmp_path)
+        fork = tmp_path / "fork.git"
+        subprocess.run(["git", "clone", "--quiet", "--bare", str(origin), str(fork)], check=True)
+        first = "logos/agent/ws/session-1"
+        second = "logos/agent/ws/session-2"
+        seed = tmp_path / "seed"
+        _git("checkout", "--quiet", "-b", first, "main", cwd=seed)
+        _git("commit", "--quiet", "--allow-empty", "-m", "published only to the fork", cwd=seed)
+        _git("push", "--quiet", str(fork), first, cwd=seed)
+
+        workspace = tmp_path / "ws"
+        _patch_workspace(monkeypatch, workspace)
+        monkeypatch.setenv("LOGOS_SESSION_REPOSITORY_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_PUSH_REPO_URL", f"file://{fork}")
+        run_session.prepare_checkout(f"file://{origin}", first, first, "a-token")
+        checkout = workspace / "repo"
+        assert _git("remote", cwd=checkout).stdout.split() == ["origin", "push"]
+
+        monkeypatch.delenv("LOGOS_PUSH_REPO_URL")
+        monkeypatch.setenv("LOGOS_CHECKOUT_FORK_URL", f"file://{fork}")
+        monkeypatch.setenv("LOGOS_REPO_URL", f"file://{origin}")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", first)
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", second)
+        result = Result()
+        run_session.run_prepare(result)
+
+        assert result.data["checkout_sha"] == _git("rev-parse", first, cwd=seed).stdout.strip()
+        assert result.data["checkout_comparison_sha"] == _git("rev-parse", "main", cwd=seed).stdout.strip()
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert not result.data["checkout_branch_sha"]
+        assert _git("remote", cwd=checkout).stdout.split() == ["origin"]
+        assert _git("symbolic-ref", "--short", "HEAD", cwd=checkout).stdout.strip() == second
+        assert not _git("ls-remote", str(fork), f"refs/heads/{second}", cwd=checkout).stdout
+
     def test_the_second_session_starts_from_the_fork_and_targets_the_repository(self, tmp_path, monkeypatch):
         import run_session
 
@@ -2180,3 +2307,27 @@ def test_message_snapshot_limits_each_message_and_total_history(tmp_path, monkey
     snapshot = json.loads((tmp_path / "messages.json").read_text())
     assert len(snapshot["messages"]) == 4 and snapshot["omitted"] == 71
     assert all(row["truncated"] and len(row["text"]) == 16384 for row in snapshot["messages"])
+
+
+def test_workflow_analysis_prepares_the_published_commit_after_branch_moves(tmp_path, monkeypatch):
+    remote = _remote_with_a_deep_divergence(tmp_path, depth=60)
+    pinned = _git("rev-parse", "main~55", cwd=remote).stdout.strip()
+    _git("tag", "v1.0.0", pinned, cwd=remote)
+    _patch_workspace(monkeypatch, tmp_path / "analysis-workspace")
+    monkeypatch.setenv("LOGOS_REPO_URL", remote.as_uri())
+    monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+    monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/workflow")
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", pinned)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    report = run_session.Result()
+
+    run_session.run_prepare(report)
+
+    assert report.data["checkout_sha"] == pinned
+    assert report.data["checkout_sha"] != _git("rev-parse", "main", cwd=remote).stdout.strip()
+    assert _git("rev-parse", "HEAD", cwd=run_session.CHECKOUT).stdout.strip() == pinned
+    assert not report.data["checkout_branch_sha"]
+
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "0" * 40)
+    with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+        run_session.run_prepare(run_session.Result())

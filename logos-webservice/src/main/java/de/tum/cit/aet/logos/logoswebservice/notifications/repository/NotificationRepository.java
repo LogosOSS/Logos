@@ -30,6 +30,23 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:eventKey, 0))", nativeQuery = true)
     Integer lockEventKey(@Param("eventKey") String eventKey);
 
+    /** Only notices produced by the grouped billing publisher have a corresponding ledger issue. */
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.event_key LIKE 'webservice:billing:%'
+          AND n.type IN ('cloud_billing_fallback', 'cloud_billing_unknown')
+          AND NOT EXISTS (
+              SELECT 1 FROM log_entry le
+              WHERE (le.classification_statistics #>> '{billing,notice_id}') = n.id::text
+                AND le.classification_statistics #>> '{billing,notice_id}' IS NOT NULL
+                AND (le.result_status IS NULL OR (le.result_status = 'success' AND (
+                    le.classification_statistics #>> '{billing,issue}' IS NOT NULL
+                    OR NOT le.cost_finalized OR le.settled_cost_micro_cents IS NULL)))
+          )
+        ORDER BY n.id
+        """, nativeQuery = true)
+    List<Notification> findClosedBillingIncidents();
+
     /** A recipient row matches the user's id, one of their roles, or a team. */
     String RECIPIENT_MATCH = """
         EXISTS (
@@ -45,9 +62,10 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     String UNREAD_FILTER = """
         (
             :unreadOnly = false
-            OR NOT EXISTS (
+            OR ((n.eventKey IS NULL OR n.eventKey <> concat('webservice:billing-resolved:', cast(n.id as string))
+                 OR n.type NOT IN (cloud_billing_fallback, cloud_billing_unknown)) AND NOT EXISTS (
                 SELECT 1 FROM NotificationRead rd
-                WHERE rd.notificationId = n.id AND rd.userId = :userId)
+                WHERE rd.notificationId = n.id AND rd.userId = :userId))
         )
         """;
 

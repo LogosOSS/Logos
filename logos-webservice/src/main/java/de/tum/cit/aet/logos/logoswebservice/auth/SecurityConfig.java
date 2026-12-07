@@ -1,8 +1,10 @@
 package de.tum.cit.aet.logos.logoswebservice.auth;
 
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -90,6 +92,7 @@ public class SecurityConfig {
                 // /internal/notifications is the orchestrator's emission door,
                 // also authenticated with the internal secret in the controller.
                 .requestMatchers(HttpMethod.POST, "/internal/notifications").permitAll()
+                .requestMatchers(HttpMethod.GET, "/internal/provider-spend/status").permitAll()
                 // Per-replica StreamingResponseBody occupancy for the gateway
                 // concurrency benchmark. Counters only; not routed via Traefik.
                 .requestMatchers("/internal/gateway_relay_stats", "/internal/gateway_relay_stats/**")
@@ -263,6 +266,7 @@ public class SecurityConfig {
             if ("/logosdb/get_model_health".equals(path)
                     || "/internal/models_discovered".equals(path)
                     || "/internal/notifications".equals(path)
+                    || "/internal/provider-spend/status".equals(path)
                     || path.equals("/internal/gateway_relay_stats")
                     || path.startsWith("/internal/gateway_relay_stats/")
                     || path.startsWith("/deployments/deployer/")) {

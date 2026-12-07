@@ -1612,7 +1612,8 @@ class LogosBridgeClient:
         result: dict[str, Any] = {
             "model": model_name,
             "hf_source": hf_meta.source if hf_meta is not None else "error:precheck-failed",
-            "weight_bytes": hf_meta.weight_bytes if hf_meta is not None else None,
+            # What lands in VRAM: sizes the TP choice and the KV search ceiling.
+            "weight_bytes": hf_meta.device_weight_bytes if hf_meta is not None else None,
             "kv_per_token_bytes": hf_meta.kv_per_token_bytes if hf_meta is not None else None,
             "max_context_length": hf_meta.max_context_length if hf_meta is not None else None,
             "quantization_method": hf_meta.quantization_method if hf_meta is not None else None,
@@ -1677,6 +1678,7 @@ class LogosBridgeClient:
 
         if hf_meta is None or not hf_meta.weight_bytes:
             return result
+        device_weight_bytes = hf_meta.device_weight_bytes or hf_meta.weight_bytes
 
         if is_metal_backend():
             # No nvidia-smi here, so the VRAM-fit half below could never
@@ -1752,14 +1754,14 @@ class LogosBridgeClient:
 
         unsupported_reason: str | None = None
         weights_only_tp_idle = min_feasible_tp(
-            hf_meta.weight_bytes, per_gpu_total_mb, hardware_max_tp, configured_tp=configured_tp
+            device_weight_bytes, per_gpu_total_mb, hardware_max_tp, configured_tp=configured_tp
         )
         fit_tp_idle: int | None = None
         if weights_only_tp_idle is None:
             unsupported_reason = REASON_INSUFFICIENT_VRAM_FOR_WEIGHTS
         else:
             fit_tp_idle = min_feasible_tp(
-                hf_meta.weight_bytes,
+                device_weight_bytes,
                 per_gpu_total_mb,
                 hardware_max_tp,
                 min_kv_mb=min_kv_mb,
@@ -1770,7 +1772,7 @@ class LogosBridgeClient:
                 unsupported_reason = REASON_INSUFFICIENT_VRAM_FOR_MIN_KV
 
         fit_tp_current = min_feasible_tp(
-            hf_meta.weight_bytes,
+            device_weight_bytes,
             per_gpu_free_mb,
             hardware_max_tp,
             min_kv_mb=min_kv_mb,
@@ -1793,7 +1795,7 @@ class LogosBridgeClient:
                 model_profiles.apply_hf_precheck,
                 model_name,
                 disk_size_bytes=hf_meta.weight_bytes,
-                base_residency_mb=hf_meta.weight_bytes / (1024 * 1024),
+                base_residency_mb=device_weight_bytes / (1024 * 1024),
                 kv_per_token_bytes=kv_per_token_bytes,  # effective (dtype-adjusted), not hf_meta's raw value
                 num_key_value_heads=hf_meta.num_key_value_heads,
                 max_context_length=hf_meta.max_context_length,
@@ -2211,22 +2213,14 @@ class LogosBridgeClient:
             )
             needs_calib = (
                 profile is None
-                or profile.base_residency_mb is None
+                or profile.residency_source != "calibrated"
                 or (not sleep_na and profile.sleeping_residual_mb is None)
                 or (not sleep_na and profile.sleep_l1_transient_host_ram_mb is None)
-                or (
-                    profile is not None
-                    and profile.residency_source == "calibrated"
-                    and not profile.kv_cache_to_max_model_len_pairs
-                )
+                or (not is_metal_backend() and not profile.kv_cache_to_max_model_len_pairs)
                 or collapsed_envelope
-                # An HF precheck estimate is not a live measurement — keep
-                # the model a candidate until a real calibration/measurement
-                # replaces it, or it never gets probed once a precheck runs.
-                or (profile is not None and profile.residency_source == "hf")
                 # Measured under another hardware/vLLM/config key: keeps
                 # serving, but this window re-measures it.
-                or (profile is not None and bool(profile.calibration_stale))
+                or bool(profile.calibration_stale)
             )
             if needs_calib:
                 ordered.append(model_name)

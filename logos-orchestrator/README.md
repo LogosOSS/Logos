@@ -4,6 +4,16 @@ Python FastAPI service — LLM gateway, proxy, scheduling, and capacity manageme
 
 See the root [README](../README.md) for the full project overview.
 
+## API key authentication
+
+Each orchestrator process reuses a successful raw API key lookup and the owner's
+role for up to one second. Inference and batch requests share this entry.
+PostgreSQL sends a notification after a key rotation, deactivation or owner role
+change commits. Each process clears its cached lookup results when it receives
+the notification. If a notification is missed, the one-second limit still
+applies to the key. Set `LOGOS_REF_CACHE_TTL_S` to a shorter interval or use
+`0` to read on every request. Signed agent and batch credentials are validated on each use.
+
 ## Model-provider benchmarks
 
 The orchestrator reserves the selected worker/model pair, including lanes created

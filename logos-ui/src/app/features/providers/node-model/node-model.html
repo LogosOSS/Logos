@@ -189,14 +189,29 @@
             {{ insight()?.calibration?.reason || providerName() + ' cannot calibrate this model.' }}
             The worker will not load the model.
           </span>
-          @if (insight()?.model_id; as modelId) {
-            <div>
+          <div class="banner-actions">
+            @if (insight()?.model_id; as modelId) {
               <a class="btn-primary banner-action" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'error_report' }">
                 Open the error report
                 <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
               </a>
-            </div>
-          }
+            }
+            <button
+              type="button"
+              class="btn-secondary btn-retry"
+              [disabled]="!workerOnline() || calibrationStarting()"
+              [attr.aria-busy]="calibrationStarting()"
+              [attr.title]="workerOnline() ? null : 'The worker must be online to calibrate.'"
+              (click)="retryAsk.set(true)"
+            >
+              @if (calibrationStarting()) {
+                <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
+              } @else {
+                <i class="pi pi-refresh" aria-hidden="true"></i>
+              }
+              Retry calibration
+            </button>
+          </div>
         </div>
       </div>
     }
@@ -237,7 +252,7 @@
           <div>
             <small>Recommended by benchmark</small>
             <b>{{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ speedup() ?? rec.throughput.toFixed(1) + ' tok/s, benchmark #' + rec.benchmark_id + '.' }}</span>
+            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
           </div>
           <button class="btn-primary" type="button" [disabled]="recommendationApplied()" (click)="applyRecommendation()">
             @if (recommendationApplied()) {
@@ -254,7 +269,7 @@
           <div>
             <small><i class="pi pi-bolt" aria-hidden="true"></i>Recommendation not in use</small>
             <b>Benchmark suggests {{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ speedup() ?? rec.throughput.toFixed(1) + ' tok/s, benchmark #' + rec.benchmark_id + '.' }}</span>
+            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
           </div>
         </div>
       }
@@ -617,7 +632,7 @@
               @if (bestRun(); as best) {
                 <div class="best">
                   <div class="best-top">
-                    <b>{{ best.throughput.toFixed(1) }} tok/s</b>
+                    <b>{{ selectionMetric(best) }}</b>
                     @if (b.best_eligible) {
                       <span class="best-tag">Best</span>
                     }
@@ -782,6 +797,17 @@
   confirmLabel="Calibrate"
   [danger]="false"
   (confirmed)="calibrate()"
+/>
+
+<app-modal-confirm
+  [visible]="retryAsk()"
+  (visibleChange)="retryAsk.set($event)"
+  title="Retry the calibration?"
+  message="Logos forgets that {{ modelName() }} is not supported and the worker measures it again, for example after an upgrade of vLLM. This will take several minutes and will use the GPUs of the node."
+  icon="pi-refresh"
+  confirmLabel="Retry calibration"
+  [danger]="false"
+  (confirmed)="retryCalibration()"
 />
 
 <app-modal-confirm

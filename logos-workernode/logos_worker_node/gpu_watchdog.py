@@ -46,7 +46,8 @@ Safety rails
 
 Container requirements
 ----------------------
-The container must have ``CAP_SYS_BOOT``. In docker-compose that's
+The worker starts this watchdog on Linux CUDA hosts. The container
+must have ``CAP_SYS_BOOT``. In docker-compose that's
 ``cap_add: [SYS_BOOT]``. Without it, ``libc.reboot()`` returns ``EPERM``
 and the watchdog logs the failure but leaves the host running.
 """

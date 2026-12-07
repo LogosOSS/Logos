@@ -361,6 +361,9 @@ class ProviderSession:
     last_heartbeat: datetime = field(default_factory=_utc_now)
     first_status_received: bool = False
     latest_runtime: dict[str, Any] = field(default_factory=dict)
+    # A direct admin read can precede the next runtime push. Keep its sample
+    # for the deployment display only, without advancing routing counters.
+    inspected_runtime: dict[str, Any] | None = None
     # Merged, lane-relabeled vLLM /metrics text most recently pushed by this
     # worker (see LogosNodeBridge._send_vllm_metrics on the worker side).
     # Empty until the first "vllm_metrics" message arrives; naturally
@@ -729,6 +732,7 @@ class LogosNodeRuntimeRegistry:
                     f"provider '{ticket.worker_id}' is already connected as worker '{old.worker_id}'"
                 )
             self._sessions[ticket.provider_id] = session
+            self._peek_cache.pop(ticket.provider_id, None)
         if old is not None:
             body_lines = [
                 f"provider={paint(ticket.worker_id, BOLD)} status={paint('reconnected', YELLOW, BOLD)}",
@@ -1712,8 +1716,8 @@ class LogosNodeRuntimeRegistry:
         """Provider ids with a registered session (live or recently seen)."""
         return list(self._sessions.keys())
 
-    def peek_runtime_revision(self, provider_id: int) -> int | None:
-        """The session's runtime revision without building a snapshot dict.
+    def peek_runtime_revision(self, provider_id: int) -> tuple[str, int] | None:
+        """The session and its runtime revision without building a snapshot dict.
 
         ``update_runtime`` replaces ``latest_runtime`` and bumps this counter
         in one step, so a derived structure the providers memoise per
@@ -1721,7 +1725,7 @@ class LogosNodeRuntimeRegistry:
         worker status pushes. Returns None when the session is gone.
         """
         session = self._sessions.get(int(provider_id))
-        return session.runtime_revision if session is not None else None
+        return (session.session_id, session.runtime_revision) if session is not None else None
 
     def peek_runtime_snapshot(self, provider_id: int) -> dict[str, Any] | None:
         """The session's latest state as a read-only snapshot dict.
@@ -1756,6 +1760,38 @@ class LogosNodeRuntimeRegistry:
         }
         self._peek_cache[session.provider_id] = (session.snapshot_version, snapshot)
         return snapshot
+
+    async def inspect_runtime_snapshot(self, provider_id: int, *, refresh: bool) -> dict[str, Any] | None:
+        """Read the latest lane observation; a manual refresh also probes the connected worker."""
+        session = self._sessions.get(int(provider_id))
+        if session is None or session.is_stale(30):
+            return self.peek_runtime_snapshot(provider_id)
+        probed = None
+        if refresh:
+            probed = await self.send_command(provider_id, "get_runtime", {}, timeout_seconds=10)
+            if self._sessions.get(int(provider_id)) is not session:
+                raise LogosNodeOfflineError("Worker session changed during runtime inspection")
+            if (
+                not isinstance(probed, dict)
+                or not isinstance(probed.get("lanes"), list)
+                or not self._sample_timestamp(probed)
+            ):
+                raise LogosNodeCommandError("Worker returned an incomplete runtime observation")
+
+        snapshot = self.peek_runtime_snapshot(provider_id)
+        if probed is None and session.inspected_runtime is None:
+            return snapshot
+        # A concurrent push, another probe, or a request-count patch can
+        # arrive in any order. Prefer the pushed report on equal sample times.
+        samples = [sample for sample in (session.latest_runtime, session.inspected_runtime, probed) if sample]
+        newest = max(
+            samples, key=lambda sample: self._sample_timestamp(sample) or datetime.min.replace(tzinfo=timezone.utc)
+        )
+        if newest is session.latest_runtime:
+            session.inspected_runtime = None
+            return snapshot
+        session.inspected_runtime = newest
+        return {**snapshot, "first_status_received": True, "runtime": newest}
 
     def peek_vllm_metrics(self, provider_id: int) -> tuple[str, str] | None:
         """Return (worker_id, metrics_text) for the last vLLM metrics push, if any."""
@@ -1963,10 +1999,12 @@ class LogosNodeRuntimeRegistry:
         """Supply the same eligible lanes to admission and physical placement."""
         if getattr(self, "_residency_policy", DEFAULT_RESIDENCY_POLICY) != "simple":
             return None
+        return self.ready_lanes_for_model(provider_id, model_name)
+
+    def ready_lanes_for_model(self, provider_id: int, model_name: str) -> list[dict]:
+        """Return warm lanes currently eligible for physical placement."""
         session = self._sessions.get(provider_id)
-        if session is None:
-            return []
-        return list(self._warm_lanes(session, model_name))
+        return list(self._warm_lanes(session, model_name)) if session else []
 
     def _warm_lanes(self, session: ProviderSession, model_name: str):
         return (

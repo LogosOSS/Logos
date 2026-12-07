@@ -48,8 +48,9 @@ from fastapi.responses import JSONResponse
 from logos.auth import AuthContext, authenticate_batch_api_key, explicit_log_level, resolve_log_level
 from logos.batch_local import local_batch_object, local_file_object, new_object_id, parse_request_lines, run_local_batch
 from logos.benchmarks.guidellm_runner import credential_transport_is_secure
+from logos.billing import provider_spend
 from logos.billing.budget import check_monthly_budget
-from logos.billing.finalize import finalize_billing_inputs
+from logos.billing.finalize import finalize_billing_inputs, image_tool_billing
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.types import cloud_auth_header
 from logos.errors import openai_error_response, raise_openai_error
@@ -736,6 +737,10 @@ async def forward_batch_operation(
     json_body: Optional[Dict[str, Any]] = None,
 ) -> Response:
     """Forward one Batch API operation to the provider and pass the answer back."""
+    if operation.is_batch_creation or operation.is_file_upload:
+        # Upload and creation can introduce chargeable work; polling and
+        # cleanup must remain available after the provider reaches its cap.
+        await provider_spend.check(int(provider["id"]))
     url = batch_operation_url(provider, operation)
     headers = batch_provider_headers(provider)
     _assert_secure_transport(provider, url, headers)
@@ -838,7 +843,7 @@ def _usage_rows_from_output(
     owner: Dict[str, Any],
     provider: Dict[str, Any],
     model_index: Dict[str, int],
-    input_models: Dict[str, str],
+    input_models: Dict[str, Dict[str, Any]],
     logging_context: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
     """Turn a batch output file into one usage row per finished request.
@@ -873,10 +878,11 @@ def _usage_rows_from_output(
         # in the result file, which the provider does not change.
         request_id = f"{batch_scope}{custom_id}" if isinstance(custom_id, str) else f"{batch_scope}line-{line_number}"
 
-        usage, _ = finalize_billing_inputs({}, body, "v1/chat/completions")
+        request = input_models.get(custom_id, {}) if isinstance(custom_id, str) else {}
+        usage, _ = finalize_billing_inputs({}, body, request.get("url", ""))
         model_id = _model_id_for(model_index, body.get("model"))
         if model_id is None and isinstance(custom_id, str):
-            model_id = _model_id_for(model_index, input_models.get(custom_id))
+            model_id = _model_id_for(model_index, request.get("model"))
 
         failed = record.get("error") is not None or (isinstance(status_code, int) and status_code >= 400)
         rows.append(
@@ -894,19 +900,20 @@ def _usage_rows_from_output(
                 "result_status": "error" if failed else "success",
                 "error_message": json.dumps(record.get("error"))[:500] if record.get("error") else None,
                 "usage": usage,
+                "image_tool": image_tool_billing(request, body),
             }
         )
     return rows
 
 
-def _input_model_map(content: Optional[bytes]) -> Dict[str, str]:
-    """custom_id → the model name the request line asked for.
+def _input_model_map(content: Optional[bytes]) -> Dict[str, Dict[str, Any]]:
+    """Billing metadata for each request line, excluding its prompt and media.
 
     A result row names the model the provider ran, which is usually enough; the
     input file is the exact answer for the rows where it is not (an error row
     carries no response body at all).
     """
-    mapping: Dict[str, str] = {}
+    mapping: Dict[str, Dict[str, Any]] = {}
     if not content:
         return mapping
     for raw_line in content.splitlines():
@@ -921,7 +928,11 @@ def _input_model_map(content: Optional[bytes]) -> Dict[str, str]:
         custom_id = line.get("custom_id")
         body = line.get("body")
         if isinstance(custom_id, str) and isinstance(body, dict) and isinstance(body.get("model"), str):
-            mapping[custom_id] = body["model"]
+            mapping[custom_id] = {
+                "model": body["model"],
+                "url": _request_endpoint(line.get("url")),
+                "tools": [{"type": "image_generation", "model": model} for model in requested_image_models(body)],
+            }
     return mapping
 
 
@@ -1731,6 +1742,8 @@ async def handle_batch_api_request(request: Request) -> Response:
 
     try:
         with DBManager() as db:
+            if operation.is_batch_creation and not db.can_create_batch(auth.api_key_id):
+                raise_openai_error(403, "App Admin access required to create a batch.", code="batch_admin_required")
             if operation.resource_id:
                 owner = _owned_or_404(db, auth, operation)
 

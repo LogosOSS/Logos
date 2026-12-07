@@ -14,7 +14,7 @@ from logos.maintenance_window import MaintenanceWindow
 
 NIGHTLY_CONTEXT: ContextVar[bool] = ContextVar("nightly_benchmark", default=False)
 NIGHTLY_BASELINE_CONFIG: ContextVar[dict | None] = ContextVar("nightly_baseline_config", default=None)
-NIGHTLY_WINDOW: ContextVar[MaintenanceWindow | None] = ContextVar("nightly_window", default=None)
+NIGHTLY_JOB_KIND: ContextVar[str | None] = ContextVar("nightly_job_kind", default=None)
 LEASE_CHECK: ContextVar[Callable[[], bool]] = ContextVar("nightly_lease_check", default=lambda: True)
 STALL_SECONDS = 300
 PREPARATION_SECONDS = 900
@@ -45,21 +45,13 @@ def local_now() -> datetime:
     return datetime.now(timezone.utc).astimezone(ZoneInfo(MaintenanceWindow.from_env().timezone))
 
 
-def schedule_window(schedule: dict) -> MaintenanceWindow:
-    default = MaintenanceWindow.from_env()
-    if schedule.get("window_start") is None:
-        return default
-    return MaintenanceWindow(schedule["window_start"], schedule["window_end"], default.timezone)
-
-
 def window_changed_since_last_run(schedule: dict) -> bool:
     return schedule.get("window_revision", 0) != schedule.get("last_run_window_revision", 0)
 
 
 def can_start(now: datetime) -> bool:
     """Admit configurations through the end of their rotation window."""
-    window = NIGHTLY_WINDOW.get() or MaintenanceWindow.from_env()
-    return window.can_start_benchmark(now)
+    return MaintenanceWindow.current().can_start_benchmark(now)
 
 
 @dataclass
@@ -115,8 +107,7 @@ async def supervise(
     still has the inactivity watchdog and the runner's existing total timeout.
     Cancellation is awaited before returning control to node cleanup.
     """
-    window = NIGHTLY_WINDOW.get() or MaintenanceWindow.from_env()
-    cutoff = window.bounds(local_now())[1]
+    started = local_now()
     task = asyncio.create_task(execute())
     cutoff_checked = False
     try:
@@ -134,7 +125,9 @@ async def supervise(
                 reason = "preparation_timeout"
             elif progress.measuring and clock.monotonic() - progress.last_progress >= STALL_SECONDS:
                 reason = "stalled"
-            elif not cutoff_checked and now >= cutoff:
+            elif not cutoff_checked and not (
+                MaintenanceWindow.current().contains(now) and now.date() == started.date()
+            ):
                 cutoff_checked = True
                 if not progress.measuring or progress.completed * 2 < progress.total:
                     reason = "window_closed_below_half"

@@ -1,7 +1,7 @@
 # The Docker command line and the Compose plugin come from the official CLI image. The tag is pinned like the other
 # build tools in this repo, so an engine release cannot change what lands in the image without a bump here. The command
 # line talks to the engine of the host through the mounted socket and is compatible with older engines.
-FROM docker:29.10.0-cli AS docker-cli
+FROM docker:29.10.1-cli AS docker-cli
 
 FROM python:3.13-slim
 
@@ -33,6 +33,8 @@ RUN printf '#!/bin/sh\nexec python -m logos_node_manager "$@"\n' > /usr/local/bi
 COPY docker-compose.yaml /compose/core.yaml
 COPY logos-workernode/docker-compose.yml /compose/worker.yml
 COPY logos-node-manager/docker-compose.core.yml /compose/deployer.yml
+COPY logos-agent/compose.worker.yaml /compose/agent-worker.yaml
+COPY logos-node-manager/docker-compose.agent-worker.yml /compose/agent-worker-deployer.yml
 LABEL io.logos.compose-bundle="1"
 
 # Marks every image of the manager. The clean-up of unused ones uses this label: once a newer image is pulled, an older

@@ -104,7 +104,7 @@ class VllmConfig(BaseModel):
     kv_cache_dtype: str = Field(
         default="",
         description="KV cache dtype passed to vLLM as --kv-cache-dtype "
-        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3'). Empty (default) = "
+        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3', 'nvfp4'). Empty (default) = "
         "let vLLM use its own default ('auto'), which matches the model "
         "dtype. Set to 'fp8' to halve KV cache footprint on supported GPUs.",
     )
@@ -507,17 +507,17 @@ class WorkerConfig(BaseModel):
     auto_reboot_on_stuck_gpu: bool = Field(
         default=True,
         description=(
-            "Initiate a host OS reboot when all lanes exhaust their crash-restart budget "
+            "Reboot a Linux CUDA worker when all lanes exhaust their crash-restart budget "
             "and at least one has stuck VRAM (unrecoverable GPU state). "
-            "Tries 'sudo reboot' first; falls back to writing a sentinel file at "
-            "reboot_sentinel_path for a host-side watchdog."
+            "Tries 'sudo -n reboot' without prompting for credentials, then writes a sentinel file at "
+            "reboot_sentinel_path for a host-side watchdog if the command fails."
         ),
     )
     reboot_sentinel_path: str = Field(
         default="/host/reboot-requested",
         description=(
-            "Path for the reboot-request sentinel file written when 'sudo reboot' is "
-            "unavailable. Mount the host's /tmp or a dedicated directory so a "
+            "Path for the reboot-request sentinel file written when 'sudo -n reboot' fails. "
+            "Mount the host's /tmp or a dedicated directory so a "
             "host-side watchdog can detect and act on it."
         ),
     )
@@ -989,8 +989,12 @@ class LaneStatus(BaseModel):
     active_requests: int = Field(default=0, ge=0)
     loaded_models: list[LoadedModel] = Field(default_factory=list)
     lane_config: LaneConfig | None = None
+    nightly_engine_fingerprint: str | None = None
     nightly_vllm_version: str | None = None
+    nightly_prefix_caching_checked: bool = False
     nightly_blocked_vllm_fields: list[str] = Field(default_factory=list)
+    # None denotes a worker/engine without a confirmed launch report.
+    launch_settings: dict[str, str] | None = None
     backend_metrics: dict[str, Any] = Field(default_factory=dict)
     reported_vram_mb: float = 0.0
     pid_vram_mb: float = 0.0

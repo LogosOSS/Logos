@@ -9,5 +9,6 @@ public record AddProviderRequestDTO(
     String providerType,
     String cloudProviderType,
     String privacyLevel,
-    Boolean euProcessingVerified
+    Boolean euProcessingVerified,
+    Boolean reserved
 ) {}

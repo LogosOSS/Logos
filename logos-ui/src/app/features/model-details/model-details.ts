@@ -804,24 +804,17 @@ export class ModelDetails implements OnInit, OnDestroy {
     const pair = this.overviewPair();
     return pair ? this.performance().filter(run => run.model_provider_id === pair.model_provider_id) : this.performance();
   });
-  readonly selectedNightlyPairId = signal<number | null>(null);
   private readonly nightlyWorkers = viewChildren(NightlyBenchmarks);
-  readonly selectedNightlyWorker = computed(() => {
-    const pairId = this.selectedNightlyPairId();
-    return this.nightlyWorkers().find(worker => worker.pairId === pairId);
-  });
-  private readonly deployedConfiguration = viewChild(DeployedConfiguration);
+  readonly selectedNightlyWorker = computed(() => this.nightlyWorkers().find(worker => worker.selected()));
+  protected readonly deployedConfiguration = viewChild(DeployedConfiguration);
   readonly deployedBenchmarkIds = computed(() => {
     const run = this.deployedConfiguration()?.deployedRun();
     return new Set(run ? [run.id] : []);
   });
-  readonly timelineDeploymentNote = computed(() => {
-    const configuration = this.deployedConfiguration();
-    const live = configuration?.deployment();
-    if (!live?.available || live.maintenance || live.mixed_configuration || this.deployedBenchmarkIds().size) return null;
-    return configuration?.hasUnreportedBatchingLimit()
-      ? 'Live benchmark unverified · Batching limit not reported'
-      : 'Live benchmark unverified';
+  readonly linkedRunAdoptionId = computed(() => {
+    const run = this.performance().find(row => row.id === this.linkedBenchmarkId());
+    return this.nightlyWorkers().find(worker => worker.state() && worker.pairId === run?.model_provider_id)
+      ?.state()?.optimizer?.production_adoption?.benchmark_id ?? null;
   });
   readonly performanceViews = [
     { id: 'results', label: 'Overview', icon: 'pi-chart-line' },
@@ -915,10 +908,6 @@ export class ModelDetails implements OnInit, OnDestroy {
       preserveFragment: true,
       replaceUrl: true,
     });
-  }
-
-  toggleNightlyWorker(pairId: number): void {
-    this.selectedNightlyPairId.update(current => current === pairId ? null : pairId);
   }
 
   updateBenchmarkSettings(settings: BenchmarkSettings): void {
@@ -1031,7 +1020,7 @@ export class ModelDetails implements OnInit, OnDestroy {
   readonly delayRefresh = signal(0);
 
   /**
-   * The window the delay table covers. Recomputed only when the preset, the
+   * The time range for request measurements. Recomputed only when the preset, the
    * offset or the refresh counter changes, so the table does not refetch on
    * every change detection pass. Each recomputation reads the clock again.
    */
@@ -1041,7 +1030,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     return { start: range.currStart.toISOString(), end: range.currEnd.toISOString() };
   });
 
-  /** The delay table narrowed to this model, across all its local and cloud providers. */
+  /** Request measurements for this model, across all its local and cloud providers. */
   readonly delayScope = computed<RequestLatencyScope>(() => {
     const id = this.modelId();
     return { teamId: null, userId: null, providerId: null, apiKeyId: null, modelIds: id === null ? [] : [id] };
@@ -1280,7 +1269,6 @@ export class ModelDetails implements OnInit, OnDestroy {
       if (modelChanged) {
         this.performanceView.set('results');
         this.benchmarkSettingsOpen.set(false);
-        this.selectedNightlyPairId.set(null);
         this.selectedOverviewPairId.set(null);
         this.selectedBenchmarkIds.set(new Map());
       } else if (linked !== this.linkedBenchmarkId() && this.selectedOverviewPairId() === null) {

@@ -2,7 +2,7 @@
 # requirements.lock with --no-deps --require-hashes.
 # benchmark_logos.py (Logos host)
 # SSH uses the system ssh binary — no Python SSH library.
-httpx==0.28.1
+httpx==0.29.0
 # --logos-config capabilities filter
 pyyaml==6.0.4
 numpy==2.5.5

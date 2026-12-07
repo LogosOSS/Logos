@@ -9,11 +9,14 @@ import {
   AgentCapacity,
   AgentControls,
   AgentInstructions,
+  AgentInferenceSelection,
+  AgentInferenceSettings,
   AgentModels,
   AgentRepository,
   AgentSession,
   AgentTriggers,
   AgentWorkspace,
+  AgentWorkspaceStorage,
   CreateSessionRequest,
   SessionMessages,
   isActive,
@@ -71,6 +74,16 @@ const CAPACITY: AgentCapacity = {
   models_detail: 'one local model',
 };
 
+const LOCAL_INFERENCE: AgentInferenceSettings = {
+  mode: 'local', model: null, provider_id: null, model_id: null,
+  local_models: ['local-model'], cloud_options: [],
+};
+
+const CLOUD_TARGETS = [
+  { provider_id: 10, provider_name: 'Cloud One', model_id: 14, model: 'same-name' },
+  { provider_id: 20, provider_name: 'Cloud Two', model_id: 14, model: 'same-name' },
+];
+
 class FakeAgentService {
   sessions: AgentSession[] = [];
   sessionCalls = 0;
@@ -79,7 +92,21 @@ class FakeAgentService {
   repositories: AgentRepository[] = [];
   repositoriesFail = false;
   workspaces: AgentWorkspace[] = [];
+  storage: AgentWorkspaceStorage = { artifact_filesystem: null, workspace_used_bytes: {} };
   createBodies: CreateSessionRequest[] = [];
+
+  inferenceSettings = LOCAL_INFERENCE;
+  inferenceWrites: AgentInferenceSelection[] = [];
+
+  async getInferenceSettings(): Promise<AgentInferenceSettings> {
+    return this.inferenceSettings;
+  }
+
+  async setInferenceSettings(selection: AgentInferenceSelection): Promise<AgentInferenceSettings> {
+    this.inferenceWrites.push(selection);
+    this.inferenceSettings = { ...this.inferenceSettings, ...selection, cloud_selection_valid: true };
+    return this.inferenceSettings;
+  }
 
   async getRepositories(): Promise<AgentRepository[]> {
     if (this.repositoriesFail) throw new Error('not found');
@@ -131,6 +158,10 @@ class FakeAgentService {
 
   async getWorkspaces(): Promise<AgentWorkspace[]> {
     return this.workspaces;
+  }
+
+  async getWorkspaceStorage(): Promise<AgentWorkspaceStorage> {
+    return this.storage;
   }
 
   async getCapacity(): Promise<AgentCapacity> {
@@ -241,6 +272,38 @@ describe('Agents', () => {
     expect(root.querySelector('.agent-message ol')?.getAttribute('start')).toBe('2');
   });
 
+  it('keeps long messages compact and expandable without discarding their body', async () => {
+    const session = makeSession({ status: 'running' });
+    agentService.sessions = [session];
+    vi.spyOn(agentService, 'getMessages').mockResolvedValue({ messages: [{
+      id: 'long', actor: 'main', truncated: false, text: 'Proving the estimate. '.repeat(30) + '\n\nFinal detail.',
+    }], omitted: 0 });
+    await component.refresh();
+    await component.select(session);
+    fixture.detectChanges();
+    const details = fixture.nativeElement.querySelector('.agent-message details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')?.textContent).toContain('Proving the estimate');
+    details.open = true;
+    expect(details.querySelectorAll('p')[1].textContent).toBe('Final detail.');
+  });
+
+  it('queues one manual RAM override and rejects invalid values', async () => {
+    await component.refresh();
+    component.openForm();
+    component.formWorkspaceId.set(1);
+    component.formTask.set('Fix the flaky test');
+    component.formRam.set('9000');
+    expect(component.canSubmit()).toBe(false);
+    component.formRam.set('6144.5');
+    expect(component.canSubmit()).toBe(false);
+    component.formRam.set('6144');
+    expect(component.canSubmit()).toBe(true);
+    await component.submit();
+    expect(agentService.createBodies[0].memory_override_mb).toBe(6144);
+    expect(component.formRam()).toBe('');
+  });
+
   it('keeps legacy output in diagnostics and discards message reads from a previous selection', async () => {
     const [first, second] = [makeSession({ id: 1 }), makeSession({ id: 2 })];
     agentService.sessions = [first, second];
@@ -255,6 +318,73 @@ describe('Agents', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.agent-message')).toBeNull();
     expect(fixture.nativeElement.querySelector('.diagnostics pre').textContent).toContain('legacy stdout');
+  });
+
+  it('reports free artifact space and distinguishes measured zero from missing workspace sizes', async () => {
+    agentService.workspaces = [1, 2, 3].map((id) => ({
+      id,
+      name: `fixture-${id}`,
+      volume_name: `volume-${id}`,
+      base_branch: 'main',
+      created_by: 'tester',
+      created_at: '2026-09-02T10:00:00Z',
+      active_sessions: 0,
+    }));
+    const gib = 1024 ** 3;
+    agentService.storage = {
+      artifact_filesystem: { total_bytes: 250 * gib, available_bytes: 10 * gib },
+      workspace_used_bytes: { 1: 2.5 * gib, 2: 0 },
+    };
+    await component.refresh();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.workspace-storage')?.textContent).toContain('10 GiB free of 250 GiB');
+    expect(root.querySelector('.workspace-storage .pi-exclamation-triangle')).not.toBeNull();
+    expect(root.querySelector('[aria-label="Artifact disk available"]')?.getAttribute('aria-valuenow')).toBe('4');
+    expect([...root.querySelectorAll('.workspace__disk')].map((el) => el.textContent?.trim())).toEqual([
+      '2.5 GiB used',
+      '0 B used',
+      'Usage unavailable',
+    ]);
+    expect(root.querySelector('.workspace-storage input')).toBeNull();
+  });
+
+  it('keeps session selection and workspace removal wired through the storage panel', async () => {
+    const workspace = {
+      id: 1,
+      name: 'fixture',
+      volume_name: 'fixture-storage',
+      base_branch: 'main',
+      created_by: 'tester',
+      created_at: '2026-09-02T10:00:00Z',
+      active_sessions: 1,
+    };
+    const busy = makeSession({ workspace_id: 1, status: 'running' });
+    agentService.workspaces = [workspace, { ...workspace, id: 2, name: 'empty-workspace', active_sessions: 0 }];
+    agentService.sessions = [busy];
+    const select = vi.spyOn(component, 'select').mockResolvedValue();
+    const remove = vi.spyOn(component, 'deleteWorkspace').mockResolvedValue();
+    await component.refresh();
+    fixture.detectChanges();
+
+    const panel = fixture.nativeElement.querySelector('app-agent-workspaces') as HTMLElement;
+    panel.querySelector<HTMLButtonElement>('button.workspace__busy')?.click();
+    panel.querySelector<HTMLButtonElement>('button[aria-label="Delete workspace empty-workspace"]')?.click();
+    expect(select).toHaveBeenCalledExactlyOnceWith(busy);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(agentService.workspaces[1]);
+  });
+
+  it('does not make the agent page unavailable if disk telemetry fails', async () => {
+    vi.spyOn(agentService, 'getWorkspaceStorage').mockRejectedValue(new Error('telemetry unavailable'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.workspace-storage')?.textContent).toContain('Runner artifact disk: unavailable');
+    expect(component.error()).toBeNull();
   });
 
   describe('session timings', () => {
@@ -356,6 +486,46 @@ describe('Agents', () => {
       expect(timings()).toEqual(['Queued 2m 0s', 'Run 10s', 'Queued 10s']);
       expect(agentService.sessionCalls).toBe(0);
       expect(fixture.nativeElement.querySelector('.status--running')).toBeTruthy();
+    });
+
+    it('ticks only current pause time, keeps prior pauses and excludes both from Run', async () => {
+      const row = makeSession({
+        status: 'paused',
+        paused_seconds: 50,
+        paused_since: '2026-09-02T10:02:00Z',
+      });
+      agentService.sessions = [row];
+      await component.refresh();
+      fixture.detectChanges();
+      expect(timings()).toEqual(['Queued 1m 0s', 'Paused 59s', 'Run 10s']);
+      agentService.sessionCalls = 0;
+
+      await vi.advanceTimersByTimeAsync(1000);
+      fixture.detectChanges();
+      expect(timings()).toEqual(['Queued 1m 0s', 'Paused 1m 0s', 'Run 10s']);
+      expect(agentService.sessionCalls).toBe(0);
+
+      const resumed = { ...row, status: 'running' as const, paused_seconds: 60, paused_since: null };
+      agentService.sessions = [resumed];
+      await component.refresh();
+      await vi.advanceTimersByTimeAsync(1000);
+      fixture.detectChanges();
+      expect(timings()).toEqual(['Queued 1m 0s', 'Paused 1m 0s', 'Run 11s']);
+
+      agentService.sessions = [
+        { ...resumed, status: 'cancelled', finished_at: '2026-09-02T10:02:11Z' },
+      ];
+      await component.refresh();
+      await vi.advanceTimersByTimeAsync(1000);
+      fixture.detectChanges();
+      expect(timings()).toEqual(['Queued 1m 0s', 'Paused 1m 0s', 'Run 11s', 'Finished 1s ago']);
+    });
+
+    it('does not infer an old pause from a missing timestamp or from queued time', async () => {
+      agentService.sessions = [makeSession({ status: 'paused' })];
+      await component.refresh();
+      fixture.detectChanges();
+      expect(timings()).toEqual(['Queued 1m 0s', 'Paused —', 'Run —']);
     });
 
     it.each(['succeeded', 'failed', 'cancelled'] as const)(
@@ -558,6 +728,16 @@ describe('Agents', () => {
       expect(component.formRepositoryId()).toBeNull();
     });
 
+    it('does not expose a deployment choice in the session form', () => {
+      component.openForm();
+      fixture.detectChanges();
+      const form: HTMLElement = fixture.nativeElement.querySelector('.form-card');
+      expect(form.textContent).toContain('Private session: no GitHub writes');
+      expect(form.textContent).toContain('Capturing them does not deploy these changes');
+      expect(form.textContent).not.toContain('Deploy to the dev environment afterwards');
+    });
+
+
     it('keeps only the platform repository when the list cannot be read', async () => {
       agentService.repositoriesFail = true;
       await component.refresh();
@@ -567,29 +747,39 @@ describe('Agents', () => {
       expect(component.error()).toBeNull();
     });
 
+    it('suppresses publishing and Dev screenshots for a private session', async () => {
+      component.formNoPush.set(true);
+      component.formOpenPr.set(true);
+      component.formScreenshots.set('/dashboard');
+      await component.submit();
+      expect(agentService.createBodies[0]).toEqual(
+        expect.objectContaining({
+          no_push: true,
+          open_pull_request: false,
+          screenshot_paths: [],
+        }),
+      );
+    });
+
     it('sends no linked repository for the platform repository', async () => {
-      component.formDeploy.set(true);
       component.formScreenshots.set('/dashboard /models');
       await component.submit();
+      expect(agentService.createBodies[0]).not.toHaveProperty('deploy_to_dev');
       expect(agentService.createBodies[0]).toEqual(expect.objectContaining({
         workspace_id: 3,
         team_repository_id: null,
-        deploy_to_dev: true,
         screenshot_paths: ['/dashboard', '/models'],
       }));
     });
 
-    it('turns off deploy and screenshots for a linked repository', async () => {
-      component.formDeploy.set(true);
+    it('turns off Dev screenshots for a linked repository', async () => {
       component.formScreenshots.set('/dashboard');
       component.selectRepositoryById('5');
       expect(component.linkedRepositorySelected()).toBe(true);
-      expect(component.formDeploy()).toBe(false);
       expect(component.formScreenshots()).toBe('');
       await component.submit();
       expect(agentService.createBodies[0]).toEqual(expect.objectContaining({
         team_repository_id: 5,
-        deploy_to_dev: false,
         screenshot_paths: [],
       }));
     });
@@ -613,6 +803,212 @@ describe('Agents', () => {
       ).map((row) => row.textContent ?? '');
       expect(rows[0]).toContain('ls1intum/artemis');
       expect(rows[1]).not.toContain('ls1intum/artemis');
+    });
+  });
+
+  describe('cloud admission status', () => {
+    const cloud = makeSession({
+      id: 12, status: 'queued', inference_provider_id: 20, inference_model_id: 14,
+    });
+    const local = makeSession({ id: 13, status: 'queued' });
+
+    async function setMode(mode: 'local' | 'cloud'): Promise<void> {
+      agentService.inferenceSettings = { ...LOCAL_INFERENCE, mode };
+      fixture.detectChanges();
+      await fixture.whenStable();
+    }
+
+    function tiles(): HTMLElement {
+      return (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.summary')!;
+    }
+
+    it('shows Cloud as available even while the local GPU is holding', async () => {
+      await setMode('cloud');
+      component.capacity.set({
+        ...CAPACITY,
+        load: 0.99,
+        may_start: false,
+        reason: 'Local GPU is full.',
+        remote_may_start: true,
+        remote_reason: 'Cloud sessions can start.',
+      });
+      fixture.detectChanges();
+      expect(tiles().textContent).toContain('Cloud admission');
+      expect(tiles().textContent).toContain('Available');
+      expect(tiles().textContent).toContain('Cloud sessions can start.');
+      expect(tiles().textContent).not.toContain('99% load');
+      expect(tiles().textContent).not.toContain('Holding');
+      expect(tiles().textContent).not.toContain('Local GPU is full.');
+      expect(tiles().querySelector('.slots')).toBeNull();
+      expect(component.statusLabel(cloud)).toBe('queued');
+      expect(component.statusLabel(local)).toContain('waiting for local capacity');
+      component.sessions.set([cloud, local]);
+      fixture.detectChanges();
+      expect(tiles().textContent).toContain('Platform capacity');
+      expect(tiles().textContent).toContain('Cloud admission');
+    });
+
+    it('labels each pinned queue independently of the current default', async () => {
+      await setMode('local');
+      component.sessions.set([cloud, local]);
+      component.capacity.set({
+        ...CAPACITY,
+        may_start: true,
+        remote_may_start: false,
+        remote_reason: 'Not enough runner memory for the next cloud session.',
+      });
+      fixture.detectChanges();
+      expect(tiles().textContent).toContain('Platform capacity');
+      expect(tiles().textContent).toContain('Cloud admission');
+      expect(tiles().textContent).toContain('Holding');
+      expect(tiles().textContent).toContain('Not enough runner memory');
+      expect(component.statusLabel(cloud)).toContain('waiting for cloud admission');
+      expect(component.statusLabel(local)).toBe('queued');
+    });
+
+    it('does not invent remote availability when the API sends no remote decision', async () => {
+      await setMode('cloud');
+      component.capacity.set(CAPACITY);
+      fixture.detectChanges();
+      expect(tiles().textContent).toContain('Unavailable');
+      expect(tiles().textContent).not.toContain('Available');
+      expect(component.statusLabel(cloud)).toContain('cloud admission unavailable');
+    });
+  });
+
+  describe('environment inference selection', () => {
+    beforeEach(async () => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+    });
+
+    function root(): HTMLElement {
+      return fixture.nativeElement;
+    }
+
+    function choose(id: string, value: string): void {
+      const select = root().querySelector<HTMLSelectElement>(`select#${id}`)!;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    }
+
+    function prepManualSession(): void {
+      component.openForm();
+      component.formWorkspaceId.set(3);
+      component.formTask.set('Fix the failing build');
+      component.formModel.set('local-model');
+    }
+
+    it('saves the exact cloud target, even when providers offer the same model', async () => {
+      agentService.inferenceSettings = { ...LOCAL_INFERENCE, cloud_options: CLOUD_TARGETS };
+      await component.refresh();
+      fixture.detectChanges();
+      expect(root().querySelector('.inference')?.textContent).toContain('New sessions only.');
+      choose('agent-inference-location', 'cloud');
+      const models = root().querySelector<HTMLSelectElement>('select#agent-inference-model')!;
+      expect(Array.from(models.options).map(option => option.textContent.trim())).toEqual([
+        'Select a provider and model', 'Cloud One · same-name', 'Cloud Two · same-name',
+      ]);
+      expect(component.canSaveInference()).toBe(false);
+      choose('agent-inference-model', '20:14');
+      await component.saveInference();
+      fixture.detectChanges();
+      expect(agentService.inferenceWrites).toEqual([
+        { mode: 'cloud', provider_id: 20, model_id: 14, model: 'same-name' },
+      ]);
+      expect(root().querySelector('.inference [role="status"]')?.textContent).toContain('saved');
+      expect(component.canSaveInference()).toBe(false);
+      prepManualSession();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root().querySelector('.form-card')?.textContent).toContain('same-name (Cloud Two)');
+      expect(root().querySelector('.form-card select[aria-label="Model"]')).toBeNull();
+      await component.submit();
+      expect(agentService.createBodies[0]).not.toHaveProperty('model');
+    });
+
+    it('uses an environment-level local model without a manual override and restores the legacy picker on reset', async () => {
+      agentService.inferenceSettings = { ...LOCAL_INFERENCE, cloud_options: CLOUD_TARGETS };
+      await component.refresh();
+      fixture.detectChanges();
+      choose('agent-inference-model', 'local-model');
+      await component.saveInference();
+      prepManualSession();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root().querySelector('.form-card')?.textContent).toContain('local-model (Local)');
+      await component.submit();
+      expect(agentService.createBodies[0]).not.toHaveProperty('model');
+
+      fixture.detectChanges();
+      choose('agent-inference-model', '');
+      await component.saveInference();
+      expect(agentService.inferenceWrites).toEqual([
+        { mode: 'local', provider_id: null, model_id: null, model: 'local-model' },
+        { mode: 'local', provider_id: null, model_id: null, model: null },
+      ]);
+      prepManualSession();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root().querySelector('.form-card select[aria-label="Model"]')).not.toBeNull();
+      await component.submit();
+      expect(agentService.createBodies[1].model).toBe('local-model');
+    });
+
+    it('shows why Cloud is unavailable and does not save without an allowed target', async () => {
+      await component.refresh();
+      fixture.detectChanges();
+      choose('agent-inference-location', 'cloud');
+      expect(root().querySelector('.inference')?.textContent).toContain('No compatible Logos providers');
+      expect(root().querySelector('.inference a')?.getAttribute('href')).toBe('/providers');
+      expect(root().querySelector('.inference')?.textContent).toContain('Messages API');
+      expect(root().querySelector('select#agent-inference-model')).toBeNull();
+      await component.saveInference();
+      expect(agentService.inferenceWrites).toEqual([]);
+    });
+
+    it('blocks new sessions with a stale cloud pin until the operator confirms the same target again', async () => {
+      agentService.inferenceSettings = {
+        ...LOCAL_INFERENCE, mode: 'cloud', model: 'same-name', provider_id: 20, model_id: 14,
+        cloud_options: CLOUD_TARGETS, cloud_selection_valid: false,
+      };
+      await component.refresh();
+      prepManualSession();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root().querySelector('.form-card [role="alert"]')?.textContent).toContain('saved Cloud target is unavailable');
+      expect(root().querySelector('.inference [role="alert"]')?.textContent).toContain('save to confirm it');
+      expect(component.canSubmit()).toBe(false);
+      await component.submit();
+      expect(agentService.createBodies).toEqual([]);
+      expect(component.canSaveInference()).toBe(true);
+      await component.saveInference();
+      expect(agentService.inferenceWrites).toEqual([
+        { mode: 'cloud', provider_id: 20, model_id: 14, model: 'same-name' },
+      ]);
+      expect(component.canSubmit()).toBe(true);
+      expect(component.canSaveInference()).toBe(false);
+    });
+
+    it('does not echo backend error details or show a conflicting picker if loading settings fails', async () => {
+      const read = vi.spyOn(agentService, 'getInferenceSettings').mockRejectedValue(new Error('private upstream details'));
+      prepManualSession();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(root().querySelector('.inference')?.textContent).toContain('Could not load inference settings.');
+      expect(root().querySelector('.form-card select[aria-label="Model"]')).toBeNull();
+      expect(root().textContent).not.toContain('private upstream details');
+      read.mockResolvedValue({ ...LOCAL_INFERENCE, cloud_options: CLOUD_TARGETS });
+      await component.loadInferenceSettings();
+      fixture.detectChanges();
+      choose('agent-inference-location', 'cloud');
+      choose('agent-inference-model', '10:14');
+      vi.spyOn(agentService, 'setInferenceSettings').mockRejectedValue(new Error('more private details'));
+      await component.saveInference();
+      fixture.detectChanges();
+      expect(root().querySelector('.inference')?.textContent).toContain('Could not save inference settings.');
+      expect(root().textContent).not.toContain('more private details');
     });
   });
 

@@ -192,13 +192,10 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     @Query(value = """
         SELECT m.id AS model_id, p.id AS provider_id,
                m.name AS model_name, p.name AS provider_name, p.provider_type::text AS provider_type
-        FROM team_model_permissions tmp
-        JOIN model_provider mp ON mp.model_id = tmp.model_id
-        JOIN models m ON m.id = mp.model_id
-        JOIN providers p ON p.id = mp.provider_id
-        JOIN allowed_team_provider_grants tpp
-          ON tpp.team_id = tmp.team_id AND tpp.provider_id = mp.provider_id
-        WHERE tmp.team_id = :teamId
+        FROM allowed_team_model_deployments d
+        JOIN models m ON m.id = d.model_id
+        JOIN providers p ON p.id = d.provider_id
+        WHERE d.team_id = :teamId
         ORDER BY m.name, p.name
         """, nativeQuery = true)
     List<ModelAccessProjection> findAccessibleModelsByTeam(@Param("teamId") int teamId);
@@ -206,38 +203,62 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
     @Query(value = """
         SELECT m.id AS model_id, p.id AS provider_id,
                m.name AS model_name, p.name AS provider_name, p.provider_type::text AS provider_type
-        FROM api_key_model_permissions akmp
-        JOIN model_provider mp ON mp.model_id = akmp.model_id
+        FROM allowed_key_provider_grants akpp
+        JOIN model_provider mp ON mp.provider_id = akpp.provider_id
         JOIN models m ON m.id = mp.model_id
         JOIN providers p ON p.id = mp.provider_id
-        JOIN allowed_key_provider_grants akpp
-          ON akpp.api_key_id = akmp.api_key_id AND akpp.provider_id = mp.provider_id
-        WHERE akmp.api_key_id = :keyId
+        WHERE akpp.api_key_id = :keyId
+          AND (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
+                       WHERE akmp.api_key_id = akpp.api_key_id AND akmp.model_id = mp.model_id)
+               OR EXISTS (SELECT 1 FROM api_key_alias_permissions akap
+                          JOIN model_aliases alias ON alias.id = akap.alias_id
+                          WHERE akap.api_key_id = akpp.api_key_id AND alias.model_id = mp.model_id))
         ORDER BY m.name, p.name
         """, nativeQuery = true)
     List<ModelAccessProjection> findAccessibleModelsByKey(@Param("keyId") int keyId);
 
+    @Query(value = """
+        SELECT m.id AS model_id, p.id AS provider_id,
+               m.name AS model_name, p.name AS provider_name, p.provider_type::text AS provider_type
+        FROM allowed_key_model_deployments d
+        JOIN models m ON m.id = d.model_id
+        JOIN providers p ON p.id = d.provider_id
+        WHERE d.api_key_id = :keyId
+        ORDER BY m.name, p.name
+        """, nativeQuery = true)
+    List<ModelAccessProjection> findEffectiveModelDeployments(@Param("keyId") int keyId);
+
+    @Query(value = """
+        SELECT DISTINCT api_key_id
+        FROM allowed_key_model_deployments
+        WHERE api_key_id IN (:keyIds) AND model_id = :modelId
+        """, nativeQuery = true)
+    List<Integer> findEffectiveKeyIdsForModel(@Param("keyIds") List<Integer> keyIds, @Param("modelId") int modelId);
+
     /**
-     * Custom-permission keys that touch the model: a direct model grant, or a
-     * provider grant on any of the model's hosting providers. Team-level
-     * grants are ignored for these keys, so the access matrix must list them
-     * on their own.
+     * Custom-permission keys that touch the model: a direct model grant, a
+     * grant on an alias that currently points at the model, or a provider
+     * grant on any of the model's hosting providers. Team-level grants are
+     * ignored for these keys, so the access matrix must list them on their
+     * own.
      */
     @Query(value = """
         SELECT ak.id AS key_id, ak.name AS key_name, ak.is_active, ak.team_id,
-               t.name AS team_name,
+               t.name AS team_name, t.privacy_scope,
                (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
                         WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)) AS model_grant
         FROM api_keys ak
         LEFT JOIN teams t ON t.id = ak.team_id
-        WHERE ak.use_custom_permissions = true
-          AND (EXISTS (SELECT 1 FROM api_key_model_permissions akmp
-                       WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)
+        WHERE ak.use_custom_permissions = true AND ak.internal_service IS NULL
+          AND (ak.is_active
+               OR EXISTS (SELECT 1 FROM api_key_model_permissions akmp
+                          WHERE akmp.api_key_id = ak.id AND akmp.model_id = :modelId)
+               OR EXISTS (SELECT 1 FROM api_key_alias_permissions akap
+                          JOIN model_aliases alias ON alias.id = akap.alias_id
+                          WHERE akap.api_key_id = ak.id AND alias.model_id = :modelId)
                OR EXISTS (SELECT 1 FROM allowed_key_provider_grants akpp
-                          WHERE akpp.api_key_id = ak.id
-                            AND akpp.provider_id IN (
-                                SELECT mp.provider_id FROM model_provider mp
-                                WHERE mp.model_id = :modelId)))
+                          JOIN model_provider mp ON mp.provider_id = akpp.provider_id
+                          WHERE akpp.api_key_id = ak.id AND mp.model_id = :modelId))
         ORDER BY ak.id
         """, nativeQuery = true)
     List<CustomPermissionKeyProjection> findCustomPermissionKeysForModel(@Param("modelId") int modelId);
@@ -247,15 +268,29 @@ public interface ApiKeyRepository extends JpaRepository<ApiKey, Integer> {
      * model, for the per-provider columns of the key section.
      */
     @Query(value = """
-        SELECT akpp.api_key_id, akpp.provider_id
-        FROM allowed_key_provider_grants akpp
-        WHERE akpp.api_key_id IN (:keyIds)
-          AND akpp.provider_id IN (
-              SELECT mp.provider_id FROM model_provider mp
-              WHERE mp.model_id = :modelId)
+        SELECT ak.id AS api_key_id, mp.provider_id,
+               (ak.team_id IS NULL OR eligible.provider_id IS NOT NULL) AS eligible,
+               (g.provider_id IS NOT NULL) AS granted,
+               (p.reserved AND NOT EXISTS (
+                   SELECT 1 FROM team_provider_permissions explicit
+                   WHERE explicit.team_id = ak.team_id AND explicit.provider_id = mp.provider_id
+               )) AS reserved_blocked
+        FROM api_keys ak
+        CROSS JOIN model_provider mp
+        JOIN providers p ON p.id = mp.provider_id
+        LEFT JOIN team_privacy_providers eligible ON eligible.team_id = ak.team_id
+             AND eligible.provider_id = mp.provider_id
+        LEFT JOIN allowed_key_provider_grants g ON g.api_key_id = ak.id AND g.provider_id = mp.provider_id
+        WHERE ak.id IN (:keyIds) AND mp.model_id = :modelId
         """, nativeQuery = true)
     List<KeyProviderGrantProjection> findProviderGrantsForKeys(
             @Param("keyIds") List<Integer> keyIds, @Param("modelId") int modelId);
+
+    @Query(value = """
+        SELECT EXISTS (SELECT 1 FROM api_keys
+                       WHERE id = :keyId AND use_custom_permissions AND internal_service IS NULL)
+        """, nativeQuery = true)
+    boolean isEditableCustomKey(@Param("keyId") int keyId);
 
     List<ApiKey> findByUserIdAndTeamIdAndKeyType(Integer userId, Integer teamId, ApiKeyType keyType);
 

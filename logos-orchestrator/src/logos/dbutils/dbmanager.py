@@ -26,7 +26,7 @@ from logos.dbutils.types import (
     normalize_provider_type,
 )
 from logos.model_names import is_safe_model_name
-from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees
+from logos.model_profile_store import CALIBRATION_FIELDS, base_residency_agrees, known_residency_source
 from logos.node_config import selection_covered, selection_of
 
 # Backwards-compatible re-export (temporary; remove once all imports are migrated)
@@ -55,47 +55,50 @@ _METADATA_REFLECTED = False
 _ENGINE_LOCK = threading.Lock()
 _METADATA_LOCK = threading.Lock()
 
-# Effective model and provider permissions of one active api key, as the CTEs
-# ``key_info``, ``effective_providers`` and ``effective_models``. A key with
-# custom permissions uses its own grants, any other key its team's. The
-# managed agent identity ignores explicit grants and may reach exactly the
-# locally served (``logosnode``) models and providers.
+# Reuse the parameterized statement on the authentication path. Each call reads a fresh row.
+_API_KEY_BY_VALUE = text("""
+    SELECT ak.id,
+           ak.key_value,
+           ak.name,
+           ak.key_type,
+           ak.team_id,
+           ak.user_id,
+           ak.environment,
+           ak.log,
+           ak.settings,
+           ak.default_priority,
+           ak.is_active,
+           ak.use_custom_permissions,
+           u.role,
+           t.priority AS team_priority
+    FROM api_keys ak
+             LEFT JOIN users u ON u.id = ak.user_id
+             LEFT JOIN teams t ON t.id = ak.team_id
+    WHERE ak.key_value = :kv
+      AND ak.is_active = true
+      AND ak.internal_service IS NULL
+""")
+
+# Effective deployment pairs for one active API key. Keep the agent service
+# key on its own local-only path; team Azure settings never affect it.
 _EFFECTIVE_PERMISSIONS_CTE = """
     key_info AS (
         SELECT ak.id AS aki,
-               ak.team_id AS tid,
                COALESCE(u.role, '') AS user_role,
-               ak.internal_service,
-               ak.use_custom_permissions AS custom
+               ak.internal_service
         FROM api_keys ak
             LEFT JOIN users u ON ak.user_id = u.id
-        WHERE ak.id = :api_key_id
-            AND ak.is_active = true
+        WHERE ak.id = :api_key_id AND ak.is_active = true
     ),
-    effective_providers AS (
-        SELECT akpp.provider_id
-        FROM allowed_key_provider_grants akpp, key_info ki
-        WHERE akpp.api_key_id = ki.aki AND ki.custom = true AND ki.internal_service IS NULL
-        UNION
-        SELECT p.id FROM providers p, key_info ki
-        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode'
-        UNION
-        SELECT tpp.provider_id
-        FROM allowed_team_provider_grants tpp, key_info ki
-        WHERE tpp.team_id = ki.tid AND ki.custom = false
-    ),
-    effective_models AS (
-        SELECT akmp.model_id
-        FROM api_key_model_permissions akmp, key_info ki
-        WHERE akmp.api_key_id = ki.aki AND ki.custom = true AND ki.internal_service IS NULL
-        UNION
-        SELECT mp.model_id FROM model_provider mp
+    effective_deployments AS (
+        SELECT d.model_id, d.provider_id
+        FROM allowed_key_model_deployments d JOIN key_info ki ON ki.aki = d.api_key_id
+        WHERE ki.internal_service IS NULL
+        UNION ALL
+        SELECT mp.model_id, mp.provider_id
+        FROM model_provider mp
         JOIN providers p ON p.id = mp.provider_id, key_info ki
-        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode'
-        UNION
-        SELECT tmp.model_id
-        FROM team_model_permissions tmp, key_info ki
-        WHERE tmp.team_id = ki.tid AND ki.custom = false
+        WHERE ki.internal_service = 'agent' AND p.provider_type = 'logosnode' AND NOT p.reserved
     )
 """
 
@@ -156,6 +159,13 @@ def _init_engine():
                 )
                 _SESSION_FACTORY = sessionmaker(bind=_ENGINE)
     return _ENGINE
+
+
+def open_notification_connection():
+    """Open a dedicated psycopg2 connection using the request pool's configured DSN."""
+    engine = _init_engine()
+    args, kwargs = engine.dialect.create_connect_args(engine.url)
+    return engine.dialect.connect(*args, **kwargs, async_=True)
 
 
 def _ensure_metadata(engine):
@@ -360,7 +370,7 @@ def _model_profile_column_params(data: Dict[str, Any]) -> Dict[str, Any]:
         "kv_per_token_bytes": _number(data.get("kv_per_token_bytes"), int),
         "max_context_length": _number(data.get("max_context_length"), int),
         "max_reported_context_length": derived_reported_context_length(data),
-        "residency_source": _text(data.get("residency_source")),
+        "residency_source": known_residency_source(data.get("residency_source")),
         "measurement_count": _number(data.get("measurement_count"), int) or 0,
         "last_measured_at": _epoch_to_datetime(data.get("last_measured_epoch")),
         "observed_gpu_memory_utilization": _number(data.get("observed_gpu_memory_utilization"), float),
@@ -433,6 +443,19 @@ _PERSIST_CENTRAL_PROFILE_SQL = (
 )
 
 
+# Resolve a tool model only among the deployments of the provider that ran the
+# request. An ambiguous spelling cannot establish a price.
+_IMAGE_TOOL_MODEL_SQL = """
+    SELECT CASE WHEN count(DISTINCT m.id) = 1 THEN min(m.id) END
+    FROM model_provider mp JOIN models m ON m.id = mp.model_id
+    WHERE mp.provider_id = :provider_id AND (
+        lower(m.name) = lower(:image_model) OR EXISTS (
+            SELECT 1 FROM model_aliases a
+            WHERE a.model_id = m.id AND lower(a.alias) = lower(:image_model)
+        )
+    )
+"""
+
 # Snapshot the settled cost of a finalised request into log_entry so a later
 # catalogue refresh cannot rewrite completed budget history. Deliberately carries
 # no ``settled_cost_micro_cents IS NULL`` guard: finalisation is retryable, and a
@@ -441,35 +464,19 @@ _PERSIST_CENTRAL_PROFILE_SQL = (
 # is idempotent for a request whose usage no longer changes.
 _SETTLED_COST_SNAPSHOT_SQL = """
     UPDATE log_entry le
-    SET settled_cost_micro_cents = logos_price_usage(
-        le.model_id, le.provider_id,
-        COALESCE(le.timestamp_response, le.timestamp_request),
-        le.service_tier,
-        CASE WHEN le.result_status IN ('error', 'timeout') THEN
-            (SELECT jsonb_object_agg(tt.name, ut.token_count)
-             FROM usage_tokens ut
-             JOIN token_types tt ON tt.id = ut.type_id
-             WHERE ut.log_entry_id = le.id) - ARRAY[
-                'billed_requests',
-                'billed_input_characters',
-                'billed_input_pixels',
-                'billed_input_images',
-                'billed_input_video_milliseconds',
-                'billed_input_video_milliseconds_above_8s',
-                'billed_input_video_milliseconds_above_15s',
-                'billed_output_images',
-                'billed_output_pixels',
-                'billed_output_milliseconds',
-                'billed_output_milliseconds_1080p',
-                'billed_output_milliseconds_4k'
-            ]
-        ELSE
-            (SELECT jsonb_object_agg(tt.name, ut.token_count)
-             FROM usage_tokens ut
-             JOIN token_types tt ON tt.id = ut.type_id
-             WHERE ut.log_entry_id = le.id)
-        END),
-        cost_finalized = TRUE
+    SET (settled_cost_micro_cents, classification_statistics) = (
+        WITH priced AS MATERIALIZED (
+            SELECT logos_price_recorded_usage(le.id, le.model_id, le.provider_id,
+                       COALESCE(le.timestamp_response, le.timestamp_request),
+                       le.service_tier, CAST(le.result_status AS text)) AS amount
+        )
+        SELECT amount, logos_merge_billing_metadata(le.classification_statistics, jsonb_build_object(
+            'issue', CASE WHEN amount IS NULL AND le.result_status = 'success'
+                          AND EXISTS (SELECT 1 FROM providers p
+                                      WHERE p.id = le.provider_id AND p.provider_type = 'cloud')
+                          THEN 'unknown_price' END))
+        FROM priced
+    ), cost_finalized = TRUE
     WHERE {where_clause}
 """
 
@@ -602,6 +609,7 @@ class DBManager:
             "utilization_at_arrival",
             "queue_wait_ms",
             "reasoning_effort",
+            "requested_model",
             "api_key_id",
             "team_id",
             "user_id",
@@ -707,6 +715,25 @@ class DBManager:
         """
         self.update_log_entry_metrics(log_id=log_id, request_id=request_id, **fields)
 
+    def close_unforwarded_request_log(self, log_id: int, error_message: str) -> bool:
+        """Close a request whose caller still owns pre-execution settlement."""
+        result = self.session.execute(
+            text("""
+                UPDATE log_entry
+                   SET result_status = 'error',
+                       timestamp_response = NOW(),
+                       error_message = COALESCE(error_message, :error_message)
+                 WHERE id = :log_id
+                   AND result_status IS NULL
+                   AND timestamp_response IS NULL
+                   AND timestamp_provider_call IS NULL
+                   AND timestamp_provider_response IS NULL
+                """),
+            {"log_id": log_id, "error_message": error_message},
+        )
+        self.session.commit()
+        return bool(result.rowcount and result.rowcount > 0)
+
     def close_orphaned_request_logs(self, error_message: str) -> int:
         """Finalise log rows left open by a previous orchestrator process.
 
@@ -720,6 +747,8 @@ class DBManager:
         at startup before the first request is accepted — after that a NULL
         status is a request that is genuinely still running.
 
+        The gateway reconciles its own reservations across gateway replicas.
+
         Returns the number of rows closed.
         """
         sql = text("""
@@ -729,6 +758,7 @@ class DBManager:
                    error_message = COALESCE(error_message, :error_message)
              WHERE result_status IS NULL
                AND timestamp_response IS NULL
+               AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
             """)
         result = self.session.execute(sql, {"error_message": error_message})
         self.session.commit()
@@ -759,6 +789,8 @@ class DBManager:
         user_id: Optional[int],
         environment: Optional[str],
         status: str = JobStatus.PENDING.value,
+        *,
+        commit: bool = True,
     ) -> int:
         """
         Persist a new async job with profile isolation.
@@ -780,7 +812,8 @@ class DBManager:
                 "env": environment,
             },
         ).fetchone()
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return row.id
 
     def get_model_provider_benchmark_target(self, model_provider_id: int) -> Optional[Dict[str, Any]]:
@@ -1227,7 +1260,9 @@ class DBManager:
             for r in rows
         ]
 
-    def sync_azure_deployments(self, provider_id: int, deployments: list[Dict[str, str]]) -> Dict[str, Any]:
+    def sync_azure_deployments(
+        self, provider_id: int, deployments: list[Dict[str, str]], *, provider_base_url: str
+    ) -> Dict[str, Any]:
         """Auto-sync the live Azure deployment list into the DB.
 
         ``deployments`` is a list of ``{"model_name": str, "endpoint": str}`` —
@@ -1243,8 +1278,8 @@ class DBManager:
 
         ``model_provider`` links for this Azure provider whose model is no longer
         in the live list are pruned, so the DB mirrors the resource. Team
-        permissions are NOT granted automatically — an admin assigns access per
-        team via the models tab.
+        permissions stay manual unless a Logos admin enables automatic access
+        for a team on this provider.
 
         Returns ``{"new_models": [names], "new_model_ids": [ids],
         "changed": bool}``. ``changed`` is True when anything that affects
@@ -1260,7 +1295,7 @@ class DBManager:
 
         existing_rows = self.session.execute(
             text("""
-                SELECT mp.model_id, m.name, mp.endpoint
+                SELECT mp.model_id, m.name, mp.endpoint, mp.azure_synced_endpoint, mp.azure_synced_provider_url
                 FROM model_provider mp
                 JOIN models m ON m.id = mp.model_id
                 WHERE mp.provider_id = :pid
@@ -1268,7 +1303,9 @@ class DBManager:
             {"pid": pid},
         ).fetchall()
         existing_by_name = {row.name: row.model_id for row in existing_rows}
-        existing_endpoint = {row.name: row.endpoint for row in existing_rows}
+        existing_endpoint = {
+            row.name: (row.endpoint, row.azure_synced_endpoint, row.azure_synced_provider_url) for row in existing_rows
+        }
 
         changed = False
 
@@ -1311,7 +1348,7 @@ class DBManager:
             # linked model — even one whose row already existed globally —
             # needs a price/capability refresh on the webservice side.
             new_link = model_name not in existing_by_name
-            if new_link or existing_endpoint.get(model_name) != endpoint:
+            if new_link or existing_endpoint.get(model_name) != (endpoint, endpoint, provider_base_url):
                 changed = True
             if new_link:
                 newly_linked_ids.append(mid)
@@ -1319,12 +1356,15 @@ class DBManager:
             # Upsert the link and refresh the endpoint; preserve any api_key override.
             self.session.execute(
                 text("""
-                    INSERT INTO model_provider (provider_id, model_id, endpoint)
-                    VALUES (:pid, :mid, :endpoint)
+                    INSERT INTO model_provider
+                        (provider_id, model_id, endpoint, azure_synced_endpoint, azure_synced_provider_url)
+                    VALUES (:pid, :mid, :endpoint, :endpoint, :provider_url)
                     ON CONFLICT (model_id, provider_id)
-                    DO UPDATE SET endpoint = EXCLUDED.endpoint
+                    DO UPDATE SET endpoint = EXCLUDED.endpoint,
+                                  azure_synced_endpoint = EXCLUDED.azure_synced_endpoint,
+                                  azure_synced_provider_url = EXCLUDED.azure_synced_provider_url
                     """),
-                {"pid": pid, "mid": mid, "endpoint": endpoint},
+                {"pid": pid, "mid": mid, "endpoint": endpoint, "provider_url": provider_base_url},
             )
 
         self._queue_discovery_notifications(newly_linked_ids)
@@ -3108,8 +3148,7 @@ class DBManager:
             params["api_key_id"] = int(api_key_id)
             permission_cte = f"WITH {_EFFECTIVE_PERMISSIONS_CTE}"
             permission_join = """
-                JOIN effective_providers ep ON ep.provider_id = p.id
-                JOIN effective_models em ON em.model_id = m.id
+                JOIN effective_deployments ed ON ed.provider_id = p.id AND ed.model_id = m.id
             """
 
         sql = text(f"""
@@ -3170,8 +3209,7 @@ class DBManager:
                         JOIN model_provider mp ON m.id = mp.model_id
                         JOIN providers p ON mp.provider_id = p.id
                         JOIN provider_processing_privacy region ON region.provider_id = p.id
-                        JOIN effective_models em ON m.id = em.model_id
-                        JOIN effective_providers ep ON p.id = ep.provider_id
+                        JOIN effective_deployments ed ON ed.model_id = m.id AND ed.provider_id = p.id
                    ORDER BY model_id, provider_id
                    """)
         rows = self.session.execute(sql, {"api_key_id": api_key_id}).mappings().all()
@@ -3425,33 +3463,8 @@ class DBManager:
 
         Passing ``provider_id`` narrows the answer to one provider.
         """
-        scope = "WHERE mp.provider_id = :provider_id" if provider_id is not None else ""
+        scope = "AND mp.provider_id = :provider_id" if provider_id is not None else ""
         sql = text(f"""
-                   WITH key_info AS (
-                            SELECT ak.id AS aki,
-                                   ak.team_id AS tid,
-                                   ak.use_custom_permissions AS custom
-                            FROM api_keys ak
-                            WHERE ak.id = :api_key_id AND ak.is_active = true
-                        ),
-                        effective_models AS (
-                            SELECT akmp.model_id
-                            FROM api_key_model_permissions akmp, key_info ki
-                            WHERE akmp.api_key_id = ki.aki AND ki.custom = true
-                            UNION
-                            SELECT tmp.model_id
-                            FROM team_model_permissions tmp, key_info ki
-                            WHERE tmp.team_id = ki.tid AND ki.custom = false
-                        ),
-                        effective_providers AS (
-                            SELECT akpp.provider_id
-                            FROM allowed_key_provider_grants akpp, key_info ki
-                            WHERE akpp.api_key_id = ki.aki AND ki.custom = true
-                            UNION
-                            SELECT tpp.provider_id
-                            FROM allowed_team_provider_grants tpp, key_info ki
-                            WHERE tpp.team_id = ki.tid AND ki.custom = false
-                        )
                    SELECT m.id AS model_id,
                           m.name AS model_name,
                           mp.endpoint AS endpoint,
@@ -3462,10 +3475,10 @@ class DBManager:
                    FROM models m
                         JOIN model_provider mp ON mp.model_id = m.id
                         JOIN providers p ON p.id = mp.provider_id
-                        JOIN effective_models em ON em.model_id = m.id
-                        JOIN effective_providers ep ON ep.provider_id = p.id
+                        JOIN allowed_key_model_deployments ed ON ed.model_id = m.id AND ed.provider_id = p.id
                         LEFT JOIN provider_model_batch_eligibility be
                                ON be.provider_id = p.id AND be.model_id = m.id
+                   WHERE ed.api_key_id = :api_key_id
                    {scope}
                    ORDER BY m.name, p.id
                    """)
@@ -4197,6 +4210,27 @@ class DBManager:
         )
         return dict(row) if row else None
 
+    def can_create_batch(self, api_key_id: int) -> bool:
+        """Check whether the active key and its owner are eligible to create a batch."""
+        return bool(
+            self.session.execute(
+                text("""
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM api_keys ak
+                        JOIN users u ON u.id = ak.user_id
+                        WHERE ak.id = :api_key_id
+                          AND ak.is_active = true
+                          AND ak.key_type = 'developer'
+                          AND ak.internal_service IS NULL
+                          AND u.is_active = true
+                          AND u.role IN ('app_admin', 'logos_admin')
+                    )
+                """),
+                {"api_key_id": int(api_key_id)},
+            ).scalar_one()
+        )
+
     def get_api_key_logging_context(self, api_key_id: int) -> Dict[str, Any]:
         """The environment and privacy level a key's log rows are written with.
 
@@ -4274,6 +4308,15 @@ class DBManager:
                     }
                 )
 
+            # Creating a previously unseen token type commits its own transaction.
+            # Register the types before the idempotent log row and its quantities.
+            for row in chunk:
+                for name, count in (row.get("usage") or {}).items():
+                    if name not in type_ids and type(count) is int and count > 0:
+                        result, _ = self.add_token_type(name, "")
+                        if "error" not in result:
+                            type_ids[name] = result["token-type-id"]
+
             inserted = self.session.execute(
                 text(
                     """
@@ -4288,7 +4331,7 @@ class DBManager:
                     -- committed by an earlier attempt of this same settlement
                     -- (the chunks commit before the batch is marked settled);
                     -- it is skipped, not an error.
-                    ON CONFLICT (request_id) DO NOTHING RETURNING id, request_id"""
+                    ON CONFLICT (request_id) WHERE request_id IS NOT NULL DO NOTHING RETURNING id, request_id"""
                 ),
                 params,
             ).fetchall()
@@ -4310,6 +4353,7 @@ class DBManager:
 
             usage_values = []
             usage_params: Dict[str, Any] = {}
+            image_rows = []
             for index, row in enumerate(chunk):
                 request_id = row.get("request_id")
                 if request_id is not None:
@@ -4322,20 +4366,20 @@ class DBManager:
                     # A row without a request id has no identity to match on;
                     # it takes the next id the insert returned without one.
                     log_id = orphaned_ids.pop(0) if orphaned_ids else log_ids[index]
+                if row.get("image_tool") is not None:
+                    image_rows.append((log_id, row.get("provider_id"), row["image_tool"]))
                 for token_type, token_count in (row.get("usage") or {}).items():
                     if not isinstance(token_count, int) or isinstance(token_count, bool) or token_count <= 0:
                         continue
                     if token_type not in type_ids:
-                        result, _ = self.add_token_type(token_type, "")
-                        if "error" in result:
-                            continue
-                        type_ids[token_type] = result["token-type-id"]
+                        continue
                     slot = len(usage_values)
                     usage_values.append(f"(:log_{slot}, :type_{slot}, :count_{slot})")
                     usage_params[f"log_{slot}"] = log_id
                     usage_params[f"type_{slot}"] = type_ids[token_type]
                     usage_params[f"count_{slot}"] = token_count
 
+            self._store_image_tool_usage(image_rows)
             if usage_values:
                 self.session.execute(
                     text(
@@ -4527,9 +4571,7 @@ class DBManager:
             WHERE a.model_id = m.id
            ) AS aliases
            FROM models m
-           JOIN effective_models em ON m.id = em.model_id
-           JOIN model_provider mp ON m.id = mp.model_id
-           JOIN effective_providers ep ON mp.provider_id = ep.provider_id
+           JOIN effective_deployments ed ON ed.model_id = m.id
            ORDER BY m.id
        """)
         rows = self.session.execute(sql, {"api_key_id": int(api_key_id)}).mappings().all()
@@ -4558,9 +4600,7 @@ class DBManager:
            WITH {_EFFECTIVE_PERMISSIONS_CTE}
             SELECT DISTINCT m.id, m.name, m.description
             FROM models m
-            JOIN effective_models em ON m.id = em.model_id
-            JOIN model_provider mp ON m.id = mp.model_id
-            JOIN effective_providers ep ON mp.provider_id = ep.provider_id
+            JOIN effective_deployments ed ON ed.model_id = m.id
             WHERE m.name = :name
             ORDER BY m.id LIMIT 1
         """)
@@ -4698,31 +4738,11 @@ class DBManager:
             params = {}
         else:
             sql = text("""
-                WITH key_info AS (
-                    SELECT ak.id AS aki,
-                           ak.team_id AS tid,
-                           ak.use_custom_permissions AS custom
-                    FROM api_keys ak
+                WITH effective_deployments AS (
+                    SELECT d.model_id
+                    FROM allowed_key_model_deployments d
+                    JOIN api_keys ak ON ak.id = d.api_key_id
                     WHERE ak.key_value = :logos_key
-                      AND ak.is_active = true
-                ),
-                effective_providers AS (
-                    SELECT akpp.provider_id
-                    FROM allowed_key_provider_grants akpp, key_info ki
-                    WHERE akpp.api_key_id = ki.aki AND ki.custom = true
-                    UNION
-                    SELECT tpp.provider_id
-                    FROM allowed_team_provider_grants tpp, key_info ki
-                    WHERE tpp.team_id = ki.tid AND ki.custom = false
-                ),
-                effective_models AS (
-                    SELECT akmp.model_id
-                    FROM api_key_model_permissions akmp, key_info ki
-                    WHERE akmp.api_key_id = ki.aki AND ki.custom = true
-                    UNION
-                    SELECT tmp.model_id
-                    FROM team_model_permissions tmp, key_info ki
-                    WHERE tmp.team_id = ki.tid AND ki.custom = false
                 )
                 SELECT DISTINCT m.id,
                                 m.name,
@@ -4766,9 +4786,7 @@ class DBManager:
                             LIMIT 1
                         ) AS output_usd_per_million
                 FROM models m
-                JOIN effective_models em ON m.id = em.model_id
-                JOIN model_provider mp ON m.id = mp.model_id
-                JOIN effective_providers ep ON mp.provider_id = ep.provider_id
+                JOIN effective_deployments ed ON ed.model_id = m.id
                 ORDER BY m.id
             """)
             params = {"logos_key": logos_key}
@@ -4801,10 +4819,8 @@ class DBManager:
         only the models this key may address.
 
         Single query, same access semantics as get_models_info: logos_admin /
-        app_admin keys see every model, all other keys see the intersection of
-        their effective model and provider permissions (per-key permissions
-        when the key opts into custom permissions, the team's otherwise). The
-        name matching is delegated to the shared resolver so proxy mode and
+        app_admin keys see every model; all other keys must have at least one
+        permitted deployment. The name matching is delegated to the shared resolver so proxy mode and
         the user-facing endpoints cannot drift apart.
         """
         # Imported here: logosnode_snapshot imports dbmanager at module scope,
@@ -4822,15 +4838,7 @@ class DBManager:
                           ) AS aliases
                    FROM models m
                    WHERE EXISTS (SELECT 1 FROM key_info ki WHERE ki.user_role IN ('logos_admin', 'app_admin'))
-                      OR (
-                          m.id IN (SELECT model_id FROM effective_models)
-                          AND EXISTS (
-                              SELECT 1
-                              FROM model_provider mp
-                                   JOIN effective_providers ep ON ep.provider_id = mp.provider_id
-                              WHERE mp.model_id = m.id
-                          )
-                      )
+                      OR m.id IN (SELECT model_id FROM effective_deployments)
                    ORDER BY m.id
                    """)
         rows = self.session.execute(sql, {"api_key_id": api_key_id}).fetchall()
@@ -5016,19 +5024,31 @@ class DBManager:
         request_id: Optional[str] = None,
         timeout_s: Optional[float] = None,
         timestamp_request: Optional[datetime.datetime] = None,
+        *,
+        benchmark_job_id: Optional[int] = None,
+        requested_model: Optional[str] = None,
     ) -> tuple[dict, int]:
         # Deferred inserts retain arrival time, before scheduling/provider events.
         timestamp = (timestamp_request or datetime.datetime.now(datetime.timezone.utc)).isoformat()
         payload_str = _json_for_jsonb(input_payload) if log_level == "FULL" and input_payload else None
         headers_str = _json_for_jsonb(dict(headers)) if log_level == "FULL" and headers else None
 
+        # Only the signed internal benchmark endpoint sets this marker. Keep
+        # ordinary inserts independent of the newly added benchmark column.
+        benchmark_column = ", benchmark_job_id" if benchmark_job_id is not None else ""
+        benchmark_value = ", :benchmark_job_id" if benchmark_job_id is not None else ""
+        # Only a deferred row of a request by an alias carries the typed name.
+        requested_column = ", requested_model" if requested_model is not None else ""
+        requested_value = ", :requested_model" if requested_model is not None else ""
         row = self.session.execute(
-            text("""
+            text(f"""
                  INSERT INTO log_entry (timestamp_request, api_key_id, team_id, user_id,
                                         environment, client_ip,
-                                        input_payload, headers, privacy_level, request_id, timeout_s)
+                                        input_payload, headers, privacy_level, request_id,
+                                        timeout_s{benchmark_column}{requested_column})
                  VALUES (:ts, :aki, :tid, :uid, :env,
-                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid, :timeout_s)
+                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid,
+                         :timeout_s{benchmark_value}{requested_value})
                  RETURNING id
                  """),
             {
@@ -5043,6 +5063,8 @@ class DBManager:
                 "privacy": log_level,
                 "rid": request_id,
                 "timeout_s": timeout_s,
+                **({"benchmark_job_id": benchmark_job_id} if benchmark_job_id is not None else {}),
+                **({"requested_model": requested_model} if requested_model is not None else {}),
             },
         ).fetchone()
         self.session.commit()
@@ -5061,6 +5083,7 @@ class DBManager:
         request_id: Optional[str] = None,
         timeout_s: Optional[float] = None,
         timestamp_request: Optional[datetime.datetime] = None,
+        requested_model: Optional[str] = None,
     ) -> Optional[int]:
         """Insert a log row, or return the id of an existing one for ``request_id``.
 
@@ -5086,6 +5109,7 @@ class DBManager:
                 request_id=request_id,
                 timeout_s=timeout_s,
                 timestamp_request=timestamp_request,
+                requested_model=requested_model,
             )
             return int(result["log-id"]) if status == 200 else None
         except sqlalchemy.exc.IntegrityError as exc:
@@ -5098,7 +5122,7 @@ class DBManager:
                 return self.get_log_id_by_request_id(request_id)
             raise
 
-    def set_time_at_first_token(self, log_id: int):
+    def set_time_at_first_token(self, log_id: int, *, at: datetime.datetime | None = None):
         sql = text("""
                    UPDATE log_entry
                    SET time_at_first_token = :timestamp
@@ -5107,7 +5131,7 @@ class DBManager:
         self.session.execute(
             sql,
             {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc),
+                "timestamp": at if at is not None else datetime.datetime.now(datetime.timezone.utc),
                 "log_id": log_id,
             },
         )
@@ -5131,16 +5155,18 @@ class DBManager:
         `extract_token_usage` preserves negative integers, and a bare
         truthiness check would upsert them as usage.
         """
-        positive = {
+        retain_zeros = bool(usage and usage.get("image_generation_request"))
+        metered = {
             name: count
             for name, count in (usage or {}).items()
-            if isinstance(count, int) and not isinstance(count, bool) and count > 0
+            if type(count) is int and (count > 0 or retain_zeros and count == 0)
         }
         if not usage:
             return
         # Every reported name registers its type (a metered response can
         # report a quantity as 0 without the type being new); only strictly
-        # positive counts upsert a usage row.
+        # positive counts normally upsert a usage row. Direct images also keep
+        # reported zeroes to distinguish known modality counts from absent ones.
         type_ids = dict()
         names = list(usage)
         type_ids.update(
@@ -5180,14 +5206,14 @@ class DBManager:
                         ).fetchall()
                     }
                 )
-        if not positive:
+        if not metered:
             return
 
         value_clauses = ", ".join(
-            f"(:log_entry_id, :type_id_{index}, :token_count_{index})" for index in range(len(positive))
+            f"(:log_entry_id, :type_id_{index}, :token_count_{index})" for index in range(len(metered))
         )
         usage_params = {"log_entry_id": log_id}
-        for index, (name, count) in enumerate(positive.items()):
+        for index, (name, count) in enumerate(metered.items()):
             usage_params[f"type_id_{index}"] = type_ids[name]
             usage_params[f"token_count_{index}"] = count
         self.session.execute(
@@ -5200,15 +5226,40 @@ class DBManager:
             usage_params,
         )
 
+    def _store_image_tool_usage(self, rows) -> None:
+        """Store only measured quantities and their model in the billing transaction."""
+        params = [
+            {
+                "log_id": log_id,
+                "provider_id": provider_id,
+                "image_model": tool[0],
+                "quantities": _json_for_jsonb(tool[1]),
+            }
+            for log_id, provider_id, tool in rows
+            if tool is not None
+        ]
+        if params:
+            self.session.execute(
+                text(f"""
+                    UPDATE log_entry
+                    SET classification_statistics = logos_merge_billing_metadata(classification_statistics,
+                        jsonb_build_object('image_tool', jsonb_build_object(
+                            'model_id', ({_IMAGE_TOOL_MODEL_SQL}), 'quantities', CAST(:quantities AS jsonb))))
+                    WHERE id = :log_id
+                """),
+                params,
+            )
+
     def finalize_billing_row(
         self,
         log_id: int,
         usage,
         *,
+        image_tool=None,
         model_id=None,
         provider_id=None,
         service_tier=None,
-        set_first_token: bool = False,
+        first_response_at: datetime.datetime | None = None,
         request_id=None,
         result_status=None,
         error_message=None,
@@ -5237,6 +5288,7 @@ class DBManager:
         if not isinstance(log_id, int):
             return
         self._upsert_usage_tokens(log_id, usage)
+        self._store_image_tool_usage([(log_id, provider_id, image_tool)])
         status_value = result_status.value if isinstance(result_status, ResultStatus) else result_status
         assignments = [
             "model_id            = COALESCE(:model_id, model_id)",
@@ -5253,7 +5305,7 @@ class DBManager:
             "timestamp": datetime.datetime.now(datetime.timezone.utc),
             "log_id": log_id,
             "request_id": request_id,
-            "first_token": datetime.datetime.now(datetime.timezone.utc) if set_first_token else None,
+            "first_token": first_response_at,
         }
         if status_value is not None:
             assignments.append("result_status     = :result_status")
@@ -5296,8 +5348,8 @@ class DBManager:
         """
         if not isinstance(log_id, int):
             return
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         result = self.session.execute(
             text("SELECT privacy_level FROM log_entry WHERE id = :log_id"),
             {"log_id": log_id},
@@ -5311,7 +5363,7 @@ class DBManager:
                    SET response_payload          = :payload,
                        policy_id                 = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        queue_depth_at_arrival    = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival    = COALESCE(:utilization, utilization_at_arrival)
                    WHERE id = :log_id
@@ -5345,8 +5397,8 @@ class DBManager:
         **kwargs,
     ):
         # Hole Privacy-Level
-        if classified is None:
-            classified = dict()
+        if not isinstance(classified, dict):
+            classified = {}
         if usage is None:
             usage = dict()
         if not isinstance(log_id, int):
@@ -5363,6 +5415,7 @@ class DBManager:
             payload = None
 
         self._upsert_usage_tokens(log_id, usage)
+        self._store_image_tool_usage([(log_id, provider_id, kwargs.get("image_tool"))])
 
         sql = text("""
                    UPDATE log_entry
@@ -5372,7 +5425,7 @@ class DBManager:
                        timestamp_response = :timestamp,
                        policy_id        = COALESCE(:policy_id, policy_id),
                        classification_statistics = COALESCE(classification_statistics, '{}'::jsonb)
-                           || CAST(:classification_statistics AS jsonb),
+                           || (CAST(:classification_statistics AS jsonb) - 'billing'),
                        request_id = COALESCE(:request_id, request_id),
                        queue_depth_at_arrival = COALESCE(:queue_depth, queue_depth_at_arrival),
                        utilization_at_arrival = COALESCE(:utilization, utilization_at_arrival),
@@ -5407,6 +5460,7 @@ class DBManager:
         usage: Dict[str, int],
         response_at: datetime.datetime,
         service_tier: Optional[str] = None,
+        image_tool: Optional[Tuple[Optional[str], Dict[str, int]]] = None,
     ) -> Optional[int]:
         """Return the configured cloud cost for one response in micro-cents.
 
@@ -5429,21 +5483,23 @@ class DBManager:
         if not billable_usage:
             return None
 
-        row = self.session.execute(
-            text("""
-                SELECT logos_price_usage(
-                    :model_id, :provider_id, :response_at, :service_tier,
-                    CAST(:usage AS JSONB)
-                ) AS cost_micro_cents
-                """),
-            {
-                "model_id": int(model_id),
-                "provider_id": int(provider_id),
-                "response_at": response_at,
-                "service_tier": service_tier,
-                "usage": _json_for_jsonb(billable_usage),
-            },
-        ).fetchone()
+        params = {
+            "model_id": int(model_id),
+            "provider_id": int(provider_id),
+            "response_at": response_at,
+            "service_tier": service_tier,
+            "usage": _json_for_jsonb(billable_usage),
+        }
+        args = ":model_id, :provider_id, :response_at, :service_tier, CAST(:usage AS JSONB)"
+        if image_tool is not None:
+            model, quantities = image_tool
+            params.update(image_model=model, image_usage=_json_for_jsonb(quantities))
+            price = f"logos_price_image_request({args}, ({_IMAGE_TOOL_MODEL_SQL}), CAST(:image_usage AS jsonb))"
+        elif "image_generation_request" in billable_usage:
+            price = f"logos_price_image_request({args}, NULL, NULL)"
+        else:
+            price = f"logos_price_usage({args})"
+        row = self.session.execute(text(f"SELECT {price} AS cost_micro_cents"), params).fetchone()
         if row is None or row.cost_micro_cents is None:
             return None
         return int(row.cost_micro_cents)
@@ -5655,28 +5711,7 @@ class DBManager:
 
     def get_api_key_by_value(self, key_value: str) -> Optional[Dict[str, Any]]:
         row = self.session.execute(
-            text("""
-                 SELECT ak.id,
-                        ak.key_value,
-                        ak.name,
-                        ak.key_type,
-                        ak.team_id,
-                        ak.user_id,
-                        ak.environment,
-                        ak.log,
-                        ak.settings,
-                        ak.default_priority,
-                        ak.is_active,
-                        ak.use_custom_permissions,
-                        u.role,
-                        t.priority AS team_priority
-                 FROM api_keys ak
-                          LEFT JOIN users u ON u.id = ak.user_id
-                          LEFT JOIN teams t ON t.id = ak.team_id
-                 WHERE ak.key_value = :kv
-                   AND ak.is_active = true
-                   AND ak.internal_service IS NULL
-                 """),
+            _API_KEY_BY_VALUE,
             {"kv": key_value},
         ).fetchone()
 
