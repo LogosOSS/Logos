@@ -86,7 +86,7 @@ export function mtpPositions(
   return {
     label,
     tooltip:
-      `Share of draft tokens the model accepts. In brackets, by draft position (${detail}). ` +
+      `Share of draft tokens the model accepts. In parentheses, by draft position (${detail}). ` +
       'A low last position means fewer draft tokens could be faster.',
   };
 }
