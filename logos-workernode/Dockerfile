@@ -109,7 +109,7 @@ ARG NCCL_PIP_SPEC=
 # uv — pinned to a specific version to mitigate supply-chain risk (update
 # explicitly). Used via RUN --mount so the binary is never stored in a layer.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # ---------------------------------------------------------------------------
 # Final image
