@@ -36,6 +36,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.tum.cit.aet.logos.logoswebservice.ExportImport;
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentReportService;
@@ -651,6 +652,42 @@ class DeploymentFlowTest {
         mvc.perform(post("/deployments/plans/" + plan.get("id").asText() + "/abandon").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.status").value("failed"));
+    }
+
+    @Test
+    void afterAConfigurationImportOnlyALogosAdminAbandonsARunningDeployment() throws Exception {
+        coreAndWorker();
+        JsonNode plan = body(startAs(TestJwt.testUser(), "pr-93").andExpect(status().isCreated()));
+        String path = "/deployments/plans/" + plan.get("id").asText();
+
+        // In the export, the number of the starter belongs to another person: the two rows change all but their ids.
+        Map<String, Object> data = ExportImport.export(mvc, json);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> users = (List<Map<String, Object>>) data.get("users");
+        Map<String, Object> starter = users.stream().filter(user -> ((Number) user.get("id")).intValue() == 1001)
+            .findFirst().orElseThrow();
+        Map<String, Object> other = users.stream().filter(user -> ((Number) user.get("id")).intValue() == 1002)
+            .findFirst().orElseThrow();
+        for (String column : List.copyOf(starter.keySet())) {
+            if (!column.equals("id")) {
+                Object value = starter.get(column);
+                starter.put(column, other.get(column));
+                other.put(column, value);
+            }
+        }
+        ExportImport.importData(mvc, json, data);
+
+        mvc.perform(get("/me").with(TestJwt.adminUser())).andExpect(jsonPath("$.user_id").value(1001));
+        mvc.perform(get(path).with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("running"))
+            .andExpect(jsonPath("$.can_abandon").value(false));
+        mvc.perform(post(path + "/abandon").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        // The starter has another number now, so the plan no longer knows them. Their name stays in the history.
+        mvc.perform(post(path + "/abandon").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForMap("SELECT initiator, initiator_user_id FROM deployment_plans"))
+            .containsEntry("initiator", plan.get("initiator").asText()).containsEntry("initiator_user_id", null);
+        mvc.perform(post(path + "/abandon").with(TestJwt.logosAdmin())).andExpect(status().isOk());
     }
 
     @Test

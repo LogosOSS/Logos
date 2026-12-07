@@ -722,7 +722,9 @@ stays in the Audit Log after the other environment loses its data. A copy does
 not stop a deployment of Prod.
 
 The function is off until you set a token. A token has at least 24 characters.
-Use a different token for each environment.
+In a token, use only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, `~`,
+`+` and `/`. A token can end with one or more `=`. Use a different token for each
+environment.
 
 1. Make a token for each environment that Prod reads, for example with
    `openssl rand -hex 32`.

@@ -317,6 +317,10 @@ and from `deployment_steps` to `deployers`, because `TRUNCATE ... CASCADE` empti
 every table that references a truncated table, even through a nullable column. A
 deployer that the import removes leaves its steps with an ID that matches no row.
 The import still removes the deployer rows themselves, as it did before changelog 133.
+The import also sets `initiator_user_id` to `NULL` in every plan: the export brings
+the users with their IDs, so after the import an ID can belong to another person.
+`initiator` keeps the name. Thus only a `logos_admin` can abandon a plan that
+started before the import, and its starter gets no more notifications about it.
 
 ### Deployments of other environments
 
@@ -334,8 +338,9 @@ to 500) lists the plans of this environment, oldest activity first, with `id`,
 every token endpoint has: `permitAll()` in `SecurityConfig`, an exclusion in
 `LogosBearerTokenResolver`, and `excludePathPatterns` in `WebConfig`. The
 controller answers 404 to everyone if no token is set (or it is shorter than 24
-characters), and 401 for another token. The comparison of the tokens takes the same
-time for any input. The path is under `/admin`, which Traefik already routes here.
+characters or not a bearer token), and 401 for another token. The comparison of
+the tokens takes the same time for any input. The path is under `/admin`, which
+Traefik already routes here.
 
 **Reading.** `PeerDeploymentSync` runs every minute (`logos.audit.sync-interval`,
 first run after `logos.audit.sync-initial-delay`, both ISO-8601 durations) on its
@@ -348,6 +353,11 @@ compose files, and a new build. A failure ends the read of that environment,
 records a short
 message in `last_error` and leaves the others alone. `AuditPeers` checks the values
 once at start and leaves a wrong one out with a warning that names only the host.
+A token must be a bearer token as RFC 6750 defines it (`A`–`Z`, `a`–`z`, `0`–`9`,
+`-._~+/`, and `=` only at the end): the HTTP client of the JDK refuses a line break
+or a character outside Latin-1 in a header, and its error quotes the header with
+the token. `PeerDeploymentClient` also turns that error into a fixed message
+without the token.
 A copy holds only what `PeerDeployment.parse` accepts from the answer: other types,
 lengths, characters or states are cut or the entry is dropped, and a time in the
 future becomes the time of the read.
@@ -364,7 +374,10 @@ under the name of another). The client sends the token only over `https` (or
 its start (number, tag, initiator, times) is written once. The outcome (status,
 failure, who abandoned it, `finished_at`) follows the other environment at every
 read, because a plan that was closed there can change: a deployer that reports
-late turns a timeout into a success (`PlanSequencer.refreshAfterLateReport`). If
+late turns a timeout into a success (`PlanSequencer.refreshAfterLateReport`). An
+answer whose `last_activity_at` is older than that of the copy changes nothing:
+two replicas of the web service can read one environment at the same time and
+save their answers in the wrong order. If
 the other environment loses its database, a copy that was running there stays
 `running` here.
 

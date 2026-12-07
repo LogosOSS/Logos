@@ -2,6 +2,7 @@ package de.tum.cit.aet.logos.logoswebservice.audit.peer;
 
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.SHA;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.groups.Tuple.tuple;
 
 import java.io.IOException;
@@ -215,6 +216,24 @@ class PeerDeploymentSyncTest {
         assertThat(row.get("failure_message")).isNull();
     }
 
+    @Test
+    void anAnswerThatIsOlderThanTheCopyDoesNotChangeIt() {
+        UUID id = UUID.randomUUID();
+        PeerDeployment ended =
+            new PeerDeployment(id, 7, SHA, "succeeded", "Casey Test", null, null, null, null, T1, T2, T2);
+        PeerDeployment running =
+            new PeerDeployment(id, 7, SHA, "running", "Casey Test", null, null, null, null, T1, null, T1);
+
+        // Two copies of the web service read the environment at the same time, and the newer answer is saved first.
+        store.save(peer.label(), List.of(ended), T2);
+        store.save(peer.label(), List.of(running), T1);
+
+        Map<String, Object> row = copy(7);
+        assertThat(row.get("status")).isEqualTo("succeeded");
+        assertThat(instant(row, "finished_at")).isEqualTo(T2);
+        assertThat(instant(row, "last_activity_at")).isEqualTo(T2);
+    }
+
     // ------------------------------------------------------------------ what is not trusted
 
     @Test
@@ -256,6 +275,21 @@ class PeerDeploymentSyncTest {
 
         assertThat(requests).hasSize(1).noneMatch(request -> request.startsWith("/elsewhere"));
         assertThat(state().lastError()).isEqualTo("The other environment answered 302.");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"first-half-of-the-token\nsecond-half", "first-half-of-the-token\u2013second-half",
+        "first-half-of-the-token\u200bsecond-half"})
+    void aTokenThatCannotGoIntoAHeaderFailsWithAMessageThatHoldsNoToken(String token) {
+        // The settings leave such a token out. The client does not count on it: the error of the HTTP client of the
+        // JDK holds the whole header.
+        AuditPeers.Peer broken = new AuditPeers.Peer(peer.label(), null, peer.base(), peer.origin(), token);
+
+        assertThatThrownBy(() -> new PeerDeploymentClient(json).fetch(broken, null, null, 10))
+            .isInstanceOf(PeerDeploymentClient.PeerException.class)
+            .hasMessage("The request to the other environment could not be made.")
+            .hasNoCause();
+        assertThat(requests).isEmpty();
     }
 
     @Test

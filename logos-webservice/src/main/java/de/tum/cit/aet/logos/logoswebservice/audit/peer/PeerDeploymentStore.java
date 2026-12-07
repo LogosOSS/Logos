@@ -16,23 +16,28 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>What a deployment records at its start (number, tag, initiator, time) is written once; a later read of the same
  * deployment cannot change it. The outcome follows the other environment, because it can change there after the plan
- * was closed: a deployer that reports late turns a plan that timed out into one that succeeded.
+ * was closed: a deployer that reports late turns a plan that timed out into one that succeeded. An answer that is older
+ * than the copy, by the time of the last change there, does not change it: two copies of the web service can read one
+ * environment at the same time and save their answers in the wrong order.
  */
 @Component
 public class PeerDeploymentStore {
 
     private static final String UPSERT = """
         INSERT INTO peer_deployments (peer, remote_id, number, tag, status, initiator, abandoned_by, failure,
-                                      failed_deployer, failure_message, created_at, finished_at)
+                                      failed_deployer, failure_message, created_at, finished_at, last_activity_at)
         VALUES (:peer, :remoteId, :number, :tag, :status, :initiator, :abandonedBy, :failure,
-                :failedDeployer, :failureMessage, :createdAt, :finishedAt)
+                :failedDeployer, :failureMessage, :createdAt, :finishedAt, :lastActivityAt)
         ON CONFLICT (peer, remote_id) DO UPDATE SET
             status = EXCLUDED.status,
             abandoned_by = EXCLUDED.abandoned_by,
             failure = EXCLUDED.failure,
             failed_deployer = EXCLUDED.failed_deployer,
             failure_message = EXCLUDED.failure_message,
-            finished_at = EXCLUDED.finished_at
+            finished_at = EXCLUDED.finished_at,
+            last_activity_at = EXCLUDED.last_activity_at
+        WHERE peer_deployments.last_activity_at IS NULL
+           OR peer_deployments.last_activity_at <= EXCLUDED.last_activity_at
         """;
 
     /** The watermark only moves forward, also if two copies of the webservice read the same environment at once. */
@@ -134,7 +139,8 @@ public class PeerDeploymentStore {
             .addValue("failedDeployer", deployment.failedDeployer())
             .addValue("failureMessage", deployment.failureMessage())
             .addValue("createdAt", Timestamp.from(deployment.createdAt()))
-            .addValue("finishedAt", deployment.finishedAt() == null ? null : Timestamp.from(deployment.finishedAt()));
+            .addValue("finishedAt", deployment.finishedAt() == null ? null : Timestamp.from(deployment.finishedAt()))
+            .addValue("lastActivityAt", Timestamp.from(deployment.lastActivityAt()));
     }
 
     private static Instant instant(Timestamp time) {

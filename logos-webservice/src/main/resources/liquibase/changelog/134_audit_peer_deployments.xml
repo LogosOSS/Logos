@@ -63,4 +63,16 @@
             <sql>DROP TABLE IF EXISTS peer_sync_state;</sql>
         </rollback>
     </changeSet>
+
+    <!-- When the deployment last changed in the other environment, as that environment sent it. Two copies of the web
+         service can read one environment at the same time and save their answers in the wrong order: an answer that
+         is older than the copy does not change it. -->
+    <changeSet id="134-peer-deployments-last-activity" author="logos">
+        <sql><![CDATA[
+            ALTER TABLE peer_deployments ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NULL;
+        ]]></sql>
+        <rollback>
+            <sql>ALTER TABLE peer_deployments DROP COLUMN IF EXISTS last_activity_at;</sql>
+        </rollback>
+    </changeSet>
 </databaseChangeLog>

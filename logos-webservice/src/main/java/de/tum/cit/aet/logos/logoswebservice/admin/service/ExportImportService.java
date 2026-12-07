@@ -150,6 +150,11 @@ public class ExportImportService {
             Object name = model.get("name");
             ModelNames.rejectControlCharacters(name == null ? null : String.valueOf(name));
         }
+        // A deployment refers to the person who started it by user id, for the abandon right and the notifications.
+        // The import writes the users of the export with their ids, so an id can belong to another person after it.
+        // The deployments forget the id and keep the name. This runs before the users are replaced: like the abandon
+        // and the deployer reports, it locks the plan rows before `users`.
+        jdbc.update("UPDATE deployment_plans SET initiator_user_id = NULL WHERE initiator_user_id IS NOT NULL");
         // Snapshot (session_id → team_id + repo_slug) so linked analysis
         // sessions can be reattached after truncate replaces repository rows.
         List<Map<String, Object>> sessionLinks = jdbc.queryForList("""

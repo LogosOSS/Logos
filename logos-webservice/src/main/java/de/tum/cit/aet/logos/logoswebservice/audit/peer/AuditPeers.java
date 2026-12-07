@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,13 @@ public class AuditPeers {
 
     /** The shortest token that is accepted. {@code openssl rand -hex 32} makes one of 64 characters. */
     static final int MIN_TOKEN_LENGTH = 24;
+
+    /**
+     * A bearer token as RFC 6750 defines it. The token goes into the Authorization header. The HTTP client of the JDK
+     * refuses a header value with a line break or a character outside Latin-1, and its error holds the whole header.
+     */
+    private static final Pattern BEARER_TOKEN = Pattern.compile("[A-Za-z0-9._~+/-]+=*");
+    private static final String BEARER_TOKEN_RULE = "A-Z, a-z, 0-9 and - . _ ~ + / only, = only at the end";
 
     /** The longest name of an environment, such as Prod. */
     static final int MAX_NAME_LENGTH = 40;
@@ -71,6 +79,10 @@ public class AuditPeers {
         if (!served.isEmpty() && served.length() < MIN_TOKEN_LENGTH) {
             log.warn("LOGOS_AUDIT_PEER_TOKEN is shorter than {} characters. This environment serves no deployments to"
                 + " others.", MIN_TOKEN_LENGTH);
+            served = "";
+        } else if (!served.isEmpty() && !BEARER_TOKEN.matcher(served).matches()) {
+            log.warn("LOGOS_AUDIT_PEER_TOKEN holds a character that a bearer token cannot have ({}). This environment"
+                + " serves no deployments to others.", BEARER_TOKEN_RULE);
             served = "";
         }
         this.feedToken = served;
@@ -139,6 +151,9 @@ public class AuditPeers {
         }
         if (token.length() < MIN_TOKEN_LENGTH) {
             return skip(url, "its token is shorter than " + MIN_TOKEN_LENGTH + " characters");
+        }
+        if (!BEARER_TOKEN.matcher(token).matches()) {
+            return skip(url, "its token holds a character that a bearer token cannot have (" + BEARER_TOKEN_RULE + ")");
         }
         String label = host.toLowerCase(Locale.ROOT) + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
         if (AuditEvents.LOCAL.equals(label)) {

@@ -24,8 +24,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import jakarta.servlet.ServletException;
-
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,6 +43,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import de.tum.cit.aet.logos.logoswebservice.ExportImport;
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.audit.peer.AuditPeerProperties;
@@ -545,12 +544,12 @@ class AuditEventsTest {
 
         // The import empties the tables of the configuration, the users and the providers, and everything that points at
         // them. The history of the deployments points at a user and at a deployer, but must not go with them.
-        String exported = mvc.perform(post("/logosdb/export").with(TestJwt.logosAdmin())
-                .contentType("application/json").content("{}"))
-            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        importConfiguration(exported);
+        ExportImport.importData(mvc, json, ExportImport.export(mvc, json));
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_plans", Integer.class)).isEqualTo(1);
+        // A user id of the export can belong to another person, so the plan keeps only the name of its starter.
+        assertThat(jdbc.queryForMap("SELECT initiator, initiator_user_id FROM deployment_plans"))
+            .containsEntry("initiator", "Tobias Wasner").containsEntry("initiator_user_id", null);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM deployment_steps", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("""
             SELECT count(*) FROM pg_constraint
@@ -569,28 +568,6 @@ class AuditEventsTest {
     }
 
     // ------------------------------------------------------------------ helpers
-
-    /**
-     * Imports an export. The import is one transaction that empties whole tables. A job that starts together with the
-     * context (the refresh of prices and capabilities) can hold a lock on one of them, and PostgreSQL then ends one of
-     * the two transactions with a deadlock. Nothing of the import is kept in that case, so it starts again.
-     */
-    private void importConfiguration(String exported) throws Exception {
-        Object data = json.readValue(exported, Map.class).get("result");
-        String body = json.writeValueAsString(Map.of("json_data", data));
-        for (int attempt = 1; ; attempt++) {
-            try {
-                mvc.perform(post("/logosdb/import").with(TestJwt.logosAdmin())
-                        .contentType("application/json").content(body))
-                    .andExpect(status().isOk());
-                return;
-            } catch (ServletException e) {
-                if (attempt == 3) {
-                    throw e;
-                }
-            }
-        }
-    }
 
     private JsonNode read(String query) throws Exception {
         String body = mvc.perform(get("/admin/audit-events" + query).with(TestJwt.logosAdmin()))

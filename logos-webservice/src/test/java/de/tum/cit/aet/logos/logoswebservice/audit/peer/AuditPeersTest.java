@@ -107,6 +107,30 @@ class AuditPeersTest {
         assertThat(peers("", weak, none).peers()).isEmpty();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"first-half-of-the-token\nsecond-half", "first-half-of-the-token\u2013second-half",
+        "first-half-of-the-token\u200bsecond-half"})
+    void aTokenThatCannotGoIntoAHeaderLeavesTheEnvironmentOutAndSwitchesTheFeedOff(String token) {
+        // The HTTP client of the JDK refuses a line break, an en dash or a zero-width space in a header, and its error
+        // holds the whole header.
+        AuditPeers peers =
+            peers(token, new AuditPeerProperties.Peer("https://logos-dev.example.org/api", token, "Dev"));
+
+        assertThat(peers.peers()).isEmpty();
+        assertThat(peers.feedEnabled()).isFalse();
+    }
+
+    @Test
+    void aTokenCanHoldEveryCharacterOfABearerToken() {
+        String token = "Az09-._~+/".repeat(3) + "==";
+
+        AuditPeers peers =
+            peers(token, new AuditPeerProperties.Peer("https://logos-dev.example.org/api", token, "Dev"));
+
+        assertThat(peers.peers()).extracting(AuditPeers.Peer::token).containsExactly(token);
+        assertThat(peers.acceptsFeedToken(token)).isTrue();
+    }
+
     @Test
     void anEnvironmentIsReadOnceAndTheSourceOfThisEnvironmentIsReserved() {
         AuditPeers peers = peers("", peer("https://logos-dev.example.org/api"), peer("https://logos-dev.example.org/other"),

@@ -108,6 +108,10 @@ public class PeerDeploymentClient {
             throw e;
         } catch (RestClientException e) {
             throw new PeerException("No answer from the other environment.", e);
+        } catch (IllegalArgumentException e) {
+            // The HTTP client refuses a header value that it cannot send, and its message holds the header, token
+            // included. The cause stays out, so that no log can show it.
+            throw new PeerException("The request to the other environment could not be made.");
         }
         return read(body, limit);
     }
