@@ -19,7 +19,7 @@ export interface AuditActor {
   role: string | null;
 }
 
-/** A grant or revoke of a model or provider. The names are the ones of the time of the change. */
+/** A grant or revoke of a model, provider or alias. The names are the ones of the time of the change. */
 export interface PermissionChange {
   id: number;
   team_id: number | null;
@@ -28,7 +28,8 @@ export interface PermissionChange {
   scope_type: 'team' | 'api_key';
   scope_id: number;
   scope_name: string | null;
-  target_type: 'model' | 'provider';
+  /** An alias grant gives the model that carries the alias; `target_name` is the alias. */
+  target_type: 'model' | 'provider' | 'alias';
   target_id: number;
   target_name: string | null;
   action: 'grant' | 'revoke';

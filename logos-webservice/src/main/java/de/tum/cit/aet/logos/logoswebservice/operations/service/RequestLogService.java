@@ -188,6 +188,7 @@ public class RequestLogService {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("request_id", p.getRequestId());
                 m.put("model_name", p.getModelName());
+                m.put("requested_model", p.getRequestedModel());
                 m.put("provider_name", p.getProviderName());
                 m.put("is_cloud", Boolean.TRUE.equals(p.getCloud()));
                 m.put("status", p.getResultStatus() != null ? p.getResultStatus() : "pending");

@@ -23,7 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from grpclocal import model_pb2_grpc
 from grpclocal.grpc_server import LogosServicer
-from logos import perf_trace, refcache, write_queue
+from logos import auth_cache_listener, perf_trace, refcache, write_queue
 from logos.answer_reuse.context import InvalidContextId
 from logos.answer_reuse.matching import Match
 from logos.answer_reuse.service import (
@@ -82,7 +82,7 @@ from logos.jobs.job_service import JobService, JobSubmission
 from logos.live_stream import _LiveStreamRegistry, _StreamingLogAccumulator, _usage_tokens_from_payload
 from logos.local_handoff import constrain_local_deployment
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError, LogosNodeRuntimeRegistry
-from logos.logosnode_snapshot import resolve_proxy_model_from_deployments
+from logos.logosnode_snapshot import requested_model_for_log, resolve_proxy_model_from_deployments
 from logos.middleware import APIPrefixStripperMiddleware
 from logos.model_profile_store import profile_needs_calibration, snapshot_is_metal
 from logos.monitoring import prometheus_metrics as prom
@@ -476,6 +476,25 @@ def _close_interrupted_request(
         logger.exception("Failed to close interrupted request %s", request_id)
 
 
+def _record_requested_model(log_ref, requested_name: str, canonical_name: Optional[str]) -> None:
+    """Store the typed model name when it is not the canonical name, for example an alias.
+
+    A deferred row receives it with its INSERT. An inserted row receives an
+    UPDATE; a failure is logged and never breaks the request.
+    """
+    requested_model = requested_model_for_log(requested_name, canonical_name)
+    if requested_model is None or not log_ref:
+        return
+    if isinstance(log_ref, _PendingLog):
+        log_ref.fields["requested_model"] = requested_model
+        return
+    try:
+        with DBManager() as db:
+            db.update_log_entry_metrics(log_id=int(log_ref), requested_model=requested_model)
+    except Exception:  # noqa: BLE001 — monitoring must never break a request
+        logger.exception("Failed to record the requested model name (log_id=%s)", log_ref)
+
+
 def _insert_pending_log_row(fields: Dict[str, Any]) -> None:
     """Write-behind worker: create the deferred log row for the live feed."""
     try:
@@ -752,7 +771,7 @@ async def lifespan(app: FastAPI):
     # abort loudly instead of scheduling around them.
     _assert_no_ollama_typed_providers()
 
-    async with provider_spend.admission_client():
+    async with provider_spend.admission_client(), auth_cache_listener.listen():
         # Start Pipeline
         await start_pipeline()
 
@@ -2762,6 +2781,8 @@ async def _execute_proxy_mode(
             detail=f"Model '{requested_model_name}' not available for this key",
         )
 
+    _record_requested_model(log_id, requested_model_name, model_name)
+
     # Ensure payload model matches DB name (avoid user-supplied mismatch)
     body = set_payload_field(body, "model", model_name)
 
@@ -3093,11 +3114,18 @@ def _load_answer_cache_entries(scope: str) -> list[dict]:
 
 
 def _encode_for_answer_reuse(text: str):
-    """Embed ``text`` with the classifier's model, so stored and new questions share one space."""
+    """Embed ``text`` with the classifier's model, so stored and new questions share one space.
+
+    Returns None while the embedding model is loading or unavailable; the
+    answer cache then reports a miss and the request takes the normal path.
+    """
     pipeline = globals().get("_pipeline")
     if pipeline is None:
         raise RuntimeError("the request pipeline is not started")
-    return pipeline.classifier.laura.model.encode(text, normalize_embeddings=True, show_progress_bar=False)
+    model = pipeline.classifier.laura.model
+    if model is None:
+        return None
+    return model.encode(text, normalize_embeddings=True, show_progress_bar=False)
 
 
 def _get_answer_cache() -> AnswerCache:
@@ -3827,15 +3855,7 @@ async def handle_sync_request(path: str, request: Request):
 
 
 def _cached_team(team_id: Optional[int]) -> Optional[dict]:
-    """Team row (rate-limit defaults) from the short-TTL ref cache .
-
-    The team row is the only reference data this cache fronts: its contents
-    are configuration (rate-limit defaults), not authorization. The api-key
-    row and the permission lookups (deployments, resolve_proxy_model) are
-    deliberately read fresh per request — caching them would delay a key
-    revocation or a permission removal until the TTL expires, which would be
-    an authorization behavior change .
-    """
+    """Read team rate-limit defaults from the same reference cache as the key's grants."""
     if team_id is None:
         return None
 

@@ -21,7 +21,7 @@ def identity_dir() -> Path:
 
 
 def installation_id() -> str:
-    """The ID also used by the read-only model and egress sidecars."""
+    """The ID also used by the read-only model relays."""
     data = json.loads((identity_dir() / ".worker-identity.json").read_text())
     return str(uuid.UUID(data["installation_id"]))
 

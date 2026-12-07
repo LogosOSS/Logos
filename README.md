@@ -187,8 +187,9 @@ Maven submits its resolved graph when the POM changes on `main`, so GitHub can m
 versions. The repository's `file:` dependency under `docs/vendor` is maintained in tree.
 
 For pip input changes, the Test job checks the worker image, standalone worker, E2E, benchmark and hook hash locks.
-If a Dependabot change resolves and needs new locks, download the `requirements-locks` artifact on that PR head,
-review and apply `requirements-locks.patch`, then commit it to the PR. To reproduce locally, run
+If a Dependabot change resolves and needs new locks, the Test job uploads them as the `requirements-locks` patch,
+and the [Dependabot hash lock workflow](.github/workflows/logos_dependabot-locks.yml) commits that patch to the
+Dependabot branch, which starts the checks again. It applies only diffs to the hash locks. To reproduce locally, run
 `scripts/lock-requirements.sh` and inspect the diff. An incompatible set of inputs needs a compatible pin first.
 
 The weekly [platform version report](https://github.com/LogosOSS/Logos/actions/workflows/logos_platform-versions.yml)

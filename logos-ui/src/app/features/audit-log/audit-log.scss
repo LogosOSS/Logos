@@ -49,6 +49,7 @@ h2 { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-s
   cursor: pointer; overflow-wrap: anywhere;
 }
 .entity-link:hover { text-decoration: underline; }
+.alias-target { display: block; font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
 .meta, .scope-note { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 .key-name { margin-top: 8px; }
 time { display: block; margin-top: 8px; line-height: 1.5; }

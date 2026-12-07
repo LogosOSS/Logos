@@ -1,0 +1,100 @@
+---
+name: Logos - Dependabot Hash Locks
+
+# Dependabot edits the pip inputs (requirements.txt, e2e/pyproject.toml) but not
+# the hash locks that scripts/lock-requirements.sh derives from them, so its
+# pip PRs fail the lock check and the vLLM image build. The Test job of such a
+# PR then uploads the regenerated locks as the `requirements-locks` patch. This
+# workflow commits that patch to the Dependabot branch.
+#
+# It runs as workflow_run so the push token never meets code from the PR: the
+# unprivileged Test job resolves the locks, and this job only applies a diff
+# that may touch nothing but the known lock files.
+on:
+  workflow_run:
+    workflows: ["Logos - Test"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  commit-locks:
+    name: Commit regenerated hash locks
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/pip/')
+    runs-on: ubuntu-latest
+    env:
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      # Every lock scripts/lock-requirements.sh writes.
+      LOCKS: >-
+        logos-workernode/requirements.lock
+        logos-workernode/requirements-standalone.lock
+        e2e/requirements.lock
+        tools/pre-commit/requirements.lock
+        benchmarks/gateway_concurrency/requirements.lock
+        benchmarks/requirements.lock
+        benchmarks/requirements-guidellm.lock
+    steps:
+      - name: Download the lock patch
+        id: patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # The Test job uploads the patch only when the locks were stale and
+          # re-locking changed them; any other failure leaves nothing to do.
+          if gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name requirements-locks \
+              --dir "$RUNNER_TEMP/locks"; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The Test run uploaded no lock patch; nothing to commit."
+          fi
+
+      - name: Checkout the Dependabot branch
+        if: steps.patch.outputs.found == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          # Pushes with the default GITHUB_TOKEN start no workflows, so the PR
+          # checks would not run on the lock commit. LOGOS_VLLM_UPDATE_PAT (a
+          # PAT with repo scope) makes them run again.
+          token: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          persist-credentials: true
+
+      - name: Apply and push the lock patch
+        if: steps.patch.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/locks/requirements-locks.patch"
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "The branch moved past the tested commit; its own Test run handles it."
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # LOCKS is a space-separated path list
+          allowed=$(printf '%s\n' $LOCKS)
+          git apply --numstat "$patch" | cut -f3 | while read -r path; do
+            if ! grep -qxF "$path" <<< "$allowed"; then
+              echo "::error::The lock patch touches $path, which is not a hash lock."
+              exit 1
+            fi
+          done
+          git apply --check "$patch"
+          git apply "$patch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # shellcheck disable=SC2086
+          git add $LOCKS
+          git commit -m "Regenerate the requirements hash locks"
+          git push origin "HEAD:$HEAD_BRANCH"

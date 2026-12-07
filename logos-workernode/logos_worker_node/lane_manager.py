@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import socket
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from typing import Any, Awaitable, Callable, Iterable, Literal
 from logos_worker_node import prometheus_metrics as prom
 from logos_worker_node.calibration import select_calibration_gpus
 from logos_worker_node.host_ram import measure_process_tree_host_ram_mb
-from logos_worker_node.metal import is_metal_backend
+from logos_worker_node.metal import is_metal_backend, supports_gpu_host_reboot
 from logos_worker_node.metal_process import MetalVllmProcessHandle
 from logos_worker_node.model_profiles import ORIGIN_SHARED, ModelProfileRegistry, reconfigured_vram_mb
 from logos_worker_node.models import (
@@ -366,7 +367,7 @@ class LaneManager:
         gpu_force_poll: Callable[[], Awaitable[bool | None]] | None = None,
         max_lanes: int = 0,
         model_cache: Any | None = None,
-        auto_reboot_on_stuck_gpu: bool = True,
+        auto_reboot_on_stuck_gpu: bool = False,
         reboot_sentinel_path: str = "/host/reboot-requested",
         metal_config: MetalConfig | None = None,
         on_lane_slept: Callable[[], Awaitable[None]] | None = None,
@@ -388,7 +389,7 @@ class LaneManager:
         self._gpu_force_poll = gpu_force_poll
         self._max_lanes = max_lanes
         self._model_cache = model_cache
-        self._auto_reboot_on_stuck_gpu = auto_reboot_on_stuck_gpu
+        self._auto_reboot_on_stuck_gpu = auto_reboot_on_stuck_gpu and supports_gpu_host_reboot()
         self._reboot_sentinel_path = reboot_sentinel_path
         # Invoked after a lane has successfully slept (its weights are in
         # host RAM now). The wiring in main.py points this at the RAM-cache
@@ -1805,11 +1806,11 @@ class LaneManager:
 
         Implements a circuit breaker (max _MAX_CRASH_RESTARTS attempts per lane)
         and skips restart when VRAM or GPU is in an unrecoverable state.
-        After all dead lanes exhaust their restart budget and any has stuck VRAM,
+        After all lanes exhaust their restart budget and any has stuck VRAM,
         the worker triggers a host OS reboot (when auto_reboot_on_stuck_gpu is enabled).
         """
         now = asyncio.get_running_loop().time()
-        exhausted_lids: list[str] = []  # lanes that hit the max retry budget
+        exhausted: dict[str, ProcessHandle | None] = {}
         stuck_vram_lids: list[str] = []  # lanes with uncleared VRAM
 
         for status in statuses:
@@ -1838,7 +1839,7 @@ class LaneManager:
                     details="Fatal CUDA error patterns detected in process logs",
                     port=status.port,
                 )
-                exhausted_lids.append(lid)
+                exhausted[lid] = handle
                 if getattr(handle, "has_stuck_vram", False):
                     stuck_vram_lids.append(lid)
                 continue
@@ -1857,7 +1858,7 @@ class LaneManager:
                     port=status.port,
                 )
                 stuck_vram_lids.append(lid)
-                exhausted_lids.append(lid)
+                exhausted[lid] = handle
                 continue
 
             # Skip if the crash was a Metal allocation failure: the model does
@@ -1882,7 +1883,7 @@ class LaneManager:
                     details="Metal allocation failure patterns detected in process logs",
                     port=status.port,
                 )
-                exhausted_lids.append(lid)
+                exhausted[lid] = handle
                 continue
 
             # Circuit breaker: skip if restart budget exhausted
@@ -1901,7 +1902,7 @@ class LaneManager:
                     details=f"restart_count={restart_count}/{_MAX_CRASH_RESTARTS}",
                     port=status.port,
                 )
-                exhausted_lids.append(lid)
+                exhausted[lid] = handle
                 continue
 
             # Cooldown check
@@ -1949,15 +1950,19 @@ class LaneManager:
                     port=status.port,
                 )
 
-        # If all dead lanes are exhausted AND any has stuck VRAM → consider host reboot
-        if (
-            self._auto_reboot_on_stuck_gpu
-            and stuck_vram_lids
-            and exhausted_lids
-            and all(s.runtime_state in {"stopped", "error"} for s in statuses if s.lane_id in exhausted_lids)
-        ):
+        if not (self._auto_reboot_on_stuck_gpu and stuck_vram_lids and len(exhausted) == len(statuses)):
+            return
+
+        # A concurrent lane change can invalidate the unlocked status snapshot.
+        # Keep new lanes out of the shutdown once the decision is made.
+        async with self._lock:
+            if self._handles != exhausted or any(
+                handle.status().state not in {ProcessState.STOPPED, ProcessState.ERROR}
+                for handle in self._handles.values()
+            ):
+                return
             logger.critical(
-                "All crashed lanes have exhausted restart budgets and %d lane(s) have "
+                "All lanes have exhausted restart budgets and %d lane(s) have "
                 "stuck VRAM (%s); initiating host OS reboot",
                 len(stuck_vram_lids),
                 stuck_vram_lids,
@@ -1967,9 +1972,11 @@ class LaneManager:
     async def _initiate_reboot(self) -> None:
         """Trigger a host OS reboot to recover from unrecoverable GPU state.
 
-        Attempts ``sudo reboot`` first; falls back to writing a sentinel file at
-        ``self._reboot_sentinel_path`` which a host-side watchdog can pick up.
+        Attempt ``sudo -n reboot``. On failure, write a sentinel file at
+        ``self._reboot_sentinel_path`` for the host-side watchdog.
         """
+        if not self._auto_reboot_on_stuck_gpu:
+            return
         logger.critical("Initiating host OS reboot due to unrecoverable GPU state")
 
         # Stop all lanes gracefully before rebooting
@@ -1984,16 +1991,18 @@ class LaneManager:
         await asyncio.sleep(5)
 
         try:
-            proc = await asyncio.create_subprocess_exec(
-                "sudo",
-                "reboot",
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
+            await asyncio.to_thread(
+                subprocess.run,
+                ["sudo", "-n", "reboot"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=True,
             )
-            await asyncio.wait_for(proc.wait(), timeout=10.0)
             logger.critical("sudo reboot issued successfully")
             return
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             logger.error(
                 "sudo reboot failed; writing sentinel file '%s'",
                 self._reboot_sentinel_path,

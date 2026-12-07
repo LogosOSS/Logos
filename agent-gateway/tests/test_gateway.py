@@ -32,15 +32,7 @@ def authorizations(upstream):
     return docker("exec", upstream, "cat", "/tmp/authorization.log").splitlines()
 
 
-@pytest.fixture
-def gateway(tmp_path, request):
-    config_override = getattr(request, "param", SECRET)
-    secret, mode = config_override if isinstance(config_override, tuple) else (config_override, "local")
-    root = Path(__file__).resolve().parents[2]
-    identity = "agent-gateway-test-" + uuid.uuid4().hex[:12]
-    upstream, proxy = identity + "-upstream", identity + "-proxy"
-    config = tmp_path / "upstream.conf"
-    config.write_text("""log_format authorization escape=none '$http_authorization';
+UPSTREAM_CONFIG = """log_format authorization escape=none '$http_authorization';
     server {
         listen 8080;
         location = /internal/agent_credentials {
@@ -65,31 +57,60 @@ def gateway(tmp_path, request):
                          "alternative":"$http_logos_key", "anthropic":"$http_x_api_key",
                          "anthropic_version":"$http_anthropic_version","anthropic_beta":"$http_anthropic_beta"}';
         }
-    }""")
+    }"""
+
+
+def run_upstream(identity, upstream, config):
+    """The credential issuer and the inference gateway, under the names the gateway proxies to."""
+    docker(
+        "run",
+        "-d",
+        "--name",
+        upstream,
+        "--network",
+        identity,
+        "--network-alias",
+        "logos-orchestrator",
+        "--network-alias",
+        "logos-gateway",
+        "-v",
+        f"{config}:/etc/nginx/conf.d/default.conf:ro",
+        "--entrypoint",
+        "nginx",
+        identity,
+        "-g",
+        "daemon off;",
+    )
+
+
+def wait_healthy(base, proxy):
+    for _ in range(100):
+        try:
+            with urlopen(base + "/healthz", timeout=1):
+                return
+        except (URLError, TimeoutError):
+            time.sleep(0.1)
+    pytest.fail("Gateway did not become healthy: " + docker("logs", proxy))
+
+
+@pytest.fixture
+def gateway(tmp_path, request):
+    config_override = getattr(request, "param", SECRET)
+    secret, mode, upstream_late = (
+        (config_override + (False,))[:3] if isinstance(config_override, tuple) else (config_override, "local", False)
+    )
+    root = Path(__file__).resolve().parents[2]
+    identity = "agent-gateway-test-" + uuid.uuid4().hex[:12]
+    upstream, proxy = identity + "-upstream", identity + "-proxy"
+    config = tmp_path / "upstream.conf"
+    config.write_text(UPSTREAM_CONFIG)
     # Use the published image's root context and allowlist, not an unfiltered hand-made context.
     image_dir = "rate-limit-gateway" if mode == "public" else "agent-gateway"
     docker("build", "-q", "-t", identity, "-f", str(root / image_dir / "Dockerfile"), str(root))
     docker("network", "create", identity)
     try:
-        docker(
-            "run",
-            "-d",
-            "--name",
-            upstream,
-            "--network",
-            identity,
-            "--network-alias",
-            "logos-orchestrator",
-            "--network-alias",
-            "logos-gateway",
-            "-v",
-            f"{config}:/etc/nginx/conf.d/default.conf:ro",
-            "--entrypoint",
-            "nginx",
-            identity,
-            "-g",
-            "daemon off;",
-        )
+        if not upstream_late:
+            run_upstream(identity, upstream, config)
         docker(
             "run",
             "-d",
@@ -111,14 +132,9 @@ def gateway(tmp_path, request):
         )
         port = docker("port", proxy, "80/tcp").split(":")[-1]
         base = "http://127.0.0.1:" + port
-        for _ in range(100):
-            try:
-                with urlopen(base + "/healthz", timeout=1):
-                    break
-            except (URLError, TimeoutError):
-                time.sleep(0.1)
-        else:
-            pytest.fail("Gateway did not become healthy: " + docker("logs", proxy))
+        wait_healthy(base, proxy)
+        if upstream_late:
+            run_upstream(identity, upstream, config)
         yield base, upstream, proxy
     except Exception:
         subprocess.run(["docker", "logs", proxy], check=False)
@@ -164,6 +180,27 @@ def test_gateway_injects_credentials_hides_issuer_and_denies_revoked_identity(ga
     with pytest.raises(HTTPError) as exc:
         urlopen(request, timeout=5)
     assert exc.value.code == 403
+
+
+@pytest.mark.parametrize("gateway", [(SECRET, "local", True), (SECRET, "remote", True)], indirect=True)
+def test_gateway_starts_before_its_upstreams_and_serves_once_they_appear(gateway):
+    # A deployment may start the gateway while it recreates the services it proxies to.
+    base, _, _ = gateway
+    request = Request(
+        base + "/v1/messages",
+        data=b"{}",
+        headers={"anthropic-version": "2023-06-01", "Authorization": "Bearer session-grant"},
+    )
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            with urlopen(request, timeout=5) as response:
+                assert json.load(response)["path"] == "/v1/messages"
+                return
+        except HTTPError as exc:
+            if exc.code not in (502, 503, 504) or time.monotonic() > deadline:
+                raise
+        time.sleep(0.5)
 
 
 @pytest.mark.parametrize("gateway", [(SECRET, "local"), (SECRET, "remote")], indirect=True)
@@ -345,7 +382,16 @@ def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose():
     assert set(services["logos-agent-gateway"]["networks"]) == {"control", "agent"}
     assert set(services["logos-agent-remote-gateway"]["networks"]) == {"control", "agent-remote"}
     assert set(services["agent-worker"]["networks"]) == {"control"}
-    assert set(services["logos-agent-egress-proxy"]["networks"]) == {"control", "agent", "agent-remote"}
+    proxy = services["logos-agent-egress-proxy"]
+    assert set(proxy["networks"]) == {"proxy-egress", "agent", "agent-remote"}
+    assert set(proxy["environment"]) == {"LOGOS_AGENT_EGRESS_GRANT_SOCKET"}
+    mounts = proxy["volumes"]
+    assert len(mounts) == 1 and mounts[0]["source"] == "egress_grants" and mounts[0]["read_only"]
+    assert {
+        name
+        for name, service in services.items()
+        if any(m.get("source") == "egress_grants" for m in service.get("volumes", []))
+    } == {"agent-worker", "logos-agent-egress-proxy"}
     for name, service in services.items():
         assert not service.get("ports")
         assert "@sha256:" in service["image"]

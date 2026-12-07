@@ -98,9 +98,14 @@
             } @else { <span class="scope-note">Team permission</span> }
           </div>
           <div role="cell" data-label="What">
-            <button type="button" class="entity-link" [attr.aria-label]="'Filter by ' + change.target_type + ' ' + (change.target_name || change.target_id)"
-              (click)="filterBy(change.target_type === 'model' ? 'model_id' : 'provider_id', change.target_id)">{{ change.target_name || 'Unnamed target' }}</button>
-            <span class="meta">{{ change.target_type === 'model' ? 'Model' : 'Provider' }} #{{ change.target_id }}</span>
+            @if (change.target_type === 'alias') {
+              <code class="alias-target">{{ change.target_name || 'Unnamed alias' }}</code>
+              <span class="meta">Alias #{{ change.target_id }}</span>
+            } @else {
+              <button type="button" class="entity-link" [attr.aria-label]="'Filter by ' + change.target_type + ' ' + (change.target_name || change.target_id)"
+                (click)="filterBy(change.target_type === 'model' ? 'model_id' : 'provider_id', change.target_id)">{{ change.target_name || 'Unnamed target' }}</button>
+              <span class="meta">{{ change.target_type === 'model' ? 'Model' : 'Provider' }} #{{ change.target_id }}</span>
+            }
           </div>
           <div role="cell" data-label="Actor">
             @if (isSystem(event)) {

@@ -95,6 +95,17 @@ describe('AuditLog', () => {
     expect(text).toContain('System');
   });
 
+  it('shows an alias target by its name without offering a model or provider filter', async () => {
+    const alias = change(2);
+    alias.permission = { ...alias.permission, target_type: 'alias', target_id: 5, target_name: 'local-best' };
+    list.mockResolvedValue(page([alias]));
+    const fixture = await create();
+    const target = fixture.nativeElement.querySelector('[data-label="What"]') as HTMLElement;
+    expect(target.querySelector('.alias-target')?.textContent).toBe('local-best');
+    expect(target.textContent).toContain('Alias #5');
+    expect(target.querySelector('button')).toBeNull();
+  });
+
   describe('a deployment', () => {
     it('shows who started it, where, which commit and how it ended, and links to it', async () => {
       list.mockResolvedValue(page([deployment(12, 'failed', {

@@ -47,6 +47,19 @@ describe('recent request time progression', () => {
     expect(fixture.nativeElement.querySelector('.rr-badge--benchmark')).toBeNull();
   });
 
+  it('names the alias a request was sent to and nothing for a canonical-name request', () => {
+    push(row({ model_name: 'example-large', requested_model: 'local-best' }));
+    const alias = fixture.nativeElement.querySelector('.rr-card__alias');
+    expect(alias?.textContent?.trim()).toBe('via local-best');
+    expect(fixture.nativeElement.querySelector('.rr-card__model')?.textContent).toBe('example-large');
+
+    push(row({ model_name: 'example-large', requested_model: null }));
+    expect(fixture.nativeElement.querySelector('.rr-card__alias')).toBeNull();
+
+    push(row({ model_name: 'example-large', requested_model: 'Example-Large' }));
+    expect(fixture.nativeElement.querySelector('.rr-card__alias')).toBeNull();
+  });
+
   it('shows canonical running and the provider even without a scheduling timestamp', () => {
     const running = row({ lifecycle_state: 'running', status: 'pending', scheduled_ts: null });
     push(running);

@@ -46,7 +46,7 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
@@ -103,28 +103,15 @@ jobs:
         run: .venv/bin/coverage run --append --source=src,../scripts -m pytest --noconftest tests/integration/benchmarks/test_nightly_store.py -q
 
       - name: Run worker-node Tests
-        # The worker-node suite runs on the same runner as the master
-        # tests above — a standalone job consistently triggered
-        # "##[error]The runner has received a shutdown signal" partway
-        # through, which a chunked diagnostic on this branch isolated to
-        # tests/test_lane_manager.py.
-        #
         # Files excluded from CI (run pre-merge locally instead):
         #   - test_model_cache.py: spawns real rsync against fixtures;
         #     orphan rsync processes terminate the runner step on Ubuntu.
         #   - test_calibration.py: spawns real vLLM subprocesses.
-        #   - test_lane_manager.py: ~50 async tests around lane lifecycle
-        #     (stuck detection, recovery, restart-circuit-breaker). The
-        #     accumulated asyncio loops / monkeypatch state / temp dirs
-        #     reliably trip the GitHub-hosted runner's "received a
-        #     shutdown signal" failure mode roughly halfway through the
-        #     file. The tests pass locally on macOS and Linux.
         run: |
           source ../logos-orchestrator/.venv/bin/activate
           coverage run --source=logos_worker_node -m pytest -q --tb=short --timeout=30 \
             --ignore=tests/test_model_cache.py \
-            --ignore=tests/test_calibration.py \
-            --ignore=tests/test_lane_manager.py
+            --ignore=tests/test_calibration.py
           coverage xml -o coverage.xml
         working-directory: logos-workernode
 
@@ -173,7 +160,7 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
@@ -224,7 +211,7 @@ jobs:
           python-version: "3.13.18"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           # Same uv release as the images (ghcr.io/astral-sh/uv:0.13.9).
           version: "0.13.9"
@@ -472,7 +459,7 @@ jobs:
         working-directory: logos-webservice
 
       - name: Set up Node.js for registry tests
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: logos-ui/.nvmrc
 
@@ -501,7 +488,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: logos-ui/.nvmrc
           cache: "npm"

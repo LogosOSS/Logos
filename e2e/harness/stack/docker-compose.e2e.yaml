@@ -96,6 +96,7 @@ services:
         condition: service_completed_successfully
     environment:
       LOGOS_DB_URL: "postgresql://postgres:root@logos-db:5432/logosdb"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_DOMAIN: "localhost"
       # The stack speaks plain HTTP on an isolated network; without this the
       # node auth and session endpoints refuse every request. The TLS-required
@@ -200,18 +201,27 @@ services:
   #   python -m harness.stack.compose up --ui
   # ---------------------------------------------------------------------------
 
+  traefik-discovery:
+    profiles: [ui]
+    extends:
+      file: ../../../docker-compose.dev.yaml
+      service: traefik-discovery
+
   traefik:
     profiles: [ui]
     image: traefik:v3.8.0
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       - "--entrypoints.web8080.address=:8080"
       - "--api.dashboard=false"
     ports:
       - "${E2E_UI_PORT:-18091}:8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
     labels:
       - "traefik.enable=true"
       - "traefik.http.middlewares.strip-api.stripprefix.prefixes=/api"
@@ -219,7 +229,7 @@ services:
 
   keycloak:
     profiles: [ui]
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
@@ -253,6 +263,7 @@ services:
       REDIS_HOST: logos-redis
       LOGOS_INTERNAL_SECRET: logos-e2e-internal-secret
       LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_CORS_ALLOWED_ORIGINS: "http://localhost:${E2E_UI_PORT:-18091}"
     labels:
       - "traefik.enable=true"
@@ -360,6 +371,9 @@ services:
       - "traefik.http.routers.e2e-ui.priority=0"
       - "traefik.http.services.e2e-ui-svc.loadbalancer.server.port=80"
     networks: [e2e]
+
+volumes:
+  traefik-discovery:
 
 networks:
   e2e:

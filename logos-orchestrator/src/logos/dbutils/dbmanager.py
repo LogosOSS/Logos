@@ -55,6 +55,30 @@ _METADATA_REFLECTED = False
 _ENGINE_LOCK = threading.Lock()
 _METADATA_LOCK = threading.Lock()
 
+# Reuse the parameterized statement on the authentication path. Each call reads a fresh row.
+_API_KEY_BY_VALUE = text("""
+    SELECT ak.id,
+           ak.key_value,
+           ak.name,
+           ak.key_type,
+           ak.team_id,
+           ak.user_id,
+           ak.environment,
+           ak.log,
+           ak.settings,
+           ak.default_priority,
+           ak.is_active,
+           ak.use_custom_permissions,
+           u.role,
+           t.priority AS team_priority
+    FROM api_keys ak
+             LEFT JOIN users u ON u.id = ak.user_id
+             LEFT JOIN teams t ON t.id = ak.team_id
+    WHERE ak.key_value = :kv
+      AND ak.is_active = true
+      AND ak.internal_service IS NULL
+""")
+
 # Effective deployment pairs for one active API key. Keep the agent service
 # key on its own local-only path; team Azure settings never affect it.
 _EFFECTIVE_PERMISSIONS_CTE = """
@@ -135,6 +159,13 @@ def _init_engine():
                 )
                 _SESSION_FACTORY = sessionmaker(bind=_ENGINE)
     return _ENGINE
+
+
+def open_notification_connection():
+    """Open a dedicated psycopg2 connection using the request pool's configured DSN."""
+    engine = _init_engine()
+    args, kwargs = engine.dialect.create_connect_args(engine.url)
+    return engine.dialect.connect(*args, **kwargs, async_=True)
 
 
 def _ensure_metadata(engine):
@@ -578,6 +609,7 @@ class DBManager:
             "utilization_at_arrival",
             "queue_wait_ms",
             "reasoning_effort",
+            "requested_model",
             "api_key_id",
             "team_id",
             "user_id",
@@ -4179,7 +4211,7 @@ class DBManager:
         return dict(row) if row else None
 
     def can_create_batch(self, api_key_id: int) -> bool:
-        """Check the active key owner's current role, without the API key cache."""
+        """Check whether the active key and its owner are eligible to create a batch."""
         return bool(
             self.session.execute(
                 text("""
@@ -4994,6 +5026,7 @@ class DBManager:
         timestamp_request: Optional[datetime.datetime] = None,
         *,
         benchmark_job_id: Optional[int] = None,
+        requested_model: Optional[str] = None,
     ) -> tuple[dict, int]:
         # Deferred inserts retain arrival time, before scheduling/provider events.
         timestamp = (timestamp_request or datetime.datetime.now(datetime.timezone.utc)).isoformat()
@@ -5004,13 +5037,18 @@ class DBManager:
         # ordinary inserts independent of the newly added benchmark column.
         benchmark_column = ", benchmark_job_id" if benchmark_job_id is not None else ""
         benchmark_value = ", :benchmark_job_id" if benchmark_job_id is not None else ""
+        # Only a deferred row of a request by an alias carries the typed name.
+        requested_column = ", requested_model" if requested_model is not None else ""
+        requested_value = ", :requested_model" if requested_model is not None else ""
         row = self.session.execute(
             text(f"""
                  INSERT INTO log_entry (timestamp_request, api_key_id, team_id, user_id,
                                         environment, client_ip,
-                                        input_payload, headers, privacy_level, request_id, timeout_s{benchmark_column})
+                                        input_payload, headers, privacy_level, request_id,
+                                        timeout_s{benchmark_column}{requested_column})
                  VALUES (:ts, :aki, :tid, :uid, :env,
-                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid, :timeout_s{benchmark_value})
+                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid,
+                         :timeout_s{benchmark_value}{requested_value})
                  RETURNING id
                  """),
             {
@@ -5026,6 +5064,7 @@ class DBManager:
                 "rid": request_id,
                 "timeout_s": timeout_s,
                 **({"benchmark_job_id": benchmark_job_id} if benchmark_job_id is not None else {}),
+                **({"requested_model": requested_model} if requested_model is not None else {}),
             },
         ).fetchone()
         self.session.commit()
@@ -5044,6 +5083,7 @@ class DBManager:
         request_id: Optional[str] = None,
         timeout_s: Optional[float] = None,
         timestamp_request: Optional[datetime.datetime] = None,
+        requested_model: Optional[str] = None,
     ) -> Optional[int]:
         """Insert a log row, or return the id of an existing one for ``request_id``.
 
@@ -5069,6 +5109,7 @@ class DBManager:
                 request_id=request_id,
                 timeout_s=timeout_s,
                 timestamp_request=timestamp_request,
+                requested_model=requested_model,
             )
             return int(result["log-id"]) if status == 200 else None
         except sqlalchemy.exc.IntegrityError as exc:
@@ -5670,28 +5711,7 @@ class DBManager:
 
     def get_api_key_by_value(self, key_value: str) -> Optional[Dict[str, Any]]:
         row = self.session.execute(
-            text("""
-                 SELECT ak.id,
-                        ak.key_value,
-                        ak.name,
-                        ak.key_type,
-                        ak.team_id,
-                        ak.user_id,
-                        ak.environment,
-                        ak.log,
-                        ak.settings,
-                        ak.default_priority,
-                        ak.is_active,
-                        ak.use_custom_permissions,
-                        u.role,
-                        t.priority AS team_priority
-                 FROM api_keys ak
-                          LEFT JOIN users u ON u.id = ak.user_id
-                          LEFT JOIN teams t ON t.id = ak.team_id
-                 WHERE ak.key_value = :kv
-                   AND ak.is_active = true
-                   AND ak.internal_service IS NULL
-                 """),
+            _API_KEY_BY_VALUE,
             {"kv": key_value},
         ).fetchone()
 
