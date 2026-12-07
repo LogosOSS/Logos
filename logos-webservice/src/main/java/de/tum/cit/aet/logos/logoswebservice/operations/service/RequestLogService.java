@@ -391,6 +391,7 @@ public class RequestLogService {
                 m.put("status", p.getResultStatus() != null ? p.getResultStatus() : "pending");
                 m.put("provider_name", p.getProviderName());
                 m.put("model_name", p.getModelName());
+                m.put("requested_model", p.getRequestedModel());
                 m.put("enqueue_ts", ts(p.getEnqueueTs()));
                 m.put("scheduled_ts", ts(p.getScheduledTs()));
                 m.put("request_complete_ts", ts(p.getRequestCompleteTs()));

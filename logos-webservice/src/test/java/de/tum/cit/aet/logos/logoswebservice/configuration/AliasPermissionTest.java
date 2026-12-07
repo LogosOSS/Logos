@@ -199,8 +199,8 @@ class AliasPermissionTest {
             .containsExactly(Map.of("id", ALIAS, "model_id", 5002));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM team_alias_permissions WHERE alias_id = ?",
             Integer.class, ALIAS)).isOne();
-        assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE target_type = 'model_alias' AND target_id = ?",
-            String.class, String.valueOf(ALIAS))).containsExactly("model.alias_moved");
+        assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE target_type = 'model_alias' AND target_id = ? ORDER BY id",
+            String.class, String.valueOf(ALIAS))).containsExactly("model.alias_assigned", "model.alias_moved");
 
         mvc.perform(post("/logosdb/get_model_aliases").with(TestJwt.logosAdmin())
                 .contentType("application/json").content("{}"))
@@ -212,6 +212,27 @@ class AliasPermissionTest {
         mvc.perform(post("/logosdb/get_model_aliases").with(TestJwt.adminUser())
                 .contentType("application/json").content("{}"))
             .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void modelEditRecordsTheInitialAliasBindingOnceWithItsActor() throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())
+                    .contentType("application/json").content("{\"model_id\":5002,\"aliases\":[\"review-default\"]}"))
+                .andExpect(status().isOk());
+        }
+        assertThat(jdbc.queryForList("""
+            SELECT actor_role, after_state->>'model_name' AS model FROM audit_log
+            WHERE action = 'model.alias_assigned' AND after_state->>'alias' = 'review-default'
+            """)).containsExactly(Map.of("actor_role", "logos_admin", "model", "gpt-3.5"));
+
+        mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"model_id\":5002,\"aliases\":[]}"))
+            .andExpect(status().isOk());
+        assertThat(jdbc.queryForList("""
+            SELECT actor_role, before_state->>'model_name' AS model FROM audit_log
+            WHERE action = 'model.alias_removed' AND before_state->>'alias' = 'review-default'
+            """)).containsExactly(Map.of("actor_role", "logos_admin", "model", "gpt-3.5"));
     }
 
     @Test
@@ -227,7 +248,7 @@ class AliasPermissionTest {
         assertThat(jdbc.queryForObject("SELECT model_id FROM model_aliases WHERE id = ?", Integer.class, ALIAS))
             .isEqualTo(5001);
         assertThat(jdbc.queryForObject(
-            "SELECT COUNT(*) FROM audit_log WHERE target_type = 'model_alias'", Integer.class)).isZero();
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'model.alias_moved'", Integer.class)).isZero();
 
         mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())
                 .contentType("application/json")
@@ -237,8 +258,8 @@ class AliasPermissionTest {
             .containsExactly(Map.of("id", ALIAS, "model_id", 5002));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM team_alias_permissions WHERE alias_id = ?",
             Integer.class, ALIAS)).isOne();
-        assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE target_type = 'model_alias' AND target_id = ?",
-            String.class, String.valueOf(ALIAS))).containsExactly("model.alias_moved");
+        assertThat(jdbc.queryForList("SELECT action FROM audit_log WHERE target_type = 'model_alias' AND target_id = ? ORDER BY id",
+            String.class, String.valueOf(ALIAS))).containsExactly("model.alias_assigned", "model.alias_moved");
     }
 
     @Test
@@ -277,6 +298,10 @@ class AliasPermissionTest {
         jdbc.update("DELETE FROM model_provider WHERE model_id = 5001");
         jdbc.update("DELETE FROM models WHERE id = 5001");
 
+        assertThat(jdbc.queryForObject("""
+            SELECT before_state->>'model_name' FROM audit_log
+            WHERE action = 'model.alias_removed' AND target_id = ?
+            """, String.class, String.valueOf(ALIAS))).isEqualTo("gpt-4");
         assertThat(events()).singleElement().satisfies(row -> assertThat(row)
             .containsEntry("target_type", "alias").containsEntry("target_name", "team-default")
             .containsEntry("scope_name", "test-team").containsEntry("cause", "cascade"));

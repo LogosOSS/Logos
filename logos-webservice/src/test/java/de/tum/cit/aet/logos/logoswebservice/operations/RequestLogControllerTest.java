@@ -433,13 +433,16 @@ class RequestLogControllerTest {
 
     @Test
     void requestLogs_returnsMatchingRows() throws Exception {
+        jdbc.update("UPDATE log_entry SET requested_model = 'review-default' WHERE id = 9001");
         mvc.perform(post("/logosdb/request_logs")
                 .with(TestJwt.testUser())
                 .contentType("application/json")
                 .content("{\"request_ids\": [\"req-aaa-111\"]}"))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.requests").isArray())
-           .andExpect(jsonPath("$.requests[0].request_id").value("req-aaa-111"));
+           .andExpect(jsonPath("$.requests[0].request_id").value("req-aaa-111"))
+           .andExpect(jsonPath("$.requests[0].requested_model").value("review-default"))
+           .andExpect(jsonPath("$.requests[0].model_name").value("gpt-4"));
     }
 
     @Test

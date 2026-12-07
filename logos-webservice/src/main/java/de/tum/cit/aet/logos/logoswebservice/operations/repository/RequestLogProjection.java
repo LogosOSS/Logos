@@ -5,6 +5,7 @@ import java.time.Instant;
 public interface RequestLogProjection {
     String getRequestId();
     String getModelName();
+    String getRequestedModel();
     String getProviderName();
     String getResultStatus();
     Instant getEnqueueTs();

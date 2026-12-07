@@ -22,6 +22,49 @@ curl https://logos.aet.cit.tum.de/v1/chat/completions \
   -d '{"model":"your-model","stream":true,"messages":[{"role":"user","content":"Explain recursion."}]}'
 ```
 
+## Model alias history
+
+For a chat completion, save the alias from your request and the `model` field from the response.
+The response gives the model name that the provider reported for that request.
+
+To see the current model and recorded changes for an alias, send a GET request with your inference API key.
+
+```bash
+curl --get "$LOGOS_URL/v1/model-aliases/history" \
+  -H "Authorization: Bearer $LOGOS_API_KEY" \
+  --data-urlencode "alias=review-default"
+```
+
+The response contains the alias, its current model and up to 50 changes, newest first.
+
+```json
+{
+  "alias": "review-default",
+  "current_model": "review-model-b",
+  "changes": [
+    {
+      "id": 42,
+      "occurred_at": "2026-12-01T10:00:00Z",
+      "action": "model.alias_moved",
+      "previous_model": "review-model-a",
+      "model": "review-model-b"
+    }
+  ]
+}
+```
+
+If a page has 50 changes, send the last change ID as `before_id` to read the next page.
+Your key must have access to the current model.
+A historical model outside the scope of your key appears as `null`.
+A new alias has a `model.alias_assigned` entry with its first model.
+For older aliases, the history contains the moves that Logos recorded.
+If an administrator deletes and creates an alias again, the new alias has its own history.
+
+Logos administrators can read assignment, move and removal events in `GET /api/admin/audit-log`.
+For a specific request, the management endpoint `POST /api/logosdb/request_logs` accepts a list of IDs in `request_ids`.
+Each matching entry includes `model_name` and `requested_model`.
+Logos stores `requested_model` when the requested name differs from the resolved model name.
+
 ## Reusing answers to similar questions
 
 Logos can answer a chat-completions request with a stored answer to a similar
