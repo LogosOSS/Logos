@@ -1155,6 +1155,7 @@ def synthetic_workers(database, monkeypatch):
                     "active_requests": 0,
                     "nightly_vllm_version": "0.26.0",
                     "nightly_engine_fingerprint": "c" * 64,
+                    "launch_settings": {"kv_cache_dtype": "auto", "speculative_config": ""},
                     "lane_config": {
                         "lane_id": "serving",
                         "model": "model-a",
