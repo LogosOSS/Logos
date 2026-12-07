@@ -837,7 +837,19 @@ class NightlyScheduler:
         )
 
     async def _measure_round(
-        self, pair_id, recovery, report, *, search, workload, limits, attempted, can_adopt, trial_limit, expected_vllm
+        self,
+        pair_id,
+        recovery,
+        report,
+        *,
+        search,
+        workload,
+        limits,
+        attempted,
+        can_adopt,
+        trial_limit,
+        expected_vllm,
+        baseline_serving,
     ):
         pid = recovery["provider_id"]
         current = limits["current"]
@@ -855,7 +867,7 @@ class NightlyScheduler:
             search["baseline_id"] = None
             if cached_id and search.get("baseline_key"):
                 cached = next(iter(store.round_measurements(pair_id, [cached_id])), None)
-                if optimization.reusable_baseline(cached, search, baseline_settings_for_round, current):
+                if optimization.reusable_baseline(cached, search, baseline_settings_for_round, baseline_serving):
                     baseline = cached
                     search["baseline_id"] = cached_id
                     measurement_seconds = cached["configuration"]["nightly"]["measurement_seconds"]
@@ -1117,6 +1129,9 @@ class NightlyScheduler:
                 recovery["required_mib_by_gpu"] = required_mib
                 store.save(pair_id, "preparing", report, recovery)
             baseline_token = NIGHTLY_BASELINE_CONFIG.set(recovery["vllm_config"])
+            # Measured baselines include settings reported by the running engine.
+            # Capture those settings before any trial reconfigures the lane.
+            baseline_serving = lane_serving_configuration(lane)
             measured_config = recovery["vllm_config"]
             while True:
                 schedule = self._check_window(pair_id)
@@ -1149,6 +1164,7 @@ class NightlyScheduler:
                     can_adopt=can_adopt,
                     trial_limit=min(TRIALS_PER_ROUND, remaining),
                     expected_vllm=lane["lane_config"].get("vllm_config") or {},
+                    baseline_serving=baseline_serving,
                 )
                 if state != "completed":
                     break
