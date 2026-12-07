@@ -5571,3 +5571,111 @@ async def test_a_refused_node_settings_request_raises(tmp_path, monkeypatch, met
 
     with pytest.raises(RuntimeError, match="HTTP 500"):
         await getattr(_central_client(tmp_path), method)(*args)
+
+
+def _drift_client(tmp_path, monkeypatch, candidates):
+    from logos_worker_node import config as _wcfg
+    from logos_worker_node.hf_model_info import HfModelMetadata
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    monkeypatch.setattr("logos_worker_node.profile_fingerprint.cached_vllm_version", lambda _binary: "0.33.0")
+    monkeypatch.setattr(
+        "logos_worker_node.hf_model_info.fetch_hf_model_metadata",
+        lambda *a, **k: HfModelMetadata(
+            weight_bytes=108 * 1024**3,
+            architectures=["NewForCausalLM"],
+            host_table_candidates=candidates,
+            source="hf",
+        ),
+    )
+    app = _make_app_for_calibration(tmp_path)
+    cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[])
+    return LogosBridgeClient(app, cfg)
+
+
+@pytest.mark.asyncio
+async def test_calibration_learns_the_tensor_group_that_explains_a_weight_drift(tmp_path, monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    client = _drift_client(tmp_path, monkeypatch, [{"fragment": ".ngram_embedding.", "bytes": 38 * 1024**3}])
+    plan = {"_hf_weight_bytes": 108 * 1024**3}
+    result = SimpleNamespace(base_residency_mb=70_000.0 + 2048.0, kv_cache_sent_mb=2048.0)
+
+    with caplog.at_level("INFO"):
+        await client._check_weight_drift("org/new", plan, result)  # noqa: SLF001
+
+    assert ".ngram_embedding." in caplog.text and "Learned host-resident" in caplog.text
+    rules = json.loads((tmp_path / "learned_host_tables.json").read_text())["rules"]
+    assert rules["NewForCausalLM"]["fragment"] == ".ngram_embedding."
+
+
+@pytest.mark.asyncio
+async def test_calibration_learns_nothing_when_the_estimate_matches_or_no_group_explains_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    client = _drift_client(tmp_path, monkeypatch, [{"fragment": ".other.", "bytes": 5 * 1024**3}])
+    plan = {"_hf_weight_bytes": 108 * 1024**3}
+
+    await client._check_weight_drift(  # noqa: SLF001
+        "org/new", plan, SimpleNamespace(base_residency_mb=70_000.0, kv_cache_sent_mb=0.0)
+    )
+    await client._check_weight_drift(  # noqa: SLF001
+        "org/new", plan, SimpleNamespace(base_residency_mb=108 * 1024.0, kv_cache_sent_mb=0.0)
+    )
+    await client._check_weight_drift(  # noqa: SLF001
+        "org/new", {}, SimpleNamespace(base_residency_mb=1.0, kv_cache_sent_mb=0.0)
+    )
+
+    assert not (tmp_path / "learned_host_tables.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_precheck_lets_a_vram_verdict_pass_when_an_admin_overrides_it(tmp_path, monkeypatch):
+    from logos_worker_node import config as _wcfg
+    from logos_worker_node.hf_model_info import HfModelMetadata
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    app = _make_app_for_calibration(tmp_path)
+    cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[])
+    client = LogosBridgeClient(app, cfg)
+    monkeypatch.setattr(
+        "logos_worker_node.hf_model_info.fetch_hf_model_metadata",
+        lambda *a, **k: HfModelMetadata(weight_bytes=400 * 1024**3, kv_per_token_bytes=81920, source="hf"),
+    )
+    monkeypatch.setattr(
+        "logos_worker_node.calibration.query_gpu_vram",
+        lambda *a, **k: {i: {"total_mb": 97887.0, "used_mb": 0.0, "free_mb": 97887.0} for i in range(2)},
+    )
+
+    refused = await client._run_hf_compatibility_precheck("org/big")  # noqa: SLF001
+    assert refused["unsupported_reason"] == "insufficient-vram-for-weights"
+    assert app.state.model_profiles.get_profile("org/big").calibration_unsupported
+
+    app.state.model_profiles.mark_calibration_unsupported("org/big", False, None)
+    allowed = await client._run_hf_compatibility_precheck("org/big", ignore_vram_reject=True)  # noqa: SLF001
+
+    assert allowed["unsupported_reason"] is None
+    assert allowed["weight_bytes"] == 400 * 1024**3
+    assert not app.state.model_profiles.get_profile("org/big").calibration_unsupported
+
+
+@pytest.mark.asyncio
+async def test_calibration_session_ignores_a_vram_override_for_other_models(tmp_path, monkeypatch):
+    client = LogosBridgeClient(
+        _make_app_for_calibration(tmp_path),
+        LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[]),
+    )
+
+    async def _no_run(session):
+        return None
+
+    monkeypatch.setattr(client, "_run_calibration_session", _no_run)
+    monkeypatch.setattr("logos_worker_node.node_health.evaluate_node_health", lambda: SimpleNamespace(healthy=True))
+
+    await client._handle_start_calibration_session(  # noqa: SLF001
+        {"models": ["org/a"], "ignore_vram_precheck": ["org/a", "org/b"]}
+    )
+
+    session = client._active_calibration_session  # noqa: SLF001
+    await session.task
+    assert session.ignore_vram_precheck == frozenset({"org/a"})

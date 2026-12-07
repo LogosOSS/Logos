@@ -1110,6 +1110,76 @@ describe('NodeModel', () => {
 
         expect(root.querySelector('[role="alert"].banner--err')!.textContent).toContain('The calibration could not be retried.');
       });
+
+      describe('calibrating anyway', () => {
+        const tooBig = (extra: Record<string, unknown> = {}) =>
+          unsupported({
+            calibration: { status: 'unsupported', reason: 'insufficient-vram-for-weights', results: [] },
+            ...extra,
+          });
+        const anyway = (root: HTMLElement): HTMLButtonElement | undefined =>
+          Array.from(root.querySelectorAll<HTMLButtonElement>('.banner--err button')).find((b) =>
+            b.textContent?.includes('Calibrate anyway'),
+          );
+
+        it('is offered only when the worker judged the model too big by the size estimate', async () => {
+          service['getNodeInsights'].mockResolvedValue(tooBig());
+          let root = await create();
+          expect(anyway(root)).toBeDefined();
+          expect(anyway(root)!.disabled).toBe(false);
+
+          TestBed.resetTestingModule();
+          service['getNodeInsights'].mockResolvedValue(unsupported());
+          root = await create();
+          expect(anyway(root)).toBeUndefined();
+          expect(retry(root)).toBeDefined();
+        });
+
+        it('is switched off while the worker is offline', async () => {
+          service['getNodeInsights'].mockResolvedValue({ ...tooBig(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+          const root = await create();
+
+          expect(anyway(root)!.disabled).toBe(true);
+          expect(anyway(root)!.getAttribute('title')).toContain('must be online');
+        });
+
+        it('asks first, then sends the request that ignores the verdict', async () => {
+          service['getNodeInsights'].mockResolvedValue(tooBig());
+          const root = await create();
+
+          anyway(root)!.click();
+          fixture.detectChanges();
+          expect(fixture.componentInstance.anywayAsk()).toBe(true);
+          expect(service['retryCalibration']).not.toHaveBeenCalled();
+
+          await fixture.componentInstance.calibrateAnyway();
+          await settle();
+
+          expect(fixture.componentInstance.anywayAsk()).toBe(false);
+          expect(service['retryCalibration']).toHaveBeenCalledWith(4, 'org/a', true);
+        });
+
+        it('does nothing for a verdict that is not about the size estimate', async () => {
+          service['getNodeInsights'].mockResolvedValue(unsupported());
+          await create();
+
+          await fixture.componentInstance.calibrateAnyway();
+
+          expect(service['retryCalibration']).not.toHaveBeenCalled();
+        });
+
+        it('shows the refusal of the server', async () => {
+          service['getNodeInsights'].mockResolvedValue(tooBig());
+          const root = await create();
+          service['retryCalibration'].mockRejectedValue({ status: 409, error: { error: 'nothing to ignore' } });
+
+          await fixture.componentInstance.calibrateAnyway();
+          await settle();
+
+          const banner = root.querySelector('[role="alert"].banner--err')!.textContent!;
+          expect(banner).toContain('nothing to ignore');
+        });
+      });
     });
 
     it('offers it again for an outdated calibration and says why', async () => {

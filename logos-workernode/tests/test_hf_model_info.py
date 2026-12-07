@@ -294,7 +294,9 @@ def test_fetch_hf_model_metadata_success(tmp_path):
     assert meta.quantization_method == "awq"
 
 
-def _fetch_with_checkpoint(tmp_path, config: dict, weight_map: dict, shard_sizes: dict) -> HfModelMetadata:
+def _fetch_with_checkpoint(
+    tmp_path, config: dict, weight_map: dict, shard_sizes: dict, learned=None
+) -> HfModelMetadata:
     index_path = tmp_path / "model.safetensors.index.json"
     index_path.write_text(json.dumps({"metadata": {"total_size": sum(shard_sizes.values())}, "weight_map": weight_map}))
     config_path = tmp_path / "config.json"
@@ -313,7 +315,7 @@ def _fetch_with_checkpoint(tmp_path, config: dict, weight_map: dict, shard_sizes
         patch("huggingface_hub.HfApi", return_value=fake_api),
         patch("huggingface_hub.hf_hub_download", side_effect=_fake_download),
     ):
-        return fetch_hf_model_metadata("org/model", token=None)
+        return fetch_hf_model_metadata("org/model", token=None, learned=learned)
 
 
 _PLE_TABLE = "model.language_model.layers.{}.ple.ple_embedding.ngram_embedding.shard_0.weight"
@@ -773,46 +775,37 @@ def test_min_feasible_tp_kv_replication_does_not_over_shrink_past_head_count():
     )
 
 
-def test_shipped_host_table_rules_cover_qwen4():
-    from logos_worker_node.hf_model_info import _HOST_TABLE_ARCHITECTURES
-
-    assert _HOST_TABLE_ARCHITECTURES["Qwen4MoeForConditionalGeneration"] == ("ple_layer_ids", ".ple_embedding.")
+_MANY_GPU_TENSORS = {f"model.layers.0.mlp.experts.{i}.weight": "model-00003-of-00003.safetensors" for i in range(30)}
 
 
-def test_host_table_rules_load_from_a_data_file(tmp_path):
-    from logos_worker_node.hf_model_info import _load_host_table_rules
+def test_fetch_hf_model_metadata_lists_the_shard_filling_tensor_groups(tmp_path):
+    config = {"architectures": ["SomeOtherForCausalLM"], "text_config": {"ple_layer_ids": [2]}}
+    meta = _fetch_with_checkpoint(tmp_path, config, {**_PLE_WEIGHT_MAP, **_MANY_GPU_TENSORS}, _PLE_SHARD_SIZES)
 
-    path = tmp_path / "rules.json"
-    path.write_text(
-        json.dumps({"rules": [{"architectures": ["AForCausalLM", "B"], "layer_field": "f", "tensor_fragment": ".t."}]})
-    )
-
-    assert _load_host_table_rules(path) == {"AForCausalLM": ("f", ".t."), "B": ("f", ".t.")}
+    assert meta.host_resident_bytes is None
+    assert meta.host_table_candidates == [{"fragment": ".ngram_embedding.", "bytes": 38_000_000_000}]
 
 
-@pytest.mark.parametrize("content", ["not json", '{"rules": [{"architectures": ["A"]}]}', "{}"])
-def test_malformed_host_table_rules_leave_the_estimate_unreduced(tmp_path, content):
-    from logos_worker_node.hf_model_info import _load_host_table_rules
+def test_fetch_hf_model_metadata_applies_a_learned_rule_to_an_unknown_architecture(tmp_path):
+    from logos_worker_node.host_resident_tables import LearnedHostTables
 
-    path = tmp_path / "rules.json"
-    path.write_text(content)
+    learned = LearnedHostTables(tmp_path / "state", lambda: "1")
+    learned.learn(["SomeOtherForCausalLM"], ".ngram_embedding.")
+    config = {"architectures": ["SomeOtherForCausalLM"]}
+    meta = _fetch_with_checkpoint(tmp_path, config, _PLE_WEIGHT_MAP, _PLE_SHARD_SIZES, learned=learned)
 
-    assert _load_host_table_rules(path) == {}
-    assert _load_host_table_rules(tmp_path / "missing.json") == {}
-
-
-def test_drift_message_flags_an_estimate_far_above_the_measured_footprint():
-    from logos_worker_node.hf_model_info import weight_estimate_drift_message
-
-    msg = weight_estimate_drift_message("org/m", 108_382, 79_000)
-    assert msg is not None and "host_resident_tables.json" in msg
+    assert meta.host_resident_bytes == 38_000_000_000
+    assert meta.device_weight_bytes == 70_000_000_000
 
 
-@pytest.mark.parametrize(
-    ("estimated", "measured"),
-    [(70_000, 79_000), (80_000, 79_000), (6_000, 3_000), (108_000, 0), (0, 5_000)],
-)
-def test_drift_message_stays_quiet_for_estimates_that_match_or_are_small(estimated, measured):
-    from logos_worker_node.hf_model_info import weight_estimate_drift_message
+def test_cache_discard_makes_the_next_lookup_fetch_again(tmp_path):
+    from logos_worker_node.hf_model_info import HfModelInfoCache, HfModelMetadata
 
-    assert weight_estimate_drift_message("org/m", estimated, measured) is None
+    cache = HfModelInfoCache(tmp_path)
+    cache.put("org/m", HfModelMetadata(weight_bytes=1, source="hf"))
+    cache.put("org/m@abc", HfModelMetadata(weight_bytes=2, source="hf"))
+
+    cache.discard("org/m", "abc")
+
+    assert cache.get("org/m@abc") is None
+    assert HfModelInfoCache(tmp_path).get("org/m").weight_bytes == 1

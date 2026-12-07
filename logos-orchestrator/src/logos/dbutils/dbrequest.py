@@ -303,6 +303,9 @@ class InternalCalibrateRequest(BaseModel):
 class InternalRetryCalibrationRequest(BaseModel):
     provider_id: int
     model: str
+    # Calibrate although the node judged the model too big for its GPUs by
+    # the HF size estimate; only valid for such a verdict.
+    ignore_vram_precheck: bool = False
 
 
 class InternalNodeConfigRequest(BaseModel):

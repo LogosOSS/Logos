@@ -256,3 +256,53 @@ async def test_retry_of_a_model_too_large_for_the_node_starts_nothing(monkeypatc
     assert "needs more memory" in result["message"]
     assert result["verdict_cleared"] is True
     registry.send_command.assert_not_called()
+
+
+def _snapshot_with_reason(reason):
+    return {
+        "first_status_received": True,
+        "configured_models": ["org/a"],
+        "runtime": {
+            "model_profiles": {"org/a": {"calibration_unsupported": True, "calibration_unsupported_reason": reason}}
+        },
+    }
+
+
+def _retry_ignoring_vram():
+    return internal_mod.internal_logosnode_retry_calibration(
+        InternalRetryCalibrationRequest(provider_id=1, model="org/a", ignore_vram_precheck=True), _request()
+    )
+
+
+@pytest.mark.asyncio
+async def test_retry_can_ignore_a_vram_verdict_and_tells_the_worker_which_model(monkeypatch):
+    registry, cleared, _ = _retry_node(monkeypatch, snap=_snapshot_with_reason("insufficient-vram-for-weights"))
+
+    result = await _retry_ignoring_vram()
+
+    assert cleared == [(1, "org/a")]
+    assert result["models"] == ["org/a"]
+    params = registry.send_command.call_args.kwargs["params"]
+    assert params["models"] == ["org/a"] and params["ignore_vram_precheck"] == ["org/a"]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_retry_never_asks_the_worker_to_ignore_the_vram_verdict(monkeypatch):
+    registry, _, _ = _retry_node(monkeypatch, snap=_snapshot_with_reason("insufficient-vram-for-weights"))
+
+    await _retry()
+
+    assert "ignore_vram_precheck" not in registry.send_command.call_args.kwargs["params"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["unsupported-architecture", None])
+async def test_ignoring_a_verdict_that_is_not_about_vram_clears_and_starts_nothing(monkeypatch, reason):
+    registry, cleared, push = _retry_node(monkeypatch, snap=_snapshot_with_reason(reason))
+
+    response = await _retry_ignoring_vram()
+
+    assert response.status_code == 409
+    assert cleared == []
+    push.assert_not_awaited()
+    registry.send_command.assert_not_called()
