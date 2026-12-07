@@ -74,7 +74,8 @@ export class DeploymentDetail implements OnInit {
   steps = computed(() => this.plan()?.step_details ?? []);
   /** The container log of the first node that failed. Nodes that did not fail have none. */
   logStep = computed<DeploymentStep | null>(() => this.steps().find((s) => !!s.failure_logs) ?? null);
-  canAbandon = computed(() => this.plan()?.status === 'running');
+  /** The web service decides it: the plan runs, and this user started it or is a Logos admin. */
+  canAbandon = computed(() => !!this.plan()?.can_abandon);
   /** "6m 12s", or "3h 4m" for a long one. A running deployment counts up. */
   duration = computed(() => {
     const plan = this.plan();

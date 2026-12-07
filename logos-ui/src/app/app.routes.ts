@@ -3,6 +3,7 @@ import { authGuard } from './core/auth/guards/auth.guard';
 import { roleGuard } from './core/auth/guards/role.guard';
 import { hasKeysGuard } from './core/auth/guards/has-keys.guard';
 import { hasTeamGuard } from './core/auth/guards/has-team.guard';
+import { canDeployGuard } from './core/auth/guards/can-deploy.guard';
 import { ALL_ROLES } from './shared/constants/roles';
 
 export const routes: Routes = [
@@ -33,8 +34,9 @@ export const routes: Routes = [
       { path: 'providers',      title: 'Providers · Logos',        data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/providers/providers').then(m => m.Providers) },
       { path: 'providers/:providerId/models', title: 'Model · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/providers/node-model/node-model').then(m => m.NodeModel) },
       { path: 'providers/:providerId/node-settings', title: 'Node settings · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/providers/node-settings/node-settings').then(m => m.NodeSettingsPage) },
-      { path: 'deployments',    title: 'Deployments · Logos',      data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/deployments/deployments').then(m => m.Deployments) },
-      { path: 'deployments/:id', title: 'Deployment · Logos',     data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/deployments/deployment-detail').then(m => m.DeploymentDetail) },
+      // Logos admins, and on a Logos without protection also app admins and app developers (see canDeployGuard).
+      { path: 'deployments',    title: 'Deployments · Logos',      canActivate: [canDeployGuard], loadComponent: () => import('./features/deployments/deployments').then(m => m.Deployments) },
+      { path: 'deployments/:id', title: 'Deployment · Logos',     canActivate: [canDeployGuard], loadComponent: () => import('./features/deployments/deployment-detail').then(m => m.DeploymentDetail) },
       { path: 'billing',        title: 'Billing · Logos',          data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/billing/billing').then(m => m.Billing) },
       { path: 'user-management', title: 'Users · Logos',           data: { roles: ['logos_admin', 'app_admin'] },   canActivate: [roleGuard], loadComponent: () => import('./features/user-management/user-management').then(m => m.UserManagement) },
       { path: 'team-management', title: 'Teams · Logos',           data: { roles: ['logos_admin', 'app_admin'] },   canActivate: [roleGuard], loadComponent: () => import('./features/team-management/team-management').then(m => m.TeamManagement) },

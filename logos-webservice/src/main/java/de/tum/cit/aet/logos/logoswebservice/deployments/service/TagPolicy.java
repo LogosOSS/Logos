@@ -30,7 +30,7 @@ public class TagPolicy {
         this.restricted = Pattern.compile(properties.restrictedTagPattern());
     }
 
-    /** @throws IllegalArgumentException with a message for the admin if the tag is not allowed */
+    /** @throws IllegalArgumentException with a message for the user if the tag is not allowed */
     public void check(String tag) {
         if (tag == null || !DOCKER_TAG.matcher(tag).matches()) {
             throw new IllegalArgumentException("The tag is not a Docker image tag.");

@@ -454,8 +454,9 @@ For all limits, see the README of the node manager.
 
 ## Deployments from Logos
 
-The page **Deployments** lets a Logos admin deploy Logos from Logos itself. A
-program on each host, the *deployer*, takes the orders. The deployer is the node
+The page **Deployments** deploys Logos from Logos itself (see
+[Who can deploy](#who-can-deploy)). A program on each host, the *deployer*,
+takes the orders. The deployer is the node
 manager. Logos never calls a host. The deployer asks Logos for orders and tells
 Logos how they go.
 
@@ -489,13 +490,37 @@ does nothing until you set up a deployer.
 Each environment has its own Logos, and a Logos deploys only itself. The hosts of
 an environment obey the Logos of that environment and no other.
 
-* An admin on Prod can deploy Prod only.
-* An admin on Dev can deploy Dev only.
-* An admin on Test can deploy Test only.
+* The Logos on Prod deploys Prod only.
+* The Logos on Dev deploys Dev only.
+* The Logos on Test deploys Test only.
 
-Dev and Test cannot deploy Prod, because no Prod host obeys them. An admin on
-Prod cannot deploy Dev or Test. To deploy Dev, use the page **Deployments** of
-the Logos on Dev.
+Dev and Test cannot deploy Prod, because no Prod host obeys them. Thus a person
+who can deploy on Dev cannot deploy Prod. The Logos on Prod cannot deploy Dev or
+Test. To deploy Dev, use the page **Deployments** of the Logos on Dev.
+
+### Who can deploy
+
+A Logos Admin can deploy on each Logos. On a Logos that is not protected, App
+Admins and App Developers can also deploy. Dev and Test are not protected. Prod
+is protected. Thus, only Logos Admins can deploy on Prod. The variable
+`LOGOS_DEPLOYMENTS_PROTECTED` sets the protection.
+
+| Action on the page **Deployments** | Logos Admin | App Admin or App Developer on Dev or Test |
+|---|---|---|
+| See the current deployment, the history and the deployers | Yes | Yes |
+| Start a deployment | Yes | Yes |
+| Abandon a deployment | Yes, each deployment | Only a deployment that this person started |
+| Add or remove a deployer, or give it a new key | Yes | No |
+
+A deployment records the name of the person who started it. The
+[Audit Log](roles/logos-admin.md#audit-log) shows this name. When a step of a
+deployment ends, Logos sends a notification to the Logos Admins and to the person
+who started the deployment.
+
+CAUTION: Logos gives each new user the role App Developer. Thus each person who
+can sign in to Dev or Test can deploy there. A deployment of a bad build can
+stop the environment. Before you remove the protection, look at the users on the
+page **Users** of the environment.
 
 ### Install the deployers
 
@@ -506,7 +531,8 @@ and a worker host need different steps, because a worker needs no key of its own
    the GitHub environment of the core host. Do not set it on Prod. A protected
    Logos asks for a confirmation in a dialog. It accepts only builds of `main`
    and release versions such as `1.0.2`. Every Logos is protected unless you set
-   the variable.
+   the variable. On a Logos that is not protected, App Admins and App Developers
+   can also deploy (see [Who can deploy](#who-can-deploy)).
 2. Make sure that the core of the environment runs a version of Logos that has the
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
    environment, for example **Logos - Deploy to Dev**. The page shows no deployer
@@ -534,7 +560,7 @@ made for the core host. Do not give a host a key of another environment.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
+| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Only Logos Admins can deploy on it. Set it to `false` on Dev and Test. Then App Admins and App Developers can also deploy. |
 | `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
 | `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
@@ -657,7 +683,8 @@ host can be off. A report can be lost. Two rules end such a deployment:
   ends this way, the workers do not start. After a long stop of Logos, Logos
   closes an old plan before it looks at the first report. Then an old plan cannot
   release the workers.
-* **Abandon.** An admin clicks **Abandon**. Steps that did not start never will.
+* **Abandon.** The person who started the deployment, or a Logos Admin, clicks
+  **Abandon deployment**. Steps that did not start never will.
   Logos cannot take back an order that a deployer already fetched. That deployer
   finishes its deployment. A host that was replaced stays replaced.
 
@@ -672,7 +699,7 @@ its real result later. The page then shows the real result.
   old key stops working at once.
 * A worker deployer has no key of its own. It uses the worker key of its
   provider, `LOGOS_API_KEY`: the key that the worker also uses with the
-  orchestrator. Logos stores this key as plain text, and each Logos admin can read
+  orchestrator. Logos stores this key as plain text, and each Logos Admin can read
   it on the page **Providers**. To change it, change the key of the provider and
   `LOGOS_API_KEY` in the `.env` file of the worker.
 * A key lets a host fetch its own orders and report for itself. It cannot place
@@ -748,7 +775,7 @@ a new build. A slot that is only in the `.env` file has no effect.
 
 A token lets an environment read the list of deployments and nothing else. The
 list has these data for each deployment: the number, the image tag, the status,
-the times, the name of the admin who started it, and the first line of the
+the times, the name of the person who started it, and the first line of the
 message of a failed step. A token gives no access to a user, a team, an API key
 or a model.
 
@@ -776,7 +803,7 @@ The copies have these limits:
 * If you remove an environment from the settings, its copies stay in the Audit
   Log under its host name. The list **Other environments** then shows
   **No longer set** for it.
-* The Audit Log lists the deployments that an admin started on the page
+* The Audit Log lists the deployments that a person started on the page
   **Deployments**. It does not list other changes of a host.
 
 ## Nightly Benchmarks
@@ -791,7 +818,7 @@ Deploy the webservice before the orchestrator so the database schema is ready fo
 Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
-Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
+Automatic calibration and all enabled pairs share one window. Logos Admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.

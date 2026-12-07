@@ -25,6 +25,12 @@ Enter the Hugging Face repository name, select your team, and select **Vote for 
 
 ![Models page](/img/roles/app-admin-models.png)
 
+## Deployments
+
+On Dev and Test, App Admins can deploy Logos. App Admins have the same rights
+on the page **Deployments** as App Developers. See
+[App Developer → Deployments](app-developer.md#deployments).
+
 ## Users
 
 This page shows the users of the deployment, with their role, teams and

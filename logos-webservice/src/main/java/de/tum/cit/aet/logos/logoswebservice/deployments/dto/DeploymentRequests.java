@@ -1,6 +1,6 @@
 package de.tum.cit.aet.logos.logoswebservice.deployments.dto;
 
-/** The bodies of the admin requests. */
+/** The bodies of the requests of the Deployments page. */
 public final class DeploymentRequests {
 
     private DeploymentRequests() {

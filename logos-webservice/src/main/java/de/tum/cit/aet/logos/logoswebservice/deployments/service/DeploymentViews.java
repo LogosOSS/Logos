@@ -28,15 +28,17 @@ public class DeploymentViews {
         this.properties = properties;
     }
 
-    public PlanDTO brief(DeploymentPlan plan, List<DeploymentStep> steps) {
-        return plan(plan, steps, false);
+    /** A history row. {@code canAbandon} says whether the user who asks may abandon the plan now. */
+    public PlanDTO brief(DeploymentPlan plan, List<DeploymentStep> steps, boolean canAbandon) {
+        return plan(plan, steps, canAbandon, false);
     }
 
-    public PlanDTO detail(DeploymentPlan plan, List<DeploymentStep> steps) {
-        return plan(plan, steps, true);
+    /** A plan with the full steps. {@code canAbandon} says whether the user who asks may abandon the plan now. */
+    public PlanDTO detail(DeploymentPlan plan, List<DeploymentStep> steps, boolean canAbandon) {
+        return plan(plan, steps, canAbandon, true);
     }
 
-    private PlanDTO plan(DeploymentPlan plan, List<DeploymentStep> steps, boolean detail) {
+    private PlanDTO plan(DeploymentPlan plan, List<DeploymentStep> steps, boolean canAbandon, boolean detail) {
         List<DeploymentStep> ordered = steps.stream()
             .sorted(java.util.Comparator.comparingInt(DeploymentStep::getPosition).thenComparing(DeploymentStep::getDeployerName))
             .toList();
@@ -51,6 +53,7 @@ public class DeploymentViews {
             plan.getCreatedAt(),
             plan.getFinishedAt(),
             plan.getLastActivityAt(),
+            canAbandon,
             ordered.stream()
                 .map(step -> new PlanDTO.StepBrief(step.getDeployerName(), step.getKind().name(), step.getStatus().name()))
                 .toList(),

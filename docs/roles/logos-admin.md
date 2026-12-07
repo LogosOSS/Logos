@@ -771,11 +771,13 @@ You can save the settings if the worker is offline. The worker applies them when
 
 ## Deployments
 
-The page **Deployments** deploys Logos from Logos. It is for Logos admins only. A
-deployer on each host takes the orders. A Logos deploys only itself: use the page
-of Prod to deploy Prod, the page of Dev to deploy Dev, and the page of Test to
-deploy Test. See [Deployments from Logos](../deployment.md#deployments-from-logos)
-to install the deployers.
+The page **Deployments** deploys Logos from Logos. On Prod, only Logos Admins can
+use it. On Dev and Test, App Admins and App Developers can also deploy (see
+[Who can deploy](../deployment.md#who-can-deploy)). A deployer on each host takes
+the orders. A Logos deploys only itself: use the page of Prod to deploy Prod, the
+page of Dev to deploy Dev, and the page of Test to deploy Test. See
+[Deployments from Logos](../deployment.md#deployments-from-logos) to install the
+deployers.
 
 If no deployer is set up, the page says so, and the button **Deploy** is off.
 
@@ -788,8 +790,9 @@ The page has these parts:
   is *Waiting for the core*, *Waiting for the deployer*, *Running*,
   *Succeeded*, *Unchanged*, *Rolled back*, *Failed* or *Not started*. Click
   **View details** to open the page of the deployment. Click **Abandon deployment**
-  to stop the next steps of a deployment that this Logos started. Without a
-  running deployment, the part shows the last one.
+  to stop the next steps of a deployment that this Logos started. A Logos Admin
+  can abandon each deployment. Another person can abandon only a deployment that
+  this person started. Without a running deployment, the part shows the last one.
 * **New deployment.** Choose a build, or enter an image tag, and click
   **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
   dialog asks you to confirm: click **Deploy** in the dialog to start, or
@@ -805,6 +808,8 @@ The page has these parts:
 * **Deployers.** The deployers of this Logos, when each was seen, and its
   version. A GPU worker appears in this list when its node manager asks Logos for
   orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
+  Only Logos Admins can add or remove a deployer, or give it a new key. The other
+  roles see the list only.
 
 ### Start a deployment
 
@@ -986,8 +991,8 @@ The newest event is first.
 
 * **Permission changes.** A grant or a removal of a model, provider or alias for a team or an API key.
   Each entry shows the action, time, recorded names, IDs, actor and cause.
-* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments).
-  Each entry shows the number, start time, environment, image tag, admin and result.
+* **Deployments.** A deployment that a person started on the page [Deployments](#deployments).
+  Each entry shows the number, start time, environment, image tag, actor and result.
 
 If this environment reads other environments, the log also lists their deployments.
 See [Deployments of other environments](#deployments-of-other-environments).
@@ -1013,7 +1018,7 @@ The URL keeps the filters when you share or bookmark the page.
 
 ### Deployments in the log
 
-Logos adds a deployment to the log when an admin clicks **Deploy**.
+Logos adds a deployment to the log when a person clicks **Deploy**.
 A deployment entry has these parts:
 
 | Column | Content |
@@ -1021,7 +1026,7 @@ A deployment entry has these parts:
 | **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
 | **WHERE** | The name of the environment that ran the deployment, for example **Prod**, and under it its host name, for example `logos-docs.example.org`. If the settings give the environment no name, the column shows only the host name. |
 | **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
-| **ACTOR** | The name of the Logos Admin who started the deployment. |
+| **ACTOR** | The name of the person who started the deployment. On Dev and Test, this can also be an App Admin or an App Developer. |
 | **CAUSE / OUTCOME** | The outcome: **Succeeded**, **Failed** or **Rolled back**. A deployment that has not ended shows **No outcome yet**. A deployment that did not succeed has more lines. |
 
 The line under the image tag has one of these values:
@@ -1037,7 +1042,7 @@ A tag of any other form has no line.
 
 If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
 
-1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
+1. **Abandoned by** and the name of the person, if a person abandoned the deployment.
 2. What failed and where, for example **Image pull failed · Docs core host**.
    The second part is the name of the deployer that reported the failure.
 3. The first line of what that deployer said.
@@ -1064,7 +1069,7 @@ The first part of line 2 has one of these values:
 
 The log has these limits:
 
-* The log lists only deployments that an admin started on the page **Deployments**.
+* The log lists only deployments that a person started on the page **Deployments**.
   A GitHub workflow or the command `node-manager deploy` does not add an entry.
 * The host name comes from the setting `LOGOS_DOMAIN` of the environment that started the deployment.
   A deployment from an older version has no host name.
@@ -1084,7 +1089,7 @@ Prod reads each other environment every minute and keeps a copy of each deployme
 A copy has the same columns as a deployment of this environment:
 
 * **WHERE** shows the name that the settings of this environment give the other environment, for example **Dev**, and its host name.
-* **ACTOR** shows the name of the admin who started the deployment in that environment.
+* **ACTOR** shows the name of the person who started the deployment in that environment.
 * The number of a copy has an arrow icon.
   Select the number to open the page of the deployment in the other environment in a new tab.
   The other environment can ask you to sign in.

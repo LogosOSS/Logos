@@ -72,6 +72,8 @@ export interface DeploymentPlan {
   created_at: string;
   finished_at: string | null;
   last_activity_at: string;
+  /** The plan runs, and the signed-in user started it or is a Logos admin. The web service decides it. */
+  can_abandon: boolean;
   /** One dot per deployer, for the history. */
   steps: StepBrief[];
   /** The full steps. Only the detail view of a plan has them. */

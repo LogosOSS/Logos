@@ -89,8 +89,8 @@ public final class AuditEvents {
      *
      * <p>If the deployment did not succeed, {@code failure} is the kind of failure that the deployer reported (such as
      * {@code pull_failed}), {@code failedDeployer} the deployer that reported it and {@code failureMessage} the first
-     * line of what it said. All three are null if no step failed, which is also the case for a plan that an admin
-     * abandoned before a step failed: {@code abandonedBy} names the admin then.
+     * line of what it said. All three are null if no step failed, which is also the case for a plan that a person
+     * abandoned before a step failed: {@code abandonedBy} names that person then.
      *
      * <p>{@code link} is the address of the page of the deployment in the other environment. A deployment of this
      * environment has none.

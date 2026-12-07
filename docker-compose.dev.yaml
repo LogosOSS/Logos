@@ -415,9 +415,10 @@ services:
       KEYCLOAK_SYNC_CLIENT_ID: "${KEYCLOAK_SYNC_CLIENT_ID:-logos-sync}"
       KEYCLOAK_SYNC_CLIENT_SECRET: "${KEYCLOAK_SYNC_CLIENT_SECRET:-}"
       # Deployments from Logos. A Logos deploys only itself. A protected Logos (the default) asks for a confirmation in
-      # a dialog and accepts only builds of main and release versions such as 1.0.2. Set LOGOS_DEPLOYMENTS_PROTECTED
-      # to false on Dev and Test. LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the
-      # list of builds. See docs/deployment.md#deployments-from-logos.
+      # a dialog, accepts only builds of main and release versions such as 1.0.2, and lets only Logos admins deploy.
+      # Set LOGOS_DEPLOYMENTS_PROTECTED to false on Dev and Test: there, app admins and app developers deploy too.
+      # LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the list of builds. See
+      # docs/deployment.md#deployments-from-logos.
       LOGOS_DEPLOYMENTS_PROTECTED: "${LOGOS_DEPLOYMENTS_PROTECTED:-true}"
       LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"

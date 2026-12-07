@@ -71,6 +71,24 @@ Enter the Hugging Face repository name, select your team, and select **Vote for 
 
 ![Models page](/img/roles/app-developer-models.png)
 
+## Deployments
+
+On Dev and Test, App Developers and App Admins can deploy Logos. There, the
+sidebar shows **Deployments**. On Prod, only Logos Admins can deploy, and the
+sidebar does not show the page.
+
+* Start a deployment and follow it on the page.
+* Abandon a deployment that you started. A Logos Admin can abandon each
+  deployment.
+* When a step of your deployment ends, Logos sends you a notification.
+* Only Logos Admins can add or remove a deployer. You see the list of the
+  deployers only.
+
+The page has the same parts as for a Logos Admin, but the part **Deployers** has
+no buttons. For the parts and the procedure, see
+[Logos Admin → Deployments](logos-admin.md#deployments). For the rules, see
+[Who can deploy](../deployment.md#who-can-deploy).
+
 ## My Workspace
 
 This page is the own view of the developer. It shows the teams of the user and

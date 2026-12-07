@@ -129,6 +129,14 @@ Every request must include a valid `X-API-Key` header. `AuthInterceptor` looks u
 
 Roles (lowest to highest): `app_developer` → `app_admin` → `logos_admin`.
 
+The deployments API (`/deployments`) is for `logos_admin`. On a Logos with
+`logos.deployments.protect=false` (`LOGOS_DEPLOYMENTS_PROTECTED`, Dev and Test),
+`app_admin` and `app_developer` may also use the endpoints of the page: overview,
+builds, check, plans, start and abandon. The deployer endpoints and their keys
+stay `logos_admin`. `DeploymentAccess` holds the rule, and `GET /me` returns it as
+`can_deploy`. Each plan has `can_abandon`: it runs, and the caller started it or
+is a `logos_admin`.
+
 WebSocket connections authenticate via the same `X-API-Key` query parameter or header, handled by `WebSocketAuthInterceptor`.
 
 ## Schema changes (Liquibase)
@@ -270,7 +278,7 @@ environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
   `succeeded`, `failed` or `rolled_back`), `environment`, `environment_name`,
   `failure`, `failed_deployer`, `failure_message`, `abandoned_by`, `finished_at`
   and `link`.
-  The actor is the admin who started it, with the name that they had at the start;
+  The actor is the person who started it, with the name that they had at the start;
   it has no role. `commit` is the full hash that the tag names (`<hash>` and
   `pr-<number>-<hash>` tags) and `null` for a release or a moving tag. `build` has
   a `kind` and a `pull_request`: `main` for a commit hash, `pull_request` for
@@ -280,7 +288,7 @@ environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
   position that failed or was rolled back: the kind of failure that its deployer
   reported (or `timed_out`, which Logos sets for a deployer that went silent), the
   name of the deployer, and the first line of its message, cut to 200 characters.
-  They are `null` if no step failed. `abandoned_by` is the admin who abandoned the
+  They are `null` if no step failed. `abandoned_by` is the person who abandoned the
   plan. `link` is the page of the deployment in the other environment, for a copy
   only. The `id` of a copy is the plan ID in the other environment, and
   `environment` is its host name. `environment_name` is the name that the
@@ -293,7 +301,7 @@ environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
 ### Deployments in the log
 
 `POST /api/deployments/plans` writes the plan that the log lists. The plan keeps
-the name and the ID of the admin who started it. `environment` is the host name of
+the name and the ID of the person who started it. `environment` is the host name of
 this environment, read from `logos.deployments.environment` (`LOGOS_DOMAIN` in
 the compose files). An environment deploys only itself, so one log holds one
 value. Plans

@@ -18,7 +18,7 @@ function searchText(build: Build): string {
 }
 
 /**
- * The field of a new deployment: a list of published builds that filters as the admin types, and the freedom to type
+ * The field of a new deployment: a list of published builds that filters as the user types, and the freedom to type
  * any other tag. The list is drawn in the page, below the field, so it moves with the field when the page scrolls.
  */
 @Component({
@@ -41,7 +41,7 @@ export class BuildPicker {
   readonly refresh = output<void>();
 
   readonly open = signal(false);
-  /** What the admin typed since the list opened; empty shows every build. */
+  /** What the user typed since the list opened; empty shows every build. */
   private readonly query = signal('');
   readonly activeIndex = signal(0);
   readonly matches = computed(() => {

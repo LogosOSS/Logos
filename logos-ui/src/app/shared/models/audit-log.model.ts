@@ -67,7 +67,7 @@ export interface DeploymentRecord {
   failed_deployer: string | null;
   /** The first line of what that deployer said. */
   failure_message: string | null;
-  /** The admin who abandoned the plan, if one did. */
+  /** The person who abandoned the plan, if one did. */
   abandoned_by: string | null;
   finished_at: string | null;
   /** The page of the deployment in the other environment, for a copy. A deployment of this environment has none. */

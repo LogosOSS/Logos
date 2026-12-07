@@ -17,6 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
+import de.tum.cit.aet.logos.logoswebservice.common.ForbiddenException;
 import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
 import de.tum.cit.aet.logos.logoswebservice.deployments.DeploymentProperties;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.OverviewDTO;
@@ -34,11 +35,11 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.User;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.UserRepository;
 
 /**
- * What an admin does with deployments: look at the deployers and the history, start a plan, abandon a plan. A Logos
- * deploys only itself.
+ * What a person who may deploy does with deployments (see {@link DeploymentAccess}): look at the deployers and the
+ * history, start a plan, abandon a plan. A Logos deploys only itself.
  *
  * <p>A plan is the core first, then all workers (see {@link PlanSequencer}). Only one plan may run: a second start is
- * refused, and a plan that is stuck ends by the silence limit or by an admin who abandons it.
+ * refused, and a plan that is stuck ends by the silence limit, or when its starter or a Logos admin abandons it.
  */
 @Service
 public class DeploymentService {
@@ -52,6 +53,7 @@ public class DeploymentService {
     private final DeployerService deployers;
     private final UserRepository users;
     private final DeploymentViews views;
+    private final DeploymentAccess access;
     private final TransactionTemplate transactions;
     private Clock clock = Clock.systemUTC();
 
@@ -63,6 +65,7 @@ public class DeploymentService {
             DeployerService deployers,
             UserRepository users,
             DeploymentViews views,
+            DeploymentAccess access,
             TransactionTemplate transactions) {
         this.properties = properties;
         this.checks = checks;
@@ -71,6 +74,7 @@ public class DeploymentService {
         this.deployers = deployers;
         this.users = users;
         this.views = views;
+        this.access = access;
         this.transactions = transactions;
     }
 
@@ -92,8 +96,9 @@ public class DeploymentService {
             blocked);
     }
 
+    /** The latest plans. Each says whether this user may abandon it now. */
     @Transactional(readOnly = true)
-    public List<PlanDTO> plans(int limit) {
+    public List<PlanDTO> plans(int limit, AuthContext auth) {
         List<DeploymentPlan> found = plans.findTop50ByOrderByCreatedAtDesc();
         List<DeploymentPlan> limited = found.subList(0, Math.min(found.size(), Math.max(1, Math.min(limit, MAX_LIST))));
         Map<UUID, List<DeploymentStep>> stepsByPlan = steps
@@ -101,14 +106,14 @@ public class DeploymentService {
             .stream()
             .collect(Collectors.groupingBy(DeploymentStep::getPlanId));
         return limited.stream()
-            .map(plan -> views.brief(plan, stepsByPlan.getOrDefault(plan.getId(), List.of())))
+            .map(plan -> views.brief(plan, stepsByPlan.getOrDefault(plan.getId(), List.of()), canAbandon(auth, plan)))
             .toList();
     }
 
     @Transactional(readOnly = true)
-    public PlanDTO plan(UUID id) {
+    public PlanDTO plan(UUID id, AuthContext auth) {
         DeploymentPlan plan = plans.findById(id).orElseThrow(() -> new NotFoundException("There is no such deployment."));
-        return views.detail(plan, steps.findByPlanIdOrderByPositionAscDeployerNameAsc(id));
+        return views.detail(plan, steps.findByPlanIdOrderByPositionAscDeployerNameAsc(id), canAbandon(auth, plan));
     }
 
     // ------------------------------------------------------------------ Starting and abandoning
@@ -171,16 +176,20 @@ public class DeploymentService {
             throw new ConflictException("A deployment is running.");
         }
         steps.saveAll(planSteps);
-        return views.detail(plan, planSteps);
+        return views.detail(plan, planSteps, canAbandon(auth, plan));
     }
 
     /**
-     * Close a plan that an admin wants to end. Steps that did not start never will. A step that runs on a host goes on
-     * there, and so does one whose order a deployer fetched already: Logos cannot take an order back.
+     * Close a plan that its starter or a Logos admin wants to end. Steps that did not start never will. A step that
+     * runs on a host goes on there, and so does one whose order a deployer fetched already: Logos cannot take an order
+     * back.
      */
     @Transactional
     public PlanDTO abandon(UUID id, AuthContext auth) {
         DeploymentPlan plan = plans.findByIdForUpdate(id).orElseThrow(() -> new NotFoundException("There is no such deployment."));
+        if (!access.mayAbandon(auth, plan)) {
+            throw new ForbiddenException("Only the person who started this deployment or a Logos admin can abandon it.");
+        }
         if (plan.getStatus() != PlanStatus.running) {
             throw new ConflictException("The deployment has ended already.");
         }
@@ -188,10 +197,15 @@ public class DeploymentService {
         PlanSequencer.abandon(plan, planSteps, initiatorName(auth), clock.instant());
         steps.saveAll(planSteps);
         plans.save(plan);
-        return views.detail(plan, planSteps);
+        return views.detail(plan, planSteps, false);
     }
 
     // ------------------------------------------------------------------ Helpers
+
+    /** Whether the page offers this user to abandon the plan: it runs, and {@link DeploymentAccess} allows it. */
+    private boolean canAbandon(AuthContext auth, DeploymentPlan plan) {
+        return plan.getStatus() == PlanStatus.running && access.mayAbandon(auth, plan);
+    }
 
     private String blockedReason(List<Deployer> all, boolean running, Instant now) {
         if (running) {
@@ -223,7 +237,7 @@ public class DeploymentService {
         return Math.max(1, Duration.between(then, now).toMinutes());
     }
 
-    /** The name of the admin for the history. A user without a name shows the user name. */
+    /** The name of the person for the history. A user without a name shows the user name. */
     private String initiatorName(AuthContext auth) {
         if (auth == null || auth.userId() == null) {
             return "unknown";
