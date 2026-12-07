@@ -5,6 +5,8 @@
 // establishes a Keycloak SSO session. The caller then runs keycloak.login() to
 // obtain tokens with no visible prompt. Provider must be enabled for the client.
 
+import { trimEndChar } from '../../shared/utils/text';
+
 const CEREMONY_TIMEOUT_MS = 60_000;
 
 export function isPasskeySupported(): boolean {
@@ -22,7 +24,7 @@ export function defaultRpId(): string {
 }
 
 export function passkeyEndpoint(issuer: string, clientId: string, path: string): string {
-  const base = issuer.replace(/\/+$/, '');
+  const base = trimEndChar(issuer, '/');
   return `${base}/passkey/${encodeURIComponent(clientId)}/${path}`;
 }
 
@@ -30,7 +32,7 @@ function toBase64Url(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return trimEndChar(btoa(binary).replace(/\+/g, '-').replace(/\//g, '_'), '=');
 }
 
 function fromBase64Url(value: string): Uint8Array {
@@ -164,7 +166,7 @@ async function pkcePair(): Promise<{ verifier: string; challenge: string }> {
 }
 
 async function silentTokenExchange(issuer: string, clientId: string): Promise<PasskeyTokens> {
-  const base = issuer.replace(/\/+$/, '');
+  const base = trimEndChar(issuer, '/');
   const authorizationEndpoint = `${base}/protocol/openid-connect/auth`;
   const tokenEndpoint = `${base}/protocol/openid-connect/token`;
   const redirectUri = `${window.location.origin}${SILENT_REDIRECT_PATH}`;

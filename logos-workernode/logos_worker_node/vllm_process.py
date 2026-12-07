@@ -2963,7 +2963,7 @@ class VllmProcessHandle:
         """Keep the useful exception before generic engine shutdown messages bury it."""
         causes = []
         for line in self._recent_logs:
-            match = re.search(r"(?:[\w.]*Error|[\w.]*Exception):\s*.+|Reason:\s*.+", line)
+            match = re.search(r"(?<![\w.])[\w.]*(?:Error|Exception):.+|Reason:.+", line)
             if match and not any(
                 text in match.group(0).lower()
                 for text in (

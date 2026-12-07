@@ -423,7 +423,7 @@ _VLLM_MAX_MODEL_LEN_CONFIG_RE = re.compile(r"max_model_len\s*[=:]\s*(\d+)")
 # "... the model's max seq len (131072), 8.94 GiB KV cache is needed ..." — the
 # KV required to serve the model's FULL context. With the max seq len this gives
 # the KV→context rate, letting the sweep COMPUTE the curve instead of crawling.
-_VLLM_KV_GIB_NEEDED_RE = re.compile(r"([\d.]+)\s*GiB KV cache is needed")
+_VLLM_KV_GIB_NEEDED_RE = re.compile(r"(?<![\d.])([\d.]+)\s*GiB KV cache is needed")
 
 
 def _extract_vllm_kv_gib_needed_for_full(log_tail: str) -> float | None:

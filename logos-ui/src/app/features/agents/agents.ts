@@ -1206,7 +1206,7 @@ export class Agents implements OnInit {
   }
 
   private pausedMilliseconds(session: AgentSession): number {
-    const start = session.status === 'paused' && session.paused_since ? Date.parse(session.paused_since) : NaN;
+    const start = session.status === 'paused' && session.paused_since ? Date.parse(session.paused_since) : Number.NaN;
     const current = Number.isFinite(start) ? Math.max(0, this.now() - start) : 0;
     return Math.max(0, session.paused_seconds ?? 0) * 1000 + current;
   }

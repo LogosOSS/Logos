@@ -196,8 +196,8 @@
 
       @if (isLogosAdmin()) {
         <div class="form-field">
-          <label class="field-label">Role</label>
-          <div class="role-selector">
+          <span class="field-label" id="create-user-role-label">Role</span>
+          <div class="role-selector" role="group" aria-labelledby="create-user-role-label">
             @for (role of allRoles; track role) {
               <button
                 type="button"

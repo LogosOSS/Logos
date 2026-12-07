@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 /**
  * Decides CLOUD vs ORCHESTRATOR for an authenticated inference request.
@@ -101,7 +102,7 @@ public class GatewayRouteResolver {
     }
 
     static boolean isMessagesPath(String path) {
-        String p = stripOpenAiPrefix(path).replaceAll("/+$", "");
+        String p = StringUtils.trimTrailingCharacter(stripOpenAiPrefix(path), '/');
         return p.equals("/v1/messages") || p.endsWith("/messages") && p.contains("/v1/");
     }
 

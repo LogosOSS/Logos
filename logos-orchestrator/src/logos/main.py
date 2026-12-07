@@ -782,45 +782,46 @@ async def lifespan(app: FastAPI):
         _grpc_server.add_insecure_port("[::]:50051")
         await _grpc_server.start()
 
-        yield
-
-    # Shutdown logic: stop every background producer first — cancelling a
-    # loop can still enqueue a final write on its way out — and only drain
-    # the write-behind queue last, so nothing is enqueued after the drain
-    # has stopped (the drain is a blocking thread join, so it runs off the
-    # event loop; in-flight HTTP requests are already finished by the time
-    # the lifespan shutdown runs).
-    if _nightly_scheduler:
-        await _nightly_scheduler.stop()
-    benchmark_tasks = list(_benchmark_tasks)
-    for task in benchmark_tasks:
-        task.cancel()
-    if benchmark_tasks:
-        await asyncio.gather(*benchmark_tasks, return_exceptions=True)
-    if _capacity_planner:
-        await _capacity_planner.stop()
-    if _calibration_orchestrator:
-        await _calibration_orchestrator.stop()
-    if _azure_deployment_sync:
-        await _azure_deployment_sync.stop()
-    if _cloud_model_sync:
-        await _cloud_model_sync.stop()
-    if _grpc_server:
-        await _grpc_server.stop(0)
-    # Async jobs run as background tasks and finish their terminal writes by
-    # enqueuing them on the write-behind queue: quiesce them before the drain,
-    # or a late job write lands behind the sentinel and is lost. A cancelled
-    # job keeps the state its crash twin would have (process death already
-    # leaves jobs running; startup recovery closes the orphaned *request*
-    # logs, not job rows).
-    job_tasks = list(_background_tasks)
-    for task in job_tasks:
-        task.cancel()
-    if job_tasks:
-        await asyncio.gather(*job_tasks, return_exceptions=True)
-    # Last step: flush the write-behind queue so no terminal log writes are
-    # lost on exit.
-    await asyncio.to_thread(write_queue.get_write_queue().shutdown, 5.0)
+        try:
+            yield
+        finally:
+            # Shutdown logic: stop every background producer first — cancelling a
+            # loop can still enqueue a final write on its way out — and only drain
+            # the write-behind queue last, so nothing is enqueued after the drain
+            # has stopped (the drain is a blocking thread join, so it runs off the
+            # event loop; in-flight HTTP requests are already finished by the time
+            # the lifespan shutdown runs).
+            if _nightly_scheduler:
+                await _nightly_scheduler.stop()
+            benchmark_tasks = list(_benchmark_tasks)
+            for task in benchmark_tasks:
+                task.cancel()
+            if benchmark_tasks:
+                await asyncio.gather(*benchmark_tasks, return_exceptions=True)
+            if _capacity_planner:
+                await _capacity_planner.stop()
+            if _calibration_orchestrator:
+                await _calibration_orchestrator.stop()
+            if _azure_deployment_sync:
+                await _azure_deployment_sync.stop()
+            if _cloud_model_sync:
+                await _cloud_model_sync.stop()
+            if _grpc_server:
+                await _grpc_server.stop(0)
+            # Async jobs run as background tasks and finish their terminal writes by
+            # enqueuing them on the write-behind queue: quiesce them before the drain,
+            # or a late job write lands behind the sentinel and is lost. A cancelled
+            # job keeps the state its crash twin would have (process death already
+            # leaves jobs running; startup recovery closes the orphaned *request*
+            # logs, not job rows).
+            job_tasks = list(_background_tasks)
+            for task in job_tasks:
+                task.cancel()
+            if job_tasks:
+                await asyncio.gather(*job_tasks, return_exceptions=True)
+            # Last step: flush the write-behind queue so no terminal log writes are
+            # lost on exit.
+            await asyncio.to_thread(write_queue.get_write_queue().shutdown, 5.0)
 
 
 # Prometheus metrics auth: set PROMETHEUS_API_KEY env var to require auth; if unset, deny all.
@@ -936,6 +937,10 @@ if _logos_domain == "localhost":
         "http://localhost:18443",
     ]
 
+app.add_middleware(ClientTagCancellationMiddleware)
+app.add_middleware(APIPrefixStripperMiddleware, prefix="/api")
+# Added last so it is the outermost middleware: preflights are answered and
+# every response, errors from the inner middleware included, carries CORS headers.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
@@ -945,10 +950,6 @@ app.add_middleware(
     # Browser clients can read only exposed response headers.
     expose_headers=list(CACHE_RESPONSE_HEADERS),
 )
-
-
-app.add_middleware(ClientTagCancellationMiddleware)
-app.add_middleware(APIPrefixStripperMiddleware, prefix="/api")
 
 
 # ============================================================================
