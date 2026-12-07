@@ -1065,7 +1065,7 @@ its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
 and runner output, including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
-![Expanded agent session with parent and child messages and a code sample](/img/roles/logos-admin-agents-messages.png)
+![Expanded agent session with parent and child messages and an open diagnostic log](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
 Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.

@@ -925,6 +925,7 @@ const SHOTS = [
       await session.locator(".session__head").click();
       await session.locator(".agent-message code").waitFor();
       await session.locator(".agent-message summary").waitFor();
+      await session.getByRole("button", { name: "Diagnostic log", exact: true }).click();
     },
   },
   {

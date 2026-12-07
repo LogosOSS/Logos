@@ -263,7 +263,9 @@ describe('Agents', () => {
     expect(root.querySelectorAll('.agent-message li').length).toBe(2);
     expect(root.querySelector('.agent-message code')?.textContent).toBe('<img src=x>');
     expect(root.querySelector('.agent-message img')).toBeNull();
-    expect(root.querySelector('details.diagnostics')?.hasAttribute('open')).toBe(false);
+    const logToggle = root.querySelector<HTMLButtonElement>('.collapsible-section button');
+    expect(logToggle?.textContent?.trim()).toBe('Diagnostic log');
+    expect(logToggle?.getAttribute('aria-expanded')).toBe('false');
     read.mockResolvedValue({ messages: [source, { ...source, id: 'message-b', actor: 'child-12345678', text: '2. Verify' }], omitted: 0 });
     await component.refresh();
     fixture.detectChanges();
@@ -317,7 +319,7 @@ describe('Agents', () => {
     component.events.set([{ id: 1, session_id: 2, ts: '', kind: 'log', payload: { lines: ['legacy stdout'] } }]);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.agent-message')).toBeNull();
-    expect(fixture.nativeElement.querySelector('.diagnostics pre').textContent).toContain('legacy stdout');
+    expect(fixture.nativeElement.querySelector('.transcript').textContent).toContain('legacy stdout');
   });
 
   it('reports free artifact space and distinguishes measured zero from missing workspace sizes', async () => {
