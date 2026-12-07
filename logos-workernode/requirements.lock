@@ -1185,9 +1185,9 @@ fastsafetensors==0.5.0 \
     --hash=sha256:dff56f2e405948404703c5e14ef349b9b613def88ffbe6542602c592cad6dd94 \
     --hash=sha256:f4bf63b147c430d23eb86693e80bf6484f3870d4b4c5671c3f1a34f45c37b3fa
     # via vllm
-filelock==4.2.11 \
-    --hash=sha256:020e229e4bb9d410fc799c07ddf45fa217cba970278f40b30751d94f309b69e2 \
-    --hash=sha256:0cb84119fb8dce17898e1f69c974d5019daa59c4d7656be390a5fa59ccced912
+filelock==4.3.3 \
+    --hash=sha256:91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f \
+    --hash=sha256:a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3
     # via
     #   flashinfer-python
     #   huggingface-hub
@@ -5035,9 +5035,9 @@ urllib3==2.8.0 \
     # via
     #   requests
     #   sentry-sdk
-uvicorn==0.54.0 \
-    --hash=sha256:505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf \
-    --hash=sha256:a2e33cbfaa0306f8e6b0c13e0cb89d7d7a2da3e62b90c66e18c33d9807b28620
+uvicorn==0.55.0 \
+    --hash=sha256:b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c \
+    --hash=sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d
     # via
     #   -r requirements.txt
     #   fastapi
