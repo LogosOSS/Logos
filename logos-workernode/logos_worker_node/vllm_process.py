@@ -426,6 +426,7 @@ def _env_ready_timeout() -> int:
 
 _READY_TIMEOUT = _env_ready_timeout()
 _STOP_TIMEOUT = 15
+_GROUP_EXIT_POLL_S = 0.2
 _STARTUP_LOG_TAIL_LINES = 8
 _STARTUP_LOG_TAIL_MAX_CHARS = 1200
 
@@ -673,6 +674,28 @@ def attention_backend_args(
     """The ``--attention-config.backend`` arguments a lane (or its probe) runs with."""
     backend = resolve_attention_backend(explicit_backend, extra_args, auto_backend)
     return [ATTENTION_BACKEND_FLAG, backend] if backend else []
+
+
+def _process_group_has_live_member(pgid: int, proc: Path = Path("/proc")) -> bool:
+    """Whether a process group still has a member that is not a zombie.
+
+    Raises ``ProcessLookupError`` when the group is gone and ``PermissionError``
+    when it belongs to another user. Orphans reaped by nobody (the worker can
+    run as PID 1) stay zombies, which hold no GPU memory and are not counted.
+    """
+    os.killpg(pgid, 0)
+    if not proc.is_dir():
+        return True
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text(errors="replace").rpartition(")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[2] == str(pgid) and fields[0] != "Z":
+            return True
+    return False
 
 
 class VllmProcessHandle:
@@ -1042,16 +1065,36 @@ class VllmProcessHandle:
         children = self._known_child_pids | await self._discover_child_pids(pid)
         self._known_child_pids.update(children)
         await self._kill_process()
-        if self._process.returncode is not None:
-            try:
-                os.killpg(pid, 0)
-            except ProcessLookupError:
-                if await self._verify_vram_released(pid, require_telemetry=True, child_pids=children):
-                    return
-            except PermissionError:
-                pass
+        # The launcher may have exited before cleanup while a child that holds
+        # the GPU stays in its group, so the group is signalled on its own.
+        if (
+            self._process.returncode is not None
+            and await self._terminate_process_group(pid)
+            and await self._verify_vram_released(pid, require_telemetry=True, child_pids=children)
+        ):
+            return
         self._stuck_vram = True
         raise RuntimeError("Cannot verify that the failed peer loader released its process group and GPU")
+
+    async def _terminate_process_group(self, pgid: int) -> bool:
+        """Signal the remaining members of a process group and report whether it emptied in time."""
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            deadline = loop.time() + _STOP_TIMEOUT
+            try:
+                if not _process_group_has_live_member(pgid):
+                    return True
+                os.killpg(pgid, sig)
+                while loop.time() < deadline:
+                    await asyncio.sleep(_GROUP_EXIT_POLL_S)
+                    if not _process_group_has_live_member(pgid):
+                        return True
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False
+            logger.warning("[%s] Process group %d survived %s for %ds", self.lane_id, pgid, sig.name, _STOP_TIMEOUT)
+        return False
 
     async def stop(self) -> ProcessStatus:
         if self._process is None or self._process.returncode is not None:

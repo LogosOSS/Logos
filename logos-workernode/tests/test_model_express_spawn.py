@@ -1,6 +1,9 @@
 """ModelExpress selection and recovery at the regular worker spawn entry point."""
 
 import asyncio
+import contextlib
+import os
+import signal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +12,7 @@ import pytest
 
 from logos_worker_node.model_express_evidence import PeerLoadEvidence
 from logos_worker_node.models import LaneConfig, ProcessState, ProcessStatus, VllmConfig, VllmEngineConfig, WorkerConfig
-from logos_worker_node.vllm_process import VllmProcessHandle
+from logos_worker_node.vllm_process import VllmProcessHandle, _process_group_has_live_member
 
 MODEL = "example/generative"
 REVISION = "a" * 40
@@ -196,13 +199,43 @@ async def test_peer_decode_transport_or_response_error_prevents_readiness(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_failed_loader_terminates_child_that_outlives_its_launcher(tmp_path, monkeypatch):
+    handle = serving_handle(tmp_path)
+    launcher = await asyncio.create_subprocess_exec(
+        "sh", "-c", "sleep 60 & echo $!", stdout=asyncio.subprocess.PIPE, start_new_session=True
+    )
+    child = int((await launcher.stdout.readline()).decode())
+    await launcher.wait()
+    handle._process = launcher
+    handle._process_group_id = launcher.pid
+    monkeypatch.setattr(handle, "_discover_child_pids", AsyncMock(return_value=set()))
+    verify = AsyncMock(return_value=True)
+    monkeypatch.setattr(handle, "_verify_vram_released", verify)
+    try:
+        await handle._release_failed_peer_engine(launcher.pid)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(launcher.pid, 0)
+        assert not handle.has_stuck_vram
+        verify.assert_awaited_once_with(launcher.pid, require_telemetry=True, child_pids=set())
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("group_error", [None, PermissionError(), ProcessLookupError()])
 async def test_peer_cleanup_refuses_unconfirmed_process_group_or_gpu_release(monkeypatch, tmp_path, group_error):
     handle = serving_handle(tmp_path)
     handle._process = SimpleNamespace(returncode=1)
     monkeypatch.setattr(handle, "_discover_child_pids", AsyncMock(return_value={2222}))
     monkeypatch.setattr(handle, "_kill_process", AsyncMock())
-    monkeypatch.setattr("os.killpg", Mock(side_effect=group_error))
+    monkeypatch.setattr("logos_worker_node.vllm_process._STOP_TIMEOUT", 0.05)
+    monkeypatch.setattr("logos_worker_node.vllm_process._GROUP_EXIT_POLL_S", 0.01)
+    monkeypatch.setattr(
+        "logos_worker_node.vllm_process._process_group_has_live_member",
+        Mock(side_effect=group_error, return_value=True),
+    )
+    monkeypatch.setattr("os.killpg", Mock())
     verify = AsyncMock(return_value=False)
     monkeypatch.setattr(handle, "_verify_vram_released", verify)
     with pytest.raises(RuntimeError, match="released its process group and GPU"):
@@ -238,3 +271,14 @@ async def test_missing_peer_pid_or_fatal_gpu_blocks_native_retry(monkeypatch, tm
     else:
         release.assert_not_awaited()
     assert handle.startup_loader is None
+
+
+def test_zombies_left_in_a_process_group_do_not_count_as_live_members(tmp_path, monkeypatch):
+    monkeypatch.setattr("os.killpg", Mock())
+    for pid, state, pgid in [(10, "S", 7), (11, "Z", 1111), (12, "R", 7)]:
+        (tmp_path / str(pid)).mkdir()
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} (python3 (x)) {state} 1 {pgid} {pgid} 0")
+    assert not _process_group_has_live_member(1111, tmp_path)
+    (tmp_path / "13").mkdir()
+    (tmp_path / "13" / "stat").write_text("13 (vllm) S 1 1111 1111 0")
+    assert _process_group_has_live_member(1111, tmp_path)
