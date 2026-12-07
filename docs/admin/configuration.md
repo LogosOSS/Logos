@@ -15,7 +15,7 @@ safe for an instance that is open to the internet.
 | `LOGOS_CORS_ALLOWED_ORIGINS` | Exact browser origins that the API allows |
 | `KEYCLOAK_ISSUER_URI` | OIDC issuer that validates user tokens |
 | `KEYCLOAK_CLIENT_ID` | Public OIDC client of the UI |
-| `LOGOS_INTERNAL_SECRET` | Shared secret between the Spring API and the orchestrator |
+| `LOGOS_INTERNAL_SECRET` | Shared secret between the Spring API, the orchestrator and the inference gateway. The orchestrator `/health` needs it to read the cloud provider state from the gateway. |
 | `PROMETHEUS_API_KEY` | Credential that the metrics endpoint requires |
 | `HF_TOKEN` | Optional token for gated Hugging Face models |
 

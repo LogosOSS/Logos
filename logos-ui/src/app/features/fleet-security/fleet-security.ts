@@ -1,9 +1,9 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { Observable, firstValueFrom } from 'rxjs';
 
 export const RATINGS = ['urgent', 'unconfirmed', 'relevant', 'low', 'not_relevant'] as const;
 export type Rating = typeof RATINGS[number];
@@ -21,7 +21,14 @@ interface RemovedHost { key: string; display_name: string; kind: string; groups:
 interface Overview {
   counts: { critical: number; relevant: number; clean: number; unknown: number; pending: number };
   hosts: FleetHost[]; gaps: Gap[]; removed: RemovedHost[];
+  configuration_repository?: { repo_slug: string; branch: string } | null; configuration_reason?: string | null;
 }
+const CONFIGURATION_REASONS: Record<string, string> = {
+  no_ingest_team: 'the security ingest team is not configured.',
+  no_link: 'link one on the security ingest team.',
+  several_links: 'the security ingest team links more than one repository.',
+  no_key: 'its link on the security ingest team has no active deploy key.',
+};
 interface Answer { question: string; answer: string; by?: string; at?: string }
 interface Override { rating: Rating; reason: string; by?: string; at?: string }
 export interface Finding {
@@ -39,9 +46,18 @@ interface HostDetail {
 interface DetailState { loading: boolean; error: string; data: HostDetail | null }
 interface FleetEvent {
   id: number; status: string; created_by: string; created_at: string;
-  detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null } | null;
+  detail: { rating?: string; reason?: string; question?: string; answer?: string; error?: string; override?: Override | null;
+    omitted_notes?: number; } | null;
 }
 interface HostGroup { label: string; hosts: FleetHost[] }
+export interface FleetNote {
+  id: number; host: string | null; group_name: string | null; group_value: string | null;
+  compose_project: string | null; compose_service: string | null; image: string | null; fact: string;
+  created_by: string; created_at: string; updated_by: string; updated_at: string; hosts: string[];
+}
+type NoteDraft = Record<'host' | 'group_name' | 'group_value' | 'compose_project' | 'compose_service' | 'image' | 'fact', string>;
+const EMPTY_NOTE: NoteDraft = { host: '', group_name: '', group_value: '', compose_project: '', compose_service: '', image: '', fact: '' };
+const LISTED_HOSTS = 5;
 type EventState = FleetEvent[] | 'loading' | { error: string };
 
 const BASE = '/api/agent/security/fleet';
@@ -86,6 +102,13 @@ export class FleetSecurity implements OnInit {
   readonly expandedFinding = signal<string | null>(null);
   readonly events = signal<Record<number, EventState>>({});
   readonly actionError = signal<{ id: number; message: string } | null>(null);
+  readonly notes = signal<FleetNote[] | null>(null);
+  readonly notesError = signal('');
+  readonly noteError = signal('');
+  readonly editingNote = signal<number | null>(null);
+  private readonly noteHost = viewChild<ElementRef<HTMLInputElement>>('noteHost');
+  noteDraft: NoteDraft = { ...EMPTY_NOTE };
+  private editedNote: NoteDraft | null = null;
   answerDrafts: Record<string, string> = {};
   overrideRating: Record<number, string> = {};
   overrideReason: Record<number, string> = {};
@@ -111,6 +134,7 @@ export class FleetSecurity implements OnInit {
 
   ngOnInit(): void {
     void this.refresh();
+    void this.loadNotes();
     const timer = setInterval(() => void this.refresh(true, true), 15_000);
     this.destroyRef.onDestroy(() => clearInterval(timer));
   }
@@ -126,6 +150,79 @@ export class FleetSecurity implements OnInit {
     catch (e) { this.error.set(this.message(e)); }
     finally { this.loading.set(false); }
     await Promise.all(hosts);
+  }
+
+  /** The Refresh button: everything on the page, including the standing facts the poll leaves alone. */
+  async reload(): Promise<void> { await Promise.all([this.refresh(true), this.loadNotes()]); }
+
+  async loadNotes(): Promise<void> {
+    try { this.notes.set(await firstValueFrom(this.http.get<FleetNote[]>(`${BASE}/notes`))); this.notesError.set(''); }
+    catch (e) { this.notesError.set(this.message(e)); }
+  }
+  scopeParts(n: FleetNote): string[] {
+    const parts: string[] = [];
+    if (n.host) parts.push(`Host ${n.host}`);
+    if (n.group_name) parts.push(`${n.group_name} = ${n.group_value}`);
+    if (n.compose_project) parts.push(`Compose ${n.compose_project}${n.compose_service ? ' / ' + n.compose_service : ''}`);
+    if (n.image) parts.push(`Image ${n.image}`);
+    return parts;
+  }
+  matchText(n: FleetNote): string {
+    if (!n.hosts.length) return 'Matches no current host';
+    const listed = n.hosts.slice(0, LISTED_HOSTS).join(', ');
+    const more = n.hosts.length > LISTED_HOSTS ? ` and ${n.hosts.length - LISTED_HOSTS} more` : '';
+    return `Matches ${n.hosts.length === 1 ? '1 host' : n.hosts.length + ' hosts'}: ${listed}${more}`;
+  }
+  hasScope(d: NoteDraft): boolean {
+    return [d.host, d.group_name, d.compose_project, d.image].some(v => v.trim());
+  }
+  canSaveNote(): boolean { return this.hasScope(this.noteDraft) && this.hasText(this.noteDraft.fact); }
+  editNote(n: FleetNote): void {
+    this.editingNote.set(n.id);
+    this.noteError.set('');
+    this.noteDraft = {
+      host: n.host ?? '', group_name: n.group_name ?? '', group_value: n.group_value ?? '',
+      compose_project: n.compose_project ?? '', compose_service: n.compose_service ?? '', image: n.image ?? '', fact: n.fact,
+    };
+    this.editedNote = { ...this.noteDraft };
+    // The form sits below the list: bring it into view and put the focus in its first field.
+    const field = this.noteHost()?.nativeElement;
+    field?.scrollIntoView?.({ block: 'center' });
+    field?.focus();
+  }
+  scopeLabel(n: FleetNote): string { return this.scopeParts(n).join(', '); }
+  cancelNote(): void {
+    this.editingNote.set(null); this.noteError.set(''); this.noteDraft = { ...EMPTY_NOTE }; this.editedNote = null;
+  }
+  private unchanged(): boolean {
+    const before = this.editedNote;
+    return before !== null && (Object.keys(before) as (keyof NoteDraft)[])
+      .every(k => before[k].trim() === this.noteDraft[k].trim());
+  }
+  async saveNote(): Promise<void> {
+    if (!this.canSaveNote()) return;
+    const id = this.editingNote();
+    // Saving an unchanged fact would rate its findings again for nothing.
+    if (id !== null && this.unchanged()) { this.cancelNote(); return; }
+    if (id !== null && !window.confirm(
+      'Save the changed standing fact? The findings it matches are rated again, and their overrides are cleared.')) return;
+    const body = Object.fromEntries(Object.entries(this.noteDraft).map(([k, v]) => [k, v.trim() || null]));
+    await this.noteAction(() => id === null
+      ? this.http.post(`${BASE}/notes`, body) : this.http.put(`${BASE}/notes/${id}`, body), true);
+  }
+  async deleteNote(n: FleetNote): Promise<void> {
+    if (!window.confirm(
+      `Delete this standing fact? The findings it matches are rated again, and their overrides are cleared.\n\n${n.fact}`)) return;
+    await this.noteAction(() => this.http.delete(`${BASE}/notes/${n.id}`), this.editingNote() === n.id);
+  }
+  /** A changed fact queues the findings it matches again, so the overview is reloaded with the facts. */
+  private async noteAction(request: () => Observable<unknown>, resetForm: boolean): Promise<void> {
+    this.busy.set(true); this.noteError.set('');
+    try { await firstValueFrom(request()); }
+    catch (e) { this.noteError.set(this.message(e)); this.busy.set(false); return; }
+    if (resetForm) this.cancelNote();
+    try { await Promise.all([this.loadNotes(), this.refresh(true, true)]); }
+    finally { this.busy.set(false); }
   }
 
   /** Groups keep the server order of their hosts; the groups themselves are sorted by label. */
@@ -259,6 +356,13 @@ export class FleetSecurity implements OnInit {
       this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: list } : e));
     } catch (err) { this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: { error: this.message(err) } } : e)); }
   }
+  /** Which configuration repository fleet sessions read, or why there is none. */
+  configurationText(o: Overview): string | null {
+    const repository = o.configuration_repository;
+    if (repository) return `Configuration repository: ${repository.repo_slug} (${repository.branch})`;
+    const reason = o.configuration_reason ? CONFIGURATION_REASONS[o.configuration_reason] : undefined;
+    return reason ? `No configuration repository: ${reason}` : null;
+  }
   eventLabel(status: string): string { return EVENT_LABELS[status] ?? status; }
   eventText(e: FleetEvent): string {
     const d = e.detail ?? {};
@@ -266,6 +370,9 @@ export class FleetSecurity implements OnInit {
     if (d.reason) return `${d.rating ? this.label(d.rating) + ': ' : ''}${d.reason}`;
     if (d.override) return `${this.label(d.override.rating)}: ${d.override.reason}`;
     if (d.error) return d.error;
+    if (d.omitted_notes) {
+      return `${d.omitted_notes} standing ${d.omitted_notes === 1 ? 'fact was' : 'facts were'} left out to fit the analysis`;
+    }
     return d.rating ? this.label(d.rating) : '';
   }
   label(rating: string): string { return RATING_LABELS[rating as Rating] ?? rating; }

@@ -5,7 +5,13 @@ import json
 import httpx
 import pytest
 from harness.gpusim.performance import load_timing_profile
-from harness.stack.run_performance_benchmark import build_schedule, percentile, run_requests, summarize
+from harness.stack.run_performance_benchmark import (
+    build_schedule,
+    percentile,
+    run_requests,
+    served_context,
+    summarize,
+)
 
 
 def test_profile_covers_every_model_with_measured_lengths():
@@ -32,6 +38,24 @@ def test_workload_is_policy_independent_and_has_capacity_pressure(pattern):
     assert all(r["output_tokens"] == r["body"]["max_tokens"] for r in first)
     qwen = next(r for r in first if r["model"].startswith("Qwen/"))
     assert qwen["body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+@pytest.mark.parametrize("pattern", ["burst", "poisson", "sequential", "mixed"])
+def test_every_request_fits_the_served_context(pattern):
+    """A long reasoning output drawn next to a longer prompt must not overflow the lane."""
+    profile = load_timing_profile()
+    for run_id in range(47375582993, 47375582993 + 40):
+        for request in build_schedule(pattern, 25, run_id, 0.3, profile):
+            assert request["prompt_tokens"] + request["output_tokens"] <= served_context(request["model"])
+
+
+def test_an_output_that_would_overflow_the_context_is_capped():
+    # This run drew a 32,510-token output next to a 285-token prompt for a
+    # 32,768-token model.
+    request = build_schedule("burst", 25, 47375582993, 0.3, load_timing_profile())[2]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == 285
+    assert request["output_tokens"] == request["body"]["max_tokens"] == served_context(request["model"]) - 285
 
 
 def test_failed_requests_do_not_become_success_latency_samples():

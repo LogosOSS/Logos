@@ -351,7 +351,8 @@ FROM models m
 JOIN (VALUES
     ('llama-3.1-8b-instruct', 'llama-3.1-8b'),
     ('qwen-2.5-72b-instruct', 'qwen-72b'),
-    ('mistral-small-3.2-24b', 'mistral-3.2')
+    ('mistral-small-3.2-24b', 'mistral-3.2'),
+    ('llama-3.1-8b-instruct', 'local-default')
 ) AS a(model_name, alias) ON a.model_name = m.name
 WHERE NOT EXISTS (
     SELECT 1 FROM model_aliases ma WHERE lower(ma.alias) = lower(a.alias)
@@ -402,6 +403,15 @@ FROM teams t
 CROSS JOIN models m
 WHERE t.name = 'Logos'
   AND m.name IN ('llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b')
+ON CONFLICT DO NOTHING;
+
+-- The team also holds a grant on the alias local-default. The grant follows
+-- the alias when an administrator moves it to another model.
+INSERT INTO team_alias_permissions (team_id, alias_id)
+SELECT t.id, a.id
+FROM teams t
+JOIN model_aliases a ON a.alias = 'local-default'
+WHERE t.name = 'Logos'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO team_provider_permissions (team_id, provider_id)
@@ -514,12 +524,14 @@ JOIN providers pl ON pl.name = 'Docs Local Worker'
 WHERE u.username IN ('tobias.wasner', 'alexandra.szuminska', 'henriette.huhn');
 
 -- A few application-key requests so Statistics Recent requests can show the
--- environment chip (key icon + "production") next to the team.
+-- environment chip (key icon + "production") next to the team. The
+-- application sends the alias mistral-3.2, so the feed shows "via mistral-3.2".
+-- These rows are newer than the rate-limit rows, so they are on the first page.
 INSERT INTO log_entry (
     request_id, api_key_id, model_id, provider_id, result_status,
     timestamp_request, timestamp_forwarding, time_at_first_token, timestamp_response,
     was_cold_start, queue_depth_at_enqueue, user_id, team_id, environment,
-    rate_limit_admitted, cost_finalized, settled_cost_micro_cents
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, requested_model
 )
 SELECT
     'docs-role-app-' || g.n,
@@ -527,12 +539,12 @@ SELECT
     m.id,
     p.id,
     'success',
-    now() - ((g.n + 3) || ' seconds')::interval,
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.2 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.3 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.9 seconds',
+    now() - make_interval(secs => g.n * 0.2),
+    now() - make_interval(secs => g.n * 0.2) + interval '0.2 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.3 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.9 seconds',
     false, 0, NULL, k.team_id, 'docs-role-screenshots',
-    true, true, 42000
+    true, true, 42000, 'mistral-3.2'
 FROM generate_series(1, 3) AS g(n)
 JOIN api_keys k ON k.name = 'docs-role-logos-app-key'
 JOIN models m ON m.name = 'mistral-small-3.2-24b'
