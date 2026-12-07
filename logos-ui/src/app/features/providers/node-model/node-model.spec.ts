@@ -111,9 +111,12 @@ describe('NodeModel', () => {
   }
 
   function reports(root: HTMLElement, label: string): string[] {
-    const row = [...root.querySelectorAll('.lane-settings tbody tr')].find(row => row.querySelector('th')?.textContent === label);
-    expect(row).toBeDefined();
-    return Array.from(row!.querySelectorAll('td > span'), cell => cell.textContent!.trim());
+    return Array.from(root.querySelectorAll('.lane-report'), lane => {
+      const row = [...lane.querySelectorAll('dt')].find(term => term.textContent === label);
+      if (row) return row.nextElementSibling!.querySelector('strong')!.textContent!.trim();
+      expect([...lane.querySelectorAll('.missing-values li')].some(item => item.textContent?.startsWith(label))).toBe(true);
+      return 'Not reported';
+    });
   }
 
   it('shows the placement and the measured values of the model', async () => {
@@ -169,8 +172,13 @@ describe('NodeModel', () => {
       ] },
     })]));
     const root = await create();
-    const headers = Array.from(root.querySelectorAll('.lane-settings thead th'), th => th.textContent!.trim().replace(/\s+/g, ' '));
-    expect(headers).toEqual(['Setting', 'Reported · a', 'Reported · b']);
+    const lanes = root.querySelectorAll('.lane-report');
+    expect(Array.from(lanes, lane => lane.querySelector('h3')!.textContent)).toEqual(['a', 'b']);
+    const [first, second] = fixture.componentInstance.laneReports();
+    expect(first.differences.map(row => row.key)).toEqual(['max_num_seqs']);
+    expect(second.differences.map(row => row.key)).toEqual(['max_model_len']);
+    expect(first.resolutions.map(row => [row.configured, row.reported])).toEqual([['Automatic', 'fp8']]);
+    expect(second.missing.map(row => row.key)).toContain('kv_cache_dtype');
     expect(reports(root, 'Tensor parallel size')).toEqual(['2', '1']);
     expect(reports(root, 'KV cache per GPU')).toEqual(['2 GB', '1 GB']);
     expect(reports(root, 'Max. context length')).toEqual(['Not reported', '2,048 tokens']);
@@ -182,11 +190,30 @@ describe('NodeModel', () => {
     expect(root.textContent).not.toContain('Running now');
   });
 
+  it('compares equivalent engine spellings and device allowlists without reporting drift', async () => {
+    service['getNodeConfig'].mockResolvedValue({ ...config, entries: [{
+      model_name: 'org/a', capability: { gpu_devices: '0,1' },
+      overrides: { kv_cache_dtype: 'fp8_e4m3', dtype: 'half', gpu_memory_utilization: '0.8', hf_overrides: { b: 2, a: 1 } },
+    }] });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { kv_cache_dtype: 'fp8', dtype: 'float16', gpu_devices: [1], gpu_memory_utilization: 0.8, hf_overrides: { a: 1, b: 2 } } },
+        { lane_id: 'b', configuration: { kv_cache_dtype: 'auto', dtype: 'bfloat16', gpu_devices: [2] } },
+      ] },
+    })]));
+    await create();
+    const [first, second] = fixture.componentInstance.laneReports();
+    expect(first.differences).toEqual([]);
+    expect(second.differences.map(row => row.key)).toEqual(expect.arrayContaining(['dtype', 'gpu_devices']));
+    expect(second.missing.map(row => row.key)).toContain('kv_cache_dtype');
+    expect(second.resolutions).toEqual([]);
+  });
+
   it('keeps the saved placement visible when the configured model has no serving lane', async () => {
     service['getNodeInsights'].mockResolvedValue(insights([insight({ deployment: { status: 'configured', replicas: [] } })]));
     const root = await create();
     expect(root.querySelector('.reports summary')!.textContent).toContain('No active lane');
-    expect(root.querySelector('.reports table')).toBeNull();
+    expect(root.querySelector('.lane-report')).toBeNull();
     expect(configured(root, 'Tensor parallel size').textContent).toContain('4');
     expect(configured(root, 'KV cache per GPU').textContent).toContain('4 GB');
     expect(configured(root, 'Max. context length').textContent).toContain('32,768 tokens');
@@ -236,7 +263,7 @@ describe('NodeModel', () => {
     TestBed.resetTestingModule();
     const without = await create();
     expect(without.textContent).not.toContain('Running now');
-    expect(without.querySelector('.lane-settings')).toBeNull();
+    expect(without.querySelector('.lane-report')).toBeNull();
   });
 
   it('lists the settings besides the placement that a lane runs a model with', async () => {

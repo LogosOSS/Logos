@@ -397,6 +397,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-model-view.png` | `tobias.wasner` | `/providers/:id/models?model=llama-3.1-8b-instruct` — the model page in view mode | `roles/logos-admin.md` |
 | `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit configuration**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
+| `logos-admin-node-model-lane-report.png` | `tobias.wasner` | Configured model with **Reported by lane** expanded | `roles/logos-admin.md` |
 | `logos-admin-node-model-field-help.png` | `tobias.wasner` | **Edit configuration → All engine settings → About Speculative decoding** | `roles/logos-admin.md#edit-the-configuration-of-a-model` |
 | `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |

@@ -611,11 +611,14 @@ The page has these parts:
   **Automatic** delegates the choice to the worker.
 - **Advanced settings** shows the other saved options. Select the information icon beside a setting
   for an explanation and example.
-- Expand **Reported by lane** to see the running values for each lane. A differing value shows its
-  saved configuration underneath. **Not reported** means an active lane omitted the field.
-  With no active lane, the section shows the worker’s status.
+- Expand **Reported by lane** to see where each active lane differs from an explicit saved value.
+  Read each pair from configured to reported. **Automatic resolution** shows the effective KV cache
+  type, such as **Automatic → bfloat16**. **Not reported** lists fields with no reported value.
+  Select **Show all values** on a lane to include matching settings and other automatic choices.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
   Select **Open all benchmarks** to see them all. The part is not shown if the model has no benchmark.
+
+![Lane differences and automatic cache precision](/img/roles/logos-admin-node-model-lane-report.png)
 
 If a comparable benchmark found better values, then the page shows the purple banner
 **Recommendation not in use**. Each affected parameter shows its current and proposed values.

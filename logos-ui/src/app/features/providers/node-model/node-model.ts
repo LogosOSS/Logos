@@ -57,7 +57,7 @@ import {
   mbToGb,
   withFlag,
 } from './node-model-format';
-import { liveLaneMessage, servingComparison } from './node-model-serving';
+import { laneReport, liveLaneMessage, servingComparison } from './node-model-serving';
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
@@ -107,13 +107,14 @@ export class NodeModel implements OnInit {
     if (!this.workerOnline() || !(insight?.running || insight?.running_settings)) return [];
     return [{ lane_id: null, configuration: { ...insight.running_settings, ...insight.running } }];
   });
-  readonly reportedHeadings = computed(() => this.reportedLanes().map((lane, index, lanes) => {
-    const name = lane.lane_id || (lanes.length > 1 ? `Replica ${index + 1}` : '');
-    return name ? `Reported · ${name}` : 'Reported';
-  }));
   readonly reportMessage = computed(() => liveLaneMessage(this.deployment()?.status ?? (this.workerOnline() ? 'waiting' : 'offline')));
   readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes(),
     !this.reportedLanes().length && !this.saved() ? this.insight()?.expected : null));
+
+  readonly laneReports = computed(() => this.reportedLanes().map((lane, index) => ({
+    name: lane.lane_id ?? `Replica ${index + 1}`,
+    ...laneReport(this.comparison(), index),
+  })));
 
   readonly placementRows = computed(() => this.comparison().filter(row =>
     ['tensor_parallel_size', 'kv_cache_memory', 'max_model_len'].includes(row.key)));

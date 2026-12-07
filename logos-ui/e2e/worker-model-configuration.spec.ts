@@ -8,8 +8,8 @@ const workers = [
 const secondWorker = workers[1];
 const secondWorkerButton = /Example worker B/;
 const replicas = [
-  { lane_id: 'alpha', configuration: { tensor_parallel_size: 2, kv_cache_memory: 2 * 1024 ** 3, max_model_len: 16384 } },
-  { lane_id: 'beta', configuration: { tensor_parallel_size: 1, max_model_len: 8192 } },
+  { lane_id: 'alpha', resolved_kv_cache_dtype: 'bfloat16', configuration: { max_num_seqs: 4, kv_cache_dtype: 'auto', tensor_parallel_size: 2, kv_cache_memory: 2 * 1024 ** 3, max_model_len: 16384 } },
+  { lane_id: 'beta', configuration: { max_num_seqs: 8, kv_cache_dtype: 'auto', tensor_parallel_size: 1, max_model_len: 8192 } },
 ];
 
 /** Workers can serve the same catalog model with different numbers of active lanes. */
@@ -88,12 +88,19 @@ test('opens the selected worker’s editor and returns to its performance overvi
   await edit.click();
   await editor.getByRole('button', { name: 'Cancel' }).click();
 
-  await page.locator('.reports summary').click();
-  const settings = page.getByRole('table', { name: 'Reported by lane' });
-  await expect(settings.locator('thead th')).toHaveText(['Setting', 'Reported · alpha', 'Reported · beta']);
-  await expect(settings.getByRole('row', { name: /Tensor parallel size/ }).locator('td > span')).toHaveText(['2', '1']);
-  await expect(settings.getByRole('row', { name: /KV cache per GPU/ }).locator('td > span')).toHaveText(['2 GB', 'Not reported']);
-  await expect(settings.getByRole('row', { name: /Max\. context length/ }).locator('td > span')).toHaveText(['16,384 tokens', '8,192 tokens']);
+  await page.locator('.reports > summary').click();
+  const alpha = page.getByRole('region', { name: 'alpha', exact: true });
+  const beta = page.getByRole('region', { name: 'beta', exact: true });
+  await expect(alpha.getByText('8 → 4')).toBeVisible();
+  await expect(alpha.getByText('Automatic → bfloat16')).toBeVisible();
+  await expect(beta.getByText('No reported differences.')).toBeVisible();
+  await expect(beta.locator('.missing-values')).toContainText('KV cache dtype');
+  await expect(alpha.getByText('Tensor parallel size')).toBeHidden();
+  await alpha.getByText('Show all values').click();
+  await expect(alpha.getByText('Automatic → 16,384 tokens')).toBeVisible();
+  await expect(beta.getByText('Tensor parallel size')).toBeHidden();
+  await alpha.getByText('Show fewer values').click();
+  await expect(alpha.getByText('Tensor parallel size')).toBeHidden();
   await page.getByRole('link', { name: 'View performance' }).click();
   await expect(selectedWorker).toHaveAttribute('aria-pressed', 'true');
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
@@ -104,7 +111,7 @@ test('a configured model with no live lane links back to the same worker', async
   await page.goto(`/providers/${secondWorker.id}/models?model=${encodeURIComponent(model.name)}`);
   await expect(page.getByText('No active lane')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Configuration', exact: true }).getByText('3 GB', { exact: true })).toBeVisible();
-  await expect(page.locator('.reports table')).toHaveCount(0);
+  await expect(page.locator('.lane-report')).toHaveCount(0);
   await page.getByRole('link', { name: 'View performance' }).click();
   const deployment = page.getByRole('region', { name: 'Currently deployed', exact: true });
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();

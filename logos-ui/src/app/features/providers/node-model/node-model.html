@@ -433,28 +433,34 @@
           </section>
         }
         <details class="card reports" [open]="reportsOpen()" (toggle)="reportsOpen.set($any($event.target).open)">
-          <summary><span>Reported by lane</span><small>{{ reportedHeadings().length ? reportedHeadings().length + (reportedHeadings().length === 1 ? ' active lane' : ' active lanes') : reportMessage() }}</small></summary>
-          @if (reportedLanes().length) {
-            <div class="lane-scroll">
-              <table class="lane-settings" aria-label="Reported by lane">
-                <thead><tr><th scope="col">Setting</th>
-                  @for (heading of reportedHeadings(); track $index) { <th scope="col">{{ heading }}</th> }
-                </tr></thead>
-                <tbody>
-                  @for (row of comparison(); track row.key) {
-                    <tr><th scope="row">{{ row.label }}</th>
-                      @for (value of row.reported; track $index) {
-                        <td [attr.data-label]="reportedHeadings()[$index]">
-                          <span>{{ value ?? 'Not reported' }}</span>
-                          @if (value !== row.configured && (value !== null || row.configured !== 'Automatic')) { <small>Configured: {{ row.configured }}</small> }
-                        </td>
-                      }
-                    </tr>
+          <summary><span>Reported by lane</span><small>{{ laneReports().length ? laneReports().length + (laneReports().length === 1 ? ' active lane' : ' active lanes') : reportMessage() }}</small></summary>
+          @for (lane of laneReports(); track lane.name) {
+            <section class="lane-report" [attr.aria-label]="lane.name">
+              <h3>{{ lane.name }}</h3>
+              @if (lane.differences.length) {
+                <h4>Differences <small>Configured → Reported</small></h4>
+                <ng-container [ngTemplateOutlet]="laneValues" [ngTemplateOutletContext]="{ $implicit: lane.differences }" />
+              } @else { <p class="hint">No reported differences.</p> }
+              @if (lane.resolutions.length) {
+                <h4>Automatic resolution</h4>
+                <ng-container [ngTemplateOutlet]="laneValues" [ngTemplateOutletContext]="{ $implicit: lane.resolutions }" />
+              }
+              @if (lane.missing.length) {
+                <h4>Not reported</h4>
+                <ul class="missing-values">
+                  @for (row of lane.missing; track row.key) {
+                    <li>{{ row.label }}@if (row.configured !== 'Automatic') { <small> (configured: {{ row.configured }})</small> }</li>
                   }
-                </tbody>
-              </table>
-            </div>
-          } @else { <p class="sub">Live values appear when a serving lane reports them.</p> }
+                </ul>
+              }
+              @if (lane.other.length) {
+                <details class="all-lane-values">
+                  <summary><span class="when-closed">Show all values</span><span class="when-open">Show fewer values</span></summary>
+                  <ng-container [ngTemplateOutlet]="laneValues" [ngTemplateOutletContext]="{ $implicit: lane.other }" />
+                </details>
+              }
+            </section>
+          } @empty { <p class="sub">Live values appear when a serving lane reports them.</p> }
         </details>
       </div>
 
@@ -516,6 +522,16 @@
     }
   }
 </div>
+<ng-template #laneValues let-rows>
+  <dl class="lane-values">
+    @for (row of rows; track row.key) {
+      <div><dt>{{ row.label }}</dt><dd>
+        @if (row.configured !== row.reported) { <span>{{ row.configured }} → </span> }
+        <strong>{{ row.reported }}</strong>
+      </dd></div>
+    }
+  </dl>
+</ng-template>
 <ng-template #benchmarkLink let-id>
   @if (insight()?.model_id; as modelId) {
     <a [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId(), benchmark: id }">benchmark #{{ id }}</a>

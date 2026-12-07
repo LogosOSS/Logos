@@ -1,3 +1,4 @@
+import { canonicalJson } from '../../../shared/utils/canonical-json';
 import { NodeConfigEntry, NodeDeploymentReplica } from '../../../shared/models/node-config.model';
 import { servingConfigurationItems } from '../../model-details/benchmark-configuration';
 import { entrySettings, formatGb, formatTokens, kvToGb } from './node-model-format';
@@ -51,15 +52,14 @@ function servingValues(settings: Record<string, unknown>, lane?: NodeDeploymentR
         break;
       case 'kv_cache_dtype':
         if (lane?.resolved_kv_cache_dtype) value = lane.resolved_kv_cache_dtype;
-        else if (lane && value === 'auto') value = 'Automatic (resolved dtype not reported)';
         break;
     }
     if (value === 'auto' || (value === '0' && ['max_model_len', 'max_num_seqs'].includes(item.key))) value = 'Automatic';
-    values.set(item.key, { label, value });
+    values.set(item.key, { label, value: lane && value === 'Automatic' ? null : value });
   }
   const devices = settings['gpu_devices'];
-  const deviceList = Array.isArray(devices) ? devices.join(', ') : String(devices ?? '').trim();
-  values.set('gpu_devices', { label: 'GPU devices', value: deviceList || null });
+  const deviceList = String(devices ?? '').split(',').map(id => id.trim()).filter(Boolean).join(', ');
+  values.set('gpu_devices', { label: 'GPU devices', value: deviceList === 'all' ? 'Automatic' : deviceList || null });
   return values;
 }
 
@@ -80,6 +80,63 @@ export function servingComparison(
     if (!primary.includes(key) && field.value === null && reported.every(value => value === null)) return [];
     return [{ key, label: field.label, configured: field.value ?? 'Automatic', expected: estimates?.get(key)?.value, reported }];
   });
+}
+
+interface LaneValue {
+  key: string;
+  label: string;
+  configured: string;
+  reported: string | null;
+}
+
+function agreesWithConfiguration(row: LaneValue, reported: string): boolean {
+  switch (row.key) {
+    case 'gpu_devices': {
+      // The configured devices are an allowlist; a lane may use a subset.
+      const allowed = row.configured.split(', ');
+      return reported.split(', ').every(id => allowed.includes(id));
+    }
+    case 'hf_overrides':
+      try {
+        return canonicalJson(JSON.parse(row.configured)) === canonicalJson(JSON.parse(reported));
+      } catch {
+        return row.configured === reported;
+      }
+    case 'kv_cache_memory':
+      return row.configured === reported || (kvToGb(reported) !== null && kvToGb(reported) === kvToGb(row.configured));
+    case 'gpu_memory_utilization':
+      return Number.parseFloat(row.configured) === Number.parseFloat(reported);
+    case 'dtype': {
+      const aliases: Record<string, string> = { half: 'float16', float: 'float32' };
+      return (aliases[row.configured] ?? row.configured) === (aliases[reported] ?? reported);
+    }
+    case 'kv_cache_dtype':
+      return row.configured.replace(/^fp8_e4m3$/, 'fp8') === reported.replace(/^fp8_e4m3$/, 'fp8');
+    default:
+      return row.configured === reported;
+  }
+}
+
+export function laneReport(rows: ReturnType<typeof servingComparison>, index: number) {
+  const differences: LaneValue[] = [];
+  const other: LaneValue[] = [];
+  const missing: LaneValue[] = [];
+  const resolutions: LaneValue[] = [];
+  for (const field of rows) {
+    const reported = field.reported[index];
+    const row = { key: field.key, label: field.label, configured: field.configured, reported };
+    if (reported === null) {
+      missing.push(row);
+    } else if (row.configured === 'Automatic') {
+      // Keep the effective cache precision visible even in the compact view.
+      (row.key === 'kv_cache_dtype' ? resolutions : other).push(row);
+    } else if (agreesWithConfiguration(row, reported)) {
+      other.push(row);
+    } else {
+      differences.push(row);
+    }
+  }
+  return { differences, resolutions, other, missing };
 }
 
 export function liveLaneMessage(status: string): string {

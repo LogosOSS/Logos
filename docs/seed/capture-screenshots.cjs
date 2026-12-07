@@ -672,6 +672,16 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-node-model-lane-report.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "llama-3.1-8b-instruct");
+      await p.locator(".reports > summary").click();
+      await p.locator(".lane-report").first().waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-node-model-field-help.png",
     user: ADMIN,
     go: async (p, ids) => {
