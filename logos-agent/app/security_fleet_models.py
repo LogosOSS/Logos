@@ -95,12 +95,20 @@ class FleetContainer(Strict):
 
 
 class FleetFirewallRule(Strict):
-    """One inbound rule: `port` is a port or `low:high` range, None for every port; `source` is `any` or a CIDR."""
+    """One rule: `port` is a port or `low:high` range, None for every port; `source` and `destination`
+    are `any` or a CIDR.
 
+    `direction` "in" is an inbound rule for the host's own services; "route" a rule for traffic the
+    host forwards, which with Docker is traffic to published container ports. A route rule's
+    `destination` is the container address it is limited to, if any.
+    """
+
+    direction: Literal["in", "route"] = "in"
     action: Literal["allow", "deny", "reject", "limit"]
     protocol: Literal["tcp", "udp", "any"] = "any"
     port: str | None = Field(default=None, pattern=r"^[0-9]{1,5}(:[0-9]{1,5})?$")
     source: str = "any"
+    destination: str = "any"
 
     @field_validator("port")
     @classmethod
@@ -112,7 +120,7 @@ class FleetFirewallRule(Strict):
             raise ValueError("Ports must be 1 to 65535, a range low:high")
         return value
 
-    @field_validator("source")
+    @field_validator("source", "destination")
     @classmethod
     def network(cls, value: str) -> str:
         if value == "any":
@@ -121,16 +129,18 @@ class FleetFirewallRule(Strict):
 
 
 class FleetFirewall(Strict):
-    """The host's inbound firewall as it is live, in rule order.
+    """The host's firewall as it is live, inbound and route rules in one list, in rule order.
 
-    `filters_published_ports` says whether these rules also filter ports that containers publish
-    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell. `rules` is None
-    when the source did not report them, and an empty list when the host has none.
+    `filters_published_ports` says whether the firewall filters ports that containers publish
+    (with Docker: rules in its DOCKER-USER chain); None when the source cannot tell.
+    `default_routed` is what happens to published-port traffic no route rule matched. `rules` is
+    None when the source did not report them, and an empty list when the host has none.
     """
 
     active: bool
     default_incoming: Literal["allow", "deny", "reject"] | None = None
     filters_published_ports: bool | None = None
+    default_routed: Literal["allow", "deny", "reject"] | None = None
     rules: list[FleetFirewallRule] | None = Field(default=None, max_length=MAX_FIREWALL_RULES)
 
 

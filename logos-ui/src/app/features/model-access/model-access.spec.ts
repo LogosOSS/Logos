@@ -74,6 +74,37 @@ describe('Editing model access', () => {
     expect(keyTable.querySelector('[role="alert"]')?.textContent).toContain('Could not confirm');
     expect(team.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it('names the alias that gives a team and a key the model', async () => {
+    const { provideRouter } = await import('@angular/router');
+    const granted = { provider_id: 1, eligible: true, inherited_local: false, granted: true };
+    await TestBed.configureTestingModule({
+      imports: [ModelAccess],
+      providers: [
+        provideRouter([]),
+        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: '12' }) } } },
+        { provide: ModelManagementService, useValue: { getModelAccess: () => Promise.resolve({
+          model: { id: 12 },
+          providers: [{ provider_id: 1, name: 'Local worker', privacy_level: 'LOCAL', request_count: 0 }],
+          teams: [{ team_id: 1, team_name: 'Alias team', privacy_scope: 'LOCAL', all_local_providers: false,
+            model_grant: false, alias_grants: ['local-best'], effective_access: true,
+            automatic_provider_ids: [], provider_grants: [granted] }],
+          api_keys: [{ key_id: 4, key_name: 'Example Key', team_id: 1, team_name: 'Alias team',
+            privacy_scope: 'LOCAL', is_active: true, model_grant: false, alias_grants: ['local-best'],
+            effective_access: true, provider_grants: [granted] }],
+        }) } },
+        { provide: TeamManagementService, useValue: {} },
+      ],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ModelAccess);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const page = fixture.nativeElement as HTMLElement;
+    const notes = [...page.querySelectorAll('.grant-note--alias')].map((n) => n.textContent?.trim());
+    expect(notes).toEqual(['via alias local-best', 'via alias local-best']);
+    expect(page.querySelector('.status-badge--provider-only')).toBeNull();
+  });
 });
 
 describe('Model access matrix mutations', () => {
@@ -155,6 +186,16 @@ describe('Model access matrix mutations', () => {
     component.toggleModel(team, event);
     expect(service.setSingleKeyGrant).not.toHaveBeenCalled();
     expect(service.setTeamModelGrant).not.toHaveBeenCalled();
+  });
+
+  it('treats an alias grant like a model grant for the row status', () => {
+    const { component } = setup();
+    const aliasOnly: TeamAccess = { ...team, alias_grants: ['local-best'],
+      provider_grants: [{ ...eligible, granted: true }], effective_access: true };
+    expect(component.hasModelAccessGrant(aliasOnly)).toBe(true);
+    expect(component.isProviderOnly({ ...aliasOnly, effective_access: false })).toBe(false);
+    expect(component.isOrphaned({ ...aliasOnly, provider_grants: [eligible] })).toBe(true);
+    expect(component.aliasGrantsOf(team)).toEqual([]);
   });
 
   it('finds custom keys by owning team or key name', () => {

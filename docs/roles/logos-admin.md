@@ -36,6 +36,10 @@ The time range and all filters, including state, apply to the whole **Requests**
 For example, select **Error** to see failed requests and timeouts in the list, totals and charts.
 Drag across the **Request volume** chart to select a time range.
 
+If a request uses an alias, then **Recent requests** shows the model and
+**via** with the alias, for example **via mistral-3.2**. Use this label to find
+the applications that use an alias before you move it.
+
 Internal Logos benchmarks appear only in **Recent requests** with a **Benchmark** badge.
 They must match the same filters and are included in the list count.
 The totals and charts exclude benchmark requests.
@@ -196,6 +200,37 @@ The preview depends on current worker availability. It does not reserve a worker
 
 ![Models page](/img/roles/logos-admin-models.png)
 
+### Model Aliases
+
+An alias is a second name of a model, for example `local-default`. An
+application can send the alias in the `model` field. Logos sends the request to
+the model that has the alias now. Team owners can grant an alias to a team or to
+a key with custom permissions (see [Alias Grants](app-admin.md#alias-grants)). Such a grant
+follows the alias to its current model.
+
+To move an alias to another model:
+
+1. Select the pencil icon (**Edit model**) of the model that must get the alias.
+2. Enter the alias in **Aliases**.
+3. If the alias belongs to another model, then a note names that model and the
+   grants of the alias. Select **Move here**. The note shows **Moves here on save**.
+4. Select **Save**.
+
+![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
+
+Logos saves the model and moves the alias in one transaction. If Logos rejects
+the save, then the alias stays on its model. The alias continues to work during
+the move. Its team and key grants stay on the alias, so the access moves
+to the new model. The orchestrator gets the change at once.
+
+If you remove an alias that has grants, then **Remove aliases with grants?**
+opens. It shows the number of team and key grants of each alias. Logos removes
+these grants with the alias. Select **Remove and save** to continue. If the
+grants do not load, then the dialog cannot remove an alias. Select
+**Try again** to load the grants.
+
+![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -220,7 +255,7 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
@@ -730,11 +765,16 @@ Logos removes the result and the worker calibrates the model again.
 
 1. Expand the worker node.
 2. Select **Connect model**.
-3. Select a model of the Logos catalog.
-4. Select **Connect**.
+3. Open the **Model** list.
+4. Type a part of the model name in the search field, for example `qwen4`.
+5. Select the model.
+6. Select **Connect**.
 
-![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+![Connect model dialog with the Model list open and the search qwen4](/img/roles/logos-admin-node-connect-model.png)
 
+The search finds each model that contains the text at any position in its name.
+Uppercase and lowercase letters are equal.
+Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 
@@ -986,6 +1026,8 @@ The URL keeps the filters when you share or bookmark the page.
 If you delete a team or API key, its history remains available from **Permission Audit**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
+Alias grants appear with the alias name and the label **Alias**.
+If you remove an alias, then the log records the removal of its grants.
 History starts when permission auditing is enabled.
 The page does not change permissions.
 
@@ -1513,8 +1555,13 @@ means unknown, but an empty list means none.
   "firewall": {
     "active": true,
     "default_incoming": "deny",
-    "filters_published_ports": false,
-    "rules": [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+    "filters_published_ports": true,
+    "default_routed": "deny",
+    "rules": [
+      {"action": "allow", "protocol": "tcp", "port": "22", "source": "192.0.2.0/24"},
+      {"direction": "route", "action": "allow", "protocol": "tcp", "port": "3000", "source": "any"},
+      {"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "10.0.0.0/8"}
+    ]
   },
   "containers": [{
     "name": "app-db-1",
@@ -1536,12 +1583,32 @@ means unknown, but an empty list means none.
   other containers of the same host on it. The network `host` means that the container uses the network of
   the host. If a container of the host has no `networks`, the model learns that the list of other containers
   is incomplete.
-- `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
-  `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
-  `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;
-  an empty list means that the host has no rules. Set `filters_published_ports` to `true` only if the
-  rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
-  chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
+- `firewall` describes the live rules of the host in their order. `direction` is `in` (the default) for a rule
+  that governs a service of the host itself or of a container on the network `host`, or `route` for a rule
+  that governs forwarded traffic, which with Docker is traffic to published container ports. `action` is
+  `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
+  For a route rule, the port is the container port, because the rule applies after Docker translates the
+  address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
+  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
+  rules.
+- Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for
+  example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
+  over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
+  orchestrator cannot tell.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
 
 When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
 them again, and overrides on them stop counting. The same happens when the firewall rules change, including

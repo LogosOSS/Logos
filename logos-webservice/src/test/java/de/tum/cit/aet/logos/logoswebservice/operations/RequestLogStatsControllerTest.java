@@ -147,6 +147,35 @@ class RequestLogStatsControllerTest {
         }
     }
 
+    @Test
+    void latestRequests_showTheAliasTheCallerSent() throws Exception {
+        try {
+            jdbc.update("""
+                INSERT INTO log_entry (id, request_id, api_key_id, model_id, provider_id, user_id, team_id,
+                                       requested_model, result_status, timestamp_request)
+                VALUES (9941, 'via-alias', 3001, 5001, 6001, 1001, 2001, 'team-default', 'success',
+                        '2025-01-15T08:05:00Z'),
+                       (9942, 'by-name', 3001, 5001, 6001, 1001, 2001, NULL, 'success',
+                        '2025-01-15T08:10:00Z')
+                """);
+            var scope = new LinkedHashMap<String, Object>();
+            scope.put("start", "2025-01-15T08:00:00Z");
+            scope.put("end", "2025-01-15T09:00:00Z");
+            scope.put("start_date", scope.get("start"));
+            scope.put("end_date", scope.get("end"));
+
+            JsonNode requests = postStatistics("/logosdb/latest_requests", scope).path("requests");
+
+            assertThat(requests.get(0).path("request_id").asText()).isEqualTo("by-name");
+            assertThat(requests.get(0).path("requested_model").isNull()).isTrue();
+            assertThat(requests.get(1).path("request_id").asText()).isEqualTo("via-alias");
+            assertThat(requests.get(1).path("model_name").asText()).isEqualTo("gpt-4");
+            assertThat(requests.get(1).path("requested_model").asText()).isEqualTo("team-default");
+        } finally {
+            jdbc.update("DELETE FROM log_entry WHERE id IN (9941, 9942)");
+        }
+    }
+
     private JsonNode postStatistics(String path, Map<String, Object> scope) throws Exception {
         var mapper = new ObjectMapper();
         return mapper.readTree(mvc.perform(post(path).with(TestJwt.logosAdmin())

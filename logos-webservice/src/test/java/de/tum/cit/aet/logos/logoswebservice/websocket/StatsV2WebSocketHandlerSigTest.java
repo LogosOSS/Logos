@@ -81,6 +81,18 @@ class StatsV2WebSocketHandlerSigTest {
     }
 
     @Test
+    void theRequestedAliasChangesTheSignature() {
+        // The feed shows the alias a request was sent with. The orchestrator
+        // writes it when the model resolves, so it can appear without any
+        // other field changing.
+        Map<String, Object> viaAlias = row("r-1", "gpu-01", null);
+        viaAlias.put("requested_model", "team-default");
+
+        assertThat(StatsV2WebSocketHandler.requestsSig(page(viaAlias)))
+            .isNotEqualTo(StatsV2WebSocketHandler.requestsSig(page(row("r-1", "gpu-01", null))));
+    }
+
+    @Test
     void aCloudLocalFlipAloneChangesTheSignature() {
         // The Cloud/Local badge is derived from the provider's type, so a
         // re-route between a local and a cloud provider must be visible to the

@@ -150,6 +150,77 @@ def test_firewall_rules_are_validated_and_sources_normalised():
             InventoryInput(**inventory([host(firewall={"active": True, "rules": [rule]})]))
 
 
+def test_route_rules_and_the_routed_default_are_validated():
+    rules = [
+        {"action": "allow", "protocol": "tcp", "port": "22"},
+        {"direction": "route", "action": "allow", "protocol": "tcp", "port": "443"},
+        {"direction": "route", "action": "allow", "source": "10.0.0.0/8"},
+    ]
+    firewall = (
+        InventoryInput(
+            **inventory(
+                [
+                    host(
+                        firewall={
+                            "active": True,
+                            "filters_published_ports": True,
+                            "default_routed": "deny",
+                            "rules": rules,
+                        }
+                    )
+                ]
+            )
+        )
+        .hosts[0]
+        .firewall
+    )
+    assert [(r.direction, r.port, r.source) for r in firewall.rules] == [
+        ("in", "22", "any"),
+        ("route", "443", "any"),
+        ("route", None, "10.0.0.0/8"),
+    ]
+    assert firewall.default_routed == "deny"
+    assert InventoryInput(**inventory([host(firewall={"active": True})])).hosts[0].firewall.default_routed is None
+    for bad in ({"rules": [{"direction": "out", "action": "allow"}]}, {"default_routed": "limit"}):
+        with pytest.raises(ValidationError):
+            InventoryInput(**inventory([host(firewall={"active": True, **bad})]))
+
+
+def test_route_rule_destinations_are_validated_and_normalised():
+    rules = [
+        {"direction": "route", "action": "allow", "port": "80", "destination": "172.18.0.5"},
+        {"direction": "route", "action": "allow", "port": "80"},
+    ]
+    firewall = InventoryInput(**inventory([host(firewall={"active": True, "rules": rules})])).hosts[0].firewall
+    assert [r.destination for r in firewall.rules] == ["172.18.0.5/32", "any"]
+    with pytest.raises(ValidationError):
+        InventoryInput(
+            **inventory([host(firewall={"active": True, "rules": [{"action": "allow", "destination": "web"}]})])
+        )
+
+
+def test_the_rule_limit_covers_both_directions():
+    from app.security_fleet_models import MAX_FIREWALL_RULES
+
+    half = MAX_FIREWALL_RULES // 2
+    rules = [{"action": "allow", "port": "22"}] * half + [{"direction": "route", "action": "allow"}] * half
+    InventoryInput(**inventory([host(firewall={"active": True, "rules": rules})]))
+    with pytest.raises(ValidationError):
+        InventoryInput(**inventory([host(firewall={"active": True, "rules": rules + [rules[-1]]})]))
+
+
+def test_host_facts_keep_route_rules_in_order_with_their_direction():
+    from app.security_fleet import _facts
+
+    rules = [{"direction": "route", "action": "allow", "port": "443"}, {"action": "allow", "port": "22"}]
+    reported = InventoryInput(
+        **inventory([host(firewall={"active": True, "default_routed": "deny", "rules": rules})])
+    ).hosts[0]
+    firewall = _facts(reported)["firewall"]
+    assert firewall["default_routed"] == "deny"
+    assert [(r["direction"], r["port"]) for r in firewall["rules"]] == [("route", "443"), ("in", "22")]
+
+
 def test_network_evidence_lists_other_peers_and_caps_them():
     from app.security_fleet import MAX_PEERS, _network_evidence
 
@@ -263,6 +334,20 @@ def test_fingerprint_is_order_independent():
     assert len(fingerprint) == 64 and int(fingerprint, 16) >= 0
     assert evidence_fingerprint(second) == fingerprint
     assert evidence_fingerprint({**first, "answers": []}) != fingerprint
+
+
+def test_fingerprint_changes_with_a_rule_direction_or_the_routed_default():
+    def evidence(rule_direction="in", default_routed=None):
+        firewall = {
+            "active": True,
+            "default_routed": default_routed,
+            "rules": [{"direction": rule_direction, "action": "allow", "port": "443"}],
+        }
+        return {"subjects": [{"hosts": [{"key": "a.example.org", "firewall": firewall}]}]}
+
+    base = evidence_fingerprint(evidence())
+    assert evidence_fingerprint(evidence(rule_direction="route")) != base
+    assert evidence_fingerprint(evidence(default_routed="deny")) != base
 
 
 def test_fingerprint_keeps_firewall_rule_order_only():

@@ -41,7 +41,8 @@
 
 // Let the design system set header, content and footer padding inside these dialogs.
 // The unlayered Logos reset would otherwise override the library's padding utilities.
-.tumaet-ui-dialog:has(.modal-actions-grid) > * {
+.tumaet-ui-dialog:has(.modal-actions-grid) > *,
+.tumaet-ui-dialog:has(.connect-model-form) > * {
   padding: revert-layer;
 }
 

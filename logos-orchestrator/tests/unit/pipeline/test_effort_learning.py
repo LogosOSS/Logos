@@ -26,6 +26,7 @@ HARMONY_400 = (
     "(parameter=reasoning_effort)"
 )
 QWEN_TEMPLATE_500 = "Unexpected reasoning effort high. Supported types are xhigh (default), medium, and low"
+QWEN4_TEMPLATE_400 = "unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')"
 GPT_OSS = "openai/gpt-oss-120b"
 
 
@@ -42,6 +43,26 @@ def test_parses_the_harmony_rejection():
 
 def test_parses_the_qwen_template_rejection():
     assert parse_effort_rejection(QWEN_TEMPLATE_500) == frozenset({"xhigh", "medium", "low"})
+
+
+def test_parses_the_qwen4_template_rejection_without_its_off_value():
+    assert parse_effort_rejection(QWEN4_TEMPLATE_400) == frozenset({"xhigh", "high", "low"})
+
+
+def test_maps_the_rejected_qwen4_levels_onto_its_scale():
+    payload = {"model": "local", "reasoning_effort": "medium"}
+
+    adapted = adapt_payload_after_effort_rejection(payload, "Qwen/Qwen4-35B-A3B", QWEN4_TEMPLATE_400)
+
+    assert adapted == {"model": "local", "reasoning_effort": "high"}
+    scale = effort_scale_for_model("Qwen/Qwen4-35B-A3B")
+    assert {level: scale.map[level] for level in ("minimal", "medium", "max")} == {
+        "minimal": "low",
+        "medium": "high",
+        "max": "xhigh",
+    }
+    none = normalize_reasoning_effort({"reasoning_effort": "none"}, "Qwen/Qwen4-35B-A3B")
+    assert none == {"reasoning_effort": "none"}
 
 
 def test_parses_a_rejection_inside_a_json_error_body():

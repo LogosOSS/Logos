@@ -45,6 +45,7 @@ type Gateway struct {
 	inFlight, rejected               atomic.Int64
 	cloudRequests, localRequests     atomic.Uint64
 	occupancy                        relayOccupancy
+	cloudHealth                      cloudHealth
 	cors                             originPolicy
 }
 
@@ -149,6 +150,7 @@ func run() error {
 	}
 	g.startBatches(life)
 	g.startCloudQueue(life)
+	g.startCloudHealth(life)
 	if err := g.startJobs(life); err != nil {
 		return err
 	}
@@ -357,6 +359,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/internal/provider-spend/status" {
 		g.providerSpendStatus(w, r)
+		return
+	}
+	if path == "/internal/cloud_health" {
+		g.cloudHealthStatus(w, r)
 		return
 	}
 	if path == "/internal/gateway_relay_stats" && r.Method == http.MethodGet {

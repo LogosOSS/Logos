@@ -1,9 +1,10 @@
 """Decrypt per-link deploy keys for trusted checkout (outside the agent sandbox).
 
 Matches logos-webservice ``RepoCredentialCrypto``: AES-GCM, 12-byte IV prefix,
-Base64 ciphertext, key from ``LOGOS_REPO_CREDENTIALS_KEY`` (32 raw bytes) or —
-only when ``LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true`` — SHA-256 of the
-documented development passphrase.
+Base64 ciphertext. The key is ``LOGOS_REPO_CREDENTIALS_KEY`` (32 raw bytes) when
+set, SHA-256 of the documented development passphrase when
+``LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true``, and otherwise the key file that
+logos-webservice generates on a volume shared with this service.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ ENV_KEY = "LOGOS_REPO_CREDENTIALS_KEY"
 ENV_DEV_FALLBACK = "LOGOS_REPO_CREDENTIALS_DEV_FALLBACK"
 DEV_DEFAULT_PASSPHRASE = "logos-dev-repo-credentials-key-do-not-use-in-prod"
 IV_BYTES = 12
+KEY_FILE = Path("/var/lib/logos/repo-credentials/aes.key")
 
 
 def _aes_key() -> bytes | None:
@@ -41,13 +43,19 @@ def _aes_key() -> bytes | None:
         return key
     if os.environ.get(ENV_DEV_FALLBACK, "").lower() == "true":
         return hashlib.sha256(DEV_DEFAULT_PASSPHRASE.encode("utf-8")).digest()
-    return None
+    try:
+        key = base64.b64decode(KEY_FILE.read_text(encoding="ascii").strip(), validate=True)
+    except FileNotFoundError:
+        return None
+    if len(key) != 32:
+        raise ValueError(f"{KEY_FILE} must hold Base64 of 32 bytes, got {len(key)}")
+    return key
 
 
 def decrypt_pem(encoded: str) -> str:
     key = _aes_key()
     if key is None:
-        raise ValueError(f"{ENV_KEY} is unset; cannot decrypt repository credentials")
+        raise ValueError(f"{ENV_KEY} is unset and {KEY_FILE} does not exist; cannot decrypt repository credentials")
     blob = base64.b64decode(encoded)
     if len(blob) <= IV_BYTES:
         raise ValueError("ciphertext too short")
