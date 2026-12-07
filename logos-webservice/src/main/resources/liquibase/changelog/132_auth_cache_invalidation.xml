@@ -2,7 +2,7 @@
 <databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-    <changeSet id="129-auth-cache-invalidation" author="LogosOSS">
+    <changeSet id="132-auth-cache-invalidation" author="LogosOSS">
         <sql splitStatements="false"><![CDATA[
             -- PostgreSQL delivers one empty notification per committing transaction to each listener.
             CREATE OR REPLACE FUNCTION logos_notify_auth_cache_changed() RETURNS trigger

@@ -406,8 +406,8 @@ func (a *admission) recordRejection(k gatewayKey, d deployment, f *admissionFail
 	if f.status == 429 {
 		flag = false
 	}
-	_, err := a.db.ExecContext(ctx, `INSERT INTO log_entry(timestamp_request,timestamp_response,api_key_id,team_id,user_id,environment,model_id,provider_id,request_id,result_status,error_message,rate_limit_admitted,cost_finalized,settled_cost_micro_cents,privacy_level)
-        VALUES(now(),now(),$1,nullif($2,0),nullif($3,0),$4,$5,$6,'gw-'||gen_random_uuid(),'error',$7,$8,true,0,$9::logging_enum)`, k.id, k.team, k.user, k.environment, d.model, d.provider, truncateError(fmt.Sprintf("HTTP %d: %s", f.status, f.message)), flag, k.level)
+	_, err := a.db.ExecContext(ctx, `INSERT INTO log_entry(timestamp_request,timestamp_response,api_key_id,team_id,user_id,environment,model_id,provider_id,request_id,result_status,error_message,rate_limit_admitted,cost_finalized,settled_cost_micro_cents,privacy_level,requested_model)
+        VALUES(now(),now(),$1,nullif($2,0),nullif($3,0),$4,$5,$6,'gw-'||gen_random_uuid(),'error',$7,$8,true,0,$9::logging_enum,$10::text)`, k.id, k.team, k.user, k.environment, d.model, d.provider, truncateError(fmt.Sprintf("HTTP %d: %s", f.status, f.message)), flag, k.level, d.requestedModel())
 	return err
 }
 

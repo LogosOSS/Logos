@@ -21,6 +21,7 @@
  *
  *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
  *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *     roles/logos-admin-fleet-facts.png
  *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
@@ -537,6 +538,30 @@ const SHOTS = [
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
   {
+    // Stage the move of local-default (with its team grant) to another model. Never save.
+    file: "roles/logos-admin-model-alias-move.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.locator("#edit-aliases").fill("mistral-3.2, local-default");
+      await button(p, "Move here").click();
+      await p.getByText("Moves here on save", { exact: true }).waitFor();
+    },
+  },
+  {
+    // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
+    file: "roles/logos-admin-model-alias-remove.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model llama-3.1-8b-instruct").first().click();
+      await p.locator("#edit-aliases").fill("llama-3.1-8b");
+      await button(p, "Save").click();
+      await p.getByRole("dialog", { name: "Remove aliases with grants?" }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-model-details-access.png",
     user: ADMIN,
     full: true,
@@ -710,6 +735,7 @@ const SHOTS = [
       });
       await nodeModel(p, ids, model);
       await p.getByRole("link", { name: "Open the error report" }).waitFor();
+      await p.getByRole("button", { name: "Retry calibration" }).waitFor();
     },
     after: (p) => p.unroute("**/api/logosdb/node_config/insights"),
   },
@@ -718,18 +744,23 @@ const SHOTS = [
     user: ADMIN,
     go: async (p, ids) => {
       // The documentation catalog lists only the three models the worker already has.
-      // Add a fourth to the catalog answer, so the dialog shows a choice.
+      // Add example catalog models with organization prefixes, so the search has a choice to narrow.
+      const extra = ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen4-8B", "example-org/qwen4-coder-14b", "example-org/gemma-3-27b-it"];
       await p.route("**/api/logosdb/get_models", async (route) => {
         const response = await route.fetch();
         const models = await response.json();
-        await route.fulfill({ response, json: [...models, { ...models[0], id: 9999, name: "gemma-3-27b-it" }] });
+        const added = extra.map((name, i) => ({ ...models[0], id: 9990 + i, name }));
+        await route.fulfill({ response, json: [...models, ...added] });
       });
       await expandWorker(p);
       await button(p, "Connect model").click();
       await p.getByText("Add a model from the Logos catalog to this node.").waitFor();
-      await p.getByRole("option", { name: "Select model…" }).waitFor({ state: "attached" });
+      await p.getByRole("button", { name: "Model: Select model…" }).click();
+      await p.getByRole("searchbox", { name: "Search models" }).fill("qwen4");
+      await p.getByRole("button", { name: "Qwen/Qwen4-35B-A3B", exact: true }).waitFor();
     },
     after: async (p) => {
+      await p.keyboard.press("Escape");
       await button(p, "Cancel").evaluate((b) => b.click());
       await p.unroute("**/api/logosdb/get_models");
     },
@@ -1212,7 +1243,10 @@ const SHOTS = [
       await p.getByText("docs-azure-model", { exact: true }).waitFor();
     },
   },
-  { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
+  { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
+    await teamTab(p, ids, "Models");
+    await p.getByText("local-default", { exact: true }).waitFor();
+  } },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Activity");
     await p.getByRole("button", { name: /^Filter by requester/ }).click();
@@ -1334,6 +1368,24 @@ const SHOTS = [
       await openFleetFinding(p, "web02.example.org", "CVE-2099-2001");
       await p.locator("textarea.answer-input").first().fill(
         "No. The configuration of web02 does not enable the option. A review of its services confirmed it.",
+      );
+    },
+  },
+  {
+    file: "roles/logos-admin-fleet-facts.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await details(p, "Standing facts");
+      await p.locator("li.note").first().waitFor();
+      const form = p.locator("form.note-form");
+      await form.getByLabel("Compose project").fill("web");
+      await form.getByLabel("Compose service").fill("nginx");
+      await form.getByLabel("Fact").fill(
+        "The nginx containers terminate TLS only. HTTP/2 is disabled in every listen directive of the web stack.",
       );
     },
   },

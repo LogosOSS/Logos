@@ -353,6 +353,9 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	t.call = time.Now()
 	res, err := g.client.Do(req)
 	if err != nil {
+		if outcome, ok := transportOutcome(ctx, err); ok {
+			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
+		}
 		t.end = time.Now()
 		failure = "upstream unavailable"
 		reject(w, failure, http.StatusInternalServerError)
@@ -368,6 +371,13 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		cancel(clientGone)
 	}
 	rd := readUpstream(ctx, res.Body)
+	// Deferred so that the outcome reflects the relayed body, also when the
+	// relay aborts the response below.
+	defer func() {
+		if outcome, ok := responseOutcome(ctx, res.StatusCode, rd); ok {
+			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
+		}
+	}()
 	copyHeaders(w.Header(), res.Header)
 	g.relayStarted()
 	finishRelay = sync.OnceFunc(g.relayFinished)

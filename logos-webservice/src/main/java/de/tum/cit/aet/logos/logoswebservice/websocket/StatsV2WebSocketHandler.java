@@ -851,6 +851,7 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
               // model without any timestamp moving — leaving it out pins the
               // row to the model the request was enqueued for.
               .append(r.getOrDefault("model_name", "")).append(':')
+              .append(r.getOrDefault("requested_model", "")).append(':')
               // Rendered as the Cloud/Local badge, so the same rule as the
               // name applies: a change to it must not be deduplicated away.
               .append(r.getOrDefault("is_cloud", "")).append(':')

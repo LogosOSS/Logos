@@ -18,6 +18,20 @@ export interface PermissionCatalogProvider {
   models: { model_id: number; model_name: string }[];
 }
 
+/**
+ * One model alias that a team or a custom-permission key can be granted.
+ * The grant follows the alias to the model that currently carries it.
+ * `in_scope` is false when that model is outside the team's privacy scope:
+ * a new grant is refused, an existing grant can still be revoked.
+ */
+export interface AliasCatalogEntry {
+  alias_id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  in_scope: boolean;
+}
+
 export interface TeamMembersResponse {
   team: TeamDetail;
   members: TeamMember[];
@@ -241,6 +255,22 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions/${modelId}`, { enabled }));
   }
 
+  getTeamAliasCatalog(teamId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/teams/${teamId}/permission-catalog/aliases`),
+    );
+  }
+
+  getTeamAliasPermissions(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/alias-permissions`));
+  }
+
+  setTeamAliasGrant(teamId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/teams/${teamId}/alias-permissions/${aliasId}`, { enabled }),
+    );
+  }
+
   getTeamAllLocalProviders(teamId: number): Promise<{ enabled: boolean }> {
     return firstValueFrom(this.http.get<{ enabled: boolean }>(`/api/admin/teams/${teamId}/all-local-providers`));
   }
@@ -313,6 +343,22 @@ export class TeamManagementService {
   getApiKeyPermissionCatalog(keyId: number): Promise<PermissionCatalogProvider[]> {
     return firstValueFrom(
       this.http.get<PermissionCatalogProvider[]>(`/api/admin/api-keys/${keyId}/permission-catalog`),
+    );
+  }
+
+  getApiKeyAliasCatalog(keyId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/api-keys/${keyId}/permission-catalog/aliases`),
+    );
+  }
+
+  getApiKeyAliasPermissions(keyId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/alias-permissions`));
+  }
+
+  setApiKeyAliasGrant(keyId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/api-keys/${keyId}/alias-permissions/${aliasId}`, { enabled }),
     );
   }
 

@@ -293,8 +293,8 @@
 
         @if (!fCustom()) {
           <p class="inherit-notice">
-            Inheriting {{ teamProviderIds().size }} providers and {{ teamModelIds().size }} models
-            from team.
+            Inheriting {{ teamProviderIds().size }} providers, {{ teamModelIds().size }} models and
+            {{ teamAliasIds().size }} aliases from team.
           </p>
         } @else {
           @if (permsLoading()) {
@@ -346,6 +346,41 @@
                     <div class="perm-empty">No models.</div>
                   }
                 </div>
+              </div>
+            </div>
+            <div class="perms-col perms-col--aliases">
+              <div class="perms-col-title">Aliases</div>
+              <div class="custom-hint">
+                An alias grant gives the key the model that currently carries the alias, on the providers
+                selected above.
+              </div>
+              <app-search-input
+                placeholder="Search…"
+                [value]="aliasSearch()"
+                (valueChange)="aliasSearch.set($event)"
+              />
+              <div class="perm-list">
+                @for (a of filteredAliases(); track a.alias_id) {
+                  <label class="perm-row" [class.perm-row--disabled]="!canToggleAlias(a)">
+                    <input
+                      class="perm-check"
+                      type="checkbox"
+                      [attr.aria-label]="'Grant alias ' + a.alias"
+                      [checked]="isAliasSelected(a.alias_id)"
+                      [disabled]="!canToggleAlias(a)"
+                      (change)="toggleAlias(a)"
+                    />
+                    <span class="perm-name">
+                      <code>{{ a.alias }}</code>
+                      <span class="perm-target">→ {{ a.model_name }}</span>
+                      @if (!a.in_scope) {
+                        <span class="perm-scope">Outside the team's privacy scope</span>
+                      }
+                    </span>
+                  </label>
+                } @empty {
+                  <div class="perm-empty">No aliases.</div>
+                }
               </div>
             </div>
           }

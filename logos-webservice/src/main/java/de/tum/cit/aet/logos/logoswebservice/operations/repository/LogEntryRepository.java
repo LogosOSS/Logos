@@ -528,6 +528,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
                END AS environment,
                logos_stats_is_internal_benchmark(le) AS benchmark,
                le.timestamp_provider_call AS timestampProviderCall,
+               le.requested_model AS requestedModel,
                COALESCE(p.privacy_level <> 'LOCAL', FALSE) AS cloud,
                logos_stats_request_state(le.result_status, le.timestamp_response,
                     le.timestamp_forwarding, le.timestamp_provider_call) AS lifecycleState,

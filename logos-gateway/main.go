@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,7 @@ type Gateway struct {
 	inFlight, rejected               atomic.Int64
 	cloudRequests, localRequests     atomic.Uint64
 	occupancy                        relayOccupancy
+	cloudHealth                      cloudHealth
 	cors                             originPolicy
 }
 
@@ -148,6 +150,7 @@ func run() error {
 	}
 	g.startBatches(life)
 	g.startCloudQueue(life)
+	g.startCloudHealth(life)
 	if err := g.startJobs(life); err != nil {
 		return err
 	}
@@ -186,6 +189,11 @@ func newTransport() *http.Transport {
 	// Providers and the orchestrator both receive HTTP/1.1, including over TLS.
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)
+	// Clone may inherit the default transport's initialized HTTP/2 ALPN list.
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	tr.MaxIdleConnsPerHost = 32
 	tr.DisableCompression = true
 	return tr
@@ -351,6 +359,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/internal/provider-spend/status" {
 		g.providerSpendStatus(w, r)
+		return
+	}
+	if path == "/internal/cloud_health" {
+		g.cloudHealthStatus(w, r)
 		return
 	}
 	if path == "/internal/gateway_relay_stats" && r.Method == http.MethodGet {

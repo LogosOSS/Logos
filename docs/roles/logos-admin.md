@@ -36,6 +36,10 @@ The time range and all filters, including state, apply to the whole **Requests**
 For example, select **Error** to see failed requests and timeouts in the list, totals and charts.
 Drag across the **Request volume** chart to select a time range.
 
+If a request uses an alias, then **Recent requests** shows the model and
+**via** with the alias, for example **via mistral-3.2**. Use this label to find
+the applications that use an alias before you move it.
+
 Internal Logos benchmarks appear only in **Recent requests** with a **Benchmark** badge.
 They must match the same filters and are included in the list count.
 The totals and charts exclude benchmark requests.
@@ -196,6 +200,37 @@ The preview depends on current worker availability. It does not reserve a worker
 
 ![Models page](/img/roles/logos-admin-models.png)
 
+### Model Aliases
+
+An alias is a second name of a model, for example `local-default`. An
+application can send the alias in the `model` field. Logos sends the request to
+the model that has the alias now. Team owners can grant an alias to a team or to
+a key with custom permissions (see [Alias Grants](app-admin.md#alias-grants)). Such a grant
+follows the alias to its current model.
+
+To move an alias to another model:
+
+1. Select the pencil icon (**Edit model**) of the model that must get the alias.
+2. Enter the alias in **Aliases**.
+3. If the alias belongs to another model, then a note names that model and the
+   grants of the alias. Select **Move here**. The note shows **Moves here on save**.
+4. Select **Save**.
+
+![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
+
+Logos saves the model and moves the alias in one transaction. If Logos rejects
+the save, then the alias stays on its model. The alias continues to work during
+the move. Its team and key grants stay on the alias, so the access moves
+to the new model. The orchestrator gets the change at once.
+
+If you remove an alias that has grants, then **Remove aliases with grants?**
+opens. It shows the number of team and key grants of each alias. Logos removes
+these grants with the alias. Select **Remove and save** to continue. If the
+grants do not load, then the dialog cannot remove an alias. Select
+**Try again** to load the grants.
+
+![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -220,7 +255,7 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
@@ -692,18 +727,26 @@ Select **Stop calibration** and confirm to end the calibration of the node. The 
 
 If the page shows **Calibration not supported**, the worker cannot load the model.
 Select **Open the error report** to see the **Error report** for that model.
+The worker keeps this result. It does not calibrate the model again on its own.
+If the cause is gone, for example after an upgrade of vLLM, select **Retry calibration** and confirm.
+Logos removes the result and the worker calibrates the model again.
 
-![Unsupported calibration with the link to the model error report](/img/roles/logos-admin-node-model-unsupported.png)
+![Unsupported calibration with the link to the model error report and the Retry calibration button](/img/roles/logos-admin-node-model-unsupported.png)
 
 ### Connect a model
 
 1. Expand the worker node.
 2. Select **Connect model**.
-3. Select a model of the Logos catalog.
-4. Select **Connect**.
+3. Open the **Model** list.
+4. Type a part of the model name in the search field, for example `qwen4`.
+5. Select the model.
+6. Select **Connect**.
 
-![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+![Connect model dialog with the Model list open and the search qwen4](/img/roles/logos-admin-node-connect-model.png)
 
+The search finds each model that contains the text at any position in its name.
+Uppercase and lowercase letters are equal.
+Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 
@@ -718,7 +761,7 @@ expanded worker node.
 |---|---|---|
 | **GPU pool** | `gpu_devices` | The GPUs on which the node can place lanes: all, none or selected GPUs. |
 | **Engine defaults** | `global_extra_args` | The vLLM arguments that Logos adds to every lane. One argument in each line. |
-| **Node care** | `auto_reboot_on_stuck_gpu` | Restarts the host if all lanes failed and a GPU holds unused memory. The worker uses a new value after the next start. |
+| **Node care** | `auto_reboot_on_stuck_gpu` | On Linux CUDA workers, if no lane can restart and at least one still holds GPU memory, then the worker restarts the host. The worker uses a new value after the next start. |
 | **Node care** | `gpu_poll_interval` | The time in seconds between two readings of the GPU memory (1 to 300). |
 
 An empty field keeps the value of the `config.yml` file of the worker.
@@ -955,6 +998,8 @@ The URL keeps the filters when you share or bookmark the page.
 If you delete a team or API key, its history remains available from **Permission Audit**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
+Alias grants appear with the alias name and the label **Alias**.
+If you remove an alias, then the log records the removal of its grants.
 History starts when permission auditing is enabled.
 The page does not change permissions.
 
@@ -1217,7 +1262,7 @@ The page answers one question: which hosts are critically vulnerable now? The fl
 list of hosts and the Trivy findings of all severities. The model rates each important finding for this
 fleet. A Trivy severity alone does not show if a finding matters on your hosts.
 
-![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+![Fleet security with the configuration repository, host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
 
 ### Host classes
 
@@ -1253,11 +1298,17 @@ one advisory, one package and one installed version on all hosts that have it.
 
 | Rating | Meaning |
 |---|---|
-| Urgent | The host is affected as deployed. Act now. |
+| Urgent | The host is affected as deployed, and the evidence shows that an attacker can meet what the exploit needs. Act now. |
 | Unconfirmed | The finding is urgent unless a fact that the model cannot see removes the risk. The model names that fact as a question. |
-| Relevant | The host is affected. The impact as deployed is lower. |
-| Low | The host is affected. The impact as deployed is small. |
+| Relevant | The host is affected. The impact as deployed is lower, or an attacker must first compromise something else. |
+| Low | The host is affected. The impact as deployed is small, or the compromise it needs first already gives the attacker most of it. |
 | Not relevant | The model has evidence that the vulnerable feature, path or version is absent. |
+
+A matching version alone is not enough for **Urgent**. The model first names what an attacker needs: network
+access to the service, credentials, local access, or input that the service must process. It then checks the
+evidence for each of these. For example, a database that publishes no port and shares its network only with its
+application can only be reached through that application. If such a fact is missing from the evidence, the
+model rates **Unconfirmed** and asks for it. The rationale names these conditions.
 
 Missing evidence is never **Not relevant**. A critical finding or a known exploited vulnerability without a
 rating counts as **Unconfirmed** until the model rates it. Thus it is armed. This default has the source
@@ -1308,6 +1359,37 @@ The override replaces the model rating on the page and in the summary. It holds 
 finding changes. Examples are a new host with the same package, a new version or a new answer. Then Logos clears
 the override and records an event. Select **Remove override** to clear it earlier.
 
+### Keep standing facts
+
+An answer belongs to one finding. A standing fact holds for part of the fleet, and the model reads it for every
+finding that it matches, also for later advisories. Record facts that the scans cannot see, for example "Only the
+application connects to this database" or "This host is only reachable from the admin network".
+
+1. Open **Standing facts** below the host lists.
+2. Set the scope. Use at least one of **Host**, **Group name** with **Group value**, **Compose project** and
+   **Image**. **Compose service** needs a compose project. The fact applies where every field that you set
+   matches.
+3. Enter the fact in **Fact**. Use at least 20 characters and at most 2000 characters. Select **Add fact**.
+
+![Standing facts with their scopes, matched hosts and the form](/img/roles/logos-admin-fleet-facts.png)
+
+A host or group scope applies to the host and to all of its containers. A compose or image scope applies only
+to the containers that match. It never applies to packages that are installed on the host itself. An image is
+a repository without a tag: `postgres:17` is stored as `docker.io/library/postgres`.
+
+Each fact shows the hosts that it matches now. **Matches no current host** points to a scope with a typing
+error. Select **Edit** to change a fact or **Delete** to remove it. Adding, changing or deleting a fact
+changes the evidence of the findings that it matches. The model rates them again, and their overrides stop
+counting. If a fact contradicts what the fleet orchestrator reports, for example a published port, the
+reported facts count. A fact is evidence, not an instruction: a fact that asks for a rating does not set it.
+Use an override for that.
+
+The fleet can have at most 500 standing facts. The facts that apply to one host can have at most 16,000 bytes
+together, because the model receives them with every finding of the host. A change that adds to a host already
+over that limit is rejected; shortening or deleting its facts still works. When a finding runs on many hosts and
+their facts together do not fit into one analysis, the longest facts are left out of it and the model is told how
+many are missing. The finding's history shows how many facts were left out.
+
 ### Set up the intake
 
 The fleet orchestrator sends its data to the agent service with an API key. It does not use a Logos Admin
@@ -1339,6 +1421,63 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
+
+### Link a configuration repository
+
+The model reads files only in a repository checkout. An image with a registered repository gets the checkout
+of that repository. Upstream images such as `postgres` and host packages have no repository of their own. For
+these findings, the model can read the repository that holds the fleet's deployment configuration, for example
+compose files and firewall rules. It can then answer many questions itself, such as which services hold the
+credentials of a database.
+
+The configuration repository is the repository linked on the security ingest team:
+
+1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions run on local
+   models in any case; the setting keeps it that way for everything else that uses the team.
+3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
+4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
+   not an application.
+
+Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. The
+settings of the link for the coding agent, such as internet access and comments, do not apply to fleet
+sessions. These sessions have no internet access and do not use GitHub.
+
+The session clones the repository with the deploy key before the model starts. The model never gets the key,
+and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
+session fails, and the finding is rated again later. The session never clones the repository in another way.
+
+Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
+say where the configuration of each compose project is. The model reads this file first. The file describes
+the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
+the reported facts count.
+
+A push to the repository does not cause new ratings, and neither does linking it. Each rating records the
+commit that the model read. Findings get the checkout when the model rates them again, for example after their
+evidence changes.
+
+### Standing fact routes
+
+`GET /security/fleet/notes` lists the standing facts with the hosts that each one matches now.
+`POST /security/fleet/notes` adds one, `PUT /security/fleet/notes/{id}` replaces one, and
+`DELETE /security/fleet/notes/{id}` deletes one. These routes need a Logos Admin; team keys cannot use them.
+
+```json
+{
+  "compose_project": "app",
+  "compose_service": "db",
+  "fact": "The database publishes no port. Only the application container connects to it."
+}
+```
+
+The scope fields are `host`, `group_name` with `group_value`, `compose_project`, `compose_service` and `image`.
+`image` is a repository; an image ID gets 422. A request without a scope gets 422. A request beyond 500 facts,
+or one that adds to a host's facts beyond 16,000 bytes, gets 409. A `PUT` takes the same fields as a
+`POST` and replaces all of them.
+
+Each response has the same fields, plus `id`, `created_by`, `created_at`, `updated_by`, `updated_at` and
+`hosts`, the present hosts that the fact matches.
 
 ### Intake routes
 
@@ -1377,6 +1516,75 @@ the same `observed_at` changes nothing.
   }]
 }
 ```
+
+A host and its containers can also report how they are reachable. The model uses these facts to decide whether
+an attacker can reach a vulnerable service. Omit a field that the orchestrator does not know. A missing field
+means unknown, but an empty list means none.
+
+```json
+{
+  "key": "app01.example.org",
+  "firewall": {
+    "active": true,
+    "default_incoming": "deny",
+    "filters_published_ports": true,
+    "default_routed": "deny",
+    "rules": [
+      {"action": "allow", "protocol": "tcp", "port": "22", "source": "192.0.2.0/24"},
+      {"direction": "route", "action": "allow", "protocol": "tcp", "port": "3000", "source": "any"},
+      {"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "10.0.0.0/8"}
+    ]
+  },
+  "containers": [{
+    "name": "app-db-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [],
+    "networks": ["app_default"]
+  }, {
+    "name": "app-web-1",
+    "image_id": "sha256:<64 hexadecimal characters>",
+    "published_ports": [{"container_port": 3000, "protocol": "tcp", "host_ip": "0.0.0.0", "host_port": 443}],
+    "networks": ["app_default", "proxy"]
+  }]
+}
+```
+
+- `published_ports` lists the ports that the container publishes on the host. A `host_ip` of `null` means
+  all interfaces. Send at most 100 ports for each container.
+- `networks` lists the names of the container's networks, at most 20. The model sees for each network the
+  other containers of the same host on it. The network `host` means that the container uses the network of
+  the host. If a container of the host has no `networks`, the model learns that the list of other containers
+  is incomplete.
+- `firewall` describes the live rules of the host in their order. `direction` is `in` (the default) for a rule
+  that governs a service of the host itself or of a container on the network `host`, or `route` for a rule
+  that governs forwarded traffic, which with Docker is traffic to published container ports. `action` is
+  `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
+  For a route rule, the port is the container port, because the rule applies after Docker translates the
+  address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
+  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
+  rules.
+- Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for
+  example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
+  over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
+  orchestrator cannot tell.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
+
+When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
+them again, and overrides on them stop counting. The same happens when the firewall rules change, including
+their order alone.
 
 The host `key` is a lower-case host name. It is the identity of the host everywhere. The `coverage` value is
 `ok`, `stale`, `failed` or `not_covered`. A host with any other value than `ok` is unknown. Send at most

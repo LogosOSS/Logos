@@ -9,7 +9,8 @@ export interface PermissionAuditEntry {
   scope_type: 'team' | 'api_key';
   scope_id: number;
   scope_name: string | null;
-  target_type: 'model' | 'provider';
+  /** An alias grant gives the model that carries the alias; `target_name` is the alias. */
+  target_type: 'model' | 'provider' | 'alias';
   target_id: number;
   target_name: string | null;
   action: 'grant' | 'revoke';

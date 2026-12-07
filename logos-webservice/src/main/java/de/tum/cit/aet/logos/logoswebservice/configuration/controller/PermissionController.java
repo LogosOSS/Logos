@@ -226,6 +226,68 @@ public class PermissionController {
         return ResponseEntity.noContent().build();
     }
 
+    /**
+     * Every model alias with its current target model, and whether the
+     * target is inside the privacy scope of the key's team.
+     */
+    @GetMapping("/api-keys/{keyId}/permission-catalog/aliases")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<?> getApiKeyAliasCatalog(
+            @PathVariable Integer keyId,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        return ResponseEntity.ok(permissionService.getAliasCatalog(permissionService.teamForKey(keyId)));
+    }
+
+    @GetMapping("/teams/{teamId}/permission-catalog/aliases")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<?> getTeamAliasCatalog(
+            @PathVariable Integer teamId,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        return ResponseEntity.ok(permissionService.getAliasCatalog(teamId));
+    }
+
+    @GetMapping("/api-keys/{keyId}/alias-permissions")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<?> getApiKeyAliasPermissions(
+            @PathVariable Integer keyId,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        return ResponseEntity.ok(permissionService.getApiKeyAliasPermissions(keyId));
+    }
+
+    /** Grants one alias to a key with custom permissions: access follows the alias when it moves. */
+    @PutMapping("/api-keys/{keyId}/alias-permissions/{aliasId}")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setSingleKeyAliasGrant(
+            @PathVariable int keyId, @PathVariable int aliasId, @RequestBody GrantRequest body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceKeyAccess(keyId, auth);
+        permissionService.setSingleKeyAliasGrant(keyId, aliasId, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/teams/{teamId}/alias-permissions")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<?> getTeamAliasPermissions(
+            @PathVariable Integer teamId,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        return ResponseEntity.ok(permissionService.getTeamAliasPermissions(teamId));
+    }
+
+    /** Grants one alias to a team: access follows the alias when it moves. */
+    @PutMapping("/teams/{teamId}/alias-permissions/{aliasId}")
+    @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
+    public ResponseEntity<Void> setSingleTeamAliasGrant(
+            @PathVariable int teamId, @PathVariable int aliasId, @RequestBody GrantRequest body,
+            @RequestAttribute("authContext") AuthContext auth) {
+        enforceTeamAccess(teamId, auth);
+        permissionService.setSingleTeamAliasGrant(teamId, aliasId, body.enabled());
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/teams/{teamId}/all-local-providers")
     @PreAuthorize("hasAnyAuthority('" + Role.Names.LOGOS_ADMIN + "', '" + Role.Names.APP_ADMIN + "')")
     public GrantRequest getAllLocalProviders(@PathVariable int teamId, @RequestAttribute("authContext") AuthContext auth) {

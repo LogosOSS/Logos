@@ -609,6 +609,7 @@ class DBManager:
             "utilization_at_arrival",
             "queue_wait_ms",
             "reasoning_effort",
+            "requested_model",
             "api_key_id",
             "team_id",
             "user_id",
@@ -5025,6 +5026,7 @@ class DBManager:
         timestamp_request: Optional[datetime.datetime] = None,
         *,
         benchmark_job_id: Optional[int] = None,
+        requested_model: Optional[str] = None,
     ) -> tuple[dict, int]:
         # Deferred inserts retain arrival time, before scheduling/provider events.
         timestamp = (timestamp_request or datetime.datetime.now(datetime.timezone.utc)).isoformat()
@@ -5035,13 +5037,18 @@ class DBManager:
         # ordinary inserts independent of the newly added benchmark column.
         benchmark_column = ", benchmark_job_id" if benchmark_job_id is not None else ""
         benchmark_value = ", :benchmark_job_id" if benchmark_job_id is not None else ""
+        # Only a deferred row of a request by an alias carries the typed name.
+        requested_column = ", requested_model" if requested_model is not None else ""
+        requested_value = ", :requested_model" if requested_model is not None else ""
         row = self.session.execute(
             text(f"""
                  INSERT INTO log_entry (timestamp_request, api_key_id, team_id, user_id,
                                         environment, client_ip,
-                                        input_payload, headers, privacy_level, request_id, timeout_s{benchmark_column})
+                                        input_payload, headers, privacy_level, request_id,
+                                        timeout_s{benchmark_column}{requested_column})
                  VALUES (:ts, :aki, :tid, :uid, :env,
-                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid, :timeout_s{benchmark_value})
+                         :ip, :payload, :headers, CAST(:privacy AS logging_enum), :rid,
+                         :timeout_s{benchmark_value}{requested_value})
                  RETURNING id
                  """),
             {
@@ -5057,6 +5064,7 @@ class DBManager:
                 "rid": request_id,
                 "timeout_s": timeout_s,
                 **({"benchmark_job_id": benchmark_job_id} if benchmark_job_id is not None else {}),
+                **({"requested_model": requested_model} if requested_model is not None else {}),
             },
         ).fetchone()
         self.session.commit()
@@ -5075,6 +5083,7 @@ class DBManager:
         request_id: Optional[str] = None,
         timeout_s: Optional[float] = None,
         timestamp_request: Optional[datetime.datetime] = None,
+        requested_model: Optional[str] = None,
     ) -> Optional[int]:
         """Insert a log row, or return the id of an existing one for ``request_id``.
 
@@ -5100,6 +5109,7 @@ class DBManager:
                 request_id=request_id,
                 timeout_s=timeout_s,
                 timestamp_request=timestamp_request,
+                requested_model=requested_model,
             )
             return int(result["log-id"]) if status == 200 else None
         except sqlalchemy.exc.IntegrityError as exc:

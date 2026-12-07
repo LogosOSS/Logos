@@ -31,7 +31,8 @@ class GatewayForwardResultTest {
         assertThat(base).isNotEqualTo(new GatewayForwardResult(Map.of(), "a".getBytes(StandardCharsets.UTF_8), "flex"));
         assertThat(base).isNotEqualTo(new GatewayForwardResult(Map.of("input_tokens", 3L),
             "a".getBytes(StandardCharsets.UTF_8), null));
-        assertThat(base).isNotEqualTo("a");
+        Object unrelated = "a";
+        assertThat(base).isNotEqualTo(unrelated);
     }
 
     @Test
