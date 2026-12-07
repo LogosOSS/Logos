@@ -18,6 +18,16 @@ export interface Model {
   last_used_at?: string | null;
 }
 
+/** One model alias with its current model and the grants that follow it. */
+export interface ModelAliasEntry {
+  id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  team_grants: number;
+  key_grants: number;
+}
+
 export interface AddModelPayload {
   name: string;
   description?: string;
@@ -36,6 +46,8 @@ export interface UpdateModelPayload {
   tags?: string;
   /** Full replacement list; an empty list removes all aliases. */
   aliases?: string[];
+  /** Aliases of other models that move to this model in the same transaction as the edit. */
+  move_aliases?: string[];
   weight_latency?: number;
   weight_accuracy?: number;
   weight_cost?: number;

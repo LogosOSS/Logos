@@ -33,6 +33,7 @@ from logos.benchmarks.huggingface_datasets import dataset_metadata, search_datas
 from logos.benchmarks.nightly import (
     NIGHTLY_BASELINE_CONFIG,
     NIGHTLY_CONTEXT,
+    NIGHTLY_JOB_KIND,
     PROGRESS,
     NightlyCapacityDeferred,
     NightlyStopped,
@@ -45,6 +46,7 @@ from logos.benchmarks.progress import observe_response
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.benchmarks.worker_limits import validate_worker_overrides, worker_limits
 from logos.billing import provider_spend
+from logos.calibrated_context import parse_vllm_cache_bytes
 from logos.capacity.capacity_planner import RestoreRecordError
 from logos.client_tags import cancel as cancel_client_tag
 from logos.dbutils.dbmanager import DBManager
@@ -62,11 +64,13 @@ from logos.dbutils.dbrequest import (
     InternalDrainLaneRequest,
     InternalLaneLoadStatusRequest,
     InternalLaneRestoreRequest,
+    InternalNodeConfigInsightsRequest,
     InternalNodeConfigReplaceRequest,
     InternalNodeConfigRequest,
     InternalNodeSettingsReplaceRequest,
     InternalReleaseCalibrationClaimRequest,
     InternalReleaseRecoveryRequest,
+    InternalRetryCalibrationRequest,
     InternalSleepLaneRequest,
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
@@ -101,10 +105,17 @@ from logos.main import (
     refresh_pipeline_runtime_state,
 )
 from logos.model_profile_store import effective_profile
+from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import _load_node_config, _load_node_settings, save_node_config, save_node_settings
+from logos.routers.logosnode import (
+    _load_node_config,
+    _load_node_settings,
+    clear_unsupported_in_db,
+    save_node_config,
+    save_node_settings,
+)
 
 logger = logging.getLogger("LogosLogger")
 
@@ -793,7 +804,10 @@ async def internal_run_model_benchmark(data: InternalBenchmarkRequest, request: 
                     team_id=None,
                     user_id=None,
                     environment="model-provider-benchmark",
+                    commit=NIGHTLY_JOB_KIND.get() is None,
                 )
+                if kind := NIGHTLY_JOB_KIND.get():
+                    nightly_store.journal_job(db, data.model_provider_id, job_id, kind)
                 if not NIGHTLY_CONTEXT.get() and _main._maintenance_coordinator:
                     nightly_store.claim_benchmark(db, job_id, provider_id)
                 break
@@ -1145,13 +1159,27 @@ def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]
 
 
 @router.post("/internal/logosnode/node_config/insights", tags=["admin"])
-async def internal_logosnode_node_config_insights(data: InternalNodeConfigRequest, request: Request):
+async def internal_logosnode_node_config_insights(data: InternalNodeConfigInsightsRequest, request: Request):
     """Measured and benchmarked values of a node's models (Spring)."""
     _require_internal_secret(request)
     config = await asyncio.to_thread(_load_node_config, data.provider_id)
     if config is None:
         return admin_error_response(404, f"Provider {data.provider_id} not found")
-    return await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    insights = await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    if data.lane_model:
+        selected = next((model for model in insights["models"] if model["model_name"] == data.lane_model), None)
+        if selected is not None:
+            planner = _main._capacity_planner
+            planned = planner.manual_lane_default(data.provider_id, data.lane_model) if planner is not None else {}
+            configured_kv = selected["configured_kv"]
+            if isinstance(configured_kv, str):
+                # The worker normalizes saved overrides before passing them to vLLM.
+                configured_kv = configured_kv.strip().upper()
+            selected["manual_lane_default_kv_bytes"] = parse_vllm_cache_bytes(
+                configured_kv or planned.get("kv_cache_memory_bytes")
+            )
+            selected["manual_lane_default_context"] = selected["configured_context"] or planned.get("max_model_len")
+    return insights
 
 
 def _why_not_calibrated(model: str, snapshot: Dict[str, Any], needing: List[str], skip_models: List[str]) -> str | None:
@@ -1187,11 +1215,7 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
     if not snap.get("first_status_received"):
         return admin_error_response(503, "Worker has not sent its first status yet")
     models = _find_uncalibrated_models_on_provider(data.provider_id)
-    skip_models = (
-        sorted(_main._calibration_orchestrator._capacity_skip_models(data.provider_id))
-        if _main._calibration_orchestrator is not None
-        else []
-    )
+    skip_models = _capacity_skip_models(data.provider_id)
     if data.model:
         reason = _why_not_calibrated(data.model, snap, models, skip_models)
         if reason:
@@ -1199,29 +1223,51 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         models = [data.model]
     if not models:
         return {"message": "No uncalibrated models on this worker", "count": 0, "models": []}
+    return await _start_calibration_session(data.provider_id, models, skip_models, only_these=bool(data.model))
+
+
+def _capacity_skip_models(provider_id: int) -> list[str]:
+    if _main._calibration_orchestrator is None:
+        return []
+    return sorted(_main._calibration_orchestrator._capacity_skip_models(provider_id))
+
+
+async def _start_calibration_session(
+    provider_id: int,
+    models: List[str],
+    skip_models: List[str],
+    *,
+    only_these: bool,
+    extra: Dict[str, Any] | None = None,
+):
+    """Ask the worker to calibrate; with only_these, exactly ``models``, otherwise whatever needs it.
+
+    ``extra`` goes into the answer, the error answers included.
+    """
+    extra = extra or {}
     sleep_level = (
         _main._calibration_orchestrator._config.sleep_level if _main._calibration_orchestrator is not None else 1
     )
-    pname = _resolve_provider_name(data.provider_id)
+    pname = _resolve_provider_name(provider_id)
     try:
         await _main._logosnode_registry.send_command(
-            data.provider_id,
+            provider_id,
             "start_calibration_session",
             params={
                 "sleep_level": sleep_level,
                 "skip_models": skip_models,
-                **({"models": models} if data.model else {}),
+                **({"models": models} if only_these else {}),
             },
             timeout_seconds=30,
         )
     except LogosNodeOfflineError as exc:
         logger.warning("Internal calibrate-uncalibrated: provider=%s offline: %s", pname, exc)
-        return admin_error_response(503, "Worker not connected")
+        return _admin_error(503, "Worker not connected", extra)
     except LogosNodeCommandError as exc:
         logger.warning(
             "Internal calibrate-uncalibrated: start_calibration_session refused on provider=%s: %s", pname, exc
         )
-        return admin_error_response(409, str(exc))
+        return _admin_error(409, str(exc), extra)
     logger.info(
         "Internal calibrate-uncalibrated: session started on provider=%s (%d candidate model(s))", pname, len(models)
     )
@@ -1229,7 +1275,72 @@ async def internal_logosnode_calibrate_uncalibrated(data: InternalCalibrateReque
         "message": f"Calibration session started on {pname} ({len(models)} candidate model(s))",
         "count": len(models),
         "models": models,
+        **extra,
     }
+
+
+def _admin_error(status_code: int, message: str, extra: Dict[str, Any]) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"error": message, **extra})
+
+
+def _snapshot_marks_unsupported(snapshot: Dict[str, Any], model: str) -> bool:
+    profiles = (snapshot.get("runtime") or {}).get("model_profiles")
+    profile = profiles.get(model) if isinstance(profiles, dict) else None
+    return isinstance(profile, dict) and bool(profile.get("calibration_unsupported"))
+
+
+@router.post("/internal/logosnode/retry_calibration", tags=["admin"])
+async def internal_logosnode_retry_calibration(data: InternalRetryCalibrationRequest, request: Request):
+    """Drop a node's unsupported verdict for one model and calibrate the model again.
+
+    For a verdict that no longer holds, such as an architecture that a newer
+    vLLM build implements. The node's runtime snapshot keeps the verdict until
+    its next status, so a separate calibrate request right after the clear would
+    still be refused: this endpoint starts the calibration itself.
+
+    The worker skips a model as long as its own copy of the verdict stands, so
+    the cleared profile must reach it before the calibration starts. When that
+    delivery fails, a second request delivers it again, even though the stored
+    verdict is gone by then. Every answer says in ``verdict_cleared`` whether
+    this request removed the stored verdict, for the audit trail of the caller.
+    """
+    _require_internal_secret(request)
+    if benchmark_reservations.is_nightly_reserved(data.provider_id):
+        raise HTTPException(status_code=409, detail="Worker is reserved for nightly benchmarks")
+    snap = _main._logosnode_registry.peek_runtime_snapshot(data.provider_id)
+    if snap is None:
+        return admin_error_response(503, "Worker not connected")
+    if not snap.get("first_status_received"):
+        return admin_error_response(503, "Worker has not sent its first status yet")
+    configured = snap.get("configured_models") or snap.get("capabilities_models") or []
+    if data.model not in configured:
+        return {"message": f"{data.model} is not configured on this worker.", "count": 0, "models": []}
+    pname = _resolve_provider_name(data.provider_id)
+    cleared = await asyncio.to_thread(clear_unsupported_in_db, data.provider_id, data.model) is not None
+    if not cleared and not _snapshot_marks_unsupported(snap, data.model):
+        return admin_error_response(404, f"{data.model} is not marked unsupported on this worker")
+    extra = {"verdict_cleared": cleared}
+    if cleared:
+        logger.info("Internal retry-calibration: cleared the unsupported verdict of %s on %s", data.model, pname)
+    profile_sync.write_cache.forget(data.provider_id, data.model)
+    try:
+        await profile_sync.push_profiles(data.provider_id, [data.model], strict=True)
+    except ProfileDeliveryError as exc:
+        logger.warning("Internal retry-calibration: profile of %s not delivered to %s: %s", data.model, pname, exc)
+        return _admin_error(
+            503, f"The worker did not confirm the cleared verdict ({exc}). Retry the calibration again.", extra
+        )
+    skip_models = _capacity_skip_models(data.provider_id)
+    if data.model in skip_models:
+        return {
+            "message": (
+                f"{data.model} needs more memory than this node is known to have, so it cannot be calibrated here."
+            ),
+            "count": 0,
+            "models": [],
+            **extra,
+        }
+    return await _start_calibration_session(data.provider_id, [data.model], skip_models, only_these=True, extra=extra)
 
 
 @router.post("/internal/logosnode/stop_calibration", tags=["admin"])

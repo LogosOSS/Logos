@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { OverlayContainer } from '@angular/cdk/overlay';
 import { provideRouter } from '@angular/router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -199,6 +200,54 @@ describe('NodeModels', () => {
       await component.openConnect();
 
       expect(component.connectOptions().map((o) => o.value)).toEqual(['org/m', 'org/z']);
+    });
+
+    it('finds a catalog model by any part of its name, ignoring case', async () => {
+      await create(insights([model()]));
+      getModels.mockResolvedValue([
+        { name: 'Qwen/Qwen4-35B-A3B' },
+        { name: 'example-org/Llama-9-8B-Instruct' },
+        { name: 'example-org/Qwen3-Coder' },
+      ]);
+      await component.openConnect();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const overlay = TestBed.inject(OverlayContainer).getContainerElement();
+      const trigger = overlay.querySelector<HTMLButtonElement>('.searchable-select-trigger')!;
+      expect(trigger.getAttribute('aria-label')).toBe('Model: Select model…');
+      trigger.click();
+      fixture.detectChanges();
+
+      const search = overlay.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const shown = (): string[] =>
+        Array.from(overlay.querySelectorAll('.searchable-select-option')).map((o) => o.textContent!.trim());
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B', 'example-org/Llama-9-8B-Instruct', 'example-org/Qwen3-Coder']);
+
+      search.value = 'qwen4';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B']);
+
+      search.value = 'QWEN';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual(['Qwen/Qwen4-35B-A3B', 'example-org/Qwen3-Coder']);
+
+      search.value = 'mistral';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(shown()).toEqual([]);
+      expect(overlay.textContent).toContain('No matching models.');
+
+      search.value = 'qwen4';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      overlay.querySelector<HTMLButtonElement>('.searchable-select-option')!.click();
+      fixture.detectChanges();
+      expect(component.connectChoice()).toBe('Qwen/Qwen4-35B-A3B');
+      expect(trigger.textContent).toContain('Qwen/Qwen4-35B-A3B');
     });
 
     it('adds the model without a placement and shows the new list', async () => {

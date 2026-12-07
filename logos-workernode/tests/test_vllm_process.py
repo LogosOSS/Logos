@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from logos_worker_node.models import LaneConfig, VllmConfig, VllmEngineConfig, WorkerConfig
+from logos_worker_node.serving_settings import launch_settings
 from logos_worker_node.vllm_compat import FALLBACK_GMU
 from logos_worker_node.vllm_process import VllmProcessHandle, effective_gmu
 
@@ -192,6 +194,9 @@ def test_infer_tool_call_parser() -> None:
     assert _infer_tool_call_parser("Qwen/Qwen3.8-27B") == "qwen3_coder"
     assert _infer_tool_call_parser("Qwen/Qwen3.6-35B-A3B") == "qwen3_coder"
     assert _infer_tool_call_parser("Qwen/Qwen3.5-122B-A10B") == "qwen3_coder"
+    # Qwen4 has its own dialect; the FP8 checkpoint shares it.
+    assert _infer_tool_call_parser("Qwen/Qwen4-35B-A3B") == "qwen4"
+    assert _infer_tool_call_parser("Qwen/Qwen4-35B-A3B-FP8") == "qwen4"
     assert _infer_tool_call_parser("RedHatAI/Qwen3.5-122B-A10B-NVFP4") == "qwen3_coder"
     # Dot-free Qwen3 stays on hermes, and Qwen2.5 must not match the dotted rule.
     assert _infer_tool_call_parser("Qwen/Qwen3-32B") == "hermes"
@@ -965,6 +970,7 @@ async def test_get_backend_metrics_parses_labeled_prometheus_lines() -> None:
 # HELP ignored ignored
 vllm:num_requests_waiting{model_name=\"Qwen\"} 3
 vllm:num_requests_running{model_name=\"Qwen\"} 5
+vllm:cache_config_info{cache_dtype=\"bfloat16\",other=\"label with spaces\"} 1
 vllm:gpu_cache_usage_perc{model_name=\"Qwen\"} 0.82
 vllm:prefix_cache_hit_rate{model_name=\"Qwen\"} 0.35
 vllm:prompt_tokens_total{model_name=\"Qwen\"} 2048
@@ -984,6 +990,7 @@ vllm:time_to_first_token_seconds_bucket{model_name=\"Qwen\",le=\"+Inf\"} 10
     assert metrics["queue_waiting"] == 3.0
     assert metrics["requests_running"] == 5.0
     assert metrics["gpu_cache_usage_percent"] == 82.0
+    assert metrics["resolved_kv_cache_dtype"] == "bfloat16"
     assert metrics["prefix_cache_hit_rate"] == 0.35
     assert metrics["prompt_tokens_total"] == 2048.0
     assert metrics["generation_tokens_total"] == 4096.0
@@ -1500,8 +1507,12 @@ async def test_spawn_uses_new_process_session(monkeypatch) -> None:
     status = await handle.spawn(lane)
 
     assert status.pid == 4242
+    assert handle.launch_settings == {"kv_cache_dtype": "auto", "speculative_config": ""}
     assert captured["kwargs"]["start_new_session"] is True
     assert handle._process_group_id == 4242
+    assert handle.nightly_engine_fingerprint
+    handle._vllm_engine_config.global_extra_args.append("--enforce-eager")
+    assert handle.nightly_engine_fingerprint is None
 
 
 @pytest.mark.asyncio
@@ -1529,6 +1540,7 @@ async def test_kill_process_targets_process_group(monkeypatch) -> None:
 
     handle._process = DummyProcess()
     handle._process_group_id = 4242
+    monkeypatch.setattr(handle, "_kill_descendant_processes", AsyncMock())
     monkeypatch.setattr("logos_worker_node.vllm_process.os.killpg", _fake_killpg)
 
     await handle._kill_process()
@@ -1569,6 +1581,7 @@ async def test_kill_process_does_not_wait_forever_after_sigkill(monkeypatch) -> 
 
     handle._process = DummyProcess()
     handle._process_group_id = 4242
+    monkeypatch.setattr(handle, "_kill_descendant_processes", AsyncMock())
     monkeypatch.setattr("logos_worker_node.vllm_process.os.killpg", _fake_killpg)
     monkeypatch.setattr("logos_worker_node.vllm_process.asyncio.wait_for", _fake_wait_for)
 
@@ -1795,7 +1808,7 @@ def test_infer_reasoning_parser() -> None:
     from logos_worker_node.vllm_compat import _infer_reasoning_parser
 
     # The production rule table registers only parsers shipping in
-    # vllm/reasoning/__init__.py: gemma4, openai_gptoss and qwen3. Other model
+    # vllm/reasoning/__init__.py: gemma4, openai_gptoss, qwen3 and qwen4. Other model
     # families return None — no flag emitted — until vLLM exposes a parser
     # for them.
     # Google Gemma 4
@@ -1808,6 +1821,9 @@ def test_infer_reasoning_parser() -> None:
     assert _infer_reasoning_parser("Qwen/Qwen3.8-27B") == "qwen3"
     assert _infer_reasoning_parser("Qwen/Qwen3.6-35B-A3B") == "qwen3"
     assert _infer_reasoning_parser("Qwen/Qwen3.5-4B") == "qwen3"
+    # Qwen4 has its own reasoning parser
+    assert _infer_reasoning_parser("Qwen/Qwen4-35B-A3B") == "qwen4"
+    assert _infer_reasoning_parser("Qwen/Qwen4-35B-A3B-FP8") == "qwen4"
     # Unknown / unsupported model families → None (no flag emitted)
     assert _infer_reasoning_parser("meta-llama/Llama-3.1-8B-Instruct") is None
     assert _infer_reasoning_parser("some/unknown-model") is None
@@ -3300,3 +3316,38 @@ def test_extra_args_cannot_override_media_policy(monkeypatch, global_args, args)
     lane = LaneConfig(model="test/model", vllm=True, vllm_config=VllmConfig(extra_args=[] if global_args else args))
     with pytest.raises(ValueError, match="Media access flags are managed"):
         handle._build_cmd(lane)
+
+
+def test_launch_report_uses_final_flags_without_exporting_private_arguments():
+    ngram = '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}'
+    command = [
+        "vllm",
+        "serve",
+        "model",
+        "--kv_cache_dtype",
+        "fp8",
+        "--speculative-config",
+        '{"model":"secret"}',
+        "--kv-cache-dtype=auto",
+        "-sc=" + ngram,
+    ]
+    assert launch_settings(command) == {"kv_cache_dtype": "auto", "speculative_config": ngram}
+    assert launch_settings(command + ["--speculative-config", '{"model":"private"}'])["speculative_config"] == "custom"
+    assert launch_settings(command + ["--speculative_config.method=other"]) == {"kv_cache_dtype": "auto"}
+    assert launch_settings(command + ["--config=private.yaml"]) == {}
+    assert launch_settings(["--kv-cache-dtype", "private"]) == {"speculative_config": ""}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observations", [[], ["auto"], ["auto", "bfloat16"], ["private"]])
+async def test_worker_withholds_unresolved_or_conflicting_cache_precision(observations):
+    handle = VllmProcessHandle("test", 19000, WorkerConfig())
+
+    class Client:
+        async def get(self, *args, **kwargs):
+            from httpx import Response
+
+            return Response(200, text="\n".join(f'vllm:cache_config_info{{cache_dtype="{d}"}} 1' for d in observations))
+
+    handle._http = Client()
+    assert "resolved_kv_cache_dtype" not in await handle.get_backend_metrics()

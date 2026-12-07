@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import java.io.ByteArrayOutputStream;
@@ -90,6 +91,8 @@ class AgentInferenceRelayTest {
             CREATE TABLE models(id integer primary key, name text);
             CREATE TABLE model_provider(provider_id integer, model_id integer, api_key text, endpoint text,
                                         primary key(provider_id, model_id));
+            CREATE TABLE agent_inference_settings(id integer primary key, mode text, model text, provider_id integer,
+                                                  model_id integer, provider_base_url text);
             CREATE TABLE agent_sessions(id bigint primary key, status text, error text, inference_grant_hash text UNIQUE,
                                         inference_client_tag text, inference_provider_id integer, inference_model_id integer, model text,
                                         inference_base_url text,
@@ -171,7 +174,7 @@ class AgentInferenceRelayTest {
 
     @BeforeEach
     void seed() {
-        db.execute("TRUNCATE ai_workflow_analyses, agent_sessions, model_provider, models, providers, team_repositories, teams");
+        db.execute("TRUNCATE ai_workflow_analyses, agent_inference_settings, agent_sessions, model_provider, models, providers, team_repositories, teams");
         db.update("INSERT INTO providers VALUES (3, ?, 'wrong-provider-key', 'cloud', 'logos', 'Authorization', 'Bearer {}', 'CLOUD_IN_EU_BY_EU_PROVIDER')", registeredBase);
         db.update("INSERT INTO models VALUES (4, 'claude-test')");
         db.update("INSERT INTO model_provider VALUES (3, 4, ?, NULL)", PROVIDER_KEY);
@@ -184,7 +187,8 @@ class AgentInferenceRelayTest {
         relay = new AgentInferenceRelay(new NamedParameterJdbcTemplate(db), cap, client);
         capacity = new GatewayInFlightLimit(1);
         controller = new AgentInferenceRelayController(relay, capacity, INTERNAL);
-        mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        mvc = MockMvcBuilders.standaloneSetup(controller,
+            new NightlyProposalController(relay, new ObjectMapper(), INTERNAL)).build();
     }
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder agentPost(String path) {
@@ -195,6 +199,42 @@ class AgentInferenceRelayTest {
         return agentPost(path).contentType("application/json").content(json)
             .header("Authorization", "Bearer " + GRANT).header("X-Logos-Agent-Relay-Secret", INTERNAL)
             .header("X-Logos-Client-Tag", TAG);
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder nightlyRequest(String model) {
+        return post(NightlyProposalController.PATH).contentType("application/json").content("""
+            {"model":"%s","instructions":"Choose a candidate","context":"Aggregate benchmark measurements"}
+            """.formatted(model));
+    }
+
+    @Test
+    void nightlyUsesTheSelectedRegistryDeploymentWithoutAnAgentSession() throws Exception {
+        db.update("DELETE FROM agent_sessions");
+        db.update("INSERT INTO agent_inference_settings VALUES (1,'cloud','claude-test',3,4,?)", registeredBase);
+
+        mvc.perform(nightlyRequest("claude-test").header("Authorization", "Bearer " + INTERNAL))
+            .andExpect(status().isOk()).andExpect(content().json("{\"input_tokens\":12}"));
+
+        verify(cap).check(3);
+        var seen = SEEN.get();
+        assertThat(seen.subList(0, 6)).containsExactly("/v1/messages", "Bearer " + PROVIDER_KEY,
+            "null", "null", "null", "null");
+        var body = new ObjectMapper().readTree(seen.get(6));
+        assertThat(body.path("model").asText()).isEqualTo("claude-test");
+        assertThat(body.path("messages").path(0).path("content").asText()).isEqualTo("Aggregate benchmark measurements");
+        assertThat(body.path("stream").asBoolean()).isFalse();
+    }
+
+    @Test
+    void nightlyRejectsInvalidAuthorizationAndAStaleOrDifferentSelection() throws Exception {
+        db.update("INSERT INTO agent_inference_settings VALUES (1,'cloud','claude-test',3,4,?)", registeredBase);
+        mvc.perform(nightlyRequest("claude-test")).andExpect(status().isUnauthorized());
+        mvc.perform(nightlyRequest("other").header("Authorization", "Bearer " + INTERNAL))
+            .andExpect(status().isServiceUnavailable());
+        db.update("UPDATE providers SET base_url = ? WHERE id = 3", registeredBase + "/v1");
+        mvc.perform(nightlyRequest("claude-test").header("Authorization", "Bearer " + INTERNAL))
+            .andExpect(status().isServiceUnavailable());
+        assertThat(CALLS).hasValue(0);
     }
 
     @Test

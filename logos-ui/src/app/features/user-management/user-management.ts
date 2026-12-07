@@ -1,5 +1,5 @@
 import { ActivatedRoute } from '@angular/router';
-import { Component, computed, inject, signal, ChangeDetectionStrategy } from '@angular/core';
+import { Component, computed, inject, signal, ChangeDetectionStrategy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AuthService } from '../../core/auth/services/auth.service';
 import {
@@ -41,7 +41,7 @@ const EMPTY_EDIT = { prename: '', name: '', email: '' };
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './user-management.scss',
 })
-export class UserManagement {
+export class UserManagement implements OnInit {
   auth = inject(AuthService);
   private userSvc = inject(UserManagementService);
   private teamSvc = inject(TeamManagementService);
@@ -80,9 +80,11 @@ export class UserManagement {
   readonly importTeamId = signal<number | null>(null);
   readonly assignableTeams = computed(() => this.allTeams().filter(t => this.isLogosAdmin() || t.is_caller_owner));
 
-  constructor() {
+  private readonly route = inject(ActivatedRoute, { optional: true });
+
+  ngOnInit(): void {
     void this.fetchUsers();
-    const team = Number(inject(ActivatedRoute, { optional: true })?.snapshot.queryParamMap.get('importTeam'));
+    const team = Number(this.route?.snapshot.queryParamMap.get('importTeam'));
     if (Number.isInteger(team) && team > 0) this.openImportDialog(team);
   }
 

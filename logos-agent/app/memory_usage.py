@@ -24,6 +24,10 @@ def current(session_id: int, status: str) -> int | None:
     return _current.get(session_id)
 
 
+def snapshot() -> dict[int, int]:
+    return dict(_current) if monotonic() - _sampled_at < MAX_SAMPLE_AGE_S else {}
+
+
 async def sample() -> None:
     global _current, _sampled_at
     started = monotonic()

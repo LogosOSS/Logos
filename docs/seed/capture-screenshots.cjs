@@ -21,6 +21,7 @@
  *
  *   NODE_PATH=../logos-ui/node_modules CHROMIUM_PATH=/usr/bin/chromium node seed/capture-screenshots.cjs
  *     roles/logos-admin-fleet-security.png roles/logos-admin-fleet-host.png roles/logos-admin-fleet-question.png
+ *     roles/logos-admin-fleet-facts.png
  *
  * Arguments limit the run to the named files (paths relative to static/img/).
  * Without arguments, shots marked `needs` are left out: the seed does not
@@ -151,6 +152,14 @@ async function details(page, text, open = true) {
 
 const button = (page, name) => page.getByRole("button", { name, exact: true }).first();
 
+async function providerKeyDialog(page, provider, action) {
+  await page.goto(BASE + "/providers");
+  await settle(page);
+  await page.getByRole("button", { name: "Edit provider " + provider, exact: true }).filter({ visible: true }).click();
+  await button(page, action).click();
+  await page.getByText(action + " API key for " + provider + "?", { exact: true }).waitFor();
+}
+
 // The Providers page with the documentation worker expanded to its node models.
 async function expandWorker(page) {
   await page.goto(BASE + "/providers");
@@ -239,27 +248,42 @@ async function setNightly(page, enabled) {
     await customization.waitFor({ state: "hidden" });
   }
   await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: "Overview", exact: true }).click();
-  const rotation = page.getByRole("region", { name: "Automatic benchmarks", exact: true });
-  const tile = rotation.getByRole("button", { name: /^Docs Local Worker (Enabled|Disabled)\b/ });
+  const rotation = page.getByRole("region", { name: "Workers", exact: true });
+  const tile = rotation.getByRole("button", { name: /^Docs Local Worker .*Nightly (enabled|disabled)\b/i });
   await tile.waitFor();
-  if (await tile.getAttribute("aria-expanded") === "false") await tile.click();
+  if (await tile.getAttribute("aria-pressed") !== "true") await tile.click();
+  const schedule = rotation.locator("details").filter({ has: page.getByText("Edit schedule", { exact: true }) });
+  if ((await schedule.getAttribute("open")) === null) await schedule.locator("summary").first().click();
   const worker = rotation.getByRole("region", { name: "Docs Local Worker", exact: true });
-  if ((await tile.textContent()).includes("Enabled") === enabled) return;
+  if (/Nightly\s+enabled/i.test(await tile.textContent()) === enabled) return;
   if (enabled) {
     await button(worker, "Enable automatic benchmarks").click();
   } else {
-    await openNightlyDisable(page);
+    await button(worker, "Disable nightly runs").click();
     const dialog = page.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true });
-    await button(dialog, "Disable automatic benchmarks").evaluate(b => b.click());
+    await button(dialog, "Disable").evaluate(b => b.click());
   }
-  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker Enabled\b/ : /^Docs Local Worker Disabled\b/ }).waitFor();
+  await rotation.getByRole("button", { name: enabled ? /^Docs Local Worker .*Nightly enabled\b/i : /^Docs Local Worker .*Nightly disabled\b/i }).waitFor();
   await page.waitForTimeout(600);
 }
 
-async function openNightlyDisable(page) {
-  await button(page, "Edit schedule").click();
-  const editor = page.getByRole("dialog", { name: "Edit schedule", exact: true });
-  await button(editor, "Disable automatic benchmarks").click();
+async function maintenanceView(page, withNodeLease = false) {
+  if (withNodeLease) {
+    // Illustrate the lease controls without cordoning the documentation worker.
+    await page.route("**/logosdb/maintenance", async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: {
+        ...await response.json(),
+        node_maintenance: [{ provider_id: 1, provider_name: "Docs Local Worker",
+          deployment_id: "docs-worker-update", age_s: 120, remaining_s: 1800 }],
+      } });
+    });
+  }
+  await page.goto(BASE + "/statistics?tab=maintenance");
+  await page.getByLabel("Start time", { exact: true }).waitFor();
+  await page.getByRole("group", { name: "Average local arrivals by hour of day, Europe/Berlin" }).waitFor();
+  if (withNodeLease) await button(page, "Release node lease").waitFor();
 }
 
 async function performance(page, ids, view, query = "") {
@@ -285,6 +309,14 @@ async function resultsView(page, ids, sections = [], query = "") {
     if (section === "Request measurements") await page.getByRole("navigation", { name: "Performance sections" }).getByRole("button", { name: section, exact: true }).click();
     else await details(page, section);
   }
+}
+
+async function openBenchmarkInbox(page, ids) {
+  await resultsView(page, ids);
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const inbox = page.getByRole("dialog", { name: "Notifications", exact: true });
+  await inbox.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
+  return inbox;
 }
 
 async function analysisView(page, ids, section) {
@@ -434,13 +466,19 @@ const SHOTS = [
     file: "roles/logos-admin-benchmark-notification.png",
     user: ADMIN,
     full: true,
-    go: async (p, ids) => {
-      await resultsView(p, ids);
-      await p.locator('button[aria-label*="otification"]').first().click();
-      await p.getByRole("link", { name: /View benchmark #/ }).first().waitFor();
-    },
+    go: openBenchmarkInbox,
     // Later shots should not show the unread badge.
     after: (p) => p.getByText("Mark all as read").first().evaluate((b) => b.click()),
+  },
+  {
+    file: "roles/logos-admin-benchmark-notification-details.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      const inbox = await openBenchmarkInbox(p, ids);
+      await inbox.getByRole("button", { name: /Nightly interrupted/ }).first().click();
+      await p.getByRole("button", { name: "Close notification", exact: true }).waitFor();
+    },
   },
 
   {
@@ -456,6 +494,30 @@ const SHOTS = [
     },
   },
 
+  {
+    file: "roles/logos-admin-maintenance-window.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance.png",
+    user: ADMIN,
+    full: true,
+    go: (p) => maintenanceView(p, true),
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
+  {
+    file: "roles/logos-admin-node-maintenance-release.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await maintenanceView(p, true);
+      await button(p, "Release node lease").click();
+      await p.getByRole("dialog", { name: "Release the node lease?" }).waitFor();
+    },
+    after: (p) => p.unroute("**/logosdb/maintenance"),
+  },
   {
     file: "roles/logos-admin-statistics.png",
     user: ADMIN,
@@ -475,6 +537,30 @@ const SHOTS = [
     },
   },
   { file: "roles/logos-admin-models.png", user: ADMIN, full: true, go: (p) => p.goto(BASE + "/models") },
+  {
+    // Stage the move of local-default (with its team grant) to another model. Never save.
+    file: "roles/logos-admin-model-alias-move.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.locator("#edit-aliases").fill("mistral-3.2, local-default");
+      await button(p, "Move here").click();
+      await p.getByText("Moves here on save", { exact: true }).waitFor();
+    },
+  },
+  {
+    // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
+    file: "roles/logos-admin-model-alias-remove.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model llama-3.1-8b-instruct").first().click();
+      await p.locator("#edit-aliases").fill("llama-3.1-8b");
+      await button(p, "Save").click();
+      await p.getByRole("dialog", { name: "Remove aliases with grants?" }).waitFor();
+    },
+  },
   {
     file: "roles/logos-admin-model-details-access.png",
     user: ADMIN,
@@ -549,6 +635,29 @@ const SHOTS = [
       await p.getByText(/I verified EU processing/).waitFor();
     },
     after: (p) => p.keyboard.press("Escape"),
+  },
+  {
+    file: "roles/logos-admin-rotate-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-remove-cloud-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Cloud (EU)", "Remove"),
+  },
+  {
+    file: "roles/logos-admin-rotate-worker-key.png", user: ADMIN, full: true,
+    go: (p) => providerKeyDialog(p, "Docs Local Worker", "Rotate"),
+  },
+  {
+    file: "roles/logos-admin-worker-key-created.png", user: ADMIN, full: true,
+    go: async (p) => {
+      await providerKeyDialog(p, "Docs Local Worker", "Rotate");
+      // The documentation dialog displays a disposable example and keeps the seeded worker online.
+      await p.route("**/logosdb/providers/*/rotate_worker_key", (route) =>
+        route.fulfill({ json: { api_key: "docs-example-worker-key" } }), { times: 1 });
+      await button(p, "Rotate").click();
+      await p.getByText("Worker key rotated", { exact: true }).waitFor();
+    },
   },
   {
     file: "roles/logos-admin-add-provider.png",
@@ -626,6 +735,7 @@ const SHOTS = [
       });
       await nodeModel(p, ids, model);
       await p.getByRole("link", { name: "Open the error report" }).waitFor();
+      await p.getByRole("button", { name: "Retry calibration" }).waitFor();
     },
     after: (p) => p.unroute("**/api/logosdb/node_config/insights"),
   },
@@ -634,18 +744,23 @@ const SHOTS = [
     user: ADMIN,
     go: async (p, ids) => {
       // The documentation catalog lists only the three models the worker already has.
-      // Add a fourth to the catalog answer, so the dialog shows a choice.
+      // Add example catalog models with organization prefixes, so the search has a choice to narrow.
+      const extra = ["Qwen/Qwen4-35B-A3B", "Qwen/Qwen4-8B", "example-org/qwen4-coder-14b", "example-org/gemma-3-27b-it"];
       await p.route("**/api/logosdb/get_models", async (route) => {
         const response = await route.fetch();
         const models = await response.json();
-        await route.fulfill({ response, json: [...models, { ...models[0], id: 9999, name: "gemma-3-27b-it" }] });
+        const added = extra.map((name, i) => ({ ...models[0], id: 9990 + i, name }));
+        await route.fulfill({ response, json: [...models, ...added] });
       });
       await expandWorker(p);
       await button(p, "Connect model").click();
       await p.getByText("Add a model from the Logos catalog to this node.").waitFor();
-      await p.getByRole("option", { name: "Select model…" }).waitFor({ state: "attached" });
+      await p.getByRole("button", { name: "Model: Select model…" }).click();
+      await p.getByRole("searchbox", { name: "Search models" }).fill("qwen4");
+      await p.getByRole("button", { name: "Qwen/Qwen4-35B-A3B", exact: true }).waitFor();
     },
     after: async (p) => {
+      await p.keyboard.press("Escape");
       await button(p, "Cancel").evaluate((b) => b.click());
       await p.unroute("**/api/logosdb/get_models");
     },
@@ -719,11 +834,22 @@ const SHOTS = [
   { file: "roles/logos-admin-deployment-detail.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 142) },
   { file: "roles/logos-admin-deployment-rolled-back.png", user: ADMIN, full: true, go: (p) => deploymentPage(p, 140) },
   {
+    file: "roles/logos-admin-deployer-agent-worker.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await deploymentsPage(p);
+      await button(p, "Add a deployer").click();
+      await p.selectOption("#deployer-kind", "agent_worker");
+      await p.fill("#deployer-name", "Docs agent host");
+    },
+  },
+  {
     file: "roles/logos-admin-deployer-key.png",
     user: ADMIN,
     go: async (p) => {
       await deploymentsPage(p);
-      await button(p, "Add a core deployer").click();
+      await button(p, "Add a deployer").click();
       await p.fill("#deployer-name", "Docs standby host");
       await button(p, "Make the deployer").click();
       await p.locator('[data-testid="deployer-key"]').waitFor();
@@ -732,6 +858,18 @@ const SHOTS = [
     after: async (p) => {
       await button(p, "I have copied the key").evaluate((b) => b.click());
       sql("DELETE FROM deployers WHERE name = 'Docs standby host'");
+    },
+  },
+  {
+    file: "roles/logos-admin-cloud-billing-notifications.png",
+    user: ADMIN, full: true, noDb: true, needs: "seed/billing-notices.sql",
+    go: async (p) => {
+      await p.goto(BASE + "/billing");
+      await settle(p);
+      await p.getByRole("button", { name: /^Notifications,/ }).click();
+      const inbox = p.getByRole("dialog", { name: "Notifications" });
+      await inbox.getByText("Estimated charge booked", { exact: true }).first().waitFor();
+      await inbox.getByText("No charge could be calculated", { exact: true }).first().waitFor();
     },
   },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
@@ -831,6 +969,7 @@ const SHOTS = [
     needs: "LOGOS_DOCS_WINDOW_ENDED=true request-workload-example.py seed",
     go: async (p, ids) => {
       await resultsView(p, ids);
+      await p.getByText("Last attempt stopped at the end of the maintenance window", { exact: true }).click();
       await p.getByRole("status", { name: "Benchmark stopped" }).waitFor();
     },
   },
@@ -839,7 +978,10 @@ const SHOTS = [
     file: "roles/logos-admin-nightly-results.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids),
+    go: async (p, ids) => {
+      await resultsView(p, ids);
+      await p.getByRole("region", { name: "Performance timeline" }).getByText("What does Logos check?", { exact: true }).click();
+    },
   },
   {
     file: "roles/logos-admin-benchmark-linked-result.png",
@@ -889,7 +1031,8 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, false);
-      await p.getByRole("combobox", { name: "Request workload", exact: true }).first().selectOption("recent");
+      await p.getByText("Change dataset", { exact: true }).click();
+      await p.getByRole("combobox", { name: "Dataset source", exact: true }).selectOption("recent");
     },
   },
   {
@@ -899,30 +1042,16 @@ const SHOTS = [
     go: (p, ids) => nightlyView(p, ids, false),
   },
   {
-    file: "roles/logos-admin-nightly-edit.png",
-    user: ADMIN,
-    full: true,
-    go: async (p, ids) => {
-      await nightlyView(p, ids, true);
-      await button(p, "Edit schedule").click();
-      await p.getByRole("dialog", { name: "Edit schedule", exact: true }).waitFor();
-    },
-    after: async (p) => {
-      await button(p, "Cancel").click();
-      await setNightly(p, false);
-    },
-  },
-  {
     file: "roles/logos-admin-nightly-disable.png",
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
       await nightlyView(p, ids, true);
-      await openNightlyDisable(p);
+      await button(p, "Disable nightly runs").click();
       await p.waitForTimeout(800);
     },
     after: async (p) => {
-      await button(p, "Cancel").evaluate(b => b.click());
+      await button(p.getByRole("dialog", { name: "Disable automatic benchmarks?", exact: true }), "Cancel").click();
       await setNightly(p, false);
     },
   },
@@ -983,7 +1112,18 @@ const SHOTS = [
     file: "roles/logos-admin-deployed-configuration.png",
     user: ADMIN,
     full: true,
-    go: (p, ids) => resultsView(p, ids, ["Configuration & selection details"]),
+    go: async (p, ids) => {
+      await resultsView(p, ids, ["Benchmark history"]);
+      const notes = p.locator(".excluded-runs > summary");
+      if (await notes.isVisible()) {
+        await notes.click();
+        const lengths = p.locator(".answer-length-details > summary").first();
+        if (await lengths.isVisible()) {
+          await lengths.click();
+          await p.getByRole("table", { name: "Output tokens by position in the saved workload" }).waitFor();
+        }
+      }
+    },
   },
   {
     file: "roles/logos-admin-model-request-measurements.png",
@@ -1103,7 +1243,10 @@ const SHOTS = [
       await p.getByText("docs-azure-model", { exact: true }).waitFor();
     },
   },
-  { file: "roles/team-detail-models.png", user: APP_ADMIN, go: (p, ids) => teamTab(p, ids, "Models") },
+  { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
+    await teamTab(p, ids, "Models");
+    await p.getByText("local-default", { exact: true }).waitFor();
+  } },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Activity");
     await p.getByRole("button", { name: /^Filter by requester/ }).click();
@@ -1229,6 +1372,24 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-fleet-facts.png",
+    user: ADMIN,
+    full: true,
+    noDb: true,
+    needs: AGENT_API,
+    go: async (p) => {
+      await fleetOverview(p);
+      await details(p, "Standing facts");
+      await p.locator("li.note").first().waitFor();
+      const form = p.locator("form.note-form");
+      await form.getByLabel("Compose project").fill("web");
+      await form.getByLabel("Compose service").fill("nginx");
+      await form.getByLabel("Fact").fill(
+        "The nginx containers terminate TLS only. HTTP/2 is disabled in every listen directive of the web stack.",
+      );
+    },
+  },
+  {
     file: "roles/ai-tools-step-connect.png",
     user: DEVELOPER,
     full: true,
@@ -1260,7 +1421,7 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (shot.user && !shot.file.endsWith("benchmark-notification.png")) await markNotificationsRead(session.page);
+      if (shot.user && !shot.file.endsWith("benchmark-notification.png") && !shot.file.endsWith("cloud-billing-notifications.png")) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {

@@ -8,7 +8,8 @@ requests, so the requests that run on it finish before the container goes. See "
 
 The manager also runs on the *core* host, where Logos itself runs. There it replaces the services of the whole Logos
 compose project (see "Core host"). Deployments come from the command line and, if the host obeys a Logos, from the
-page Deployments of that Logos (see "Orders from Logos").
+page Deployments of that Logos (see "Orders from Logos"). On a dedicated [agent-worker host](#dedicated-agent-worker-host),
+the manager deploys the runner, workspace and relays as an independent project.
 
 ## What a deployment does
 
@@ -197,7 +198,8 @@ NODE_MANAGER_COMPOSE_FROM_TAG=true
 The switch is off by default. It is read at the start of every deployment, so a change needs no restart.
 
 * The image of the manager, `<REGISTRY>/logos-node-manager:<tag>`, carries the compose files of the commit it was built
-  from: `/compose/core.yaml` for a core host and `/compose/worker.yml` for a worker. It also carries
+  from: `/compose/core.yaml` for a core host, `/compose/worker.yml` for a GPU worker and `/compose/agent-worker.yaml`
+  for a dedicated agent worker. It also carries `/compose/agent-worker-deployer.yml` for the agent deployer and
   `/compose/deployer.yml`, the file of the core deployer, which the self-update reads (see "Self-update"). The label
   `io.logos.compose-bundle` says so. Its value is the version of the layout, which is `1`: a new file in the layout does
   not change it, because a manager that does not know the file does not read it. The build of the image has the root of
@@ -212,8 +214,8 @@ The switch is off by default. It is read at the start of every deployment, so a 
   last (`<state dir>/compose/.current`). The file of the new version may ask for things that the old image does not know.
 * A relative path in the file, for example `./config.yml`, means the project directory of the host. The manager passes it
   with `--project-directory`.
-* An image without the compose files, for example the image of an older tag, is no error. The deployment uses the compose
-  file of the host, and the record says so.
+* A core or GPU-worker deployer can use its host Compose file when an older image has no bundle. An agent-worker
+  deployer requires both application and deployer definitions from a build that supports dedicated workers.
 * Any other problem ends the deployment as `failed` (`pull_failed`) before it touches anything: the image cannot be
   downloaded, it has a layout that this manager does not know (update the node manager), the file is empty or far too
   large, or the file does not work with the `.env` file.
@@ -328,7 +330,10 @@ address is `NODE_MANAGER_LOGOS_URL`. The key depends on the kind of host:
   orders for the first time. The worker compose file builds the address from `LOGOS_URL`.
 * A **core host** has no worker key. It has a deployer key that its Logos made on the page Deployments:
   `NODE_MANAGER_DEPLOYER_KEY`. The core compose file builds it from `LOGOS_DEPLOYER_KEY`, and the address from the domain
-  of the host.
+  of the host (`LOGOS_DOMAIN`). Inside the core deployer container, Docker maps that domain to the host gateway.
+  Polls reach the HTTPS proxy on the same host and use the configured domain for TLS verification.
+* An **agent worker** has its own registered deployer key in `LOGOS_DEPLOYER_KEY` and polls the instance at `LOGOS_URL`.
+  The worker process authenticates inference and session traffic separately using its relay key file.
 
 Without the address and the key, the host takes no orders from Logos.
 
@@ -378,23 +383,62 @@ of a deployment would otherwise restart the manager in the middle of its own dep
 | `pulling` | Notes the containers of the project, then runs `docker compose pull` for every service. If the pull fails, the running services are not touched. |
 | `draining` | Passes at once. The core has no node to cordon. |
 | `swapping` | Runs `docker compose up -d --remove-orphans --scale <service>=<n>`. The number comes from `LOGOS_WEBSERVICE_REPLICAS` in the `.env` (1 if it is missing or not a number). If every container is the one that ran before, nothing is replaced and the phase `verifying` follows. |
-| `verifying` | Waits until every service of the active profiles has a running container (the scaled service as many as asked for), until no new container restarted or exited with an error, until no health check reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first. If nothing was replaced, the deployment ends as `unchanged` when all of this holds, and as `failed` if it does not. |
+| `verifying` | Waits until each active service has its configured number of running containers, including separate webservice and gateway replica counts, until no new container restarted or exited with an error, until no health check reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first. If nothing was replaced, the deployment ends as `unchanged` when all of this holds, and as `failed` if it does not. |
 
 * **There is no rollback.** The new webservice changes the database structure when it starts. The previous version may
   not work with the new structure, and a rollback would hide that. A core deployment that fails ends as `failed`
   (`swap_failed` or `verify_failed`), with the end of the log of the services that failed. A person decides whether to
   fix forward or restore a backup. The workers of the plan do not start.
-* **After a success** the manager removes the images that no container uses (`docker image prune -af`), and then pulls
-  `<REGISTRY>/logos-agent-workspace:<tag>` if the `.env` has the profile `agent`. The order matters: nothing references
-  that image between sessions, so the prune would delete it. An image that a container holds stays, among them the old
-  manager image that a self-update keeps (see "Self-update"). After a failure every image stays.
+* **After a success** the core manager removes unused images. A legacy core runner that starts local sessions
+  still receives the workspace image configured in its running container. With dedicated agent workers the core
+  hosts the relay and each worker downloads its own workspace image.
 * **The address that must answer** is `<Logos>/api/info` by default (`NODE_MANAGER_LOGOS_URL`). It
   shows that the whole way, from the proxy to the webservice, works. Set `NODE_MANAGER_CORE_HEALTH_URL` to check another
-  address, for example if the host cannot reach its own public address. The check cannot be switched off.
+  address. The check cannot be switched off.
 * **The registry login** is read from the directory `.docker` of the Logos directory (the compose file sets
   `DOCKER_CONFIG` to it). GHCR needs no login. To pull from another registry that needs one (`REGISTRY` in the `.env`
   file), run `DOCKER_CONFIG=/opt/logos/.docker docker login <registry>` on the host. A new login is visible at once. A
   pull from a registry that needs a login fails without it, and the running services are not touched.
+
+## Dedicated agent-worker host
+
+A dedicated Linux Docker engine runs one agent worker. Its deployer polls Logos with its own `agent_worker` key.
+Provision the worker identity, key file and host settings as described in the [agent-worker guide](../docs/admin/agent-worker.md).
+In the same project directory add these settings to the worker's existing `.env`:
+
+```dotenv
+LOGOS_URL=https://logos.example
+LOGOS_DEPLOYER_KEY=<deployer key issued by this Logos for the agent-worker host>
+```
+
+The relay key lives in `LOGOS_AGENT_KEY_DIR/agent_worker_key` and authenticates worker operations. Register the
+deployment credential separately on **Deployments**. Use the same environment and Logos instance for both.
+If the registry requires authentication, run `DOCKER_CONFIG=/opt/logos-agent-worker/.docker docker login <registry>`
+on the worker and set `REGISTRY` in its `.env`.
+
+Run the installer on the worker with a published build that includes the dedicated worker bundle:
+
+```bash
+sudo logos-node-manager/install-agent-worker-deployer.sh <build-tag> /opt/logos-agent-worker
+```
+
+Use a full commit tag, a `pr-<number>-<full-commit>` tag, or a release version. The installer extracts both definitions
+from the chosen node-manager image, validates the host configuration and starts the independent
+`logos-agent-worker-deployer` project. An existing standalone worker can be adopted in its original project directory;
+retain its `.env`, key directory, Compose project name `logos-agent-worker` and named volumes. The installer leaves
+the running worker in place. A fresh worker starts on its first deployment order.
+
+Once the deployer is online, start the deployment in Logos. After the core step succeeds, the worker takes its own
+step, pulls `logos-agent` and `logos-agent-workspace` for the selected build and records both distribution digests before
+updating containers. Every attempt for the same order uses those immutable image references and its saved Compose
+bundle. The workspace preparation job must exit successfully; the runner and all three relays must report healthy.
+The runner's health includes its authenticated heartbeat, Docker connectivity, recovered session assignments, and the
+presence of the workspace image. A failed step records its service logs; fix the host and start another deployment.
+Worker identity and workspace volumes survive replacement. The worker host performs no GPU drain or global image prune.
+
+The agent deployer takes `agent-worker.yaml` and its own `agent-worker-deployer.yml` from the build. A build predating
+this layout fails before any worker services are replaced. Self-update follows a successful deployment by default.
+Set `NODE_MANAGER_SELF_UPDATE=false` in the host's `.env` to hold the existing manager version.
 
 ## Use
 
@@ -496,11 +540,11 @@ All settings are environment variables with the prefix `NODE_MANAGER_`.
 | `ORCHESTRATOR_TIMEOUT_S` | 15 | The time limit of one call to the orchestrator. |
 | `RECONNECT_TIMEOUT_S` | 300 | How long the new worker may take to show up at the orchestrator after the Docker checks passed. |
 | `LOG_LEVEL` | `INFO` | |
-| `KIND` | `worker` | `worker` or `core`. Anything else counts as `worker`. A core host has other defaults: `PROJECT_DIR` is `/opt/logos` and `COMPOSE_FILE` is `<PROJECT_DIR>/docker-compose.yaml`. |
-| `LOGOS_URL`, `DEPLOYER_KEY` | empty | The Logos that this host obeys: its address, and the key that this Logos made for the deployer of a core host (see "Orders from Logos"). A worker has no deployer key and does not read `DEPLOYER_KEY`: it uses `NODE_KEY`, the worker key. A core host does not read `NODE_KEY`. Without the address and the key, only the command line gives orders. |
+| `KIND` | `worker` | `worker`, `core` or `agent_worker`. Anything else counts as `worker`. A core host has other defaults: `PROJECT_DIR` is `/opt/logos` and `COMPOSE_FILE` is `<PROJECT_DIR>/docker-compose.yaml`. |
+| `LOGOS_URL`, `DEPLOYER_KEY` | empty | The Logos that this host obeys: its address, and the key that this Logos made for the deployer of a core or agent-worker host (see "Orders from Logos"). A worker has no deployer key and does not read `DEPLOYER_KEY`: it uses `NODE_KEY`, the worker key. A core host does not read `NODE_KEY`. Without the address and the key, only the command line gives orders. |
 | `ORDER_WAIT_S`, `ORDER_TIMEOUT_MARGIN_S` | 25, 15 | How long a request for orders waits at Logos, and the margin that the connection gets on top of it. |
 | `REPORT_INTERVAL_S` | 20 | How often a deployment in progress is reported to Logos when nothing changed. |
-| `SCALE_SERVICE`, `REPLICAS_VARIABLE` | `logos-webservice`, `LOGOS_WEBSERVICE_REPLICAS` | Core host: the service that runs as several copies, and the variable of the `.env` that says how many. |
+| `SCALE_SERVICE`, `REPLICAS_VARIABLE` | `logos-webservice`, `LOGOS_WEBSERVICE_REPLICAS` | Core host: the service scaled explicitly by the deployer and its replica count. The readiness check also waits for every Go inference gateway configured by `LOGOS_GATEWAY_REPLICAS`, which defaults to one. |
 | `CORE_VERIFY_TIMEOUT_S` | 900 | Core host: how long the services get to come up. |
 | `CORE_HEALTH_URL` | `<Logos>/api/info` | Core host: the address that must answer after a deployment. Empty or not set: the default. The check cannot be switched off. |
 | `SELF_PROJECT_NAME`, `SELF_SERVICE`, `SELF_CONTAINER` | worker: the project of the worker, `logos-node-manager`, `logos-node-manager`. Core: `logos-deployer` for all three | The manager's own service, which a self-update replaces (see "Self-update"). |

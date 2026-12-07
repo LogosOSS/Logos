@@ -76,19 +76,22 @@
 </section>
 
 <app-modal-form [visible]="connectOpen()" (visibleChange)="$event || closeConnect()" title="Connect model">
-  <div class="form-body">
+  <div class="form-body connect-model-form">
     <p class="form-intro">
       Add a model from the Logos catalog to this node. It uses a stored calibration if there is one, and shows up
       as not calibrated otherwise.
     </p>
     <div class="form-field">
-      <label class="field-label" for="connect-model">Model <span class="required">*</span></label>
+      <span class="field-label" id="connect-model-label">Model <span class="required">*</span></span>
       @if (catalogLoading()) {
         <p class="form-hint" role="status"><i class="pi pi-spin pi-spinner" aria-hidden="true"></i> Loading the catalog…</p>
       } @else {
-        <app-select
-          [id]="'connect-model'"
-          [options]="connectSelectOptions()"
+        <app-searchable-select
+          class="connect-model-select"
+          label="Models"
+          ariaLabel="Model"
+          placeholder="Select model…"
+          [options]="connectOptions()"
           [value]="connectChoice() ?? ''"
           [disabled]="connecting()"
           (valueChange)="connectChoice.set($event)"

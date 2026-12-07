@@ -1,4 +1,5 @@
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
+import { RESPONSE_TIME_POLICY } from '../../shared/models/node-config.model';
 import { comparisonValue } from './benchmark-comparison';
 import { speculativeDecodingLabel } from './benchmark-configuration';
 
@@ -31,9 +32,13 @@ export function displayParameterChange({ parameter, before, after }: NightlyPara
 }
 
 export interface SavedNightlyComparison {
+  selection_policy?: string;
+  length_mismatches?: number;
   baseline_id?: number;
   eligible_for_selection?: boolean;
   selection_issues?: string[];
+  selection_source?: string;
+  confirms_benchmark_id?: number;
   parameters?: Record<string, unknown>;
   original?: Record<string, unknown>;
 }
@@ -43,6 +48,19 @@ export function recordedNightlyChanges(run: ModelProviderBenchmark) {
   return Object.entries(nightly?.parameters ?? {}).map(([parameter, after]) =>
     displayParameterChange({ parameter, before: nightly?.original?.[parameter], after }))
     .filter(change => change.before !== change.after);
+}
+
+/** Recorded end-to-end duration, in seconds, for the current and legacy metric formats. */
+function responseTime(run: ModelProviderBenchmark | undefined, percentile: 'p50' | 'p95'): number | null {
+  if (!run || !(run.metrics.request_totals?.successful > 0)) return null;
+  const milliseconds = run.metrics.request_latency_ms?.successful?.percentiles?.[percentile];
+  const seconds = run.metrics.request_latency?.successful?.percentiles?.[percentile];
+  const value = milliseconds == null ? seconds : milliseconds / 1000;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function relativeChange(before: number | null, after: number | null): number | null {
+  return before !== null && before > 0 && after !== null ? (after / before - 1) * 100 : null;
 }
 
 /** Use the captured same-round baseline, including its zero-change measurement. */
@@ -62,12 +80,23 @@ export function benchmarkResultRow(run: ModelProviderBenchmark, runs: readonly M
       key === 'enable_prefix_caching' || key === 'speculative_config' ? parameterValue(key, value)
         : typeof value === 'object' ? JSON.stringify(value) : value}`);
   return { run, runId: run.id, measuredFrom: Number.isFinite(measured) ? measured : null,
-    before, after, isBaseline, measurement, changes,
-    selectionNote: nightly?.eligible_for_selection === false ? 'Not eligible for automatic adoption: ' + (nightly.selection_issues?.join(' · ') || 'workload, output completeness, token counts or p95 latency failed the comparison checks.') : null, baselineId: nightly?.baseline_id,
+    before, after, isBaseline, measurement, changes, selectionSource: nightly?.selection_source,
+    historicalPolicy: !!nightly && !nightly.selection_policy && typeof nightly.eligible_for_selection === 'boolean',
+    eligible: nightly?.eligible_for_selection,
+    isNightlyTrial: !!nightly && !isBaseline,
+    confirmsId: nightly?.confirms_benchmark_id,
+    isConfirmation: nightly?.selection_source === 'confirmation',
+    lengthWarnings: nightly?.selection_policy === RESPONSE_TIME_POLICY ? nightly.length_mismatches : undefined,
+    selectionNote: nightly?.eligible_for_selection === false ? 'Not eligible for automatic adoption: ' + (nightly.selection_issues?.join(' · ') || 'the recorded checks failed.') : null, baselineId: nightly?.baseline_id,
     comparisonNote: isBaseline ? 'Starting measurement · compared with itself'
       : baseline ? `Compared with baseline #${baseline.id}`
       : nightly?.baseline_id ? `Baseline #${nightly.baseline_id} is no longer available` : 'No comparison baseline was recorded',
     currentSettings: !nightly && requested !== undefined && Object.keys(requested).length === 0,
-    kind: nightly ? (isBaseline ? 'Nightly baseline' : 'Nightly variant') : 'Benchmark',
-    delta: before !== null && before > 0 && after !== null ? (after / before - 1) * 100 : null };
+    kind: nightly ? (isBaseline ? 'Nightly baseline' : nightly.selection_source === 'confirmation' ? 'Nightly confirmation' : 'Nightly variant') : 'Benchmark',
+    delta: relativeChange(before, after),
+    metrics: [
+      { label: 'Median response time (s)', before: responseTime(baseline, 'p50'), after: responseTime(run, 'p50') },
+      { label: 'p95 response time (s)', before: responseTime(baseline, 'p95'), after: responseTime(run, 'p95') },
+      { label: 'Output throughput (tok/s)', before, after },
+    ].map(metric => ({ ...metric, change: relativeChange(metric.before, metric.after) })) };
 }

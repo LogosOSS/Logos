@@ -19,18 +19,8 @@ import { combineLatest } from 'rxjs';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
-import {
-  CalibrationResult,
-  NodeConfig,
-  NodeConfigEntry,
-  NodeGpuInsight,
-  NodeInsights,
-} from '../../../shared/models/node-config.model';
-import {
-  CalibrationLabel,
-  calibrationLabel,
-  hasTuning,
-} from '../node-models/node-model-status';
+import { CalibrationResult, NodeConfig, NodeConfigEntry, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
+import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
   AdvancedDraft,
@@ -329,16 +319,7 @@ export class NodeModel implements OnInit {
     return out;
   }
 
-  /** "8 % faster than the current configuration (52.3 vs 48.4 tok/s)", when the run had a baseline to compare with. */
-  readonly speedup = computed(() => {
-    const run = this.recommendation();
-    const base = run?.baseline_throughput;
-    if (!run || !base || base <= 0 || run.throughput <= base) {
-      return null;
-    }
-    const pct = Math.round((run.throughput / base - 1) * 100);
-    return `${pct} % faster than the current configuration (${run.throughput.toFixed(1)} vs ${base.toFixed(1)} tok/s).`;
-  });
+  readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
   readonly runningFigures = computed(() =>
@@ -422,6 +403,8 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The question "Retry the calibration?" is open. */
+  readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
   readonly calibrationError = signal<string | null>(null);
   /** Which request the error belongs to: the start or the stop of a calibration. */
@@ -623,6 +606,7 @@ export class NodeModel implements OnInit {
           this.calibrationStopping.set(false);
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
+          this.retryAsk.set(false);
         }
         this.providerId.set(id);
         this.modelName.set(model);
@@ -1155,19 +1139,47 @@ export class NodeModel implements OnInit {
     if (id === null || this.calibrationStarting() || !this.canCalibrate()) {
       return;
     }
+    await this.startCalibration(
+      () => this.service.calibrateModel(id, this.modelName()),
+      'This model does not need calibration.',
+      'The calibration could not be started.',
+    );
+  }
+
+  /**
+   * Drops the verdict "unsupported" and measures the model again, for a worker whose engine may support it now.
+   * The admin confirmed first.
+   */
+  async retryCalibration(): Promise<void> {
+    this.retryAsk.set(false);
+    const id = this.providerId();
+    if (id === null || this.calibrationStarting() || !this.unsupported()) {
+      return;
+    }
+    await this.startCalibration(
+      () => this.service.retryCalibration(id, this.modelName()),
+      'The worker did not start a calibration of this model.',
+      'The calibration could not be retried.',
+    );
+  }
+
+  /** Sends a request that starts a calibration and shows what it answered, then reads the state again. */
+  private async startCalibration(
+    request: () => Promise<{ message?: string; count?: number }>,
+    nothingStarted: string,
+    failed: string,
+  ): Promise<void> {
     const page = this.pageKey();
     this.calibrationStarting.set(true);
     this.calibrationError.set(null);
     try {
-      const result = await this.service.calibrateModel(id, this.modelName());
+      const result = await request();
       if (page !== this.pageKey()) {
         return;
       }
       if (result.count === 0) {
         this.calibrationErrorOf.set('start');
-        this.calibrationError.set(
-          result.message || 'This model does not need calibration.',
-        );
+        this.calibrationError.set(result.message || nothingStarted);
       } else {
         this.notice.set({
           title: 'Calibration started',
@@ -1179,12 +1191,9 @@ export class NodeModel implements OnInit {
     } catch (e) {
       if (page === this.pageKey()) {
         this.calibrationErrorOf.set('start');
-        this.calibrationError.set(
-          saveFailure(e).message.replace(
-            'The configuration could not be saved.',
-            'The calibration could not be started.',
-          ),
-        );
+        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', failed));
+        // A refusal can mean the page shows an old state, e.g. a verdict another admin already dropped.
+        await this.tryRefresh();
       }
     } finally {
       if (page === this.pageKey()) {

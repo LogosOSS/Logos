@@ -19,12 +19,33 @@
 #              with   LOGOS_ALLOW_INSECURE_HTTP=true
 
 services:
+  traefik-discovery:
+    image: ghcr.io/codeswhat/sockguard:3.0.0@sha256:5c30287664fe38b127bf244bee21fe86dc70d8f4beb7c21690627daef3b5ed7a
+    command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
+    # The daemon socket belongs to root on the deployment hosts. The consumer
+    # socket also belongs to root, so Traefik needs no extra capabilities.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    restart: unless-stopped
+    environment:
+      SOCKGUARD_LISTEN_SOCKET: /run/logos-discovery/docker.sock
+      SOCKGUARD_RESPONSE_VISIBLE_RESOURCE_LABELS: "com.docker.compose.project=${COMPOSE_PROJECT_NAME},traefik.enable=true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery
+
   traefik:
     image: traefik:v3.8.0
     container_name: traefik
     restart: unless-stopped
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       # HTTP-only entrypoints (no TLS)
       - "--entrypoints.web.address=:80"
@@ -52,7 +73,7 @@ services:
       - "127.0.0.1:${LOGOS_TRAEFIK_LANDING_PORT:-18443}:80" # landing page
       - "127.0.0.1:${LOGOS_TRAEFIK_UI_PORT:-18081}:8080" # UI + API
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
     labels:
       # strip-api is referenced by routers on multiple app containers (the
       # orchestrator AND the webservice). Define it here on Traefik itself so it
@@ -63,6 +84,7 @@ services:
       # not exist" for the orchestrator routes until the webservice came up.
       - "traefik.enable=true"
       - "traefik.http.middlewares.strip-api.stripprefix.prefixes=/api"
+      - "traefik.http.middlewares.strip-api-agent.stripprefix.prefixes=/api/agent"
       # The rl-* limiters are referenced by routers on two containers
       # (orchestrator, webservice), so — like strip-api — they live on
       # Traefik itself and outlive any single service's restarts.
@@ -160,6 +182,7 @@ services:
       - ./logos-orchestrator/src/logos/sdi:/app/src/logos/sdi:ro
     environment:
       DB_PASSWORD: root
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
       LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
       LOGOS_SCHEDULER_ETTFT_ENABLED: "${LOGOS_SCHEDULER_ETTFT_ENABLED:-true}"
@@ -189,6 +212,7 @@ services:
       LOGOS_AUTH_FAILURE_RPM: "${LOGOS_AUTH_FAILURE_RPM:-20}"
       # Container port of the webservice (server.port=8081), not the
       # host-mapped port — container-to-container DNS bypasses Traefik.
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
     expose:
       - "8080"
@@ -201,7 +225,7 @@ services:
       # Traefik container (see there) so they outlive this service's
       # restarts.
 
-      # Public /v1|/openai|/jobs are on logos-webservice (inference gateway).
+      # Public /v1|/openai|/jobs are on logos-gateway.
       # Local traffic is reverse-proxied here on the compose network.
 
       # === Routing: /api (UI-internal endpoints; application server strips /api prefix) ===
@@ -253,7 +277,82 @@ services:
     networks:
       - internal
 
+  logos-gateway:
+    build: ./logos-gateway
+    deploy:
+      replicas: ${LOGOS_GATEWAY_REPLICAS:-1}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    stop_grace_period: ${LOGOS_GATEWAY_STOP_GRACE_PERIOD:-150s}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      logos-db:
+        condition: service_healthy
+      logos-redis:
+        condition: service_healthy
+    environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
+      DB_HOST: logos-db
+      DB_PORT: 5432
+      DB_NAME: logosdb
+      DB_USER: postgres
+      DB_PASSWORD: root
+      REDIS_HOST: logos-redis
+      REDIS_PORT: 6379
+      LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
+      LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}"
+      LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
+      LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
+      LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS:-1000000}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES: "${LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES:-30}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
+      LOGOS_CORS_ALLOWED_ORIGINS: "${LOGOS_CORS_ALLOWED_ORIGINS:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081},http://localhost:4200}"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
+      GO_GATEWAY_DB_POOL_SIZE: "${LOGOS_GATEWAY_DB_POOL_SIZE:-10}"
+      LOGOS_STREAM_DRAIN_TIMEOUT_SECONDS:
+      LOGOS_ANTHROPIC_VERSION:
+      LOGOS_AZURE_CHAT_API_VERSION:
+      LOGOS_AZURE_RESPONSES_API_VERSION:
+      LOGOS_AZURE_AUDIO_API_VERSION:
+      LOGOS_AZURE_BATCH_API_VERSION:
+      LOGOS_MAX_BATCH_REQUEST_BYTES:
+      LOGOS_MAX_BATCH_FILE_BYTES:
+      LOGOS_MAX_BATCH_REQUESTS:
+      LOGOS_BATCH_LOCAL_CONCURRENCY:
+      LOGOS_BATCH_LOCAL_POLL_INTERVAL_S:
+      LOGOS_BATCH_LEASE_TTL_S:
+      LOGOS_BATCH_RECONCILE_INTERVAL_S:
+      LOGOS_BATCH_SETTLEMENT_LEASE_TTL_S:
+      LOGOS_BATCH_CREDENTIAL_TTL_S:
+      LOGOS_BATCH_CAPABILITY_TTL_HOURS:
+      LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS:
+      LOGOS_GATEWAY_MAX_ASYNC_JOBS:
+      LOGOS_GATEWAY_ASYNC_TIMEOUT_MS:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.logos-gateway-svc.loadbalancer.server.port=8081"
+      - "traefik.http.routers.inference-v1.rule=PathPrefix(`/v1`) || PathPrefix(`/v2`) || Path(`/pooling`) || Path(`/score`) || Path(`/rerank`) || Path(`/classify`) || Path(`/tokenize`) || Path(`/detokenize`)"
+      - "traefik.http.routers.inference-v1.entrypoints=internal8090"
+      - "traefik.http.routers.inference-v1.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-v1.middlewares=rl-model"
+      - "traefik.http.routers.inference-v1.priority=100"
+      - "traefik.http.routers.inference-openai.rule=PathPrefix(`/openai`)"
+      - "traefik.http.routers.inference-openai.entrypoints=internal8090"
+      - "traefik.http.routers.inference-openai.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-openai.middlewares=rl-model"
+      - "traefik.http.routers.inference-openai.priority=100"
+      - "traefik.http.routers.inference-jobs.rule=PathPrefix(`/jobs`)"
+      - "traefik.http.routers.inference-jobs.entrypoints=internal8090"
+      - "traefik.http.routers.inference-jobs.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-jobs.middlewares=rl-jobs"
+      - "traefik.http.routers.inference-jobs.priority=100"
+    networks: [internal]
+
   logos-webservice:
+    deploy:
+      replicas: ${LOGOS_WEBSERVICE_REPLICAS:-1}
     build:
       context: ./logos-webservice
       dockerfile: Dockerfile
@@ -275,6 +374,7 @@ services:
       keycloak:
         condition: service_healthy
     environment:
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -292,13 +392,6 @@ services:
       # non-gated model licenses are reference-only: the user interface offers
       # the text read-only and the webservice refuses acceptances for them.
       REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL: "${REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL:-true}"
-      LOGOS_GATEWAY_ENABLED: "${LOGOS_GATEWAY_ENABLED:-true}"
-      LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
-      LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
-      LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS:-1000000}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES: "${LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES:-30}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
       # Per-IP rate limits: /info (no credential) and repeated auth failures on
       # /logosdb/get_model_health. See application.properties (logos.rate-limiting.*).
       LOGOS_RATE_LIMITING_ENABLED: "${LOGOS_RATE_LIMITING_ENABLED:-true}"
@@ -326,6 +419,7 @@ services:
       # to false on Dev and Test. LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the
       # list of builds. See docs/deployment.md#deployments-from-logos.
       LOGOS_DEPLOYMENTS_PROTECTED: "${LOGOS_DEPLOYMENTS_PROTECTED:-true}"
+      LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
       LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
       # See prod docker-compose.yaml for why this must be set: browsers send an
@@ -342,25 +436,6 @@ services:
     labels:
       - "traefik.enable=true"
       # strip-api middleware is defined on the Traefik container (see above).
-
-      # === Routing: public inference gateway (/v1, /openai, /jobs) ===
-      - "traefik.http.routers.webservice-v1.rule=PathPrefix(`/v1`)"
-      - "traefik.http.routers.webservice-v1.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-v1.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-v1.middlewares=rl-model"
-      - "traefik.http.routers.webservice-v1.priority=100"
-
-      - "traefik.http.routers.webservice-openai.rule=PathPrefix(`/openai`)"
-      - "traefik.http.routers.webservice-openai.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-openai.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-openai.middlewares=rl-model"
-      - "traefik.http.routers.webservice-openai.priority=100"
-
-      - "traefik.http.routers.webservice-jobs.rule=PathPrefix(`/jobs`)"
-      - "traefik.http.routers.webservice-jobs.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-jobs.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-jobs.middlewares=rl-jobs"
-      - "traefik.http.routers.webservice-jobs.priority=100"
 
       # === Routing: /api/me, /api/users, /api/teams, /api/info ===
       - "traefik.http.routers.webservice-identity.rule=PathPrefix(`/api/me`) || PathPrefix(`/api/users`) || PathPrefix(`/api/teams`) || Path(`/api/info`)"
@@ -467,7 +542,7 @@ services:
       - internal
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     container_name: logos-keycloak
     restart: unless-stopped
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
@@ -489,7 +564,102 @@ services:
     networks:
       - internal
 
+  # The worker requires trusted HTTPS in Dev. Terminate TLS in front of :18081.
+  logos-agent:
+    build:
+      context: .
+      dockerfile: logos-agent/Dockerfile
+    profiles: [agent]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    restart: unless-stopped
+    depends_on:
+      logos-db:
+        condition: service_healthy
+      logos-agent-gateway:
+        condition: service_healthy
+      logos-agent-remote-gateway:
+        condition: service_healthy
+    environment:
+      LOGOS_AGENT_ENVIRONMENT: dev
+      LOGOS_AGENT_WORKER_KEYS_FILE: /run/secrets/agent_worker_keys
+      DB_HOST: logos-db
+      DB_NAME: logosdb
+      DB_USER: postgres
+      DB_PASSWORD: root
+      LOGOS_ORCHESTRATOR_URL: http://logos-orchestrator:8080
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+      LOGOS_REPO_CREDENTIALS_KEY: ${LOGOS_REPO_CREDENTIALS_KEY:-}
+      LOGOS_REPO_CREDENTIALS_DEV_FALLBACK: ${LOGOS_REPO_CREDENTIALS_DEV_FALLBACK:-true}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:-http://localhost:8085/realms/tum}
+      KEYCLOAK_JWKS_URI: ${KEYCLOAK_JWKS_URI:-http://keycloak:8080/realms/tum/protocol/openid-connect/certs}
+      KEYCLOAK_CLIENT_ID: logos
+      LOGOS_AGENT_DEFAULT_MODEL: ${LOGOS_AGENT_DEFAULT_MODEL:-}
+      LOGOS_AGENT_GITHUB_LOGIN: ${LOGOS_AGENT_GITHUB_LOGIN:-LogosOSSAgent}
+      LOGOS_AGENT_GITHUB_TOKEN: ${LOGOS_AGENT_GITHUB_TOKEN:-}
+      LOGOS_AGENT_SESSION_GITHUB_TOKEN: ${LOGOS_AGENT_SESSION_GITHUB_TOKEN:-}
+      LOGOS_AGENT_TRIGGERS_ENABLED: ${LOGOS_AGENT_TRIGGERS_ENABLED:-false}
+      LOGOS_AGENT_SECURITY_ENABLED: ${LOGOS_AGENT_SECURITY_ENABLED:-false}
+    volumes:
+      - agent_model_local:/run/logos-agent-local:ro
+      - agent_model_cloud:/run/logos-agent-cloud:ro
+      - agent_artifacts:/var/lib/logos-agent/artifacts:ro
+      - agent_state:/var/lib/logos-agent/state:ro
+      - type: bind
+        source: ${LOGOS_AGENT_IDENTITIES_DIR:-./agent-worker-identities}
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      - traefik.enable=true
+      - "traefik.http.routers.agent-worker.rule=PathPrefix(`/api/agent/worker/v1/`)"
+      - "traefik.http.routers.agent-worker.entrypoints=internal8090"
+      - "traefik.http.routers.agent-worker.service=logos-agent-svc"
+      - "traefik.http.routers.agent-worker.middlewares=strip-api-agent,rl-model"
+      - "traefik.http.routers.agent-worker.priority=210"
+      - traefik.http.routers.agent-api.rule=PathPrefix(`/api/agent`)
+      - traefik.http.routers.agent-api.entrypoints=internal8090
+      - traefik.http.routers.agent-api.service=logos-agent-svc
+      - traefik.http.routers.agent-api.middlewares=strip-api-agent,rl-admin
+      - traefik.http.routers.agent-api.priority=200
+      - traefik.http.services.logos-agent-svc.loadbalancer.server.port=8082
+    networks: [internal]
+
+  logos-agent-gateway: &agent-model-gateway
+    build:
+      context: .
+      dockerfile: agent-gateway/Dockerfile
+    profiles: [agent]
+    restart: unless-stopped
+    depends_on: [logos-orchestrator, logos-webservice]
+    volumes:
+      - agent_model_local:/run/logos-agent-model
+    environment:
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+    healthcheck:
+      test: [CMD-SHELL, "nginx -t && wget -q --spider http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [internal]
+
+  logos-agent-remote-gateway:
+    <<: *agent-model-gateway
+    volumes:
+      - agent_model_cloud:/run/logos-agent-model
+    environment:
+      LOGOS_AGENT_MODEL_GATEWAY_MODE: remote
+      LOGOS_INTERNAL_SECRET: ${LOGOS_INTERNAL_SECRET:-logos-local-internal-secret}
+
 volumes:
+  traefik-discovery:
+  agent_model_local:
+  agent_model_cloud:
+  agent_artifacts:
+  agent_state:
+    name: logos_agent_state
   data_volume:
   postgres_data:
 

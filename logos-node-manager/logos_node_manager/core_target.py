@@ -13,12 +13,11 @@ in the middle of its own deployment.
 from __future__ import annotations
 
 import logging
-import re
 import urllib.error
 import urllib.request
 from typing import TYPE_CHECKING, Callable
 
-from logos_node_manager.docker_ops import DEFAULT_REGISTRY, ProjectContainer, ProjectDocker, read_env_value
+from logos_node_manager.docker_ops import ProjectContainer, ProjectDocker
 from logos_node_manager.state import Deployment, FailureKind, Outcome, Phase
 
 if TYPE_CHECKING:
@@ -46,6 +45,7 @@ def probe_url(url: str) -> bool:
 
 class CoreTarget:
     can_roll_back = False
+    no_rollback = NO_ROLLBACK
 
     def __init__(
         self, deployer: "Deployer", docker: ProjectDocker, *, probe: Callable[[str], bool] = probe_url
@@ -180,9 +180,8 @@ class CoreTarget:
             return problem, None
 
         waiting: list[str] = []
-        replicas = self.docker.replicas()
         for service in self.docker.services():
-            wanted = replicas if service == settings.scale_service else 1
+            wanted = self.docker.replicas(service)
             ready = sum(
                 1
                 for container in by_service.get(service, [])
@@ -199,7 +198,7 @@ class CoreTarget:
         """There is no previous version to restore: the deployment ends as failed."""
         deployment.failure = kind
         deployment.message = reason
-        self.d.finish(deployment, Outcome.FAILED, kind, f"{reason}. {NO_ROLLBACK}")
+        self.d.finish(deployment, Outcome.FAILED, kind, f"{reason}. {self.no_rollback}")
 
     def roll_back(self, deployment: Deployment) -> None:
         """A core record never reaches the rollback phase. A record from elsewhere that does ends as failed."""
@@ -207,7 +206,7 @@ class CoreTarget:
             deployment,
             Outcome.FAILED,
             FailureKind.ROLLBACK_FAILED,
-            f"{deployment.message.rstrip('.')}. {NO_ROLLBACK}" if deployment.message else NO_ROLLBACK,
+            f"{deployment.message.rstrip('.')}. {self.no_rollback}" if deployment.message else self.no_rollback,
         )
 
     def before_finish(self, deployment: Deployment) -> None:
@@ -224,27 +223,18 @@ class CoreTarget:
     # ------------------------------------------------------------------ Clean-up
 
     def clean_up(self, deployment: Deployment) -> None:
-        """After a success: remove the images no container uses, then pull the image of the agent sessions.
-
-        The agent image is not a service of the project: the agent runner starts containers from it through the Docker
-        socket. Nothing references it between sessions, so the prune would delete it. It is pulled after the prune and
-        not before. After a failure every image stays, because a person may need them to see what went wrong.
-
-        A problem here is logged and does not change the result.
-        """
+        """Prune unused core images; keep the workspace configured on a legacy core runner available."""
         if deployment.outcome is not Outcome.SUCCEEDED:
             return
         try:
             pruned = self.docker.prune_images()
             if not pruned.ok:
                 logger.warning("Deployment %s: the unused images were not removed: %s", deployment.id, pruned.tail(2))
-            env_file = self.d.settings.env_file
-            profiles = re.split(r"[,\s]+", read_env_value(env_file, "COMPOSE_PROFILES") or "")
-            if "agent" in profiles:
-                registry = read_env_value(env_file, "REGISTRY") or DEFAULT_REGISTRY
-                reference = f"{registry}/logos-agent-workspace:{deployment.tag}"
-                pulled = self.docker.pull_image(reference)
-                if not pulled.ok:
-                    logger.warning("Deployment %s: %s was not pulled: %s", deployment.id, reference, pulled.tail(2))
+            for container in self.docker.project_containers():
+                reference = container.info.workspace_image
+                if container.service == "logos-agent" and container.info.running and reference:
+                    pulled = self.docker.pull_image(reference)
+                    if not pulled.ok:
+                        logger.warning("Deployment %s: %s was not pulled: %s", deployment.id, reference, pulled.tail(2))
         except Exception:  # noqa: BLE001 - the deployment is over; a clean-up problem must not change its result
             logger.warning("Deployment %s: the clean-up failed", deployment.id, exc_info=True)

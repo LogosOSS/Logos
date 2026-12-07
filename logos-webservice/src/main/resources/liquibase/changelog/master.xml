@@ -115,6 +115,16 @@
     <include file="liquibase/changelog/120_team_local_provider_access.xml"/>
     <include file="liquibase/changelog/121_reserved_local_providers.xml"/>
     <include file="liquibase/changelog/122_model_profile_source_cleanup.xml"/>
-    <include file="liquibase/changelog/123_lane_displacements.xml"/>
-    <include file="liquibase/changelog/124_lane_displacement_restored.xml"/>
+    <include file="liquibase/changelog/123_global_maintenance_window.xml"/>
+    <include file="liquibase/changelog/124_cloud_provider_order.xml"/>
+    <include file="liquibase/changelog/125_image_usage_accounting.xml"/>
+    <include file="liquibase/changelog/126_agent_workers.xml"/>
+    <include file="liquibase/changelog/127_agent_worker_sessions.xml"/>
+    <include file="liquibase/changelog/128_agent_worker_deployer.xml"/>
+    <include file="liquibase/changelog/129_fleet_container_exposure.xml"/>
+    <include file="liquibase/changelog/130_fleet_notes.xml"/>
+    <include file="liquibase/changelog/131_model_alias_permissions.xml"/>
+    <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
+    <include file="liquibase/changelog/133_lane_displacements.xml"/>
+    <include file="liquibase/changelog/134_lane_displacement_restored.xml"/>
 </databaseChangeLog>

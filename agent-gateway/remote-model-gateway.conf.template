@@ -6,13 +6,27 @@ geo $logos_dollar {
 
 server {
     listen 80;
+    listen unix:/run/logos-agent-model/gateway.sock;
     # Do not record bearer grants, query strings or client-provided headers.
     access_log off;
     client_max_body_size 51m;
 
+    # Resolve the upstreams for each request through the Docker DNS, not once at start: nginx then starts while an
+    # upstream that a deployment recreates is not on the network yet, and it follows the new address of the upstream.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    resolver_timeout 5s;
+    set $logos_gateway "logos-gateway:8081";
+
+    # Worker relays authenticate to Core. Only Core can attest the session
+    # address observed on its worker's isolated bridge.
+    set $agent_client_addr $remote_addr;
+    if ($http_x_logos_worker_proof = "Bearer ${LOGOS_INTERNAL_SECRET_NGINX}") {
+        set $agent_client_addr $http_x_logos_worker_address;
+    }
+
     location = /v1/messages {
         include /etc/nginx/conf.d/includes/remote-model-proxy.conf;
-        proxy_pass http://logos-webservice:8081/v1/messages;
+        proxy_pass http://$logos_gateway/v1/messages;
     }
 
     location = /healthz {

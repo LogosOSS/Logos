@@ -2,6 +2,7 @@ package de.tum.cit.aet.logos.logoswebservice.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -110,6 +111,7 @@ class GatewayCloudAccountingTest {
             "total_tokens", 1300L, "usage_estimated", 1L), null, null);
         assertThat(settledCost(logId)).isEqualTo(56_000L);
         assertThat(usageTokens(logId)).containsEntry("usage_estimated", 1);
+        assertThat(billingIssue(logId)).isEqualTo("fallback_missing_usage");
         assertThat(status(logId)).isEqualTo("success");
     }
 
@@ -397,18 +399,74 @@ class GatewayCloudAccountingTest {
     }
 
     @Test
-    void settleSuccess_withReservationsOffUnpricedUsageIsFinalizedWithoutACharge() {
-        GatewayCloudAccounting noReservation = localAccounting(0, 1000, 50);
+    void disabledHoldsStillLogAndEstimateSuccessfulRequestsExactlyOnce() {
+        GatewayCloudAccounting noHold = localAccounting(0, 1000, 50);
         Fixture f = seedUnpricedDeployment();
-        int logId = admit(f);
+        for (var usage : List.of(USAGE, Map.<String, Long>of())) {
+            int logId = noHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+            assertThat(settledCost(logId)).isNull();
 
-        noReservation.settleSuccess(logId, USAGE, null, null);
+            noHold.settleSuccess(logId, usage, null, null);
+            accounting.settleFailure(logId, "late callback");
 
-        // Nothing to charge and no reservation to keep: the row is still
-        // finalized, so it is never re-priced on a budget read.
-        assertThat(costFinalized(logId)).isTrue();
-        assertThat(settledCost(logId)).isNull();
-        assertThat(cost(logId)).isNull();
+            assertThat(costFinalized(logId)).isTrue();
+            assertThat(settledCost(logId)).isEqualTo(1_000_000L);
+            assertThat(cost(logId)).isEqualTo(1_000_000L);
+            assertThat(billingIssue(logId)).isEqualTo(usage.isEmpty() ? "fallback_missing_usage" : "fallback_missing_price");
+        }
+    }
+
+    @Test
+    void estimatesPreferTheActualHoldThenTheCurrentConfiguration() {
+        Fixture f = seedUnpricedDeployment();
+        var positiveHold = localAccounting(78_900, 1000, 50);
+        var noHold = localAccounting(0, 1000, 50);
+        for (var usage : List.of(USAGE, Map.<String, Long>of())) {
+            int held = positiveHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+            accounting.settleSuccess(held, usage, null, null);
+            assertThat(cost(held)).isEqualTo(78_900L);
+
+            int unheld = noHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+            positiveHold.settleSuccess(unheld, usage, null, null);
+            assertThat(cost(unheld)).isEqualTo(78_900L);
+        }
+    }
+
+    @Test
+    void imagesAndToolsWithoutUsageBookOneEstimateEvenWithHoldsDisabled() {
+        var noHold = localAccounting(0, 1000, 50);
+        Fixture f = seedUnpricedDeployment();
+        for (GatewayImageUsage image : List.of(
+                new GatewayImageUsage(null, Map.of("image_generation_request", 1L), null),
+                new GatewayImageUsage(f.modelId(), USAGE, Map.of()))) {
+            int id = noHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+            jdbc.update("UPDATE log_entry SET classification_statistics = jsonb_build_object('retained', true) WHERE id=?", id);
+            var result = new GatewayForwardResult(image.main(), null, null, GatewayForwardTimings.NONE, image);
+            noHold.settleImage(id, result, null);
+            noHold.settleImage(id, result, null);
+
+            assertThat(cost(id)).isEqualTo(1_000_000L);
+            assertThat(settledCost(id)).isEqualTo(cost(id));
+            assertThat(billingIssue(id)).isEqualTo("fallback_missing_usage");
+            assertThat(jdbc.queryForObject("SELECT classification_statistics->>'retained' FROM log_entry WHERE id=?",
+                Boolean.class, id)).isTrue();
+        }
+    }
+
+    @Test
+    void disabledHoldsStillSettleStaleAndFailedRequestsAtZero() {
+        GatewayCloudAccounting noHold = localAccounting(0, 1000, 50);
+        Fixture f = seedUnpricedDeployment();
+        int stale = noHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+        jdbc.update("UPDATE log_entry SET timestamp_request = NOW() - INTERVAL '2 hours' WHERE id = ?", stale);
+        noHold.reconcileStale();
+        int failed = noHold.admitAndReserve(f.key(), f.deployment(), REQUEST_BODY);
+        noHold.settleFailure(failed, "upstream unavailable");
+        for (int id : List.of(stale, failed)) {
+            assertThat(status(id)).isEqualTo("error");
+            assertThat(cost(id)).isZero();
+            assertThat(billingIssue(id)).isNull();
+        }
     }
 
     @Test
@@ -699,6 +757,11 @@ class GatewayCloudAccountingTest {
     private Long settledCost(int logEntryId) {
         return jdbc.queryForObject(
             "SELECT settled_cost_micro_cents FROM log_entry WHERE id = ?", Long.class, logEntryId);
+    }
+
+    private String billingIssue(int logEntryId) {
+        return jdbc.queryForObject("SELECT classification_statistics #>> '{billing,issue}' FROM log_entry WHERE id=?",
+            String.class, logEntryId);
     }
 
     private String status(int logEntryId) {

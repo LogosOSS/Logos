@@ -64,25 +64,25 @@ log()  { printf '\033[1;36m[bootstrap]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[bootstrap]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[bootstrap]\033[0m %s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] || die "macOS only (found $(uname -s))."
-[ "$(uname -m)" = "arm64" ] || die "Apple Silicon required (found $(uname -m)). An x86_64/Rosetta Python cannot load MLX."
+[[ "$(uname -s)" = "Darwin" ]] || die "macOS only (found $(uname -s))."
+[[ "$(uname -m)" = "arm64" ]] || die "Apple Silicon required (found $(uname -m)). An x86_64/Rosetta Python cannot load MLX."
 
 # ── 0. Prerequisites ─────────────────────────────────────────────────────────
 # Everything here is skipped when already present, so this costs nothing on a
 # re-run. --no-deps opts out entirely for machines whose toolchain is managed
 # elsewhere (Ansible, MDM).
-if [ "$INSTALL_DEPS" -eq 1 ]; then
+if [[ "$INSTALL_DEPS" -eq 1 ]]; then
     if ! command -v brew >/dev/null 2>&1; then
         # Apple Silicon installs to /opt/homebrew; check there too before
         # concluding it is missing, since a non-login shell may simply not
         # have run brew shellenv yet.
-        if [ -x /opt/homebrew/bin/brew ]; then
+        if [[ -x /opt/homebrew/bin/brew ]]; then
             eval "$(/opt/homebrew/bin/brew shellenv)"
         else
             log "Installing Homebrew (asks for your password — it needs sudo)"
             /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
                 || die "Homebrew installation failed."
-            [ -x /opt/homebrew/bin/brew ] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
+            [[ -x /opt/homebrew/bin/brew ]] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
             eval "$(/opt/homebrew/bin/brew shellenv)"
             # Make it stick for future logins; the installer prints this as a
             # manual step, which a one-shot setup script should not leave to
@@ -156,7 +156,7 @@ for entry in m.get("manifests", []):
         break
 PY
 )"
-if [ -n "$SUB_DIGEST" ]; then
+if [[ -n "$SUB_DIGEST" ]]; then
     curl --proto =https -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" \
         "https://${REGISTRY}/v2/${REPO}/manifests/${SUB_DIGEST}" -o "$UNPACK/manifest.json" \
         || die "Could not fetch the arm64 manifest for ${IMAGE}."
@@ -174,7 +174,7 @@ PY
 
 log "Unpacking $(printf '%s\n' "$LAYERS" | wc -l | tr -d ' ') layers"
 while IFS= read -r layer; do
-    [ -n "$layer" ] || continue
+    [[ -n "$layer" ]] || continue
     # Download first, extract second. Piping curl into tar would conflate a
     # failed transfer with "this layer has no payload/", and only the latter is
     # acceptable: the payload is spread over several layers, so a half-fetched
@@ -196,7 +196,7 @@ while IFS= read -r layer; do
         sha512) actual="$(shasum -a 512 "$blob" | cut -d' ' -f1)" ;;
         *) die "Layer uses unsupported digest algorithm '${layer%%:*}' — refusing to trust it." ;;
     esac
-    if [ "$actual" != "${layer#*:}" ]; then
+    if [[ "$actual" != "${layer#*:}" ]]; then
         die "Digest mismatch on layer ${layer#*:}
   expected ${layer#*:}
   got      $actual
@@ -234,14 +234,14 @@ Refusing to unpack an artifact that is not what the manifest describes."
             || die "Failed to extract payload/ from layer ${layer#*:}."
 
         while IFS= read -r marker; do
-            [ -n "$marker" ] || continue
+            [[ -n "$marker" ]] || continue
             rel="${marker#"$LAYER_DIR"/}"
             rel_dir="$(dirname "$rel")"
             marker_name="$(basename "$marker")"
-            if [ "$marker_name" = ".wh..wh..opq" ]; then
+            if [[ "$marker_name" = ".wh..wh..opq" ]]; then
                 # Opaque: drop everything inherited in this directory. What the
                 # current layer puts there is merged back in below.
-                [ -d "$LOWER/$rel_dir" ] && \
+                [[ -d "$LOWER/$rel_dir" ]] && \
                     find "$LOWER/$rel_dir" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
             else
                 rm -rf "$LOWER/$rel_dir/${marker_name#.wh.}"
@@ -262,8 +262,8 @@ done <<EOF
 $LAYERS
 EOF
 
-[ -d "$LOWER/payload" ] || die "The image contains no /payload directory — is $IMAGE the MLX worker image?"
-[ -f "$LOWER/payload/requirements-standalone.lock" ] || die "Extracted payload looks incomplete (requirements-standalone.lock missing)."
+[[ -d "$LOWER/payload" ]] || die "The image contains no /payload directory — is $IMAGE the MLX worker image?"
+[[ -f "$LOWER/payload/requirements-standalone.lock" ]] || die "Extracted payload looks incomplete (requirements-standalone.lock missing)."
 mv "$LOWER/payload/." "$STAGING/" 2>/dev/null || cp -R "$LOWER/payload/." "$STAGING/"
 log "Payload staged in $STAGING"
 
@@ -300,12 +300,12 @@ rsync -a --delete \
 # would fail the lane spawn. Seed and merge with the config.yml rule: files
 # the host does not have yet are copied in from the package, files that are
 # already present (operator-managed) are never touched.
-if [ -d "$STAGING/chat-templates" ]; then
+if [[ -d "$STAGING/chat-templates" ]]; then
     log "Merging packaged chat templates into $INSTALL_ROOT/chat-templates"
     mkdir -p "$INSTALL_ROOT/chat-templates"
     while IFS= read -r -d '' template; do
         target="$INSTALL_ROOT/chat-templates/${template#"$STAGING/chat-templates/"}"
-        if [ ! -e "$target" ]; then
+        if [[ ! -e "$target" ]]; then
             mkdir -p "$(dirname "$target")"
             cp -p "$template" "$target"
         fi
@@ -340,8 +340,8 @@ launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST" 2>/dev/null \
 # closing the lid does the same immediately. Both are fatal for a worker that
 # is supposed to answer whenever the orchestrator routes to it. disablesleep
 # also covers the closed-lid case, which the per-source timers do not.
-if [ "$POWER_SETTINGS" -eq 1 ]; then
-    if [ "$(pmset -g 2>/dev/null | awk '/SleepDisabled/ {print $2}')" = "1" ]; then
+if [[ "$POWER_SETTINGS" -eq 1 ]]; then
+    if [[ "$(pmset -g 2>/dev/null | awk '/SleepDisabled/ {print $2}')" = "1" ]]; then
         log "Sleep already disabled"
     else
         log "Configuring the machine to keep running (asks for your password)"
@@ -356,7 +356,7 @@ if [ "$POWER_SETTINGS" -eq 1 ]; then
         POWER_STATE_DIR="$HOME/Library/Application Support/$LAUNCH_AGENT_LABEL"
         power_record_ok=1
         mkdir -p "$POWER_STATE_DIR"
-        if [ -s "$POWER_STATE_DIR/power-state.saved" ]; then
+        if [[ -s "$POWER_STATE_DIR/power-state.saved" ]]; then
             # An existing record is the pre-Logos snapshot and must not be
             # overwritten. This is reachable: an uninstall that restores
             # disablesleep but fails on the AC timers deliberately keeps the
@@ -445,7 +445,7 @@ if [ "$POWER_SETTINGS" -eq 1 ]; then
             fi
         fi
         # Only change what can be changed back.
-        if [ "${power_record_ok:-1}" -eq 0 ]; then
+        if [[ "${power_record_ok:-1}" -eq 0 ]]; then
             :
         elif sudo pmset -a disablesleep 1 2>/dev/null \
            && sudo pmset -c sleep 0 displaysleep 0 disksleep 0 standby 0 autopoweroff 0 powernap 0 2>/dev/null; then

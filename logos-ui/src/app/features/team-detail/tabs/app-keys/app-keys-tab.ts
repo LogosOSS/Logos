@@ -254,13 +254,13 @@ export class AppKeysTabComponent {
   });
 
   private parseMc(s: string): number | null {
-    const v = parseFloat(s.trim().replace(',', '.'));
-    return isNaN(v) || v < 0 ? null : Math.round(v * this.MICRO);
+    const v = Number.parseFloat(s.trim().replace(',', '.'));
+    return Number.isNaN(v) || v < 0 ? null : Math.round(v * this.MICRO);
   }
 
   private parseLimit(s: string): number | null {
-    const v = parseInt(s.trim(), 10);
-    return isNaN(v) || v <= 0 ? null : v;
+    const v = Number.parseInt(s.trim(), 10);
+    return Number.isNaN(v) || v <= 0 ? null : v;
   }
 
   resetCreate(): void {

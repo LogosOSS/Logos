@@ -34,6 +34,10 @@ public enum NotificationType {
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
     calibration_failed,
+    /** Successful cloud requests settled with an estimated charge. */
+    cloud_billing_fallback,
+    /** Successful cloud requests for which a complete charge is unknown. */
+    cloud_billing_unknown,
     /** A lane a calibration stopped did not return (audience: Logos admin). */
     lane_restore_failed;
 

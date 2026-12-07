@@ -148,6 +148,7 @@ export type LaneSignalData = {
    */
   host_ram_mb?: number;
   host_ram_source?: string | null;
+  kv_cache_bytes_per_gpu?: number | null;
   gpu_cache_usage_percent: number | null;
   ttft_p95_seconds: number | null;
   queue_waiting: number | null;
@@ -320,6 +321,11 @@ export type RequestLifecycleState = 'queued' | 'running' | 'error' | 'finished';
 export interface RequestItem {
   request_id: string;
   model_name: string;
+  /**
+   * The model name the caller sent when it differs from the resolved model,
+   * for example an alias. Null for a request by the canonical name.
+   */
+  requested_model?: string | null;
   provider_name: string;
   is_cloud: boolean | null;
   status: string; // 'success', 'error', 'timeout', 'pending'

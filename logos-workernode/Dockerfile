@@ -63,8 +63,7 @@
 # Host (GPU): driver 590.48.01 | CUDA 13.1 | 2× Quadro RTX 5000 (16 GB each)
 # =============================================================================
 
-# Pinned by digest: the apt pins below are exact noble versions from the
-# APT_SNAPSHOT archive, which must stay consistent with the base's own packages.
+# Pinned by digest. The apt packages below come from the current noble archive.
 ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 # The [audio] extra is required, not cosmetic: the speech-to-text endpoints
 # (/v1/audio/transcriptions, /v1/audio/translations) decode uploads through
@@ -76,7 +75,28 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # package is needed.) Extras must precede the version specifier (PEP 508):
 # vllm[audio]==vX.Y.Z parses, vllm==vX.Y.Z[audio] does not. The hourly
 # "Logos - Update vLLM" workflow carries the extra over when it bumps the pin.
-ARG VLLM_PIP_SPEC="vllm[audio]==v0.34.0"
+#
+# The pin is a direct wheel (PEP 508 "name[extras] @ URL") while no PyPI
+# release implements the qwen4_moe architecture: a build of the upstream
+# change that adds it, published as a release asset of this repository.
+# requirements.lock carries its SHA-256, and the update workflow replaces it
+# with the first PyPI release that is at least as new.
+#
+# The wheel also carries vllm-project/vllm#72026, which runs Qwen4's NVFP4 KV
+# cache on SM 12.0 GPUs through FlashInfer's `cake` backend and so requires
+# flashinfer-python 0.7.6.post1 (see the release notes of the wheel). Before
+# replacing it with a PyPI release, check that the release contains that
+# change, or an NVFP4 KV cache on SM 12.0 fails at startup again.
+ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72026/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72026-cp38-abi3-manylinux_2_28_x86_64.whl"
+# FlashInfer's PyPI wheel leaves out most generated kernel sources of its
+# experimental backends to stay under PyPI's size limit (see
+# flashinfer/experimental/KERNEL_SOURCES_EXCLUDED.txt in the wheel), and its
+# `cake` backend compiles the Qwen4 NVFP4 attention from them at first use.
+# The build copies the sources of that one backend from the source
+# distribution of the same release, verified by SHA-256. Both values must
+# change together with the flashinfer-python pin in requirements.lock.
+ARG FLASHINFER_SDIST_URL="https://files.pythonhosted.org/packages/source/f/flashinfer-python/flashinfer_python-0.7.6.post1.tar.gz"
+ARG FLASHINFER_SDIST_SHA256=17ba456befb092d4a20a23c2ac52a9b11335ab5c024b15476d69c06c20541f79
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.
@@ -89,7 +109,7 @@ ARG NCCL_PIP_SPEC=
 # uv — pinned to a specific version to mitigate supply-chain risk (update
 # explicitly). Used via RUN --mount so the binary is never stored in a layer.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 # ---------------------------------------------------------------------------
 # Final image
@@ -102,30 +122,16 @@ FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 # ---------------------------------------------------------------------------
 FROM ${BASE_IMAGE}
 
-# snapshot.ubuntu.com serves HTTPS only, and the bare Ubuntu base has no CA
-# bundle yet (the ca-certificates package below installs the real one).
-# Borrow the bundle of a digest-pinned image so apt can verify the snapshot's
-# TLS certificate; the packages themselves are still verified against
-# Ubuntu's signed InRelease files.
-COPY --from=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90 \
-     /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# apt installs exact versions from a fixed Ubuntu archive snapshot, so every
-# build gets the same packages; bump APT_SNAPSHOT, the pins and the base image
-# digest together. Snapshot lists are older than their Valid-Until date by
-# design, hence the apt setting.
-ARG APT_SNAPSHOT=20261117T000000Z
-RUN sed -i -E \
-      "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT}/#g" \
-      /etc/apt/sources.list.d/ubuntu.sources \
-  && ! grep -q -E '(archive|security)\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources \
-  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "3";\n' > /etc/apt/apt.conf.d/99snapshot
+# The apt packages come from the current Ubuntu archive without version pins:
+# the archive drops a superseded version from its indexes and its pool, and the
+# snapshot service that keeps them failed builds for hours with 502/503. The
+# base image stays pinned by digest; apt verifies the archive's signatures.
 
 # ── Python ────────────────────────────────────────────────────────────────────
 # Python 3.12, the noble default and the interpreter the lock is resolved for.
-RUN apt-get update \
+RUN apt-get update -o APT::Update::Error-Mode=any \
     && apt-get install -y --no-install-recommends \
-        python3.12=3.12.3-1ubuntu0.17 python3.12-venv=3.12.3-1ubuntu0.17 \
-        curl=8.5.0-2ubuntu10.16 ca-certificates=20260816ubuntu0.24.04.2 \
+        python3.12 python3.12-venv curl ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
     && ln -sf /usr/bin/python3.12 /usr/bin/python
@@ -139,10 +145,9 @@ RUN apt-get update \
 #   python3.12-dev — Python.h (Triton compiles a small C module at startup)
 #   libnuma1       — NUMA awareness for vLLM/NCCL
 # nvcc/ptxas/headers come from the pip wheels — nothing CUDA is installed here.
-RUN apt-get update \
+RUN apt-get update -o APT::Update::Error-Mode=any \
     && apt-get install -y --no-install-recommends \
-        gcc=4:13.2.0-7ubuntu1 g++=4:13.2.0-7ubuntu1 \
-        python3.12-dev=3.12.3-1ubuntu0.17 libnuma1=2.0.18-1ubuntu0.24.04.1 \
+        gcc g++ python3.12-dev libnuma1 \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Virtualenv + Python dependencies ─────────────────────────────────────────
@@ -160,6 +165,8 @@ WORKDIR /app
 ARG VLLM_PIP_SPEC
 ARG TORCH_INDEX_URL
 ARG NCCL_PIP_SPEC
+ARG FLASHINFER_SDIST_URL
+ARG FLASHINFER_SDIST_SHA256
 
 # Every Python package comes from requirements.lock: exact versions with
 # hashes, resolved from VLLM_PIP_SPEC, requirements.txt and the CUDA compiler
@@ -204,6 +211,25 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
          fi; \
          uv pip install --no-cache --reinstall --no-deps "$NCCL_PIP_SPEC"; \
        fi \
+    # 5. Kernel sources of FlashInfer's `cake` Qwen4 NVFP4 attention, which
+    #    the PyPI wheel leaves out. The source distribution must be the
+    #    installed release; only that backend's csrc/ is taken from it.
+    && fi_version=$(python3 -c "import importlib.metadata as m; print(m.version('flashinfer-python'))") \
+    && case "$FLASHINFER_SDIST_URL" in \
+         */flashinfer_python-"$fi_version".tar.gz) ;; \
+         *) echo "FLASHINFER_SDIST_URL does not match flashinfer-python $fi_version" >&2; exit 1 ;; \
+       esac \
+    && fi_dir=$(python3 -c "import flashinfer, os; print(os.path.dirname(flashinfer.__file__))") \
+    && curl --proto =https -fsSL -o /tmp/flashinfer-sdist.tar.gz "$FLASHINFER_SDIST_URL" \
+    && echo "$FLASHINFER_SDIST_SHA256  /tmp/flashinfer-sdist.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/flashinfer-sdist \
+    && tar -xzf /tmp/flashinfer-sdist.tar.gz -C /tmp/flashinfer-sdist --strip-components=1 \
+         "flashinfer_python-$fi_version/flashinfer/experimental/cake_qsa_nvfp4/csrc" \
+    && test ! -e "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
+    && cp -r /tmp/flashinfer-sdist/flashinfer/experimental/cake_qsa_nvfp4/csrc \
+         "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
+    && ls "$fi_dir"/experimental/cake_qsa_nvfp4/csrc/*kernel.cu >/dev/null \
+    && rm -rf /tmp/flashinfer-sdist /tmp/flashinfer-sdist.tar.gz \
     # Strip test/benchmark payloads
     && { find /opt/venv -type d \( -name 'tests' -o -name 'test' -o -name 'benchmarks' \) \
          -path '*/torch/*' -exec rm -rf {} + || true; }

@@ -838,22 +838,34 @@ async def logosnode_stop_calibration(data: LogosNodeStatusRequest):
     )
 
 
+def clear_unsupported_in_db(provider_id: int, model_name: str) -> int | None:
+    """Drop a node's stored unsupported verdict for one model; None when there is none."""
+    with DBManager() as db:
+        revision = db.clear_calibration_unsupported(provider_id, model_name)
+        db.session.commit()
+        return revision
+
+
+async def clear_unsupported_verdict(provider_id: int, model_name: str) -> int | None:
+    """Drop a node's unsupported verdict for one model and send the node the cleared profile.
+
+    Returns the new sync_revision, or None when the model is not marked unsupported there.
+    """
+    revision = await asyncio.to_thread(clear_unsupported_in_db, provider_id, model_name)
+    if revision is None:
+        return None
+    profile_sync.write_cache.forget(provider_id, model_name)
+    await profile_sync.push_profiles(provider_id, [model_name])
+    return revision
+
+
 @router.post("/logosdb/providers/logosnode/model-profiles/clear-unsupported", tags=["logosnode"])
 async def logosnode_clear_unsupported(data: LogosNodeClearUnsupportedRequest):
     """Let calibration retry a model a node marked permanently unsupported."""
     await asyncio.to_thread(_require_root_access, data.logos_key)
-
-    def _clear() -> int | None:
-        with DBManager() as db:
-            revision = db.clear_calibration_unsupported(data.provider_id, data.model_name)
-            db.session.commit()
-            return revision
-
-    revision = await asyncio.to_thread(_clear)
+    revision = await clear_unsupported_verdict(data.provider_id, data.model_name)
     if revision is None:
         return admin_error_response(404, f"{data.model_name} is not marked unsupported on provider {data.provider_id}")
-    profile_sync.write_cache.forget(data.provider_id, data.model_name)
-    await profile_sync.push_profiles(data.provider_id, [data.model_name])
     return {"provider_id": data.provider_id, "model_name": data.model_name, "sync_revision": revision}
 
 

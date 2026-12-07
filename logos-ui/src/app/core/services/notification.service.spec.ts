@@ -130,6 +130,15 @@ describe('NotificationService', () => {
     });
   });
 
+  it('distinguishes an estimated cloud charge from usage that still has no price', () => {
+    expect(notificationMeta('cloud_billing_fallback')).toEqual({
+      label: 'Fallback estimate', icon: 'pi-calculator', tone: 'warning',
+    });
+    expect(notificationMeta('cloud_billing_unknown')).toEqual({
+      label: 'Unpriced usage', icon: 'pi-question-circle', tone: 'error',
+    });
+  });
+
   it('falls back to a generic look for types it does not know', () => {
     expect(notificationMeta('budget_hit').icon).toBe('pi-wallet');
     expect(notificationMeta('something_new')).toEqual({ label: 'Notification', icon: 'pi-bell', tone: 'primary' });

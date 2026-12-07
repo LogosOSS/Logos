@@ -17,10 +17,9 @@ A deployment consists of:
 - Zero or more **worker nodes**. A worker node is a GPU machine that runs local
   vLLM models and connects out to the core node (see the
   [worker node guide](admin/worker-node.md)).
-- Optionally, the **agent stack** on the core node. It runs coding agents on
-  spare serving capacity (see the
-  [agent runner reference](https://github.com/LogosOSS/Logos/blob/main/logos-agent/README.md)).
-  It is opt-in. To enable it, set `COMPOSE_PROFILES=agent`.
+- Optionally, one **dedicated agent worker** per environment. It connects to Core over HTTPS and runs the session containers.
+  Set `COMPOSE_PROFILES=agent` on Core to enable the queue and API. Start the worker on its own VM.
+  Follow the [dedicated agent worker guide](admin/agent-worker.md).
 
 If a change requires no worker update, then set **deploy-workers** to `false` in **Logos - Deploy to Dev**.
 This option updates the central Dev server and leaves the GPU worker unchanged. The default updates both.
@@ -31,8 +30,8 @@ Store each host's credentials in its `.env` file.
 Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
 A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
 `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` is optional (see [Deployments from Logos](#deployments-from-logos)).
-Worker hosts need only `LOGOS_API_KEY` in `.env`.
-The worker obtains its Hugging Face token from the orchestrator when it starts.
+GPU worker hosts need only `LOGOS_API_KEY` in `.env`.
+The GPU worker obtains its Hugging Face token from the orchestrator when it starts.
 Restrict access to the file with `chmod 600 .env`.
 
 ### Data service passwords
@@ -49,7 +48,7 @@ A change to `.env` does not change the database role.
 If you choose to change the database password, schedule a maintenance period and follow these steps:
 
 1. Back up the database.
-2. Stop the application services with `docker compose stop logos-orchestrator logos-webservice`.
+2. Stop the application services with `docker compose stop logos-gateway logos-orchestrator logos-webservice`.
 3. If the agent profile is active, stop `logos-agent` too.
 4. Open a database shell with `docker exec -it logos-db psql -U postgres -d logosdb`.
 5. Run `\password postgres` and enter the new database password twice.
@@ -124,9 +123,11 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik and the agent runner still mount the host's Docker socket.
-These restrictions do not limit Docker API access through that socket.
-A socket proxy needs a separate design and deployment change.
+On Core, Traefik discovers services through the private Unix socket of `traefik-discovery`.
+The discovery proxy mounts the host Docker socket and has only a loopback network interface.
+Its policy selects containers labelled `traefik.enable=true` in the same Compose project,
+redacts container environment variables and restricts Docker operations to service discovery.
+The runner on the dedicated worker uses its own host's Docker socket to manage session containers.
 PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry
@@ -134,14 +135,18 @@ PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and
 | Image | Contents |
 |---|---|
 | `logos-orchestrator` | orchestrator |
-| `logos-webservice` | Spring admin/statistics service and public inference gateway (`/v1`, `/openai`, `/jobs`) |
+| `logos-webservice` | Spring management/statistics service and Liquibase schema migrations |
+| `logos-gateway` | Go public inference gateway (`/v1`, `/openai`, `/jobs`) |
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway`, `logos-agent-workspace` | the agent stack (only with the `agent` profile) |
+| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
+
+For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
 
 `REGISTRY` defaults to `ghcr.io/logososs`, and `IMAGE_TAG` defaults to `latest`.
 Deployment workflows write this registry and the selected tag into each node's `.env`.
@@ -458,11 +463,13 @@ A deployment has two stages:
 
 1. The core deployer replaces the services of the core. It checks that all
    services run and that Logos answers.
-2. If the core succeeded, all worker deployers start. Each worker drains its
+2. If the core succeeded, all worker deployers start. Each GPU worker drains its
    node first. If the new container fails, the worker starts the previous
    version again.
 
-During stage 1, each worker already downloads the new image. The page
+A registered dedicated agent worker updates the runner, workspace image and relays from the same build. Its node manager reports the outcome on **Deployments**. See [Deploy a build from Logos](admin/agent-worker.md#deploy-a-build-from-logos) for enrollment and upgrades.
+
+During stage 1, each GPU worker already downloads the new image. The page
 **Deployments** shows this download in the part **Pull** of the worker. The
 download does not change the worker that runs. Then stage 2 is shorter. The core
 and the node manager of the worker need a version that can do this. If one of
@@ -504,7 +511,7 @@ and a worker host need different steps, because a worker needs no key of its own
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
    environment, for example **Logos - Deploy to Dev**. The page shows no deployer
    yet.
-3. On the page, click **Add a core deployer**. Enter the name of the core host.
+3. On the page, click **Add a deployer** and select **Core node**. Enter the name of the core host.
    Copy the key. Logos shows the key once.
 4. In the GitHub environment of the core host, set the secret `LOGOS_DEPLOYER_KEY`
    to the key.
@@ -530,7 +537,8 @@ made for the core host. Do not give a host a key of another environment.
 | `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
 | `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
-| `LOGOS_DEPLOYER_KEY` | Core host | The key that the Logos of the environment made for the core deployer. |
+| `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
+| `LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED` | Core | Set to `true` to require an agent deployer before first enrollment. A bound agent worker also requires its deployer. |
 | `LOGOS_API_KEY` | Worker host | The worker key. The node manager of the worker uses it to ask the Logos of the environment for orders. A worker needs no `LOGOS_DEPLOYER_KEY`. |
 
 ### Change the settings of a host
@@ -684,7 +692,7 @@ Deploy the webservice before the orchestrator so the database schema is ready fo
 Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
-Enabled pairs follow the deployment's 05:00–08:00 Europe/Berlin default until an admin saves a custom window for that pair.
+Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
@@ -706,9 +714,10 @@ A run stops after 5 minutes without output content or a successful request compl
 A stalled configuration gets at most 1 retry before 08:00.
 The existing 2-hour measurement timeout also applies.
 
-The scheduler restores the original lane configuration or removes the temporary lane after each round.
-The admitted pairs rotate through further rounds until 08:00.
-The daily limit counts distinct pairs. It does not limit the number of rounds.
+The scheduler tests the selected models on each worker in sequence, with a trial budget for that worker.
+Each model keeps its lane and GPU reservation across rounds.
+At block end, Logos restores the serving configuration or removes the temporary lane and releases the reservation.
+The daily limit counts distinct pairs.
 Completion is reported only after the final restoration.
 If restoration fails, the worker remains reserved and further plans stop until recovery succeeds.
 The recovery journal stays in PostgreSQL until the original configuration is ready.
@@ -723,11 +732,11 @@ Before activation:
 5. Check that another worker still accepts production requests.
 
 Automatic calibration runs first, from 05:00 to 08:00 in `Europe/Berlin` by default.
-Benchmarks use the remaining time and start no new configuration after 08:00.
+Benchmarks use the remaining time and start new configurations only while the window is open.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers, including manual starts. The default `1` keeps runs sequential.
 Apply `065_nightly_benchmarks.xml` and update workers for the `get_calibration_status` command.
 The coordinator releases calibration claims only after worker confirmation.
-The `LOGOS_MAINTENANCE_WINDOW_*` variables control both calibration and benchmarks.
+The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
 See the [nightly benchmark guide](admin/nightly-benchmarks.md)
@@ -738,7 +747,7 @@ for activation, the fixed workload, parameter values, API requests and diagnosti
 The API surface of the orchestrator has tiers:
 
 - **User-facing** (`/v1`, `/openai`, `/jobs`) — any valid Logos API key.
-  Traefik sends these requests to **logos-webservice** (inference gateway). The
+  Traefik sends these requests to **logos-gateway**. The
   gateway answers pure-cloud named-model requests. It reverse-proxies local/logosnode
   traffic and mixed traffic to the orchestrator on the compose network.
 - **Cluster-internal** (`/logosdb/scheduler_state`, `/internal/*`) — the shared
@@ -860,9 +869,9 @@ service without a limit:
 
 | Middleware | Routers | Default (avg rps / burst) |
 |---|---|---|
-| `rl-model` | `/v1`, `/openai` | 100 / 200 |
+| `rl-model` | `/v1`, `/openai`, `/api/agent/worker/v1/` | 100 / 200 |
 | `rl-jobs` | `/jobs` | 50 / 100 |
-| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions, agent) | 20 / 40 |
+| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions and agent operator API) | 20 / 40 |
 
 The limiters are defined on the Traefik container itself and not on one of the
 services. Every app container references at least one of them. They must
@@ -930,57 +939,32 @@ Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
 
 ## Inference Gateway Replicas
 
-Public `/v1`, `/openai`, and `/jobs` traffic goes to **logos-webservice**. The
-service has no fixed `container_name`, so Compose can run more than one
-replica. Traefik load-balances the replicas under `logos-webservice-svc`.
+Traefik sends public inference traffic to the Go service `logos-gateway`, including
+`/v1`, `/v2`, `/openai`, `/jobs` and the unversioned pooling, scoring, classification
+and tokenization paths.
+A running gateway needs PostgreSQL with the Liquibase schema already applied. Rate-limited
+cloud traffic also uses Valkey. Local inference and automatic model selection require the orchestrator.
 
-On every deploy, the deploy workflows (`logos_deploy-{dev,test,prod}.yml`) scale
-to this count automatically. The default is **1** when `.env` does not set
-`LOGOS_WEBSERVICE_REPLICAS`. More replicas hide crashes and routine deploys from
-the inference gateway. Cloud RPM and TPM stay shared across replicas through
-Valkey (see the options below). Set the count in the `.env` of the core node:
+Set `LOGOS_GATEWAY_REPLICAS=2` in the core node's `.env` and run
+`docker compose --env-file .env up -d`. `LOGOS_GATEWAY_REPLICAS` and
+`LOGOS_WEBSERVICE_REPLICAS` independently default to one. The gateway can serve named
+cloud models while the Java management service is stopped. Open streams and short-lived
+budget snapshots belong to individual gateway instances. All replicas share the sliding rate-limit window in Valkey.
 
-```bash
-# in the .env next to docker-compose.yaml
-LOGOS_WEBSERVICE_REPLICAS=2
+Gateway settings include the following.
 
-# Pass the same .env into Compose so the scale count is not expanded by the
-# host shell (a bare ${LOGOS_WEBSERVICE_REPLICAS:-1} would default to 1 when
-# the variable is only set in .env and not exported).
-docker compose --env-file .env up -d --scale logos-webservice=2
-```
-
-Alternatively, let Compose use the values from `.env`:
-
-```bash
-# docker-compose.yaml (or a compose override) already uses:
-#   deploy.replicas / scale via env — prefer an explicit count on --scale,
-#   or export before invoking:
-set -a && source .env && set +a
-docker compose --env-file .env up -d \
-  --scale "logos-webservice=${LOGOS_WEBSERVICE_REPLICAS:-1}"
-```
-
-On the **dev** compose, remove or change the host publish `18082:8081` before
-you scale. Replicas cannot share published host ports. Liquibase serializes the
-schema apply with its changelog lock. Open SSE streams and the short-TTL budget
-cache stay per-instance state (see `gateway/InferenceGatewayController`).
-
-Optional `.env` options:
-
-- `LOGOS_WEBSERVICE_REPLICAS` (default `1`) — the number of webservice replicas
-  for the core `docker-compose.yaml`. Valkey (`logos-redis`, sliding 60 s window)
-  enforces cloud RPM and TPM, and all replicas share the limits.
+- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
+  PostgreSQL sends a notification after a key rotation, deactivation or owner role change commits.
+  Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
+  The webservice installs the notification triggers in Liquibase migration 129.
+  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
   limit is set and Valkey is not reachable, then cloud admission fails closed
   (503).
-- `LOGOS_GATEWAY_ENABLED` (default `true`) — if the value is `false`, the gateway
-  still accepts the public paths. It proxies every request to the orchestrator
-  after the API-key authentication.
 - `LOGOS_GATEWAY_MAX_IN_FLIGHT` (default `0`) — the concurrent request limit for
-  each webservice replica. The value `0` disables this limit. A positive value
+  each gateway replica. The value `0` disables this limit. A positive value
   includes provider work after a client disconnects. Excess requests receive
   HTTP `503` without a gateway queue.
 
@@ -988,7 +972,7 @@ Optional `.env` options:
   sockets and database capacity. Each request can retain a 51 MiB body and an
   8 MiB cloud response buffer. The benchmark does not establish production capacity.
 - `LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS` (default `15`) — the approximate
-  limit of the budget overshoot (see `GatewayBudgetService`). When a budget
+  limit of the budget overshoot. When a budget
   snapshot is older than this, the gateway reloads it in the background. Until
   the reload completes, requests use the old snapshot and do not wait.
 - `LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS` (default `60`) — the maximum
@@ -996,9 +980,12 @@ Optional `.env` options:
   background reloads fail), the request waits for a reload.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS` (default `1000000`) — the flat
   cost that the gateway reserves in `log_entry` before each direct-cloud
-  forward. Concurrent admissions then see the spend. When the stream completes,
-  the priced token usage replaces the reserve (or the reserve becomes zero after a
-  failure). Admission takes no lock. It does no work that grows with the size of
+  forward. Concurrent admissions then see the spend. When Logos can price the
+  reported usage, it records that amount, including zero. If a successful cloud
+  request outside a batch has no calculable charge, Logos records the positive
+  configured amount as an estimate. With reservations disabled, the estimate is
+  0.01 USD per request. See [batch billing](batch-processing.md#billing) for batch lines.
+  Admission takes no lock. It does no work that grows with the size of
   the log. Requests on one key run in parallel on every replica. The budget is
   approximate within the cache TTL.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES` (default `30`) — if a
@@ -1009,42 +996,30 @@ Optional `.env` options:
 - `LOGOS_WEBSERVICE_DB_POOL_SIZE` (default `100`) and
   `LOGOS_WEBSERVICE_DB_POOL_MIN_IDLE` (default `10`) — the maximum and the
   idle floor of the database connection pool of each webservice replica.
-  Authentication, admission and settlement each need a connection, so a few
-  slow queries must not take all of them.
+- `LOGOS_GATEWAY_DB_POOL_SIZE` (default `10`) sets the maximum database connections per Go gateway replica.
 - `LOGOS_DB_MAX_CONNECTIONS` (default `200`) — `max_connections` of `logos-db`.
   It must be larger than the sum of all pools at their maximum: the replicas
-  times `LOGOS_WEBSERVICE_DB_POOL_SIZE`, the orchestrator pools
+  times their respective webservice and gateway pool sizes, the orchestrator pools
   (`LOGOS_DB_POOL_SIZE` + `LOGOS_DB_MAX_OVERFLOW` per process) and
-  `logos-agent`. Each connection uses memory, so do not set a value far above
+  `logos-agent`. When the key cache is enabled, allow one additional PostgreSQL connection per gateway and orchestrator process for notifications.
+  Each connection uses memory, so do not set a value far above
   that sum. If you add webservice replicas, then increase this value.
 - `LOGOS_DB_SHARED_BUFFERS` (default `2GB`) — `shared_buffers` of `logos-db`,
   the page cache of Postgres. Use approximately 25 % of the host memory.
 - A change to `LOGOS_DB_MAX_CONNECTIONS` or `LOGOS_DB_SHARED_BUFFERS` takes
   effect only after `logos-db` restarts.
 
-To change the gateway limit:
-
-1. Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` file.
-2. Remove any conflicting shell value. A shell value overrides the `.env` file.
-3. Recreate the webservice containers with the current replica count:
-
-   ```bash
-   docker compose --env-file .env -f docker-compose.yaml up -d --no-deps --force-recreate \
-     --scale logos-webservice=<current-replica-count> logos-webservice
-   ```
-
-A plain `docker compose restart` does not apply changed environment variables.
-Both production and development Compose files pass this limit to the webservice.
-Set the previous positive value to restore a previous limit. Set `0` to disable the limit.
+Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` and recreate the gateway
+containers with `docker compose --env-file .env up -d --no-deps --force-recreate logos-gateway`.
 
 ### Failover Verification
 
 A configuration with 2 replicas does not prove that a kill of one replica is
 harmless for every request. Run `scripts/gateway-failover-demo.sh` against a
-stack that has 2 or more webservice replicas. The script sends a steady stream
+stack that has 2 or more gateway replicas. The script sends a steady stream
 of short unauthenticated requests to `/v1/models`. During the run, it kills one
 replica with `docker kill`. The script fails unless every probe returns the
-expected `401` (no API key) of the webservice. These results count as failures:
+expected `401` (no API key) of the gateway. These results count as failures:
 connection errors (`000`), `5xx`, and other statuses (including rate-gateway
 `429`). This check covers new requests only. A killed replica can lose an
 inference stream that it holds. The check does not test client recovery. The
@@ -1055,12 +1030,10 @@ successful new requests after a fixed 5 s allowance for the routing update.
 The report includes all interrupted streams. This recovery check does not prove
 that an active stream survives a replica failure.
 
-On the dev compose, first comment out the fixed `127.0.0.1:18082:8081` host
-publish under `logos-webservice: ports:`. Scaled replicas cannot share a fixed
-host port (see the comment above it):
+Run the check locally with two gateway replicas.
 
 ```bash
-docker compose -f docker-compose.dev.yaml up -d --build --scale logos-webservice=2
+docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2
 scripts/gateway-failover-demo.sh http://localhost:18081 30
 ```
 
@@ -1073,6 +1046,78 @@ compose while it probes a different URL:
 COMPOSE_FILE=docker-compose.yaml \
   scripts/gateway-failover-demo.sh https://logos.example.org 30
 ```
+
+## Health Endpoint
+
+`GET /health` on the orchestrator is the health signal for external monitors.
+It does not need a credential. A per-IP rate limit applies to it. The body
+contains states and counts only, and no model names, provider names or errors.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `status` | `UP`, `DEGRADED`, `DOWN` | `UP` if the instance serves completely. `DEGRADED` if a part still serves. `DOWN` if nothing serves. |
+| `local_models` | `UP`, `DOWN` | `UP` if an online worker node has 1 or more capable models. |
+| `cloud_models` | `UP`, `DEGRADED`, `DOWN` | The state of the cloud providers that have a model deployment. |
+| `cloud_providers_total` | number | The number of cloud providers that the inference gateway checks. |
+| `cloud_providers_down` | number | The number of these providers that are down. |
+| `detail` | text | The reason if `status` is not `UP`. |
+
+The value of `cloud_models` comes from the inference gateway. The gateway
+sends the cloud requests, so only the gateway knows the result. If a cloud
+provider has no requests and no checks yet, then the gateway counts the
+provider as up.
+
+| `cloud_models` | Condition |
+|---|---|
+| `UP` | No cloud provider is down. |
+| `DEGRADED` | Some cloud providers are down. |
+| `DOWN` | All cloud providers are down, or the orchestrator cannot read the state from the gateway in 2 s. |
+| `DOWN` | No cloud deployment exists. In this case, `cloud_models` has no effect on `status`. |
+
+The HTTP status is `200` only if `local_models` is `UP` and `cloud_models` is
+`UP`. If no cloud deployment exists, `local_models` alone sets the HTTP status.
+In all other conditions, the HTTP status is `503`.
+
+### Cloud Provider State
+
+The gateway keeps a state for each cloud provider. It uses these results:
+
+- **Requests.** A cloud request fails if the connection to the provider fails,
+  or if the provider sends HTTP `401`, `403` or a status of `500` or more. A
+  request also fails if the response body stops with a connection error. All
+  other requests are a success. If the client stops the request before the
+  response is complete, the gateway does not count the request.
+- **Checks.** Every 60 s, the gateway checks each provider without a request
+  in the last 5 min. A check sends a `GET` without credentials to the scheme
+  and host of each model deployment of the provider. The gateway finds this
+  host with the same rules as for requests: the endpoint of the deployment if
+  it is a full URL, else the provider URL. A check uses the same connection
+  settings as a request. An HTTP status below `500`, also `401` or `404`, is a
+  success. A connection error, a status of `500` or more, or no answer in
+  10 s is a failure. If one host fails, the check of the provider fails.
+
+These rules prevent a fast change between up and down:
+
+1. A provider is down after 2 failures in sequence.
+2. A successful request makes the provider up again.
+3. If a provider is down, 2 successful checks in sequence make it up again.
+4. A check does not send credentials. Thus, a check never clears a failure
+   that contains an HTTP `401` or `403` from a request. Send a request to a
+   model of the provider to clear this failure.
+
+The orchestrator reads the state from `GET /internal/cloud_health` on the
+gateway. This endpoint needs `Authorization: Bearer <LOGOS_INTERNAL_SECRET>`.
+Thus, set the same `LOGOS_INTERNAL_SECRET` for the orchestrator and the
+gateway. Without it, `cloud_models` is `DOWN`. The endpoint shows the state,
+the number of failures in sequence, the time of the last success and failure,
+and a short error class for each provider. It does not show URLs or
+credentials. The gateway `GET /health` stays a liveness check: it always
+returns `200` while the gateway runs.
+
+The authenticated `/metrics` endpoint of the orchestrator shows the gauge
+`logos_cloud_provider_up{provider="<name>"}`. The value is `1` if the provider
+is up and `0` if it is down. If the orchestrator cannot read the state from
+the gateway, the gauge has no series.
 
 ## Environment Variables
 
@@ -1087,7 +1132,7 @@ variables:
 | `ACME_EMAIL` | the Let's Encrypt contact address | — |
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
 | `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |
-| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service and orchestrator | — |
+| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service, orchestrator and inference gateway | — |
 | `KEYCLOAK_ISSUER_URI` | your identity provider's issuer (`https://<idp>/realms/<realm>`) | — |
 | `PROMETHEUS_API_KEY` | optional — gates `/metrics`; unset denies all | — |
 | `HF_TOKEN` | optional — HuggingFace token for gated models; also distributed to connected workers | or set per worker |

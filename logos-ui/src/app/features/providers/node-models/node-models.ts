@@ -7,7 +7,8 @@ import { ProviderManagementService } from '../../../core/services/provider-manag
 import { NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
 import { DataTableComponent } from '../../../shared/components/data-table/data-table';
 import { ModalFormComponent } from '../../../shared/components/modal/modal-form/modal-form';
-import { AppSelectOption, SelectComponent } from '../../../shared/components/select/select';
+import { AppSelectOption } from '../../../shared/components/select/select';
+import { SearchableSelectComponent } from '../../../shared/components/searchable-select/searchable-select';
 import { loadFailure, saveFailure } from '../node-model/node-model-edit';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { describePlacement } from '../node-model/node-model-format';
@@ -17,7 +18,7 @@ import { CalibrationLabel, calibrationLabel, isUnlisted, PlacementLabel, placeme
 @Component({
   selector: 'app-node-models',
   standalone: true,
-  imports: [DataTableComponent, ErrorMessageComponent, ModalFormComponent, RouterLink, SelectComponent],
+  imports: [DataTableComponent, ErrorMessageComponent, ModalFormComponent, RouterLink, SearchableSelectComponent],
   templateUrl: './node-models.html',
   styleUrl: './node-models.scss',
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -50,12 +51,6 @@ export class NodeModels implements OnInit {
       .filter((name) => !listed.has(name))
       .map((name) => ({ value: name, label: name }));
   });
-
-  /** The options with an empty entry first, so the select shows that nothing is chosen yet. */
-  readonly connectSelectOptions = computed<AppSelectOption[]>(() => [
-    { value: '', label: 'Select model…' },
-    ...this.connectOptions(),
-  ]);
 
   ngOnInit(): void {
     void this.load();

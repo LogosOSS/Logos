@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <!-- A lane that is loaded again but still has to be put back to sleep. -->
+    <changeSet id="134-lane-displacement-restored" author="LogosOSS">
+        <preConditions onFail="MARK_RAN">
+            <not><columnExists tableName="lane_displacements" columnName="restored"/></not>
+        </preConditions>
+        <sql>
+            ALTER TABLE lane_displacements ADD COLUMN restored BOOLEAN NOT NULL DEFAULT false;
+        </sql>
+        <rollback>
+            <sql>ALTER TABLE lane_displacements DROP COLUMN IF EXISTS restored;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

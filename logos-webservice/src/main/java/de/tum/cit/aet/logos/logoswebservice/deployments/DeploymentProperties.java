@@ -13,6 +13,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *                             confirm in a dialog, it accepts only the tags of {@code restrictedTagPattern}, and it
  *                             refuses a build that lacks a database change of the running version. Default: yes, so
  *                             that a Logos that nobody configured is safe. Prod keeps it; Dev and Test switch it off.
+ * @param agentWorkerRequired require an enrolled agent-worker deployer before starting a plan
  * @param restrictedTagPattern which tags a protected Logos accepts. Default: full commit hashes, which only builds of
  *                             main have, and release versions such as {@code 1.0.2}
  * @param silenceLimit         how long a started step may stay silent before Logos ends it as timed out
@@ -28,7 +29,8 @@ public record DeploymentProperties(
     Duration silenceLimit,
     Duration onlineAfter,
     Duration pollHoldMax,
-    String githubToken
+    String githubToken,
+    @DefaultValue("false") boolean agentWorkerRequired
 ) {
 
     /**

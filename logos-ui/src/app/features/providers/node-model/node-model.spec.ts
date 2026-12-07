@@ -681,7 +681,7 @@ describe('NodeModel', () => {
       expect(page().draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
     });
 
-    it('says how much faster the benchmark was than the run it was compared with, and links to all benchmarks', async () => {
+    it('shows the baseline and recorded selection metric, and links to all benchmarks', async () => {
       const best = {
         benchmark_id: 7,
         throughput: 52.3,
@@ -704,15 +704,19 @@ describe('NodeModel', () => {
       );
       const root = await create();
 
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain(
-        'Recommendation not in use',
-      );
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain(
-        '8 % faster than the current configuration (52.3 vs 48.4 tok/s).',
-      );
-      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe(
-        '/models/9/details?tab=performance',
-      );
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('Recommendation not in use');
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('48.4 → 52.3 tok/s, benchmark #7.');
+      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance');
+    });
+
+    it('shows response-time recommendations when throughput is unavailable', async () => {
+      const best = { benchmark_id: 8, throughput: null, baseline_median_latency_ms: 900, median_latency_ms: 800,
+        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null };
+      service['getNodeInsights'].mockResolvedValue(insights([insight({
+        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
+      })]));
+      const root = await create();
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('0.9 → 0.8 s median, benchmark #8');
     });
 
     it('names the throughput when no run was compared, and leaves out the link for a model outside the catalog', async () => {
@@ -1459,6 +1463,140 @@ describe('NodeModel', () => {
       expect(link.getAttribute('href')).toBe(
         '/models/9/details?tab=error_report',
       );
+    });
+
+    describe('retrying an unsupported model', () => {
+      const unsupported = (extra: Partial<NodeModelInsight> = {}) =>
+        insights([
+          insight({
+            row: false,
+            configured: false,
+            model_id: 9,
+            calibration: { status: 'unsupported', reason: 'unsupported-architecture: Qwen4ForCausalLM', results: [] },
+            ...extra,
+          }),
+        ]);
+      const retry = (root: HTMLElement): HTMLButtonElement | undefined =>
+        Array.from(root.querySelectorAll<HTMLButtonElement>('.banner--err button')).find((b) =>
+          b.textContent?.includes('Retry calibration'),
+        );
+
+      beforeEach(() => {
+        service['retryCalibration'] = vi.fn().mockResolvedValue({ message: 'started', count: 1, models: ['org/a'] });
+      });
+
+      it('offers the retry next to the error report only for an unsupported model', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        let root = await create();
+        expect(retry(root)).toBeDefined();
+        expect(retry(root)!.disabled).toBe(false);
+        expect(retry(root)!.parentElement!.querySelector('a.banner-action')?.textContent).toContain('Open the error report');
+
+        TestBed.resetTestingModule();
+        service['getNodeInsights'].mockResolvedValue(
+          insights([insight({ calibration: { status: 'not_calibrated', reason: null, results: [] } })]),
+        );
+        root = await create();
+        expect(root.textContent).not.toContain('Retry calibration');
+
+        TestBed.resetTestingModule();
+        service['getNodeInsights'].mockResolvedValue(insights([insight()]));
+        root = await create();
+        expect(root.textContent).not.toContain('Retry calibration');
+      });
+
+      it('is switched off while the worker is offline', async () => {
+        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+        const root = await create();
+
+        expect(retry(root)!.disabled).toBe(true);
+        expect(retry(root)!.getAttribute('title')).toContain('must be online');
+      });
+
+      it('asks first, then retries in one request and shows the calibration', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        const root = await create();
+
+        retry(root)!.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.retryAsk()).toBe(true);
+        expect(service['retryCalibration']).not.toHaveBeenCalled();
+
+        service['getNodeInsights'].mockResolvedValue(
+          unsupported({ calibrating: true, calibration: { status: 'not_calibrated', reason: null, results: [] } }),
+        );
+        const reads = service['getNodeInsights'].mock.calls.length;
+        await fixture.componentInstance.retryCalibration();
+        await settle();
+
+        expect(fixture.componentInstance.retryAsk()).toBe(false);
+        expect(service['retryCalibration']).toHaveBeenCalledWith(4, 'org/a');
+        expect(service['calibrateModel']).not.toHaveBeenCalled();
+        expect(service['getNodeInsights'].mock.calls.length).toBeGreaterThan(reads);
+        expect(root.textContent).not.toContain('Calibration not supported');
+        expect(root.textContent).toContain('The worker is measuring this model.');
+      });
+
+      it('shows the busy state and does not send twice while the request runs', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        const root = await create();
+        let finish: (value: unknown) => void = () => undefined;
+        service['retryCalibration'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
+
+        void fixture.componentInstance.retryCalibration();
+        void fixture.componentInstance.retryCalibration();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(service['retryCalibration']).toHaveBeenCalledTimes(1);
+        expect(retry(root)!.disabled).toBe(true);
+        expect(retry(root)!.getAttribute('aria-busy')).toBe('true');
+        expect(retry(root)!.querySelector('.pi-spinner')).not.toBeNull();
+        finish({ count: 1 });
+        await settle();
+      });
+
+      it('shows the message when the worker started nothing', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        const root = await create();
+        service['retryCalibration'].mockResolvedValue({ count: 0, message: 'The worker is busy with another calibration.', models: [] });
+
+        await fixture.componentInstance.retryCalibration();
+        await settle();
+
+        const banner = root.querySelector('[role="alert"].banner--err')!.textContent!;
+        expect(banner).toContain('Calibration not started');
+        expect(banner).toContain('The worker is busy with another calibration.');
+        expect(root.textContent).not.toContain('Calibration started');
+      });
+
+      it('shows the error of a refused retry and reads the state again', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        const root = await create();
+        service['retryCalibration'].mockRejectedValue({ status: 404, error: { error: 'org/a is not marked unsupported on provider 4' } });
+        const reads = service['getNodeInsights'].mock.calls.length;
+
+        await fixture.componentInstance.retryCalibration();
+        await settle();
+
+        const banner = root.querySelector('[role="alert"].banner--err')!.textContent!;
+        expect(banner).toContain('Calibration not started');
+        expect(banner).toContain('org/a is not marked unsupported on provider 4');
+        expect(service['calibrateModel']).not.toHaveBeenCalled();
+        expect(service['getNodeInsights'].mock.calls.length).toBeGreaterThan(reads);
+        expect(retry(root)!.disabled).toBe(false);
+      });
+
+      it('names the retry when the request fails without a message', async () => {
+        service['getNodeInsights'].mockResolvedValue(unsupported());
+        const root = await create();
+        service['retryCalibration'].mockRejectedValue({ status: 500 });
+
+        await fixture.componentInstance.retryCalibration();
+        await settle();
+
+        expect(root.querySelector('[role="alert"].banner--err')!.textContent).toContain('The calibration could not be retried.');
+      });
     });
 
     it('offers it again for an outdated calibration and says why', async () => {

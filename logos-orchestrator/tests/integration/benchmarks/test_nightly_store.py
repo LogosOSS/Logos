@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 
 from logos.benchmarks import nightly_store as store
 from logos.benchmarks.configuration import NGRAM_CONFIG
-from logos.benchmarks.nightly import CAPACITY_WAITING, NIGHTLY_WINDOW
+from logos.benchmarks.nightly import CAPACITY_WAITING
+from logos.benchmarks.optimization import SELECTION_POLICY
 from logos.maintenance_window import MaintenanceWindow
 
 pytestmark = pytest.mark.integration
@@ -83,7 +84,11 @@ def database(monkeypatch):
             "{*}changeSet/{*}sql"
         ):
             connection.execute(text(sql.text))
-        for name in ("100_nightly_rotation_window.xml", "101_nightly_window_revision.xml"):
+        for name in (
+            "100_nightly_rotation_window.xml",
+            "101_nightly_window_revision.xml",
+            "123_global_maintenance_window.xml",
+        ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
 
@@ -92,6 +97,9 @@ def database(monkeypatch):
             self.session = Session(engine)
             return self
 
+    from importlib import import_module
+
+    monkeypatch.setattr(import_module("logos.maintenance_window"), "DBManager", Database)
     monkeypatch.setattr(store, "DBManager", Database)
     monkeypatch.setattr(store, "_init_engine", lambda: engine)
     from logos.benchmarks import recent_requests
@@ -104,20 +112,44 @@ def database(monkeypatch):
     admin.dispose()
 
 
-def test_rotation_window_is_saved_per_pair_and_rejects_a_stale_editor(database):
+def test_global_window_applies_to_existing_and_new_pairs_and_rejects_a_stale_editor(database):
     default = MaintenanceWindow.from_env()
     custom = MaintenanceWindow(time(11, 15), time(13), default.timezone)
     stale = MaintenanceWindow(time(12), time(14), default.timezone)
     store.set_enabled(31, enabled=True, expected=False)
 
-    assert store.set_window(31, custom, default)
-    assert not store.set_window(31, stale, default)
+    assert store.set_window(custom, default)
+    assert not store.set_window(stale, default)
     row = store.status(31)
     assert row["enabled"]
-    assert (row["window_start"], row["window_end"]) == (custom.start, custom.end)
-    assert store.status(32).get("window_start") is None
+    assert MaintenanceWindow.current() == custom
+    store.set_enabled(32, enabled=True, expected=False)
+    assert not store.claim(32, date(2026, 11, 25), window=default)
+    assert store.claim(32, date(2026, 11, 25), window=custom)
     assert not store.claim(31, date(2026, 11, 25), window=default)
     assert store.claim(31, date(2026, 11, 25), window=custom)
+
+
+def test_calibration_reads_window_edits_without_restarting(database, monkeypatch):
+    from importlib import import_module
+
+    calibration = import_module("logos.capacity.calibration_orchestrator")
+    now = datetime.fromisoformat("2026-11-25T13:15:00+01:00")
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(calibration, "datetime", Clock)
+    service = calibration.CalibrationOrchestrator(registry=None, facade=None)
+    default = MaintenanceWindow.from_env()
+    afternoon = MaintenanceWindow(time(13), time(14), default.timezone)
+    assert not service._is_in_window()
+    assert store.set_window(afternoon, default)
+    assert service._is_in_window()
+    assert store.set_window(default, afternoon)
+    assert not service._is_in_window()
 
 
 def test_active_nightly_trial_is_scoped_to_its_live_job_and_preserves_the_round_baseline(database):
@@ -183,14 +215,14 @@ def test_moving_the_window_can_run_the_same_pair_again_without_spending_another_
     assert store.claim(31, day, window=default)
     store.finish(31, "failed", [], None)
     assert not store.claim(31, day, window=default)
-    assert store.set_window(31, default, default)
+    assert store.set_window(default, default)
     assert not store.claim(31, day, window=default)
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     assert store.claim(31, day, window=afternoon)
     store.finish(31, "completed", [], None)
     assert not store.claim(31, day, window=afternoon)
-    assert store.set_window(31, default, afternoon)
+    assert store.set_window(default, afternoon)
     assert store.claim(31, day, window=default)
     assert store.claimed_today(day) == 1
 
@@ -352,7 +384,7 @@ def test_moving_a_window_keeps_one_completion_per_claimed_revision(database):
     assert store.claim(31, day, window=default)
     store.finish(31, "continuing", [{"configuration": 1, "status": "success"}])
 
-    assert store.set_window(31, afternoon, default)
+    assert store.set_window(afternoon, default)
     store.finalize_continuations(datetime.fromisoformat("2026-11-25T07:00:00+01:00"))
     assert store.claim(31, day, window=afternoon)
     report = [{"configuration": 1, "status": "failed", "reason": "The afternoon baseline failed"}]
@@ -380,7 +412,7 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
     cutoff = early.bounds(now)[0]
     assert recent_requests.freeze(default.bounds(now)[0]) is None
     store.set_enabled(31, True, False)
-    assert store.set_window(31, early, default)
+    assert store.set_window(early, default)
     with engine.begin() as connection:
         connection.execute(text("INSERT INTO users(id, username) VALUES (1, 'source-user')"))
         connection.execute(
@@ -394,15 +426,11 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
             {"cutoff": cutoff},
         )
     assert recent_requests.policy(now)["cutoff"] == cutoff
-    assert recent_requests.freeze(now) is None
-    token = NIGHTLY_WINDOW.set(early)
-    try:
-        workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
-    finally:
-        NIGHTLY_WINDOW.reset(token)
+    assert recent_requests.freeze(now)["cutoff"] == cutoff
+    workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
     assert workload["request_count"] == 50
     assert recent_requests.policy(now)["ready"] is True
-    assert recent_requests.freeze(default.bounds(now)[0])["cutoff"] == cutoff
+    assert recent_requests.freeze(default.bounds(now)[0]) is None
 
 
 @pytest.mark.parametrize("adopt", [False, True])
@@ -413,16 +441,17 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
     store.set_enabled(31, True, False)
     store.claim(31, date(2026, 10, 28))
     search = {
-        "state": {"series_key": "series", "workload_id": "a" * 64},
+        "state": {"series_key": "series", "workload_id": "a" * 64, "selection_policy": SELECTION_POLICY},
         "reference_id": 1,
         "series_key": "series",
         "workload_id": "a" * 64,
     }
     with engine.begin() as connection:
-        for identifier, throughput in [(1, 40), (2, 50), (3, 49)]:
+        for identifier, median, throughput in [(1, 500, 55), (2, 400, 45), (3, 450, 40)]:
             configuration = {
                 "workload": {"id": "a" * 64},
                 "nightly": {
+                    "selection_policy": SELECTION_POLICY,
                     "baseline_id": 1,
                     "reference_id": 1,
                     "series_key": "series",
@@ -432,8 +461,10 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
             metrics = {
                 "aggregate_output_tokens_per_second": throughput,
                 "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
-                "replay_samples": [{"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100}],
-                "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+                "replay_samples": [
+                    {"source_log_id": 7, "finish_reason": "stop", "output_tokens": 100 if identifier == 1 else 72}
+                ],
+                "request_latency_ms": {"successful": {"percentiles": {"p50": median, "p95": 1000}}},
             }
             connection.execute(
                 text(
@@ -467,21 +498,54 @@ def test_finish_persists_winner_reference_and_chart_eligibility_atomically(datab
         payload = connection.execute(text("SELECT payload FROM benchmark_completion_events")).scalar_one()
         assert payload["benchmark_id"] == (3 if adopt else 2)
         assert payload["changes"] == [{"parameter": "max_num_seqs", "before": None, "after": 32}]
-        assert (
-            connection.execute(
-                text(
-                    "SELECT configuration->'nightly'->>'eligible_for_selection' "
-                    "FROM model_provider_benchmarks WHERE id=2"
-                )
-            ).scalar_one()
-            == "true"
-        )
+        comparison = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=2")
+        ).scalar_one()
+        assert comparison["selection_policy"] == SELECTION_POLICY
+        assert comparison["eligible_for_selection"] and comparison["selection_issues"] == []
+        assert comparison["length_mismatches"] == 1
         assert (
             connection.execute(
                 text("SELECT payload->>'best_benchmark_id' FROM benchmark_completion_events")
             ).scalar_one()
             == "2"
         )
+
+
+def test_rejected_baseline_retains_its_underlying_measurement_issue(database):
+    import json
+
+    engine, _ = database
+    store.set_enabled(31, True, False)
+    store.claim(31, date(2026, 10, 28))
+    search = {
+        "state": {"selection_policy": SELECTION_POLICY},
+        "reference_id": None,
+        "series_key": "worker",
+        "workload_id": "w",
+    }
+    metrics = {
+        "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+        "request_latency_ms": {"successful": {"percentiles": {"p95": 1000}}},
+        "replay_samples": [{"source_log_id": 8, "finish_reason": "stop", "output_tokens": 100}],
+    }
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO model_provider_benchmarks (id, configuration, metrics, sample_size) "
+                "VALUES (9, CAST(:configuration AS jsonb), CAST(:metrics AS jsonb), 1)"
+            ),
+            {"configuration": json.dumps({"workload": {"id": "w"}}), "metrics": json.dumps(metrics)},
+        )
+    store.record_comparison(9, 9, {}, {}, search)
+    reason = "Comparable median request latency is missing"
+    store.finish(31, "failed", [{"configuration": 1, "benchmark_id": 9, "status": "failed", "reason": reason}], search)
+    with engine.connect() as connection:
+        nightly = connection.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=9")
+        ).scalar_one()
+    assert nightly["eligible_for_selection"] is False
+    assert nightly["selection_issues"] == [reason]
 
 
 def test_opt_in_compare_and_set_and_persistent_daily_claim(database):
@@ -745,6 +809,7 @@ def test_comparison_metadata_survives_database_session_close(database):
             text("SELECT configuration FROM model_provider_benchmarks WHERE id = 1")
         ).scalar_one()
         assert config["nightly"]["baseline_id"] == 1
+        assert config["nightly"]["selection_policy"] == SELECTION_POLICY
         assert config["tool"] == "guidellm"
 
 
@@ -895,11 +960,9 @@ def test_recovery_resumes_the_same_claim_and_records_one_final_event(database):
     assert payload["rounds"] == 3
 
 
-def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_faster_runs(database):
+def test_legacy_selection_diagnostics_keep_workloads_separate_and_explain_original_rejection(database):
     from sqlalchemy import text
     from sqlalchemy.types import JSON
-
-    from logos.benchmarks.optimization import eligible
 
     engine, _ = database
     baseline = {
@@ -931,7 +994,6 @@ def test_selection_diagnostics_keep_workloads_separate_and_explain_rejected_fast
         )
         connection.execute(statement, [baseline, faster, other])
     summary = store.selection_summary(31, "a")
-    assert eligible(baseline, baseline)
     assert summary["best_observed"]["benchmark_id"] == 2
     assert summary["best_eligible"]["benchmark_id"] == 1
     assert summary["best_observed"]["issues"] == ["1 answer lengths differ by more than 20% from baseline"]
@@ -1017,3 +1079,434 @@ async def test_manual_starts_share_admission_but_exclude_same_worker_and_automat
             await service.start_calibration(3, dispatch)
     finally:
         AUTOMATIC_CALIBRATION.reset(context)
+
+
+@pytest.fixture
+def synthetic_workers(database, monkeypatch):
+    """Provide worker telemetry and completed benchmark jobs against the real Nightly store."""
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from logos.benchmarks import nightly_scheduler as scheduler
+    from logos.benchmarks.reservations import benchmark_reservations
+    from logos.dbutils import dbmanager
+
+    engine, Database = database
+    monkeypatch.setattr(scheduler, "DBManager", Database)
+    monkeypatch.setattr(dbmanager, "DBManager", Database)
+    monkeypatch.setattr(scheduler, "local_now", lambda: datetime.fromisoformat("2026-10-13T05:10:00+02:00"))
+    monkeypatch.delenv("LOGOS_MAINTENANCE_MAX_NODES", raising=False)
+    monkeypatch.setattr(scheduler.recent_requests, "username", lambda: None)
+    pairs = {30: 3, 31: 1, 32: 2}
+
+    def target(_db, pair):
+        return {"provider_id": pairs[pair], "provider_type": "logosnode", "model_name": "model-a", "model_id": 11}
+
+    monkeypatch.setattr(Database, "get_model_provider_benchmark_target", target)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO providers VALUES (3, 'worker-c')"))
+        conn.execute(text("INSERT INTO model_provider VALUES (30, 3, 11)"))
+        conn.execute(text("UPDATE model_provider SET provider_id=2, model_id=11 WHERE id=32"))
+    workload = scheduler.workloads.build_snapshot(
+        [
+            {
+                "id": 7,
+                "model_id": 11,
+                "model_name": "model-a",
+                "privacy_level": "FULL",
+                "result_status": "success",
+                "input_payload": {"messages": [{"role": "user", "content": "Count to three."}]},
+            }
+        ],
+        "Frozen synthetic request",
+        "synthetic",
+    )
+    with Database() as db:
+        scheduler.workloads.save_snapshot(db, workload)
+        db.session.commit()
+    for pair in pairs:
+        store.set_enabled(pair, True, False, workload_id=workload["id"])
+
+    original = {"max_num_seqs": 16, "max_num_batched_tokens": 4096}
+    runtimes = {
+        pid: {
+            "supports_benchmark_restart": True,
+            "supports_nightly_gpu_budget": True,
+            "service_version": "test-version",
+            "devices": {
+                "nvidia_smi_available": True,
+                "devices": [
+                    {
+                        "kind": "nvidia",
+                        "device_id": f"gpu-{pid}",
+                        "name": "Synthetic GPU",
+                        "memory_total_mb": 24576,
+                        "extra": {"index": 0, "compute_capability": "8.0"},
+                    }
+                ],
+            },
+            "lanes": [
+                {
+                    "lane_id": "serving",
+                    "model": "model-a",
+                    "runtime_state": "running",
+                    "sleep_state": "awake",
+                    "active_requests": 0,
+                    "nightly_vllm_version": "0.26.0",
+                    "nightly_engine_fingerprint": "c" * 64,
+                    "launch_settings": {"kv_cache_dtype": "auto", "speculative_config": ""},
+                    "lane_config": {
+                        "lane_id": "serving",
+                        "model": "model-a",
+                        "gpu_devices": "0",
+                        "vllm": True,
+                        "vllm_config": dict(original),
+                    },
+                }
+            ],
+        }
+        for pid in pairs.values()
+    }
+    holds = set()
+    acquired = []
+    released = []
+    registry = MagicMock()
+    registry.is_calibrating.return_value = registry.is_cordoned.return_value = False
+    registry.peek_runtime_snapshot.side_effect = lambda pid: {"runtime": runtimes[pid]}
+
+    async def command(pid, action, params, timeout_seconds, on_dispatched=None):
+        runtime = runtimes[pid]
+        if action in ("get_runtime", "get_lanes"):
+            return copy.deepcopy(runtime)
+        if action == "check_nightly_gpu_budget":
+            if pid == 3:
+                raise scheduler.LogosNodeCommandError("GPU is busy", reason_code=scheduler.NIGHTLY_GPU_BUDGET_REASON)
+            assert pid not in holds
+            acquired.append(pid)
+            holds.add(pid)
+            return {"required_mib_by_gpu": {"0": 12288}}
+        if action == "release_nightly_gpu_budget":
+            if pid in holds:
+                assert runtime["lanes"][0]["lane_config"]["vllm_config"] == original
+                released.append(pid)
+                holds.remove(pid)
+            return {}
+        assert action == "reconfigure_lane" and pid in holds
+        lane = runtime["lanes"][0]
+        lane["lane_config"].update(params["updates"])
+        reply = asyncio.get_running_loop().create_future()
+        reply.set_result({"lifecycle_revision": 1})
+        on_dispatched(reply)
+        return {**lane, "restarted": True}
+
+    registry.send_command = AsyncMock(side_effect=command)
+    planner = MagicMock()
+    planner.is_lane_locked.return_value = planner.is_worker_locked.return_value = False
+    planner._facade.model_inflight_requests.return_value = 0
+    planner._facade.reserve_model_for_drain.side_effect = benchmark_reservations.reserve_nightly
+
+    # The second worker runs out of candidates partway through its second round.
+    async def propose(pid, current, limits, choices, attempted, leading, observations):
+        options = ({"max_num_seqs": value} for value in range(17, 17 + (14 if pid == 1 else 6)))
+        return next((option for option in options if option not in attempted), None), "rule"
+
+    jobs = []
+    seen = set()
+
+    async def submit(pair, settings):
+        pid = pairs[pair]
+        assert holds == {pid}
+        assert not benchmark_reservations.allows(pid, "model-a", "production")
+        assert settings.workload_id == workload["id"] and settings.samples == 1
+        config = runtimes[pid]["lanes"][0]["lane_config"]
+        config["vllm_config"] = scheduler.apply_serving_overrides(original, settings.serving_overrides)
+        serving = scheduler.lane_serving_configuration(runtimes[pid]["lanes"][0])
+        value = settings.serving_overrides.max_num_seqs
+        # Trials improve the median, but replays do not confirm the improvement.
+        median = 500 if value is None or (pid, value) in seen else 400
+        seen.add((pid, value))
+        benchmark_id = 100 + len(jobs)
+        job_id = 700 + len(jobs)
+        jobs.append((pair, job_id, benchmark_id, value))
+        metrics = {
+            "aggregate_output_tokens_per_second": 50,
+            "request_totals": {"total": 1, "successful": 1, "errored": 0, "incomplete": 0},
+            "request_latency_ms": {"successful": {"percentiles": {"p50": median, "p95": 1000}}},
+            "replay_samples": [{"source_log_id": 7, "finish_reason": "stop", "output_tokens": 3}],
+        }
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO jobs (id, environment, status) VALUES (:id, 'model-provider-benchmark', "
+                    "'completed')"
+                ),
+                {"id": job_id},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO model_provider_benchmarks (id, configuration, metrics, sample_size, "
+                    "model_provider_id) VALUES (:id, CAST(:config AS jsonb), CAST(:metrics AS jsonb), 1, :pair)"
+                ),
+                {
+                    "id": benchmark_id,
+                    "config": json.dumps({"workload": {"id": workload["id"]}, "serving": serving}),
+                    "metrics": json.dumps(metrics),
+                    "pair": pair,
+                },
+            )
+        return job_id, asyncio.create_task(asyncio.sleep(0, result=benchmark_id))
+
+    def new_scheduler():
+        service = scheduler.NightlyScheduler(registry, planner)
+        service._next_trial = propose
+        service.submit = submit
+        return service
+
+    try:
+        yield new_scheduler, jobs, acquired, released
+        assert not holds
+        assert all(benchmark_reservations.allows(pid, "model-a", "production") for pid in pairs.values())
+    finally:
+        for pair in pairs:
+            benchmark_reservations.release(-pair)
+
+
+@pytest.mark.parametrize("restart_at_checkpoint", [False, True])
+async def test_worker_blocks_share_one_measured_baseline_across_five_rounds(
+    database, synthetic_workers, monkeypatch, restart_at_checkpoint
+):
+    """Two available workers share the window while a third lacks GPU capacity."""
+    from itertools import groupby
+
+    engine, _ = database
+    new_scheduler, jobs, acquired, released = synthetic_workers
+    service = new_scheduler()
+    if restart_at_checkpoint:
+        # Lose the execution lease after PostgreSQL commits round 1, while the lane is still held.
+        finish = store.finish
+        lock_held = store.execution_lock_held
+
+        def checkpoint(pair, state, report, *args, **kwargs):
+            finish(pair, state, report, *args, **kwargs)
+            if kwargs.get("next_round_recovery"):
+                monkeypatch.setattr(store, "execution_lock_held", lambda *_: False)
+
+        monkeypatch.setattr(store, "finish", checkpoint)
+        await service.tick()
+        assert acquired == [1] and released == []
+        assert store.status(31)["recovery_required"]
+        assert store.status(31)["optimizer"]["nightly_session"]["trials_used"] == 4
+        monkeypatch.setattr(store, "finish", finish)
+        monkeypatch.setattr(store, "execution_lock_held", lock_held)
+        service = new_scheduler()
+    await service.tick()
+    assert [pair for pair, _ in groupby(job[0] for job in jobs)] == [31, 32]
+    assert acquired == released == ([1, 1, 2] if restart_at_checkpoint else [1, 2])
+    assert store.status(30)["status"] == CAPACITY_WAITING
+    baselines = {pair: benchmark_id for pair, _, benchmark_id, value in jobs if value is None}
+    assert [pair for pair, _, _, value in jobs if value is None] == [31, 32]
+    with engine.connect() as conn:
+        rows = list(
+            conn.execute(
+                text(
+                    "SELECT model_provider_id, id, configuration->'nightly' FROM "
+                    "model_provider_benchmarks ORDER BY id"
+                )
+            )
+        )
+        events = {
+            payload["model_provider_id"]: payload
+            for payload in conn.execute(text("SELECT payload FROM benchmark_completion_events")).scalars()
+        }
+    assert len(rows) == len(jobs)
+    assert all(nightly["baseline_id"] == baselines[pair] for pair, _, nightly in rows)
+    confirmations = [(pair, nightly) for pair, _, nightly in rows if nightly["selection_source"] == "confirmation"]
+    assert [pair for pair, _ in confirmations] == [31, 31, 31, 32, 32]
+    for pair, confirmation in confirmations:
+        trial = next(nightly for _, identifier, nightly in rows if identifier == confirmation["confirms_benchmark_id"])
+        assert trial["parameters"] == confirmation["parameters"]
+        assert trial["baseline_id"] == baselines[pair]
+    assert [events[pair]["rounds"] for pair in (31, 32)] == [3, 2]
+    for pair in (31, 32):
+        assert events[pair]["successful_configurations"] == sum(job[0] == pair for job in jobs)
+
+
+async def test_worker_engine_change_starts_a_new_baseline_within_the_same_window(
+    database, synthetic_workers, monkeypatch
+):
+    engine, _ = database
+    new_scheduler, jobs, acquired, released = synthetic_workers
+    service = new_scheduler()
+    finish = store.finish
+
+    def change_after_first_round(pair, state, report, *args, **kwargs):
+        finish(pair, state, report, *args, **kwargs)
+        if pair == 31 and kwargs.get("next_round_recovery"):
+            lane = service.registry.peek_runtime_snapshot(1)["runtime"]["lanes"][0]
+            lane["nightly_engine_fingerprint"] = "d" * 64
+            monkeypatch.setattr(store, "finish", finish)
+
+    monkeypatch.setattr(store, "finish", change_after_first_round)
+    await service.tick()
+    assert acquired == released == [1, 2]
+    baselines = [result for pair, _, result, value in jobs if pair == 31 and value is None]
+    assert len(baselines) == 2
+    with engine.connect() as conn:
+        references = conn.execute(
+            text(
+                "SELECT id, configuration->'nightly'->>'baseline_id' FROM model_provider_benchmarks "
+                "WHERE model_provider_id=31 ORDER BY id"
+            )
+        ).all()
+    for benchmark_id, baseline_id in references:
+        assert int(baseline_id) == (baselines[0] if benchmark_id < baselines[1] else baselines[1])
+
+
+async def test_worker_reconnect_during_confirmation_requires_a_fresh_baseline(database, synthetic_workers):
+    from logos.benchmarks.nightly import NIGHTLY_JOB_KIND
+
+    engine, _ = database
+    new_scheduler, jobs, acquired, released = synthetic_workers
+    service = new_scheduler()
+    submit = service.submit
+    snapshot = service.registry.peek_runtime_snapshot.side_effect
+    sessions = {pid: f"session-{pid}" for pid in (1, 2, 3)}
+    service.registry.peek_runtime_snapshot.side_effect = lambda pid: {**snapshot(pid), "session_id": sessions[pid]}
+    interrupted = []
+
+    async def reconnect_on_confirmation(pair, settings):
+        job_id, task = await submit(pair, settings)
+        if pair == 31 and NIGHTLY_JOB_KIND.get() == "confirmation" and not interrupted:
+            benchmark_id = jobs[-1][2]
+            # This replay would confirm the trial's improvement if it came from the same execution.
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "UPDATE model_provider_benchmarks SET metrics = "
+                        "jsonb_set(metrics, '{request_latency_ms,successful,percentiles,p50}', '400') WHERE id = :id"
+                    ),
+                    {"id": benchmark_id},
+                )
+            sessions[1] = "worker-a-reconnected"
+            interrupted.append(benchmark_id)
+        return job_id, task
+
+    service.submit = reconnect_on_confirmation
+    await service.tick()
+    await service.tick()
+    assert acquired == released
+    with engine.connect() as conn:
+        confirmation = conn.execute(
+            text("SELECT configuration->'nightly' FROM model_provider_benchmarks WHERE id=:id"), {"id": interrupted[0]}
+        ).scalar_one()
+    assert confirmation["selection_source"] == "confirmation"
+    assert not confirmation["eligible_for_selection"]
+    assert "Measurement environments differ" in confirmation["selection_issues"]
+    assert not store.status(31)["optimizer"].get("production_adoption")
+    baselines = [result for pair, _, result, value in jobs if pair == 31 and value is None]
+    assert len(baselines) == 2 and baselines[0] < interrupted[0] < baselines[1]
+
+
+@pytest.mark.parametrize("change", ["disable", "move_window"])
+async def test_schedule_change_between_rounds_restores_the_model_block(synthetic_workers, monkeypatch, change):
+    from logos.benchmarks import nightly_scheduler as scheduler
+
+    new_scheduler, jobs, acquired, released = synthetic_workers
+    finish = store.finish
+    previous_window = MaintenanceWindow.current()
+    next_window = MaintenanceWindow(time(6), time(8), previous_window.timezone)
+
+    def change_after_first_round(pair, state, report, *args, **kwargs):
+        finish(pair, state, report, *args, **kwargs)
+        if pair == 31 and kwargs.get("next_round_recovery"):
+            monkeypatch.setattr(store, "finish", finish)
+            if change == "disable":
+                store.set_enabled(pair, enabled=False, expected=True)
+            else:
+                assert store.set_window(next_window, previous_window)
+
+    monkeypatch.setattr(store, "finish", change_after_first_round)
+    await new_scheduler().tick()
+    assert len([job for job in jobs if job[0] == 31]) == 6  # Baseline, 4 trials, confirmation.
+    assert not store.status(31)["recovery_required"]
+    assert released == acquired
+    if change == "disable":
+        assert store.status(31)["status"] == "disabled"
+        assert released == [1, 2]
+    else:
+        assert released == [1]
+        first_baseline = jobs[0][2]
+        monkeypatch.setattr(scheduler, "local_now", lambda: datetime.fromisoformat("2026-10-13T06:10:00+02:00"))
+        await new_scheduler().tick()
+        baselines = [result for pair, _, result, value in jobs if pair == 31 and value is None]
+        assert len(baselines) == 2 and baselines[0] == first_baseline and baselines[1] != first_baseline
+
+
+def test_worker_claim_recovers_before_preparation_and_preserves_a_split_budget(database):
+    engine, _ = database
+    day = date(2026, 10, 29)
+    window = MaintenanceWindow.from_env()
+    args = {"window": window, "worker_id": 1, "worker_plan": [31, 32]}
+    store.set_enabled(31, True, False)
+    assert store.claim(31, day, **args)
+    engine.dispose()  # The process exited before writing a preparation journal.
+    assert store.claim(31, day, **args)
+    before = store.status(31)["optimizer"]["nightly_session"]
+    assert before["trial_budget"] == 6 and before["trials_used"] == 0
+    store.save(31, "running", [], {"trial_jobs": [201, 202]})
+    store.finish(31, "continuing", [{"kind": "trial", "status": "failed", "job_id": 202}])
+    assert store.claim(31, day, **args)
+    resumed = store.status(31)["optimizer"]["nightly_session"]
+    assert resumed["worker_plan"] == [31, 32]
+    assert resumed["trial_budget"] == 6 and resumed["trials_used"] == 2
+
+    updated = MaintenanceWindow(time(13), time(14))
+    assert store.set_window(updated, window)
+    assert store.claim(31, day, window=updated, worker_id=1, worker_plan=[31])
+    fresh = store.status(31)["optimizer"]["nightly_session"]
+    assert fresh["trial_budget"] == 12 and fresh["trials_used"] == 0
+    assert fresh["window_revision"] == before["window_revision"] + 1
+    store.finalize_continuations(datetime.fromisoformat("2026-10-29T14:00:00+01:00"))
+    ended = store.status(31)
+    assert ended["status"] == "interrupted_recovered"
+    assert ended["optimizer"]["nightly_session"]["rounds"] == 0
+
+
+def test_trial_and_budget_debit_commit_together(database):
+    engine, Database = database
+    day = date(2026, 10, 29)
+    store.set_enabled(31, True, False)
+    assert store.claim(31, day, worker_id=1, worker_plan=[31])
+    store.save(31, "running", [], {"lane_id": "test-lane", "trial_start_key": "original-lane"})
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE jobs ALTER COLUMN id ADD GENERATED BY DEFAULT AS IDENTITY"))
+        for column in ("api_key_id", "team_id", "user_id"):
+            conn.execute(text(f"ALTER TABLE jobs ADD COLUMN {column} integer"))
+
+    def dispatch(kind, parameters=None):
+        with Database() as db:
+            job = db.create_job_record(
+                {"serving_overrides": parameters or {}}, None, None, None, "model-provider-benchmark", commit=False
+            )
+            store.journal_job(db, 31, job, kind)
+            return job
+
+    dispatch("baseline")
+    trial = dispatch("trial", {"max_num_seqs": 17, "kv_cache_dtype": None})
+    confirmed = dispatch("confirmation")
+    recovery = store.rows()[0]["recovery"]
+    assert recovery["last_job_id"] == confirmed
+    assert recovery["trial_jobs"] == [trial]
+
+    store.set_enabled(31, False, True)
+    with pytest.raises(RuntimeError, match="maintenance window"):
+        dispatch("trial")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM jobs")).scalar_one() == 3
+
+    # A scheduler can recover a submitted trial before its result reached the round report.
+    store.finish(31, "interrupted_recovered", [])
+    session = store.status(31)["optimizer"]["nightly_session"]
+    assert session["trials_used"] == 1
+    assert session["default_dataset_trials"] == {"start_key": "original-lane", "parameters": [{"max_num_seqs": 17}]}

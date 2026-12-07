@@ -173,7 +173,7 @@ WHERE m.name IN (
 )
   AND NOT EXISTS (SELECT 1 FROM model_provider mp WHERE mp.model_id = m.id);
 DELETE FROM providers WHERE name IN (
-    'Docs Cloud (EU)', 'Docs Local Worker'
+    'Docs Cloud (EU)', 'Docs Cloud (Global)', 'Docs Local Worker'
 );
 
 DELETE FROM api_keys WHERE name LIKE 'docs-role-%';
@@ -261,14 +261,17 @@ WHERE name = 'docs-role-logos-app-key'
 
 -- Providers + models (names match the committed shots' catalogue style).
 INSERT INTO providers (name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format, eu_processing_verified)
-SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format, v.provider_type = 'cloud'
+SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format, v.privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER'
 FROM (VALUES
     ('Docs Cloud (EU)', 'https://example.invalid/openai', 'cloud'::provider_type_enum,
      'azure'::cloud_provider_type_enum, 'CLOUD_IN_EU_BY_US_PROVIDER'::threshold_enum, 'api-key', '{}'),
+    ('Docs Cloud (Global)', 'https://global.example.invalid/v1', 'cloud'::provider_type_enum,
+     'openai'::cloud_provider_type_enum, 'CLOUD_NOT_IN_EU_BY_US_PROVIDER'::threshold_enum, 'Authorization', 'Bearer {}'),
     ('Docs Local Worker', 'http://logosnode.invalid', 'logosnode'::provider_type_enum,
      NULL::cloud_provider_type_enum, 'LOCAL'::threshold_enum, 'Authorization', 'Bearer {}')
 ) AS v(name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format)
-WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name);
+WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name)
+ORDER BY v.name;
 
 -- Synthetic cap and usage for the namespaced cloud provider. Never target a real provider.
 INSERT INTO provider_spend_policies (provider_id, effective_month, limit_micro_cents)
@@ -284,6 +287,10 @@ INSERT INTO log_entry (provider_id, timestamp_request, result_status, cost_final
 SELECT id, clock_timestamp(), 'success', true, 8725000000, 'docs-role-screenshots', 'docs-provider-cap-history'
   FROM providers WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai'
 ON CONFLICT DO NOTHING;
+
+-- Display a configured key in the provider dialogs with a nonfunctional example.
+UPDATE providers SET api_key = 'docs-example-cloud-key'
+WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai';
 
 -- Documentation-only worker identity for nightly-worker.mjs. This worker
 -- reports example telemetry but rejects inference and control commands.
@@ -344,7 +351,8 @@ FROM models m
 JOIN (VALUES
     ('llama-3.1-8b-instruct', 'llama-3.1-8b'),
     ('qwen-2.5-72b-instruct', 'qwen-72b'),
-    ('mistral-small-3.2-24b', 'mistral-3.2')
+    ('mistral-small-3.2-24b', 'mistral-3.2'),
+    ('llama-3.1-8b-instruct', 'local-default')
 ) AS a(model_name, alias) ON a.model_name = m.name
 WHERE NOT EXISTS (
     SELECT 1 FROM model_aliases ma WHERE lower(ma.alias) = lower(a.alias)
@@ -395,6 +403,15 @@ FROM teams t
 CROSS JOIN models m
 WHERE t.name = 'Logos'
   AND m.name IN ('llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b')
+ON CONFLICT DO NOTHING;
+
+-- The team also holds a grant on the alias local-default. The grant follows
+-- the alias when an administrator moves it to another model.
+INSERT INTO team_alias_permissions (team_id, alias_id)
+SELECT t.id, a.id
+FROM teams t
+JOIN model_aliases a ON a.alias = 'local-default'
+WHERE t.name = 'Logos'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO team_provider_permissions (team_id, provider_id)
@@ -507,12 +524,14 @@ JOIN providers pl ON pl.name = 'Docs Local Worker'
 WHERE u.username IN ('tobias.wasner', 'alexandra.szuminska', 'henriette.huhn');
 
 -- A few application-key requests so Statistics Recent requests can show the
--- environment chip (key icon + "production") next to the team.
+-- environment chip (key icon + "production") next to the team. The
+-- application sends the alias mistral-3.2, so the feed shows "via mistral-3.2".
+-- These rows are newer than the rate-limit rows, so they are on the first page.
 INSERT INTO log_entry (
     request_id, api_key_id, model_id, provider_id, result_status,
     timestamp_request, timestamp_forwarding, time_at_first_token, timestamp_response,
     was_cold_start, queue_depth_at_enqueue, user_id, team_id, environment,
-    rate_limit_admitted, cost_finalized, settled_cost_micro_cents
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, requested_model
 )
 SELECT
     'docs-role-app-' || g.n,
@@ -520,12 +539,12 @@ SELECT
     m.id,
     p.id,
     'success',
-    now() - ((g.n + 3) || ' seconds')::interval,
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.2 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.3 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.9 seconds',
+    now() - make_interval(secs => g.n * 0.2),
+    now() - make_interval(secs => g.n * 0.2) + interval '0.2 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.3 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.9 seconds',
     false, 0, NULL, k.team_id, 'docs-role-screenshots',
-    true, true, 42000
+    true, true, 42000, 'mistral-3.2'
 FROM generate_series(1, 3) AS g(n)
 JOIN api_keys k ON k.name = 'docs-role-logos-app-key'
 JOIN models m ON m.name = 'mistral-small-3.2-24b'
