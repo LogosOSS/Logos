@@ -55,6 +55,30 @@ _METADATA_REFLECTED = False
 _ENGINE_LOCK = threading.Lock()
 _METADATA_LOCK = threading.Lock()
 
+# Reuse the parameterized statement on the authentication path. Each call reads a fresh row.
+_API_KEY_BY_VALUE = text("""
+    SELECT ak.id,
+           ak.key_value,
+           ak.name,
+           ak.key_type,
+           ak.team_id,
+           ak.user_id,
+           ak.environment,
+           ak.log,
+           ak.settings,
+           ak.default_priority,
+           ak.is_active,
+           ak.use_custom_permissions,
+           u.role,
+           t.priority AS team_priority
+    FROM api_keys ak
+             LEFT JOIN users u ON u.id = ak.user_id
+             LEFT JOIN teams t ON t.id = ak.team_id
+    WHERE ak.key_value = :kv
+      AND ak.is_active = true
+      AND ak.internal_service IS NULL
+""")
+
 # Effective deployment pairs for one active API key. Keep the agent service
 # key on its own local-only path; team Azure settings never affect it.
 _EFFECTIVE_PERMISSIONS_CTE = """
@@ -135,6 +159,13 @@ def _init_engine():
                 )
                 _SESSION_FACTORY = sessionmaker(bind=_ENGINE)
     return _ENGINE
+
+
+def open_notification_connection():
+    """Open a dedicated psycopg2 connection using the request pool's configured DSN."""
+    engine = _init_engine()
+    args, kwargs = engine.dialect.create_connect_args(engine.url)
+    return engine.dialect.connect(*args, **kwargs, async_=True)
 
 
 def _ensure_metadata(engine):
@@ -4180,7 +4211,7 @@ class DBManager:
         return dict(row) if row else None
 
     def can_create_batch(self, api_key_id: int) -> bool:
-        """Check the active key owner's current role, without the API key cache."""
+        """Check whether the active key and its owner are eligible to create a batch."""
         return bool(
             self.session.execute(
                 text("""
@@ -5680,28 +5711,7 @@ class DBManager:
 
     def get_api_key_by_value(self, key_value: str) -> Optional[Dict[str, Any]]:
         row = self.session.execute(
-            text("""
-                 SELECT ak.id,
-                        ak.key_value,
-                        ak.name,
-                        ak.key_type,
-                        ak.team_id,
-                        ak.user_id,
-                        ak.environment,
-                        ak.log,
-                        ak.settings,
-                        ak.default_priority,
-                        ak.is_active,
-                        ak.use_custom_permissions,
-                        u.role,
-                        t.priority AS team_priority
-                 FROM api_keys ak
-                          LEFT JOIN users u ON u.id = ak.user_id
-                          LEFT JOIN teams t ON t.id = ak.team_id
-                 WHERE ak.key_value = :kv
-                   AND ak.is_active = true
-                   AND ak.internal_service IS NULL
-                 """),
+            _API_KEY_BY_VALUE,
             {"kv": key_value},
         ).fetchone()
 

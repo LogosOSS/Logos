@@ -9,10 +9,26 @@ the policy build their own.
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from app import controls, conventions, db, docker_engine, memory_budget, model_policy, sessions, upstream
+from app import controls, conventions, db, docker_engine, egress_grants, memory_budget, model_policy, sessions, upstream
+
+
+@pytest.fixture
+async def grant_socket(monkeypatch):
+    async def lookup(path, arguments):
+        assert path == "store/egress_grant"
+        return await db.egress_grant(arguments["session_id"])
+
+    monkeypatch.setattr(egress_grants.worker_client, "post", lookup)
+    # Unix socket paths have a platform-dependent length limit.
+    with tempfile.TemporaryDirectory() as directory:
+        monkeypatch.setenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", str(Path(directory) / "grants.sock"))
+        async with egress_grants.listen():
+            yield
 
 
 @pytest.fixture(autouse=True)
