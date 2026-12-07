@@ -123,9 +123,11 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik mounts the Docker socket on Core. The agent runner mounts the socket on the dedicated worker.
-These restrictions do not limit Docker API access through that socket.
-A socket proxy needs a separate design and deployment change.
+On Core, Traefik discovers services through the private Unix socket of `traefik-discovery`.
+The discovery proxy mounts the host Docker socket and has only a loopback network interface.
+Its policy selects containers labelled `traefik.enable=true` in the same Compose project,
+redacts container environment variables and restricts Docker operations to service discovery.
+The runner on the dedicated worker uses its own host's Docker socket to manage session containers.
 PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry
@@ -951,6 +953,11 @@ budget snapshots belong to individual gateway instances. All replicas share the 
 
 Gateway settings include the following.
 
+- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
+  PostgreSQL sends a notification after a key rotation, deactivation or owner role change commits.
+  Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
+  The webservice installs the notification triggers in Liquibase migration 129.
+  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
   Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
@@ -994,7 +1001,8 @@ Gateway settings include the following.
   It must be larger than the sum of all pools at their maximum: the replicas
   times their respective webservice and gateway pool sizes, the orchestrator pools
   (`LOGOS_DB_POOL_SIZE` + `LOGOS_DB_MAX_OVERFLOW` per process) and
-  `logos-agent`. Each connection uses memory, so do not set a value far above
+  `logos-agent`. When the key cache is enabled, allow one additional PostgreSQL connection per gateway and orchestrator process for notifications.
+  Each connection uses memory, so do not set a value far above
   that sum. If you add webservice replicas, then increase this value.
 - `LOGOS_DB_SHARED_BUFFERS` (default `2GB`) — `shared_buffers` of `logos-db`,
   the page cache of Postgres. Use approximately 25 % of the host memory.
