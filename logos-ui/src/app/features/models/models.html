@@ -407,6 +407,39 @@
         [disabled]="addLoading()"
         autocomplete="off"
       />
+      @for (a of addForeignAliases(); track a.id) {
+        <div class="alias-move" role="status">
+          <span class="alias-move-text">
+            <code>{{ a.alias }}</code> belongs to <strong>{{ a.model_name }}</strong>.
+            @if (a.team_grants + a.key_grants > 0) {
+              Its {{ grantSummary(a) }} {{ a.team_grants + a.key_grants === 1 ? 'moves' : 'move' }} with it.
+            }
+          </span>
+          @if (isAliasMoveStaged('add', a.alias)) {
+            <span class="alias-move-staged">Moves here on save</span>
+            <button
+              class="btn-secondary alias-move-btn"
+              type="button"
+              [disabled]="addLoading()"
+              (click)="toggleAliasMove('add', a.alias)"
+            >
+              Undo
+            </button>
+          } @else {
+            <button
+              class="btn-primary alias-move-btn"
+              type="button"
+              [disabled]="addLoading()"
+              (click)="toggleAliasMove('add', a.alias)"
+            >
+              Move here
+            </button>
+          }
+        </div>
+      }
+      @if (addBlockingAliases().length > 0) {
+        <p class="form-hint alias-move-hint">Move or remove the aliases of other models to save.</p>
+      }
     </div>
 
     <p class="form-section-label form-section-label--mt">Weights</p>
@@ -503,7 +536,7 @@
     <button
       class="btn-primary"
       type="button"
-      [disabled]="!addValid() || addLoading()"
+      [disabled]="!addValid() || addLoading() || addBlockingAliases().length > 0"
       (click)="submitAdd()"
     >
       @if (addLoading()) {
@@ -570,6 +603,53 @@
         [disabled]="editLoading()"
         autocomplete="off"
       />
+      @for (a of editForeignAliases(); track a.id) {
+        <div class="alias-move" role="status">
+          <span class="alias-move-text">
+            <code>{{ a.alias }}</code> belongs to <strong>{{ a.model_name }}</strong>.
+            @if (a.team_grants + a.key_grants > 0) {
+              Its {{ grantSummary(a) }} {{ a.team_grants + a.key_grants === 1 ? 'moves' : 'move' }} with it.
+            }
+          </span>
+          @if (isAliasMoveStaged('edit', a.alias)) {
+            <span class="alias-move-staged">Moves here on save</span>
+            <button
+              class="btn-secondary alias-move-btn"
+              type="button"
+              [disabled]="editLoading()"
+              (click)="toggleAliasMove('edit', a.alias)"
+            >
+              Undo
+            </button>
+          } @else {
+            <button
+              class="btn-primary alias-move-btn"
+              type="button"
+              [disabled]="editLoading()"
+              (click)="toggleAliasMove('edit', a.alias)"
+            >
+              Move here
+            </button>
+          }
+        </div>
+      }
+      @if (editBlockingAliases().length > 0) {
+        <p class="form-hint alias-move-hint">Move or remove the aliases of other models to save.</p>
+      }
+      @if (editAliasGrantsUnknown()) {
+        @if (aliasIndexState() === 'error') {
+          <div class="alias-move alias-grants-error" role="alert">
+            <span class="alias-move-text">
+              The grants of the aliases did not load. Load them again before you remove an alias.
+            </span>
+            <button class="btn-secondary alias-move-btn" type="button" (click)="retryAliasIndex()">
+              Try again
+            </button>
+          </div>
+        } @else {
+          <p class="form-hint alias-move-hint" role="status">Loading the grants of the aliases…</p>
+        }
+      }
     </div>
 
     <p class="form-section-label form-section-label--mt">Weights</p>
@@ -663,7 +743,12 @@
     >
       Cancel
     </button>
-    <button class="btn-primary" type="button" [disabled]="editLoading()" (click)="submitEdit()">
+    <button
+      class="btn-primary"
+      type="button"
+      [disabled]="editLoading() || editBlockingAliases().length > 0 || editAliasGrantsUnknown()"
+      (click)="submitEdit()"
+    >
       @if (editLoading()) {
         <i class="pi pi-spin pi-spinner" aria-hidden="true"></i>
       }
@@ -671,3 +756,15 @@
     </button>
   </div>
 </app-modal-form>
+
+<!-- ── Remove aliases with grants ─────────────────────────────────────────── -->
+<app-modal-confirm
+  [visible]="removeAliasesConfirm()"
+  (visibleChange)="$event || removeAliasesConfirm.set(false)"
+  title="Remove aliases with grants?"
+  [message]="removedAliasesMessage()"
+  confirmLabel="Remove and save"
+  icon="pi-exclamation-triangle"
+  [loading]="editLoading()"
+  (confirmed)="submitEdit(true)"
+/>

@@ -54,10 +54,10 @@ func (g *Gateway) reserve(ctx context.Context, k gatewayKey, d deployment, start
 	}
 	var id int
 	err := g.db.QueryRowContext(ctx, `INSERT INTO log_entry
- (timestamp_request,timestamp_forwarding,api_key_id,team_id,user_id,environment,model_id,provider_id,request_id,cost_finalized,settled_cost_micro_cents,privacy_level,input_payload,reasoning_effort)
+ (timestamp_request,timestamp_forwarding,api_key_id,team_id,user_id,environment,model_id,provider_id,request_id,cost_finalized,settled_cost_micro_cents,privacy_level,input_payload,reasoning_effort,requested_model)
  VALUES($1,$2,$3,nullif($4,0),nullif($5,0),$6,$7,$8,$13::text||gen_random_uuid(),true,nullif($9::bigint,0),$10::logging_enum,
- CASE WHEN pg_input_is_valid($11::text,'jsonb') THEN $11::jsonb END,nullif($12,'')) RETURNING id`,
-		optionalTime(start), optionalTime(admitted), k.id, k.team, k.user, k.environment, d.model, d.provider, cost, k.level, input, k.reasoningEffort, prefix).Scan(&id)
+ CASE WHEN pg_input_is_valid($11::text,'jsonb') THEN $11::jsonb END,nullif($12,''),$14::text) RETURNING id`,
+		optionalTime(start), optionalTime(admitted), k.id, k.team, k.user, k.environment, d.model, d.provider, cost, k.level, input, k.reasoningEffort, prefix, d.requestedModel()).Scan(&id)
 	if err == nil && cost > 0 {
 		k.budget.note(&g.admission.snapshots, cost)
 	}

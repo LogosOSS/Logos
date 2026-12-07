@@ -50,7 +50,7 @@
       </h2>
       <p class="section-hint">
         All local providers covers shared institution-operated workers. Grant reserved workers individually; third-party hardware is not included.
-        Grant this model separately. Cloud providers are selected individually; Azure auto retains its existing rules.
+        Grant this model separately, or grant an alias that points at it. Cloud providers are selected individually; Azure auto retains its existing rules.
       </p>
       <app-data-table
         [columns]="teamColumns()"
@@ -76,6 +76,11 @@
               <input type="checkbox" class="grant-checkbox" [checked]="t.model_grant"
                 [disabled]="toggling() || !canToggleModel(t)" [attr.aria-label]="'Model grant for ' + t.team_name"
                 (change)="toggleModel(t, $event)" />
+              @if (aliasGrantsOf(t).length) {
+                <span class="grant-note grant-note--alias" title="Granted through the alias">
+                  via alias {{ aliasGrantsOf(t).join(', ') }}
+                </span>
+              }
             </div>
             @for (g of t.provider_grants; track g.provider_id; let gi = $index) {
               <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
@@ -169,6 +174,11 @@
               <input type="checkbox" class="grant-checkbox" [checked]="k.model_grant"
                 [disabled]="toggling() || !canToggleModel(k)" [attr.aria-label]="'Model grant for ' + k.key_name"
                 (change)="toggleModel(k, $event)" />
+              @if (aliasGrantsOf(k).length) {
+                <span class="grant-note grant-note--alias" title="Granted through the alias">
+                  via alias {{ aliasGrantsOf(k).join(', ') }}
+                </span>
+              }
             </div>
             @for (g of k.provider_grants; track g.provider_id; let gi = $index) {
               <div class="provider-cell" role="cell" [attr.data-label]="a.providers[gi]?.name ?? 'Provider'">
