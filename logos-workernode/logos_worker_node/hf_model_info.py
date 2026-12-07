@@ -62,7 +62,9 @@ def _load_host_table_rules(path: Path = _HOST_TABLES_PATH) -> dict[str, tuple[st
                 by_architecture[str(architecture)] = spec
         return by_architecture
     except (OSError, ValueError, KeyError, TypeError):
-        logger.warning("[HF precheck] could not read %s — host-resident tables count as GPU weights", path, exc_info=True)
+        logger.warning(
+            "[HF precheck] could not read %s — host-resident tables count as GPU weights", path, exc_info=True
+        )
         return {}
 
 
@@ -698,7 +700,9 @@ _DRIFT_RATIO = 1.25
 _DRIFT_MIN_MB = 4096.0
 
 
-def weight_estimate_drift_message(model_name: str, estimated_weights_mb: float, measured_non_kv_mb: float) -> str | None:
+def weight_estimate_drift_message(
+    model_name: str, estimated_weights_mb: float, measured_non_kv_mb: float
+) -> str | None:
     """Warning text when the HF weight estimate clearly exceeds what calibration
     measured outside the KV cache, else None."""
     if measured_non_kv_mb <= 0 or estimated_weights_mb <= 0:
