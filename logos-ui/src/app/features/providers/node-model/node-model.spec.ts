@@ -1,23 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import {
-  ActivatedRoute,
-  convertToParamMap,
-  provideRouter,
-} from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
-import {
-  NodeConfig,
-  NodeInsights,
-  NodeModelInsight,
-} from '../../../shared/models/node-config.model';
+import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
 import { CALIBRATION_POLL_MS, NodeModel, SETTLE_REREAD_MS } from './node-model';
 
-const insight = (
-  overrides: Partial<NodeModelInsight> = {},
-): NodeModelInsight => ({
+const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => ({
   model_name: 'org/a',
   reported: true,
   row: true,
@@ -65,11 +55,7 @@ const config: NodeConfig = {
   entries: [
     {
       model_name: 'org/a',
-      capability: {
-        tensor_parallel_size: 4,
-        kv_cache_memory_bytes: '4G',
-        min_context_fraction: 1,
-      },
+      capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '4G', min_context_fraction: 1 },
       overrides: { max_model_len: 32768, quantization: 'awq' },
     },
   ],
@@ -80,9 +66,7 @@ describe('NodeModel', () => {
   let service: Record<string, ReturnType<typeof vi.fn>>;
   let query: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
-  const create = async (
-    model: string | null = 'org/a',
-  ): Promise<HTMLElement> => {
+  const create = async (model: string | null = 'org/a'): Promise<HTMLElement> => {
     query = new BehaviorSubject(convertToParamMap(model ? { model } : {}));
     TestBed.configureTestingModule({
       imports: [NodeModel],
@@ -91,12 +75,7 @@ describe('NodeModel', () => {
         { provide: ProviderManagementService, useValue: service },
         {
           provide: ActivatedRoute,
-          useValue: {
-            paramMap: new BehaviorSubject(
-              convertToParamMap({ providerId: '4' }),
-            ),
-            queryParamMap: query,
-          },
+          useValue: { paramMap: new BehaviorSubject(convertToParamMap({ providerId: '4' })), queryParamMap: query },
         },
       ],
     });
@@ -119,15 +98,9 @@ describe('NodeModel', () => {
       getNodeConfig: vi.fn().mockResolvedValue(config),
       getNodeInsights: vi.fn().mockResolvedValue(insights([insight()])),
       getProviders: vi.fn().mockResolvedValue([{ id: 4, name: 'hochbruegge' }]),
-      replaceNodeConfig: vi
-        .fn()
-        .mockResolvedValue({ provider_id: 4, config_revision: 4 }),
-      calibrateModel: vi
-        .fn()
-        .mockResolvedValue({ count: 1, message: 'started' }),
-      stopCalibration: vi
-        .fn()
-        .mockResolvedValue({ was_active: true, current_model: 'org/a' }),
+      replaceNodeConfig: vi.fn().mockResolvedValue({ provider_id: 4, config_revision: 4 }),
+      calibrateModel: vi.fn().mockResolvedValue({ count: 1, message: 'started' }),
+      stopCalibration: vi.fn().mockResolvedValue({ was_active: true, current_model: 'org/a' }),
     };
   });
 
@@ -166,13 +139,7 @@ describe('NodeModel', () => {
   it('shows a model without a placement as not configured yet', async () => {
     service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
     service['getNodeInsights'].mockResolvedValue(
-      insights([
-        insight({
-          row: false,
-          configured: false,
-          calibration: { status: 'not_calibrated', reason: null, results: [] },
-        }),
-      ]),
+      insights([insight({ row: false, configured: false, calibration: { status: 'not_calibrated', reason: null, results: [] } })]),
     );
     const root = await create();
 
@@ -183,42 +150,27 @@ describe('NodeModel', () => {
   });
 
   it('tells a calibrated model without a placement to configure it', async () => {
-    service['getNodeInsights'].mockResolvedValue(
-      insights([insight({ configured: false })]),
-    );
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
     const root = await create();
 
-    expect(root.textContent).toContain(
-      'The worker chooses TP, KV cache and context itself',
-    );
+    expect(root.textContent).toContain('The worker chooses TP, KV cache and context itself');
   });
 
   it('says what the worker chose for a model without a placement that a lane runs', async () => {
-    const running = {
-      tensor_parallel_size: 1,
-      kv_cache_memory_bytes: '3G',
-      max_model_len: 16368,
-    };
-    service['getNodeInsights'].mockResolvedValue(
-      insights([insight({ configured: false, running })]),
-    );
+    const running = { tensor_parallel_size: 1, kv_cache_memory_bytes: '3G', max_model_len: 16368 };
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running })]));
     const root = await create();
 
-    const tiles = Array.from(
-      root.querySelectorAll('.running-title ~ .tiles .tile'),
-    ).map((t) => t.textContent);
+    const tiles = Array.from(root.querySelectorAll('.running-title ~ .tiles .tile')).map((t) => t.textContent);
     expect(root.textContent).toContain('Running now');
     expect(root.textContent).not.toContain('No lane holds this model');
     expect(root.textContent).not.toContain('Running settings');
     expect(tiles).toEqual([
       expect.stringContaining('TP 1'),
       expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+      expect.stringContaining('16,368 tokens')]);
 
-    service['getNodeInsights'].mockResolvedValue(
-      insights([insight({ configured: false, running: null })]),
-    );
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running: null })]));
     TestBed.resetTestingModule();
     const without = await create();
     expect(without.textContent).not.toContain('Running now');
@@ -230,11 +182,7 @@ describe('NodeModel', () => {
       insights([
         insight({
           configured: false,
-          running: {
-            tensor_parallel_size: 1,
-            kv_cache_memory_bytes: '3G',
-            max_model_len: 16368,
-          },
+          running: { tensor_parallel_size: 1, kv_cache_memory_bytes: '3G', max_model_len: 16368 },
           running_settings: { max_num_seqs: 20, quantization: 'awq' },
         }),
       ]),
@@ -244,9 +192,7 @@ describe('NodeModel', () => {
     const card = root.querySelector('[aria-labelledby="run-title"]')!;
     expect(card.querySelector('h2')!.textContent).toContain('Running settings');
     expect(card.textContent).toContain('2 in use');
-    const rows = Array.from(card.querySelectorAll('.facts > div')).map((r) => [
-      r.querySelector('dt')?.textContent,
-      r.querySelector('dd')?.textContent,
+    const rows = Array.from(card.querySelectorAll('.facts > div')).map((r) => [r.querySelector('dt')?.textContent, r.querySelector('dd')?.textContent,
     ]);
     expect(rows).toEqual([
       ['max_num_seqs', '20'],
@@ -255,38 +201,22 @@ describe('NodeModel', () => {
   });
 
   it('shows what the worker will choose for an automatic model that no lane holds', async () => {
-    const expected = {
-      tensor_parallel_size: 1,
-      kv_cache_memory_bytes: '3072M',
-      max_model_len: 16368,
-      kv_min_mb: 1024,
-    };
-    service['getNodeInsights'].mockResolvedValue(
-      insights([insight({ configured: false, running: null, expected })]),
-    );
+    const expected = { tensor_parallel_size: 1, kv_cache_memory_bytes: '3072M', max_model_len: 16368, kv_min_mb: 1024 };
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running: null, expected })]));
     const root = await create();
 
     expect(root.textContent).toContain('Expected when loaded');
     expect(root.textContent).toContain('down to 1 GB');
-    const tiles = Array.from(
-      root.querySelectorAll('.running-title ~ .tiles .tile'),
-    ).map((t) => t.textContent);
+    const tiles = Array.from(root.querySelectorAll('.running-title ~ .tiles .tile')).map((t) => t.textContent);
     expect(tiles).toEqual([
       expect.stringContaining('TP 1'),
       expect.stringContaining('3 GB'),
-      expect.stringContaining('16,368 tokens'),
-    ]);
+      expect.stringContaining('16,368 tokens')]);
 
     // A lane that holds the model wins: its values are what the model runs with.
     TestBed.resetTestingModule();
-    const running = {
-      tensor_parallel_size: 1,
-      kv_cache_memory_bytes: '2G',
-      max_model_len: 10896,
-    };
-    service['getNodeInsights'].mockResolvedValue(
-      insights([insight({ configured: false, running, expected })]),
-    );
+    const running = { tensor_parallel_size: 1, kv_cache_memory_bytes: '2G', max_model_len: 10896 };
+    service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false, running, expected })]));
     const loaded = await create();
     expect(loaded.textContent).toContain('Running now');
     expect(loaded.textContent).not.toContain('Expected when loaded');
@@ -301,12 +231,7 @@ describe('NodeModel', () => {
   });
 
   it('points out a benchmark that placed the model differently', async () => {
-    const best = {
-      benchmark_id: 7,
-      throughput: 52.3,
-      settings: { tensor_parallel_size: 2, max_model_len: 16384 },
-      recorded_at: null,
-    };
+    const best = { benchmark_id: 7, throughput: 52.3, settings: { tensor_parallel_size: 2, max_model_len: 16384 }, recorded_at: null };
     service['getNodeInsights'].mockResolvedValue(
       insights([
         insight({
@@ -328,21 +253,11 @@ describe('NodeModel', () => {
   });
 
   it('shows no recommendation when the model already runs as the benchmark placed it', async () => {
-    const best = {
-      benchmark_id: 7,
-      throughput: 52.3,
-      settings: { tensor_parallel_size: 4 },
-      recorded_at: null,
-    };
+    const best = { benchmark_id: 7, throughput: 52.3, settings: { tensor_parallel_size: 4 }, recorded_at: null };
     service['getNodeInsights'].mockResolvedValue(
       insights([
         insight({
-          benchmark: {
-            best_eligible: best,
-            best_observed: best,
-            current: { tensor_parallel_size: 4 },
-            eligible_for_comparison: true,
-          },
+          benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4 }, eligible_for_comparison: true },
         }),
       ]),
     );
@@ -361,9 +276,7 @@ describe('NodeModel', () => {
   });
 
   it('shows the error and loads again on retry', async () => {
-    service['getNodeConfig'].mockRejectedValueOnce({
-      error: { error: 'Provider 4 not found' },
-    });
+    service['getNodeConfig'].mockRejectedValueOnce({ error: { error: 'Provider 4 not found' } });
     const root = await create();
     expect(root.textContent).toContain('Provider 4 not found');
 
@@ -397,8 +310,7 @@ describe('NodeModel', () => {
   });
 
   describe('editing', () => {
-    const click = (root: HTMLElement, selector: string): void =>
-      root.querySelector<HTMLElement>(selector)!.click();
+    const click = (root: HTMLElement, selector: string): void => root.querySelector<HTMLElement>(selector)!.click();
     const edit = async (): Promise<HTMLElement> => {
       const root = await create();
       click(root, '.head button.btn-primary');
@@ -412,10 +324,7 @@ describe('NodeModel', () => {
 
       expect(page().draft()).toEqual({ tp: 4, kvGb: 4, ctx: 32768 });
       expect(root.textContent).toContain('Editing');
-      expect(
-        root.querySelector<HTMLButtonElement>('.savebar .btn-primary')!
-          .disabled,
-      ).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>('.savebar .btn-primary')!.disabled).toBe(true);
       expect(root.textContent).toContain('No changes.');
     });
 
@@ -458,11 +367,7 @@ describe('NodeModel', () => {
       expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, [
         {
           model_name: 'org/a',
-          capability: {
-            tensor_parallel_size: 4,
-            kv_cache_memory_bytes: '2G',
-            min_context_fraction: 1,
-          },
+          capability: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', min_context_fraction: 1 },
           overrides: { max_model_len: 5120, quantization: 'awq' },
         },
       ]);
@@ -476,19 +381,14 @@ describe('NodeModel', () => {
       page().setKv(2);
       fixture.detectChanges();
       let finish: (value: unknown) => void = () => undefined;
-      service['replaceNodeConfig'].mockReturnValue(
-        new Promise((resolve) => (finish = resolve)),
-      );
+      service['replaceNodeConfig'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
 
       click(root, '.savebar .btn-primary');
       fixture.detectChanges();
 
       expect(root.textContent).toContain('Checking the settings');
       expect(root.querySelector('.grid')!.hasAttribute('inert')).toBe(true);
-      expect(
-        root.querySelector<HTMLButtonElement>('.savebar .btn-secondary')!
-          .disabled,
-      ).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>('.savebar .btn-secondary')!.disabled).toBe(true);
       page().cancelEdit();
       expect(page().editing()).toBe(true);
 
@@ -505,14 +405,7 @@ describe('NodeModel', () => {
         status: 400,
         error: {
           error: 'org/a: max_model_len: too long',
-          errors: [
-            {
-              model: 'org/a',
-              key: 'max_model_len',
-              message: 'too long',
-              suggestion: null,
-            },
-          ],
+          errors: [{ model: 'org/a', key: 'max_model_len', message: 'too long', suggestion: null }],
         },
       });
 
@@ -521,9 +414,7 @@ describe('NodeModel', () => {
 
       expect(root.textContent).toContain('Worker rejected the settings');
       expect(root.textContent).toContain('1 setting needs a change.');
-      expect(root.querySelector('#ctx')!.getAttribute('aria-invalid')).toBe(
-        'true',
-      );
+      expect(root.querySelector('#ctx')!.getAttribute('aria-invalid')).toBe('true');
       expect(root.querySelector('.ferr')!.textContent).toContain('too long');
       expect(page().draft()!.ctx).toBe(8192);
       expect(page().editing()).toBe(true);
@@ -533,10 +424,7 @@ describe('NodeModel', () => {
       const root = await edit();
       page().setKv(2);
       fixture.detectChanges();
-      service['replaceNodeConfig'].mockRejectedValue({
-        status: 409,
-        error: { error: 'Configuration changed meanwhile' },
-      });
+      service['replaceNodeConfig'].mockRejectedValue({ status: 409, error: { error: 'Configuration changed meanwhile' } });
 
       click(root, '.savebar .btn-primary');
       await settle();
@@ -554,10 +442,7 @@ describe('NodeModel', () => {
       const root = await edit();
       page().setKv(2);
       fixture.detectChanges();
-      service['replaceNodeConfig'].mockRejectedValueOnce({
-        status: 503,
-        error: { error: 'Worker not connected' },
-      });
+      service['replaceNodeConfig'].mockRejectedValueOnce({ status: 503, error: { error: 'Worker not connected' } });
 
       click(root, '.savebar .btn-primary');
       await settle();
@@ -583,59 +468,35 @@ describe('NodeModel', () => {
     });
 
     it('offers no editing while the worker is offline', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight()], false),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight()], false));
       expect((await create()).querySelector('.head button')).toBeNull();
     });
 
     it('offers only the settings, not the placement, of a model that is not calibrated', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        insights([
-          insight({
-            calibration: {
-              status: 'not_calibrated',
-              reason: null,
-              results: [],
-            },
-          }),
-        ]),
+        insights([insight({ calibration: { status: 'not_calibrated', reason: null, results: [] } })]),
       );
       const root = await create();
-      const labels = Array.from(root.querySelectorAll('.head button')).map(
-        (b) => b.textContent!.trim(),
-      );
+      const labels = Array.from(root.querySelectorAll('.head button')).map((b) => b.textContent!.trim());
 
       expect(labels).toEqual(['Edit settings', 'Calibrate model']);
       expect(root.textContent).not.toContain('Set placement');
     });
 
     it('starts a model without a placement from the best benchmark and calls it Configure', async () => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings: { kv_cache_memory_bytes: '2G', max_model_len: 5120 },
-        recorded_at: null,
-      };
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { kv_cache_memory_bytes: '2G', max_model_len: 5120 }, recorded_at: null };
       service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
       service['getNodeInsights'].mockResolvedValue(
         insights([
           insight({
             row: false,
             configured: false,
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: {},
-              eligible_for_comparison: true,
-            },
+            benchmark: { best_eligible: best, best_observed: best, current: {}, eligible_for_comparison: true },
           }),
         ]),
       );
       const root = await create();
-      expect(root.querySelector('.head button')!.textContent).toContain(
-        'Set placement',
-      );
+      expect(root.querySelector('.head button')!.textContent).toContain('Set placement');
 
       click(root, '.head button.btn-primary');
       fixture.detectChanges();
@@ -651,20 +512,11 @@ describe('NodeModel', () => {
     });
 
     it('takes the benchmark recommendation into the editor', async () => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings: { kv_cache_memory_bytes: '2G', max_model_len: 5120 },
-        recorded_at: null,
-      };
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { kv_cache_memory_bytes: '2G', max_model_len: 5120 }, recorded_at: null };
       service['getNodeInsights'].mockResolvedValue(
         insights([
           insight({
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: { kv_cache_memory_bytes: '4G' },
-              eligible_for_comparison: true,
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
             },
           }),
         ]),
@@ -693,11 +545,7 @@ describe('NodeModel', () => {
         insights([
           insight({
             model_id: 9,
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: { kv_cache_memory_bytes: '4G' },
-              eligible_for_comparison: true,
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
             },
           }),
         ]),
@@ -711,38 +559,31 @@ describe('NodeModel', () => {
 
     it('shows response-time recommendations when throughput is unavailable', async () => {
       const best = { benchmark_id: 8, throughput: null, baseline_median_latency_ms: 900, median_latency_ms: 800,
-        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null };
+        selection_policy: 'end_to_end_latency_v1', settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null,
+      };
       service['getNodeInsights'].mockResolvedValue(insights([insight({
-        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
-      })]));
+        benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
+            },
+      }),
+        ]),
+      );
       const root = await create();
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('0.9 → 0.8 s median, benchmark #8');
     });
 
     it('names the throughput when no run was compared, and leaves out the link for a model outside the catalog', async () => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings: { kv_cache_memory_bytes: '2G' },
-        recorded_at: null,
-      };
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { kv_cache_memory_bytes: '2G' }, recorded_at: null };
       service['getNodeInsights'].mockResolvedValue(
         insights([
           insight({
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: { kv_cache_memory_bytes: '4G' },
-              eligible_for_comparison: true,
+            benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true,
             },
           }),
         ]),
       );
       const root = await create();
 
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain(
-        '52.3 tok/s, benchmark #7.',
-      );
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('52.3 tok/s, benchmark #7.');
       expect(root.querySelector('.bm-link')).toBeNull();
     });
   });
@@ -819,9 +660,7 @@ describe('NodeModel', () => {
     const page = (): NodeModel => fixture.componentInstance;
     const running = () => insights([insight({ calibrating: true })]);
 
-    beforeEach(() =>
-      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }),
-    );
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }));
     afterEach(() => vi.useRealTimers());
 
     it('reads the state again until the calibration is done, then stops', async () => {
@@ -830,9 +669,7 @@ describe('NodeModel', () => {
       const before = service['getNodeInsights'].mock.calls.length;
       expect(page().calibrating()).toBe(true);
 
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ calibrating: false })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ calibrating: false })]));
       vi.advanceTimersByTime(CALIBRATION_POLL_MS);
       await settle();
 
@@ -878,9 +715,7 @@ describe('NodeModel', () => {
       service['getNodeInsights'].mockResolvedValue(running());
       await create();
       let late: (value: unknown) => void = () => undefined;
-      service['getNodeConfig'].mockReturnValueOnce(
-        new Promise((resolve) => (late = resolve)),
-      );
+      service['getNodeConfig'].mockReturnValueOnce(new Promise((resolve) => (late = resolve)));
 
       vi.advanceTimersByTime(CALIBRATION_POLL_MS);
       openEditorAsStartedBeforeTheRun();
@@ -890,11 +725,7 @@ describe('NodeModel', () => {
 
       expect(page().config()?.revision).toBe(3);
       await page().save();
-      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(
-        4,
-        3,
-        expect.anything(),
-      );
+      expect(service['replaceNodeConfig']).toHaveBeenCalledWith(4, 3, expect.anything());
     });
 
     it('stops when the page is closed', async () => {
@@ -915,14 +746,9 @@ describe('NodeModel', () => {
     it('keeps the newer data when an older request answers last', async () => {
       await create();
       let slow: (value: unknown) => void = () => undefined;
-      service['getNodeConfig'].mockReturnValueOnce(
-        new Promise((resolve) => (slow = resolve)),
-      );
+      service['getNodeConfig'].mockReturnValueOnce(new Promise((resolve) => (slow = resolve)));
       const first = page().load();
-      service['getNodeConfig'].mockResolvedValueOnce({
-        ...config,
-        revision: 9,
-      });
+      service['getNodeConfig'].mockResolvedValueOnce({ ...config, revision: 9 });
       await page().load();
 
       slow({ ...config, revision: 5 });
@@ -936,9 +762,7 @@ describe('NodeModel', () => {
       await create();
       page().startEdit();
       let finish: (value: unknown) => void = () => undefined;
-      service['replaceNodeConfig'].mockReturnValue(
-        new Promise((resolve) => (finish = resolve)),
-      );
+      service['replaceNodeConfig'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
 
       const saving = page().save();
       query.next(convertToParamMap({ model: 'org/b' }));
@@ -955,17 +779,12 @@ describe('NodeModel', () => {
       await create();
       page().startEdit();
       let fail: (reason: unknown) => void = () => undefined;
-      service['replaceNodeConfig'].mockReturnValue(
-        new Promise((_, reject) => (fail = reject)),
-      );
+      service['replaceNodeConfig'].mockReturnValue(new Promise((_, reject) => (fail = reject)));
 
       const saving = page().save();
       query.next(convertToParamMap({ model: 'org/b' }));
       await settle();
-      fail({
-        status: 409,
-        error: { error: 'Configuration changed meanwhile' },
-      });
+      fail({ status: 409, error: { error: 'Configuration changed meanwhile' } });
       await saving;
 
       expect(page().failure()).toBeNull();
@@ -975,19 +794,9 @@ describe('NodeModel', () => {
       await create();
       page().modelName.set('org/a');
       let finish: (value: unknown) => void = () => undefined;
-      service['calibrateModel'].mockReturnValue(
-        new Promise((resolve) => (finish = resolve)),
-      );
+      service['calibrateModel'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
       service['getNodeInsights'].mockResolvedValue(
-        insights([
-          insight({
-            calibration: {
-              status: 'not_calibrated',
-              reason: null,
-              results: [],
-            },
-          }),
-        ]),
+        insights([insight({ calibration: { status: 'not_calibrated', reason: null, results: [] } })]),
       );
       await page().load();
 
@@ -1014,9 +823,7 @@ describe('NodeModel', () => {
           },
         ],
       });
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ configured: false })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
     };
     const startEditing = async (): Promise<void> => {
       const root = await create();
@@ -1114,9 +921,7 @@ describe('NodeModel', () => {
           },
         ],
       });
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ configured: false })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ configured: false })]));
       await startEditing();
 
       page().setCtx(32768);
@@ -1180,13 +985,8 @@ describe('NodeModel', () => {
       page().allOpen.set(true);
       fixture.detectChanges();
 
-      expect(
-        root.querySelector<HTMLInputElement>('#adv-quantization')!.value,
-      ).toBe('awq');
-      expect(
-        root.querySelector<HTMLInputElement>('#adv-min_context_fraction')!
-          .value,
-      ).toBe('100');
+      expect(root.querySelector<HTMLInputElement>('#adv-quantization')!.value).toBe('awq');
+      expect(root.querySelector<HTMLInputElement>('#adv-min_context_fraction')!.value).toBe('100');
       expect(page().dirty()).toBe(false);
 
       page().setAdv('quantization', 'gptq');
@@ -1202,14 +1002,9 @@ describe('NodeModel', () => {
       page().setAdv('max_num_seqs', '0');
       fixture.detectChanges();
 
-      expect(
-        root.querySelector('#adv-max_num_seqs')!.getAttribute('aria-invalid'),
-      ).toBe('true');
+      expect(root.querySelector('#adv-max_num_seqs')!.getAttribute('aria-invalid')).toBe('true');
       expect(root.textContent).toContain('whole number');
-      expect(
-        root.querySelector<HTMLButtonElement>('.savebar .btn-primary')!
-          .disabled,
-      ).toBe(true);
+      expect(root.querySelector<HTMLButtonElement>('.savebar .btn-primary')!.disabled).toBe(true);
     });
 
     it('saves the changed setting with the rest of the entry', async () => {
@@ -1224,12 +1019,7 @@ describe('NodeModel', () => {
       await settle();
 
       const [, , entries] = service['replaceNodeConfig'].mock.calls[0];
-      expect(entries[0].overrides).toMatchObject({
-        max_model_len: 32768,
-        max_num_seqs: 16,
-        quantization: 'awq',
-        depth: 3,
-      });
+      expect(entries[0].overrides).toMatchObject({ max_model_len: 32768, max_num_seqs: 16, quantization: 'awq', depth: 3 });
       expect(entries[0].capability.min_context_fraction).toBe(1);
     });
 
@@ -1252,16 +1042,8 @@ describe('NodeModel', () => {
       service['replaceNodeConfig'].mockRejectedValue({
         status: 400,
         error: {
-          error:
-            'org/a: max_modell_len: unknown setting (did you mean max_model_len?)',
-          errors: [
-            {
-              model: 'org/a',
-              key: 'max_modell_len',
-              message: 'unknown setting',
-              suggestion: 'max_model_len',
-            },
-          ],
+          error: 'org/a: max_modell_len: unknown setting (did you mean max_model_len?)',
+          errors: [{ model: 'org/a', key: 'max_modell_len', message: 'unknown setting', suggestion: 'max_model_len' }],
         },
       });
 
@@ -1302,9 +1084,8 @@ describe('NodeModel', () => {
         }),
       ]);
     const button = (root: HTMLElement): HTMLButtonElement | undefined =>
-      Array.from(root.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('Calibrat'),
-      ) as HTMLButtonElement | undefined;
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Calibrat')) as HTMLButtonElement
+        | undefined;
 
     it('offers the calibration for a model that has none and starts it', async () => {
       service['getNodeInsights'].mockResolvedValue(uncalibrated());
@@ -1327,14 +1108,12 @@ describe('NodeModel', () => {
     });
 
     it('stops a running calibration after the admin confirms', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        uncalibrated({ calibrating: true }),
-      );
+      service['getNodeInsights'].mockResolvedValue(uncalibrated({ calibrating: true }));
       const root = await create();
       const stop = (): HTMLButtonElement | undefined =>
-        Array.from(root.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Stop calibration'),
-        ) as HTMLButtonElement | undefined;
+        Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('Stop calibration')) as
+          HTMLButtonElement
+          | undefined;
 
       expect(stop()).toBeDefined();
       stop()!.click();
@@ -1351,13 +1130,8 @@ describe('NodeModel', () => {
     });
 
     it('says that the stop failed, not that the start did', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        uncalibrated({ calibrating: true }),
-      );
-      service['stopCalibration'].mockRejectedValue({
-        status: 409,
-        error: { error: 'Worker commands are disabled' },
-      });
+      service['getNodeInsights'].mockResolvedValue(uncalibrated({ calibrating: true }));
+      service['stopCalibration'].mockRejectedValue({ status: 409, error: { error: 'Worker commands are disabled' } });
       const root = await create();
 
       await fixture.componentInstance.stopCalibration();
@@ -1377,28 +1151,20 @@ describe('NodeModel', () => {
       expect(root.textContent).toContain('Calibration started');
 
       // The node reports the calibration: the notice of the start gives way to the banner.
-      fixture.componentInstance.insights.set(
-        uncalibrated({ calibrating: true }),
-      );
+      fixture.componentInstance.insights.set(uncalibrated({ calibrating: true }));
       fixture.detectChanges();
       expect(root.textContent).not.toContain('Calibration started');
       expect(root.textContent).toContain('The worker is measuring this model.');
 
       // It ends with a result.
-      fixture.componentInstance.insights.set(
-        insights([insight({ calibrating: false })]),
-      );
+      fixture.componentInstance.insights.set(insights([insight({ calibrating: false })]));
       fixture.detectChanges();
-      expect(root.textContent).not.toContain(
-        'The worker is measuring this model.',
-      );
+      expect(root.textContent).not.toContain('The worker is measuring this model.');
       expect(root.textContent).toContain('Calibration finished');
     });
 
     it('says so when a calibration ended without a result', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        uncalibrated({ calibrating: true }),
-      );
+      service['getNodeInsights'].mockResolvedValue(uncalibrated({ calibrating: true }));
       const root = await create();
 
       fixture.componentInstance.insights.set(uncalibrated());
@@ -1420,20 +1186,14 @@ describe('NodeModel', () => {
           insight({
             row: false,
             configured: false,
-            calibration: {
-              status: 'unsupported',
-              reason: 'Needs more memory than the node has.',
-              results: [],
-            },
+            calibration: { status: 'unsupported', reason: 'Needs more memory than the node has.', results: [] },
           }),
         ]),
       );
       const root = await create();
 
       expect(root.textContent).toContain('Calibration not supported');
-      expect(root.textContent).toContain(
-        'Needs more memory than the node has.',
-      );
+      expect(root.textContent).toContain('Needs more memory than the node has.');
       expect(root.textContent).not.toContain('Not calibrated yet');
       expect(button(root)).toBeUndefined();
       expect(root.textContent).not.toContain('when it calibrates this model');
@@ -1446,23 +1206,15 @@ describe('NodeModel', () => {
             row: false,
             configured: false,
             model_id: 9,
-            calibration: {
-              status: 'unsupported',
-              reason: 'Needs more memory than the node has.',
-              results: [],
-            },
+            calibration: { status: 'unsupported', reason: 'Needs more memory than the node has.', results: [] },
           }),
         ]),
       );
       const root = await create();
 
-      const link = root.querySelector<HTMLAnchorElement>(
-        '.banner--err a.banner-action',
-      )!;
+      const link = root.querySelector<HTMLAnchorElement>('.banner--err a.banner-action')!;
       expect(link.textContent).toContain('Open the error report');
-      expect(link.getAttribute('href')).toBe(
-        '/models/9/details?tab=error_report',
-      );
+      expect(link.getAttribute('href')).toBe('/models/9/details?tab=error_report');
     });
 
     describe('retrying an unsupported model', () => {
@@ -1506,7 +1258,8 @@ describe('NodeModel', () => {
       });
 
       it('is switched off while the worker is offline', async () => {
-        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, supports_actions: {}, config_revision: 3 },
+        });
         const root = await create();
 
         expect(retry(root)!.disabled).toBe(true);
@@ -1601,12 +1354,7 @@ describe('NodeModel', () => {
 
     it('offers it again for an outdated calibration and says why', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        insights([
-          insight({
-            calibration: { status: 'outdated', reason: null, results: [] },
-          }),
-        ]),
-      );
+        insights([insight({ calibration: { status: 'outdated', reason: null, results: [] } })]));
       const root = await create();
 
       expect(root.textContent).toContain('no longer matches');
@@ -1620,18 +1368,14 @@ describe('NodeModel', () => {
     });
 
     it('is switched off while the worker is offline or already measuring the model', async () => {
-      service['getNodeInsights'].mockResolvedValue({
-        ...uncalibrated(),
-        worker: { online: false, supports_actions: {}, config_revision: 3 },
+      service['getNodeInsights'].mockResolvedValue({ ...uncalibrated(), worker: { online: false, supports_actions: {}, config_revision: 3 },
       });
       let root = await create();
       expect(button(root)!.disabled).toBe(true);
       expect(button(root)!.getAttribute('title')).toContain('must be online');
 
       TestBed.resetTestingModule();
-      service['getNodeInsights'].mockResolvedValue(
-        uncalibrated({ calibrating: true }),
-      );
+      service['getNodeInsights'].mockResolvedValue(uncalibrated({ calibrating: true }));
       root = await create();
       expect(button(root)!.textContent).toContain('Calibrating');
       expect(button(root)!.disabled).toBe(true);
@@ -1640,33 +1384,23 @@ describe('NodeModel', () => {
     it('says so when the worker has nothing to calibrate or refuses', async () => {
       service['getNodeInsights'].mockResolvedValue(uncalibrated());
       const root = await create();
-      service['calibrateModel'].mockResolvedValue({
-        count: 0,
-        message: 'org/a does not need calibration',
-      });
+      service['calibrateModel'].mockResolvedValue({ count: 0, message: 'org/a does not need calibration' });
 
       await fixture.componentInstance.calibrate();
       await settle();
       expect(root.textContent).toContain('org/a does not need calibration');
 
-      service['calibrateModel'].mockRejectedValue({
-        status: 409,
-        error: { error: 'Worker is reserved for nightly benchmarks' },
-      });
+      service['calibrateModel'].mockRejectedValue({ status: 409, error: { error: 'Worker is reserved for nightly benchmarks' } });
       await fixture.componentInstance.calibrate();
       await settle();
-      expect(root.textContent).toContain(
-        'Worker is reserved for nightly benchmarks',
-      );
+      expect(root.textContent).toContain('Worker is reserved for nightly benchmarks');
     });
 
     it('does not start twice while the request runs', async () => {
       service['getNodeInsights'].mockResolvedValue(uncalibrated());
       const root = await create();
       let finish: (value: unknown) => void = () => undefined;
-      service['calibrateModel'].mockReturnValue(
-        new Promise((resolve) => (finish = resolve)),
-      );
+      service['calibrateModel'].mockReturnValue(new Promise((resolve) => (finish = resolve)));
 
       void fixture.componentInstance.calibrate();
       void fixture.componentInstance.calibrate();
@@ -1693,29 +1427,17 @@ describe('NodeModel', () => {
           { kv_mb: 8192, max_model_len: 65536, measured: true },
         ],
       };
-      return insights([
-        { ...base, calibration: { ...base.calibration, results: [two, four] } },
-      ]);
+      return insights([{ ...base, calibration: { ...base.calibration, results: [two, four] } }]);
     };
 
     const withRecommendation = (settings: Record<string, unknown>) => {
       const model = twoSizes().models[0];
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings,
-        recorded_at: null,
-      };
+      const best = { benchmark_id: 7, throughput: 52.3, settings, recorded_at: null };
       return insights([
         {
           ...model,
           configured: false,
-          benchmark: {
-            best_eligible: best,
-            best_observed: best,
-            current: {},
-            eligible_for_comparison: true,
-          },
+          benchmark: { best_eligible: best, best_observed: best, current: {}, eligible_for_comparison: true },
         },
       ]);
     };
@@ -1723,41 +1445,25 @@ describe('NodeModel', () => {
     it('starts a model without a placement on the recommended size, with the limits that size measured', async () => {
       // The size in use measured 1 to 4 GB; the recommended one measured 2 to 8 GB.
       service['getNodeInsights'].mockResolvedValue(
-        withRecommendation({
-          tensor_parallel_size: 2,
-          kv_cache_memory_bytes: '8G',
-          max_model_len: 16384,
-        }),
+        withRecommendation({ tensor_parallel_size: 2, kv_cache_memory_bytes: '8G', max_model_len: 16384 }),
       );
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
 
-      expect(fixture.componentInstance.draft()).toEqual({
-        tp: 2,
-        kvGb: 8,
-        ctx: 16384,
-      });
+      expect(fixture.componentInstance.draft()).toEqual({ tp: 2, kvGb: 8, ctx: 16384 });
     });
 
     it('starts on the size in use when the recommendation names a size that was not measured', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        withRecommendation({
-          tensor_parallel_size: 8,
-          kv_cache_memory_bytes: '8G',
-          max_model_len: 16384,
-        }),
+        withRecommendation({ tensor_parallel_size: 8, kv_cache_memory_bytes: '8G', max_model_len: 16384 }),
       );
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
 
       // Its window ends at 4 GB, and the context follows the curve of that size.
-      expect(fixture.componentInstance.draft()).toEqual({
-        tp: 4,
-        kvGb: 4,
-        ctx: 16384,
-      });
+      expect(fixture.componentInstance.draft()).toEqual({ tp: 4, kvGb: 4, ctx: 16384 });
     });
 
     it('offers every size and starts on the one that is placed', async () => {
@@ -1796,38 +1502,18 @@ describe('NodeModel', () => {
   });
 
   describe('the configuration card', () => {
-    const gpus = [0, 1, 2, 3].map((index) => ({
-      index,
-      name: 'A100',
-      total_mb: 40960,
-      used_mb: 100,
-    }));
+    const gpus = [0, 1, 2, 3].map((index) => ({ index, name: 'A100', total_mb: 40960, used_mb: 100 }));
     const withBenchmark = (settings: Record<string, unknown>) => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings,
-        recorded_at: null,
-        ttft_s: 0.47,
-        latency_s: 5.5,
-      };
+      const best = { benchmark_id: 7, throughput: 52.3, settings, recorded_at: null, ttft_s: 0.47, latency_s: 5.5 };
       return insights([
         insight({
-          benchmark: {
-            best_eligible: best,
-            best_observed: best,
-            current: {},
-            eligible_for_comparison: true,
-          },
+          benchmark: { best_eligible: best, best_observed: best, current: {}, eligible_for_comparison: true },
         }),
       ]);
     };
 
     it('shows memory use against the GPUs of the size and what is left', async () => {
-      service['getNodeInsights'].mockResolvedValue({
-        ...insights([insight()]),
-        gpus,
-      });
+      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus });
       const root = await create();
 
       // The measured 41.2 GB already hold 4 GB of KV cache on each of 4 GPUs of 40 GB, the cache chosen too.
@@ -1837,10 +1523,7 @@ describe('NodeModel', () => {
     });
 
     it('replaces the cache of the measurement by the chosen one instead of adding it', async () => {
-      service['getNodeInsights'].mockResolvedValue({
-        ...insights([insight()]),
-        gpus,
-      });
+      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus });
       const root = await create();
 
       fixture.componentInstance.startEdit();
@@ -1857,15 +1540,10 @@ describe('NodeModel', () => {
         ...calibrated,
         calibration: {
           ...calibrated.calibration,
-          results: calibrated.calibration.results.map(
-            ({ measured_kv_mb: _unknown, ...rest }) => rest,
-          ),
+          results: calibrated.calibration.results.map(({ measured_kv_mb: _unknown, ...rest }) => rest),
         },
       };
-      service['getNodeInsights'].mockResolvedValue({
-        ...insights([older]),
-        gpus,
-      });
+      service['getNodeInsights'].mockResolvedValue({ ...insights([older]), gpus });
       const root = await create();
 
       fixture.componentInstance.startEdit();
@@ -1877,11 +1555,7 @@ describe('NodeModel', () => {
 
     it('shows the time to first token and the response time of a benchmark that ran this placement', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        withBenchmark({
-          tensor_parallel_size: 4,
-          kv_cache_memory_bytes: '4G',
-          max_model_len: 32768,
-        }),
+        withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '4G', max_model_len: 32768 }),
       );
       const root = await create();
 
@@ -1894,11 +1568,7 @@ describe('NodeModel', () => {
 
     it('leaves out the benchmark figures when the benchmark ran another placement', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        withBenchmark({
-          tensor_parallel_size: 2,
-          kv_cache_memory_bytes: '8G',
-          max_model_len: 16384,
-        }),
+        withBenchmark({ tensor_parallel_size: 2, kv_cache_memory_bytes: '8G', max_model_len: 16384 }),
       );
       const root = await create();
 
@@ -1909,13 +1579,7 @@ describe('NodeModel', () => {
       await create();
       const page = fixture.componentInstance;
 
-      expect(page.kvTicks().map((t) => t.label)).toEqual([
-        '0 GB',
-        '1',
-        '2',
-        '3',
-        '4 GB',
-      ]);
+      expect(page.kvTicks().map((t) => t.label)).toEqual(['0 GB', '1', '2', '3', '4 GB']);
       expect(page.kvTicks().at(-1)!.pct).toBe(100);
       expect(page.ctxMax()).toBe(32768);
       expect(page.ctxTicks().map((t) => t.label)).toEqual(['1k', '32k']);
@@ -1950,9 +1614,7 @@ describe('NodeModel', () => {
     });
 
     it('marks the benchmark size as best and shows the current configuration while editing', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '3G' }),
-      );
+      service['getNodeInsights'].mockResolvedValue(withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '3G' }));
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
@@ -1964,9 +1626,7 @@ describe('NodeModel', () => {
     });
 
     it('takes the best KV cache size when its chip is selected', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '3G' }),
-      );
+      service['getNodeInsights'].mockResolvedValue(withBenchmark({ tensor_parallel_size: 4, kv_cache_memory_bytes: '3G' }));
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
@@ -1978,17 +1638,9 @@ describe('NodeModel', () => {
   });
 
   describe('the advanced settings in groups', () => {
-    const gpus = [0, 1].map((index) => ({
-      index,
-      name: 'A100',
-      total_mb: 40960,
-      used_mb: 10240,
-    }));
+    const gpus = [0, 1].map((index) => ({ index, name: 'A100', total_mb: 40960, used_mb: 10240 }));
     const open = async (): Promise<HTMLElement> => {
-      service['getNodeInsights'].mockResolvedValue({
-        ...insights([insight()]),
-        gpus,
-      });
+      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus });
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
@@ -1999,33 +1651,20 @@ describe('NodeModel', () => {
     it('shows placement and engine at once and keeps the rest under All engine settings', async () => {
       const root = await open();
 
-      expect(
-        Array.from(root.querySelectorAll('h3.group')).map((h) =>
-          h.textContent!.trim(),
-        ),
-      ).toEqual(['Placement', 'Engine']);
+      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toEqual(['Placement', 'Engine']);
       expect(root.querySelector('#adv-dtype')).toBeNull();
 
-      Array.from(root.querySelectorAll('button'))
-        .find((b) => b.textContent?.includes('All engine settings'))!
-        .click();
+      Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.includes('All engine settings'))!.click();
       fixture.detectChanges();
 
       expect(root.querySelector('#adv-dtype')).not.toBeNull();
-      expect(
-        Array.from(root.querySelectorAll('h3.group')).map((h) =>
-          h.textContent!.trim(),
-        ),
-      ).toContain('Memory and precision');
-      expect(root.textContent).toContain(
-        'can mark the calibration of this model as outdated',
-      );
+      expect(Array.from(root.querySelectorAll('h3.group')).map((h) => h.textContent!.trim())).toContain('Memory and precision');
+      expect(root.textContent).toContain('can mark the calibration of this model as outdated');
     });
 
     it('points the toggle of All engine settings to the right when closed and down when open', async () => {
       const root = await open();
-      const toggle = (): HTMLElement =>
-        root.querySelector<HTMLElement>('.all-toggle')!;
+      const toggle = (): HTMLElement => root.querySelector<HTMLElement>('.all-toggle')!;
 
       expect(toggle().querySelector('.pi-chevron-right')).not.toBeNull();
       expect(toggle().querySelector('.pi-chevron-down')).toBeNull();
@@ -2059,27 +1698,20 @@ describe('NodeModel', () => {
 
       expect(root.querySelectorAll('.set-dot').length).toBeGreaterThan(0);
       expect(page().isSet('min_context_fraction')).toBe(true);
-      (
-        Array.from(root.querySelectorAll('.row button.link')).find((b) =>
-          b.closest('.row')!.textContent!.includes('Minimum context share'),
-        ) as HTMLButtonElement
-      ).click();
+      (Array.from(root.querySelectorAll('.row button.link')).find((b) =>
+        b.closest('.row')!.textContent!.includes('Minimum context share'),
+      ) as HTMLButtonElement).click();
       fixture.detectChanges();
 
       expect(page().isSet('min_context_fraction')).toBe(false);
-      expect(
-        page()
-          .advChanges()
-          .some((c) => c.includes('Minimum context share')),
+      expect(page().advChanges().some((c) => c.includes('Minimum context share')),
       ).toBe(true);
       expect(page().setCount()).toBe(before - 1);
     });
 
     it('hides the reset link of a row without a value instead of removing it', async () => {
       const root = await open();
-      const rows = Array.from(root.querySelectorAll('.row')).filter((r) =>
-        r.querySelector('button.link--reset'),
-      );
+      const rows = Array.from(root.querySelectorAll('.row')).filter((r) => r.querySelector('button.link--reset'));
 
       expect(rows.length).toBeGreaterThan(2);
       const hidden = rows.filter((r) => r.querySelector('button.link--hidden'));
@@ -2088,9 +1720,7 @@ describe('NodeModel', () => {
       expect(shown.length).toBeGreaterThan(0);
       // The stylesheet is not applied in the test: `visibility: hidden` and the corner place of a wide row are
       // checked in the browser. Here the link must exist in every row and carry the class that hides it.
-      expect(rows.every((r) => r.querySelector('button.link--reset'))).toBe(
-        true,
-      );
+      expect(rows.every((r) => r.querySelector('button.link--reset'))).toBe(true);
     });
 
     it('chooses the GPUs of the model with tiles and clears the setting for all of them', async () => {
@@ -2111,24 +1741,11 @@ describe('NodeModel', () => {
     });
 
     it('shows the recommendation as a banner of the editor and applies it', async () => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings: {
-          tensor_parallel_size: 4,
-          kv_cache_memory_bytes: '2G',
-          max_model_len: 5120,
-        },
-        recorded_at: null,
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', max_model_len: 5120 }, recorded_at: null,
       };
       service['getNodeInsights'].mockResolvedValue({
         ...insights([
-          insight({
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: { tensor_parallel_size: 4, max_model_len: 32768 },
-              eligible_for_comparison: true,
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true,
             },
           }),
         ]),
@@ -2138,11 +1755,8 @@ describe('NodeModel', () => {
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
 
-      expect(root.querySelector('.banner--rec')!.textContent).toContain(
-        'Recommended by benchmark',
-      );
-      const button = (): HTMLButtonElement =>
-        root.querySelector<HTMLButtonElement>('.banner--rec button')!;
+      expect(root.querySelector('.banner--rec')!.textContent).toContain('Recommended by benchmark');
+      const button = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>('.banner--rec button')!;
       expect(button().disabled).toBe(false);
       expect(button().textContent).toContain('Use recommendation');
       button().click();
@@ -2160,80 +1774,35 @@ describe('NodeModel', () => {
     });
 
     it.each([
-      [
-        'a fractional KV size',
-        {
-          tensor_parallel_size: 4,
-          kv_cache_memory_bytes: '2.5G',
-          max_model_len: 5120,
-        },
-      ],
-      [
-        'a context that is no multiple of 1,024',
-        {
-          tensor_parallel_size: 4,
-          kv_cache_memory_bytes: '2G',
-          max_model_len: 5000,
-        },
-      ],
-      [
-        'a KV size above what was measured',
-        {
-          tensor_parallel_size: 4,
-          kv_cache_memory_bytes: '64G',
-          max_model_len: 5120,
-        },
-      ],
-    ])(
-      'shows the recommendation as in use after applying it with %s',
-      async (_name, settings) => {
-        const best = {
-          benchmark_id: 7,
-          throughput: 52.3,
-          settings,
-          recorded_at: null,
-        };
-        service['getNodeInsights'].mockResolvedValue({
-          ...insights([
-            insight({
-              benchmark: {
-                best_eligible: best,
-                best_observed: best,
-                current: { tensor_parallel_size: 4, max_model_len: 32768 },
-                eligible_for_comparison: true,
-              },
-            }),
-          ]),
-          gpus,
-        });
-        const root = await create();
-        root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
-        fixture.detectChanges();
-        const button = (): HTMLButtonElement =>
-          root.querySelector<HTMLButtonElement>('.banner--rec button')!;
-        button().click();
-        fixture.detectChanges();
-        // The editor takes whole GB inside the measured range and contexts in steps of 1,024; that counts as applied.
-        expect(button().disabled).toBe(true);
-        expect(button().textContent).toContain('Recommendation in use');
-      },
-    );
-
-    it('offers batch values of a benchmark that the stored entry does not set, and puts them in the editor', async () => {
-      const best = {
-        benchmark_id: 7,
-        throughput: 52.3,
-        settings: { max_num_seqs: 64, max_num_batched_tokens: 4096 },
-        recorded_at: null,
-      };
+      ['a fractional KV size', { tensor_parallel_size: 4, kv_cache_memory_bytes: '2.5G', max_model_len: 5120 }],
+      ['a context that is no multiple of 1,024', { tensor_parallel_size: 4, kv_cache_memory_bytes: '2G', max_model_len: 5000 }],
+      ['a KV size above what was measured', { tensor_parallel_size: 4, kv_cache_memory_bytes: '64G', max_model_len: 5120 }],
+    ])('shows the recommendation as in use after applying it with %s', async (_name, settings) => {
+      const best = { benchmark_id: 7, throughput: 52.3, settings, recorded_at: null };
       service['getNodeInsights'].mockResolvedValue({
         ...insights([
-          insight({
-            benchmark: {
-              best_eligible: best,
-              best_observed: best,
-              current: { max_num_seqs: 64, max_num_batched_tokens: 4096 },
-              eligible_for_comparison: true,
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { tensor_parallel_size: 4, max_model_len: 32768 }, eligible_for_comparison: true,
+            },
+          }),
+        ]),
+        gpus,
+      });
+      const root = await create();
+      root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
+      fixture.detectChanges();
+      const button = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>('.banner--rec button')!;
+      button().click();
+      fixture.detectChanges();
+      // The editor takes whole GB inside the measured range and contexts in steps of 1,024; that counts as applied.
+      expect(button().disabled).toBe(true);
+      expect(button().textContent).toContain('Recommendation in use');
+    });
+
+    it('offers batch values of a benchmark that the stored entry does not set, and puts them in the editor', async () => {
+      const best = { benchmark_id: 7, throughput: 52.3, settings: { max_num_seqs: 64, max_num_batched_tokens: 4096 }, recorded_at: null };
+      service['getNodeInsights'].mockResolvedValue({
+        ...insights([
+          insight({ benchmark: { best_eligible: best, best_observed: best, current: { max_num_seqs: 64, max_num_batched_tokens: 4096 }, eligible_for_comparison: true,
             },
           }),
         ]),
@@ -2242,39 +1811,26 @@ describe('NodeModel', () => {
       const root = await create();
 
       // The lane runs the winner already; the stored entry does not, so the page still recommends it.
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain(
-        '64 parallel requests · 4096 batched tokens',
-      );
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('64 parallel requests · 4096 batched tokens');
 
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
       page().adv.set({
         ...page().adv()!,
-        values: {
-          ...page().adv()!.values,
-          extra_args: '--foo\n--max-num-batched-tokens=2048\n--max-num-seqs=8',
-        },
+        values: { ...page().adv()!.values, extra_args: '--foo\n--max-num-batched-tokens=2048\n--max-num-seqs=8' },
       });
-      const button = (): HTMLButtonElement =>
-        root.querySelector<HTMLButtonElement>('.banner--rec button')!;
+      const button = (): HTMLButtonElement => root.querySelector<HTMLButtonElement>('.banner--rec button')!;
       expect(button().disabled).toBe(false);
       button().click();
       fixture.detectChanges();
 
       // A flag in the extra arguments would win over the dedicated field in the launch command, so it is replaced and last.
       expect(page().adv()!.values['max_num_seqs']).toBe('64');
-      expect(page().adv()!.values['extra_args']).toBe(
-        '--foo\n--max-num-seqs=64\n--max-num-batched-tokens=4096',
-      );
+      expect(page().adv()!.values['extra_args']).toBe('--foo\n--max-num-seqs=64\n--max-num-batched-tokens=4096');
       expect(button().disabled).toBe(true);
 
       // The dedicated field alone is not enough while another value is in force.
-      page().adv.set({
-        ...page().adv()!,
-        values: {
-          ...page().adv()!.values,
-          extra_args: '--max-num-seqs=8\n--max-num-batched-tokens=4096',
-        },
+      page().adv.set({ ...page().adv()!, values: { ...page().adv()!.values, extra_args: '--max-num-seqs=8\n--max-num-batched-tokens=4096' },
       });
       fixture.detectChanges();
       expect(button().disabled).toBe(false);
@@ -2282,13 +1838,10 @@ describe('NodeModel', () => {
   });
 
   describe('the current configuration while editing', () => {
-    const side = (root: HTMLElement): string =>
-      root.querySelector('[aria-labelledby="cur-title"]')!.textContent!;
+    const side = (root: HTMLElement): string => root.querySelector('[aria-labelledby="cur-title"]')!.textContent!;
 
     it('keeps showing what is stored while values change and shows the new values after a save', async () => {
-      service['getNodeInsights'].mockResolvedValue({
-        ...insights([insight()]),
-        gpus: [{ index: 0, name: 'A', total_mb: 40960, used_mb: 0 }],
+      service['getNodeInsights'].mockResolvedValue({ ...insights([insight()]), gpus: [{ index: 0, name: 'A', total_mb: 40960, used_mb: 0 }],
       });
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
@@ -2302,22 +1855,14 @@ describe('NodeModel', () => {
       fixture.detectChanges();
 
       expect(side(root)).toBe(before);
-      expect(fixture.componentInstance.draft()).toEqual({
-        tp: 4,
-        kvGb: 2,
-        ctx: 5120,
-      });
+      expect(fixture.componentInstance.draft()).toEqual({ tp: 4, kvGb: 2, ctx: 5120 });
       // The tiles under the sliders follow the draft.
       expect(root.querySelector('.tiles')!.textContent).not.toBe('');
-      expect(fixture.componentInstance.figures()).not.toEqual(
-        fixture.componentInstance.savedFigures(),
-      );
+      expect(fixture.componentInstance.figures()).not.toEqual(fixture.componentInstance.savedFigures());
     });
 
     it('is not shown for a model that has no stored placement yet', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ row: false, configured: false })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ row: false, configured: false })]));
       service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
@@ -2327,9 +1872,7 @@ describe('NodeModel', () => {
     });
 
     it('uses the full width while editing a model with neither a stored placement nor a benchmark', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ row: false, configured: false })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ row: false, configured: false })]));
       service['getNodeConfig'].mockResolvedValue({ ...config, entries: [] });
       const root = await create();
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
@@ -2344,12 +1887,8 @@ describe('NodeModel', () => {
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
 
-      expect(root.querySelector('.grid')!.classList).not.toContain(
-        'grid--single',
-      );
-      expect(
-        root.querySelector('[aria-labelledby="cur-title"]'),
-      ).not.toBeNull();
+      expect(root.querySelector('.grid')!.classList).not.toContain('grid--single');
+      expect(root.querySelector('[aria-labelledby="cur-title"]')).not.toBeNull();
     });
   });
 
@@ -2361,10 +1900,7 @@ describe('NodeModel', () => {
       root.querySelector<HTMLElement>('.head button.btn-primary')!.click();
       fixture.detectChanges();
       page().setAdv('max_num_seqs', '16');
-      service['getNodeConfig'].mockRejectedValue({
-        status: 502,
-        error: { error: 'bad gateway' },
-      });
+      service['getNodeConfig'].mockRejectedValue({ status: 502, error: { error: 'bad gateway' } });
 
       await page().save();
       fixture.detectChanges();
@@ -2378,15 +1914,7 @@ describe('NodeModel', () => {
 
     it('does not call a started calibration failed when the status cannot be read again', async () => {
       service['getNodeInsights'].mockResolvedValue(
-        insights([
-          insight({
-            calibration: {
-              status: 'not_calibrated',
-              reason: null,
-              results: [],
-            },
-          }),
-        ]),
+        insights([insight({ calibration: { status: 'not_calibrated', reason: null, results: [] } })]),
       );
       await create();
       service['getNodeInsights'].mockRejectedValue(new Error('down'));
@@ -2416,14 +1944,10 @@ describe('NodeModel', () => {
     });
 
     it('does not keep another model waiting for a stop that is still pending', async () => {
-      service['getNodeInsights'].mockResolvedValue(
-        insights([insight({ calibrating: true })]),
-      );
+      service['getNodeInsights'].mockResolvedValue(insights([insight({ calibrating: true })]));
       await create();
       let late: (value: unknown) => void = () => undefined;
-      service['stopCalibration'].mockReturnValue(
-        new Promise((resolve) => (late = resolve)),
-      );
+      service['stopCalibration'].mockReturnValue(new Promise((resolve) => (late = resolve)));
 
       void page().stopCalibration();
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2444,12 +1968,8 @@ describe('NodeModel', () => {
     it('keeps the answer of the newest load when an earlier one arrives late', async () => {
       await create();
       let late: (value: unknown) => void = () => undefined;
-      service['getNodeInsights'].mockReturnValueOnce(
-        new Promise((resolve) => (late = resolve)),
-      );
-      service['getNodeInsights'].mockResolvedValueOnce(
-        insights([insight({ model_name: 'org/b' })]),
-      );
+      service['getNodeInsights'].mockReturnValueOnce(new Promise((resolve) => (late = resolve)));
+      service['getNodeInsights'].mockResolvedValueOnce(insights([insight({ model_name: 'org/b' })]));
 
       query.next(convertToParamMap({ model: 'org/b' }));
       query.next(convertToParamMap({ model: 'org/b', again: '1' }));

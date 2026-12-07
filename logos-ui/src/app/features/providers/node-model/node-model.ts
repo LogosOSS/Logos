@@ -73,12 +73,7 @@ const CONTEXT_MIN = 1024;
 @Component({
   selector: 'app-node-model',
   standalone: true,
-  imports: [
-    ErrorMessageComponent,
-    ModalConfirmComponent,
-    NgTemplateOutlet,
-    RouterLink,
-  ],
+  imports: [ErrorMessageComponent, ModalConfirmComponent, NgTemplateOutlet, RouterLink],
   templateUrl: './node-model.html',
   styleUrls: ['../node-page.scss', './node-model.scss'],
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -96,17 +91,9 @@ export class NodeModel implements OnInit {
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
 
-  readonly insight = computed(
-    () =>
-      this.insights()?.models.find((m) => m.model_name === this.modelName()) ??
-      null,
-  );
-  readonly entry = computed(() =>
-    this.config()?.entries.find((e) => e.model_name === this.modelName()),
-  );
-  readonly workerOnline = computed(
-    () => this.insights()?.worker.online ?? false,
-  );
+  readonly insight = computed(() => this.insights()?.models.find((m) => m.model_name === this.modelName()) ?? null);
+  readonly entry = computed(() => this.config()?.entries.find((e) => e.model_name === this.modelName()));
+  readonly workerOnline = computed(() => this.insights()?.worker.online ?? false);
   readonly settings = computed(() => entrySettings(this.entry()));
   readonly advanced = computed(() => advancedSettings(this.entry()));
   readonly label = computed<CalibrationLabel | null>(() => {
@@ -117,44 +104,26 @@ export class NodeModel implements OnInit {
     const insight = this.insight();
     return insight !== null && hasTuning(insight, storedSettings(this.entry()));
   });
-  readonly recommendation = computed(
-    () => this.insight()?.benchmark?.best_eligible ?? null,
-  );
+  readonly recommendation = computed(() => this.insight()?.benchmark?.best_eligible ?? null);
   /** The measured result of the tensor-parallel size being edited or placed, else the one the lane uses. */
   readonly result = computed(() => {
     const results = this.insight()?.calibration.results ?? [];
     const tp = this.draft()?.tp ?? this.saved()?.tp;
-    return (
-      results.find((r) => r.tp === tp) ??
-      results.find((r) => r.active) ??
-      results[0] ??
-      null
-    );
+    return results.find((r) => r.tp === tp) ?? results.find((r) => r.active) ?? results[0] ?? null;
   });
 
-  readonly kvGb = computed(() =>
-    kvToGb(this.settings()['kv_cache_memory_bytes']),
-  );
+  readonly kvGb = computed(() => kvToGb(this.settings()['kv_cache_memory_bytes']));
 
   /** What the page shows: the draft while editing, else the stored placement. */
-  readonly placement = computed<Placement | null>(
-    () => this.draft() ?? this.saved(),
-  );
+  readonly placement = computed<Placement | null>(() => this.draft() ?? this.saved());
   /** The best benchmark run, eligible or not. */
   readonly bestRun = computed(() => {
     const b = this.insight()?.benchmark;
     return b ? (b.best_eligible ?? b.best_observed) : null;
   });
-  readonly bestTp = computed(
-    () =>
-      Number(this.recommendation()?.settings['tensor_parallel_size']) || null,
-  );
-  readonly bestKv = computed(() =>
-    kvToGb(this.recommendation()?.settings['kv_cache_memory_bytes']),
-  );
-  readonly bestCtx = computed(
-    () => Number(this.recommendation()?.settings['max_model_len']) || null,
-  );
+  readonly bestTp = computed(() => Number(this.recommendation()?.settings['tensor_parallel_size']) || null);
+  readonly bestKv = computed(() => kvToGb(this.recommendation()?.settings['kv_cache_memory_bytes']));
+  readonly bestCtx = computed(() => Number(this.recommendation()?.settings['max_model_len']) || null);
   /** The measured sizes while editing, the placed one while viewing. */
   readonly tpTiles = computed(() => {
     const all = this.insight()?.calibration.results ?? [];
@@ -168,10 +137,7 @@ export class NodeModel implements OnInit {
   /** The largest context the sliders show: the limit of the model, else the best the sweep reached. */
   readonly ctxMax = computed(() => {
     const limit = this.insight()?.calibration.context_limit;
-    const sweep = Math.max(
-      0,
-      ...(this.result()?.pairs.map((p) => p.max_model_len ?? 0) ?? [0]),
-    );
+    const sweep = Math.max(0, ...(this.result()?.pairs.map((p) => p.max_model_len ?? 0) ?? [0]));
     return Math.max(1024, limit ?? sweep);
   });
   readonly kvTicks = computed(() => {
@@ -183,10 +149,7 @@ export class NodeModel implements OnInit {
     const ticks: { label: string; pct: number }[] = [];
     for (let v = 0; v < w.max; v += step) {
       if (v === 0 || (w.max - v) / w.max > 0.08) {
-        ticks.push({
-          label: v === 0 ? '0 GB' : String(v),
-          pct: (v / w.max) * 100,
-        });
+        ticks.push({ label: v === 0 ? '0 GB' : String(v), pct: (v / w.max) * 100 });
       }
     }
     ticks.push({ label: `${w.max} GB`, pct: 100 });
@@ -201,9 +164,7 @@ export class NodeModel implements OnInit {
   }
   readonly ctxTicks = computed(() => {
     const max = this.ctxMax();
-    const ticks: { label: string; pct: number }[] = [
-      { label: `${CONTEXT_MIN / 1024}k`, pct: 0 },
-    ];
+    const ticks: { label: string; pct: number }[] = [{ label: `${CONTEXT_MIN / 1024}k`, pct: 0 }];
     for (let v = 32768; v < max * 0.92; v += 32768) {
       ticks.push({ label: `${v / 1024}k`, pct: this.ctxPct(v) });
     }
@@ -220,9 +181,7 @@ export class NodeModel implements OnInit {
   /** Where the measured window lies on the KV cache slider, in percent. */
   readonly kvBand = computed(() => {
     const w = this.window();
-    return w
-      ? { left: (w.min / w.max) * 100, width: ((w.max - w.min) / w.max) * 100 }
-      : null;
+    return w ? { left: (w.min / w.max) * 100, width: ((w.max - w.min) / w.max) * 100 } : null;
   });
   /** How far the context can go at the chosen KV cache size, in percent of the slider. */
   readonly ctxBand = computed(() => {
@@ -232,13 +191,7 @@ export class NodeModel implements OnInit {
   readonly capacityAtPlacement = computed(() => {
     const p = this.placement();
     const r = this.result();
-    return p && r
-      ? contextCapacity(
-          r.pairs,
-          p.kvGb,
-          this.insight()?.calibration.context_limit,
-        )
-      : null;
+    return p && r ? contextCapacity(r.pairs, p.kvGb, this.insight()?.calibration.context_limit) : null;
   });
   /** Figures that follow from the placement being edited or shown. */
   readonly figures = computed(() => this.figuresFor(this.placement()));
@@ -259,9 +212,7 @@ export class NodeModel implements OnInit {
       : r.base_residency_mb;
   }
 
-  private figuresFor(
-    p: Placement | null,
-  ): { value: string; caption: string }[] {
+  private figuresFor(p: Placement | null): { value: string; caption: string }[] {
     const results = this.insight()?.calibration.results ?? [];
     const r = results.find((x) => x.tp === p?.tp) ?? this.result();
     if (!p || !r) {
@@ -270,8 +221,7 @@ export class NodeModel implements OnInit {
     const gb = (mb: number) => (mb / 1024).toFixed(1);
     const out: { value: string; caption: string }[] = [];
     const usedMb = this.usedMemoryMb(r, p);
-    const gpuMb =
-      this.insights()?.gpus.find((g) => g.total_mb)?.total_mb ?? null;
+    const gpuMb = this.insights()?.gpus.find((g) => g.total_mb)?.total_mb ?? null;
     if (usedMb !== null && gpuMb) {
       out.push({
         value: `${gb(usedMb)} of ${Math.round((gpuMb * p.tp) / 1024)} GB`,
@@ -280,41 +230,22 @@ export class NodeModel implements OnInit {
     } else if (usedMb !== null) {
       out.push({ value: `${gb(usedMb)} GB`, caption: 'GPU memory' });
     }
-    const cap = contextCapacity(
-      r.pairs,
-      p.kvGb,
-      this.insight()?.calibration.context_limit,
-    );
+    const cap = contextCapacity(r.pairs, p.kvGb, this.insight()?.calibration.context_limit);
     if (cap) {
-      out.push({
-        value: `~${cap >= 1000 ? Math.round(cap / 1000) + 'k' : cap} tokens`,
-        caption: 'Context capacity per request',
-      });
+      out.push({ value: `~${cap >= 1000 ? Math.round(cap / 1000) + 'k' : cap} tokens`, caption: 'Context capacity per request' });
     }
     const run = this.bestRun();
     if (run && this.matches(run.settings, p)) {
       if (run.ttft_s) {
-        out.push({
-          value: `${run.ttft_s.toFixed(2)} s`,
-          caption: 'Time to first token · benchmark',
-        });
+        out.push({ value: `${run.ttft_s.toFixed(2)} s`, caption: 'Time to first token · benchmark' });
       }
       if (run.latency_s) {
-        out.push({
-          value: `${run.latency_s.toFixed(1)} s`,
-          caption: 'Response time · benchmark',
-        });
+        out.push({ value: `${run.latency_s.toFixed(1)} s`, caption: 'Response time · benchmark' });
       }
     }
     if (r.cold_load_time_s != null) {
-      const wake =
-        r.wake_from_sleep_time_s != null
-          ? ` · wake from sleep ${Math.round(r.wake_from_sleep_time_s)} s`
-          : '';
-      out.push({
-        value: `${Math.round(r.cold_load_time_s)} s`,
-        caption: `Cold start${wake}`,
-      });
+      const wake = r.wake_from_sleep_time_s != null ? ` · wake from sleep ${Math.round(r.wake_from_sleep_time_s)} s` : '';
+      out.push({ value: `${Math.round(r.cold_load_time_s)} s`, caption: `Cold start${wake}` });
     }
     return out;
   }
@@ -322,14 +253,10 @@ export class NodeModel implements OnInit {
   readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
-  readonly runningFigures = computed(() =>
-    placementFigures(this.insight()?.running),
-  );
+  readonly runningFigures = computed(() => placementFigures(this.insight()?.running));
 
   /** What the worker will choose when the model is loaded, as figures; from the calibration. */
-  readonly expectedFigures = computed(() =>
-    placementFigures(this.insight()?.expected),
-  );
+  readonly expectedFigures = computed(() => placementFigures(this.insight()?.expected));
 
   /** The smallest KV cache the worker may choose when GPU memory is short. */
   readonly expectedKvMin = computed(() => {
@@ -340,15 +267,11 @@ export class NodeModel implements OnInit {
   /** The settings besides the placement that a lane runs with now, as text per key. */
   readonly runningSettings = computed(() => {
     const run = this.insight()?.running_settings;
-    return run
-      ? advancedSettings({ model_name: '', capability: {}, overrides: run })
-      : [];
+    return run ? advancedSettings({ model_name: '', capability: {}, overrides: run }) : [];
   });
 
   /** The tensor-parallel size of the best benchmark run. */
-  readonly bestRunTp = computed(
-    () => Number(this.bestRun()?.settings['tensor_parallel_size']) || null,
-  );
+  readonly bestRunTp = computed(() => Number(this.bestRun()?.settings['tensor_parallel_size']) || null);
 
   /** Memory of the GPUs a size uses, in GB; 0 when the worker reports no GPU. */
   gpuSizeGb(tp: number): number {
@@ -362,12 +285,7 @@ export class NodeModel implements OnInit {
     const kv = kvToGb(settings['kv_cache_memory_bytes']);
     const ctx = Number(settings['max_model_len']);
     // Sizes come from text like "8G" and from a slider; compare to the precision either shows.
-    return (
-      tp === p.tp &&
-      kv !== null &&
-      Math.abs(kv - p.kvGb) < 0.05 &&
-      (!ctx || ctx === p.ctx)
-    );
+    return tp === p.tp && kv !== null && Math.abs(kv - p.kvGb) < 0.05 && (!ctx || ctx === p.ctx);
   }
 
   // Editing
@@ -384,16 +302,11 @@ export class NodeModel implements OnInit {
   readonly filter = signal('');
   readonly allOpen = signal(false);
   /** The engine settings below the first two groups show when asked for or when a filter is typed. */
-  readonly showAll = computed(
-    () => this.allOpen() || this.filter().trim() !== '',
-  );
+  readonly showAll = computed(() => this.allOpen() || this.filter().trim() !== '');
   /** How many settings the draft sets: the fields with a value and the custom rows. */
   readonly setCount = computed(() => {
     const a = this.adv();
-    return a
-      ? Object.values(a.values).filter((v) => v.trim() !== '').length +
-          a.custom.filter((r) => r.key.trim() !== '').length
-      : 0;
+    return a ? Object.values(a.values).filter((v) => v.trim() !== '').length + a.custom.filter((r) => r.key.trim() !== '').length : 0;
   });
   readonly saving = signal(false);
   readonly failure = signal<SaveFailure | null>(null);
@@ -415,50 +328,30 @@ export class NodeModel implements OnInit {
     return status === 'not_calibrated' || status === 'outdated';
   });
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
-  readonly outdated = computed(
-    () => this.insight()?.calibration.status === 'outdated',
-  );
-  readonly unsupported = computed(
-    () => this.insight()?.calibration.status === 'unsupported',
-  );
-  private readonly failureBanner =
-    viewChild<ElementRef<HTMLElement>>('failureBanner');
+  readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
+  readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
-  readonly canEdit = computed(
-    () => this.workerOnline() && this.result() !== null,
-  );
+  readonly canEdit = computed(() => this.workerOnline() && this.result() !== null);
   /** The settings of a model can be edited before it has a calibration: only its placement needs one. */
-  readonly canEditSettings = computed(
-    () => this.workerOnline() && this.insight() !== null,
-  );
+  readonly canEditSettings = computed(() => this.workerOnline() && this.insight() !== null);
   /** A model with no measurement has no placement to show. */
   readonly measured = computed(() => this.result() !== null);
   readonly window = computed(() => kvWindowGb(this.result()));
   /** The right column has something to show: a benchmark, or the stored placement next to the one being edited. */
-  readonly hasSideColumn = computed(
-    () =>
-      !!this.insight()?.benchmark || (this.editing() && this.saved() !== null),
-  );
+  readonly hasSideColumn = computed(() => !!this.insight()?.benchmark || (this.editing() && this.saved() !== null));
   readonly saved = computed<Placement | null>(() => {
     const s = this.settings();
     const kv = this.kvGb();
     const tp = Number(s['tensor_parallel_size']);
     const ctx = Number(s['max_model_len']);
-    return this.insight()?.configured && kv !== null && tp > 0 && ctx > 0
-      ? { tp, kvGb: kv, ctx }
-      : null;
+    return this.insight()?.configured && kv !== null && tp > 0 && ctx > 0 ? { tp, kvGb: kv, ctx } : null;
   });
   readonly capacity = computed(() => {
     const d = this.draft();
     const r = this.result();
-    return d && r
-      ? contextCapacity(
-          r.pairs,
-          d.kvGb,
-          this.insight()?.calibration.context_limit,
-        )
-      : null;
+    return d && r ? contextCapacity(r.pairs, d.kvGb, this.insight()?.calibration.context_limit) : null;
   });
   readonly advChanges = computed(() => {
     const start = this.advStart();
@@ -470,21 +363,13 @@ export class NodeModel implements OnInit {
     const now = this.adv();
     return now ? advancedErrors(now) : {};
   });
-  readonly hasAdvErrors = computed(
-    () => Object.keys(this.advErrors()).length > 0,
-  );
+  readonly hasAdvErrors = computed(() => Object.keys(this.advErrors()).length > 0);
   /** What the worker chooses itself: the measured top. */
   readonly defaultPlacement = computed<Placement | null>(() => {
-    const active = (this.insight()?.calibration.results ?? []).find(
-      (r) => r.active,
-    );
+    const active = (this.insight()?.calibration.results ?? []).find((r) => r.active);
     const window = active ? kvWindowGb(active) : null;
     if (!active || !window) return null;
-    const ctx = contextCapacity(
-      active.pairs,
-      window.max,
-      this.insight()?.calibration.context_limit,
-    );
+    const ctx = contextCapacity(active.pairs, window.max, this.insight()?.calibration.context_limit);
     return ctx ? { tp: active.tp, kvGb: window.max, ctx } : null;
   });
   /**
@@ -495,13 +380,10 @@ export class NodeModel implements OnInit {
     const d = this.draft();
     const s = this.saved();
     if (!d || !this.placementTouched()) return 'none';
-    if (samePlacement(d, this.defaultPlacement()))
-      return s || hasStoredPlacement(this.entry()) ? 'clear' : 'none';
+    if (samePlacement(d, this.defaultPlacement())) return s || hasStoredPlacement(this.entry()) ? 'clear' : 'none';
     return samePlacement(d, s) ? 'none' : 'write';
   });
-  readonly dirty = computed(
-    () => this.placementPlan() !== 'none' || this.advChanges().length > 0,
-  );
+  readonly dirty = computed(() => this.placementPlan() !== 'none' || this.advChanges().length > 0);
   readonly changes = computed(() => {
     const d = this.draft();
     const s = this.saved();
@@ -511,15 +393,10 @@ export class NodeModel implements OnInit {
     if (plan === 'clear') {
       out.push('Placement: automatic');
     } else if (!s) {
-      out.push(
-        `TP ${d.tp}`,
-        `KV cache ${d.kvGb} GB per GPU`,
-        `context ${d.ctx}`,
-      );
+      out.push(`TP ${d.tp}`, `KV cache ${d.kvGb} GB per GPU`, `context ${d.ctx}`);
     } else {
       if (s.tp !== d.tp) out.push(`TP ${s.tp} → ${d.tp}`);
-      if (s.kvGb !== d.kvGb)
-        out.push(`KV cache ${s.kvGb} → ${d.kvGb} GB per GPU`);
+      if (s.kvGb !== d.kvGb) out.push(`KV cache ${s.kvGb} → ${d.kvGb} GB per GPU`);
       if (s.ctx !== d.ctx) out.push(`Context ${s.ctx} → ${d.ctx}`);
     }
     return [...out, ...this.advChanges()];
@@ -535,9 +412,7 @@ export class NodeModel implements OnInit {
   /** The model page that last saw a calibration running; another model's page never sees its end. */
   private calibratingKey: string | null = null;
   /** The page of the last save and the number of saves so far. */
-  private readonly savedPage = signal<{ page: string; count: number } | null>(
-    null,
-  );
+  private readonly savedPage = signal<{ page: string; count: number } | null>(null);
 
   constructor() {
     // The page says how a calibration ended, instead of leaving the notice of its start on the page.
@@ -575,11 +450,7 @@ export class NodeModel implements OnInit {
       // Logos learns the new calibration keys a moment after a save.
       const timers = SETTLE_REREAD_MS.map((ms) =>
         setTimeout(() => {
-          if (
-            saved.page === this.pageKey() &&
-            !this.editing() &&
-            !this.saving()
-          ) {
+          if (saved.page === this.pageKey() && !this.editing() && !this.saving()) {
             void this.tryRefresh();
           }
         }, ms),
@@ -654,9 +525,7 @@ export class NodeModel implements OnInit {
       }
       this.config.set(config);
       this.insights.set(insights);
-      this.providerName.set(
-        providers.find((p) => p.id === id)?.name ?? `Node ${id}`,
-      );
+      this.providerName.set(providers.find((p) => p.id === id)?.name ?? `Node ${id}`);
     } catch (e) {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
@@ -684,30 +553,17 @@ export class NodeModel implements OnInit {
     // an older recommendation may name one that is not, then the size the lane uses stands in.
     const wanted = Number(best['tensor_parallel_size']);
     const target =
-      (this.insight()?.calibration.results ?? []).find(
-        (r) => r.tp === wanted && kvWindowGb(r) !== null,
-      ) ?? result;
+      (this.insight()?.calibration.results ?? []).find((r) => r.tp === wanted && kvWindowGb(r) !== null) ?? result;
     const targetWindow = kvWindowGb(target) ?? window;
     const kv = kvToGb(best['kv_cache_memory_bytes']) ?? targetWindow.max;
-    const kvGb = Math.min(
-      targetWindow.max,
-      Math.max(targetWindow.min, Math.round(kv)),
-    );
-    const cap = contextCapacity(
-      target.pairs,
-      kvGb,
-      this.insight()?.calibration.context_limit,
-    );
+    const kvGb = Math.min(targetWindow.max, Math.max(targetWindow.min, Math.round(kv)));
+    const cap = contextCapacity(target.pairs, kvGb, this.insight()?.calibration.context_limit);
     const ctx = Number(best['max_model_len']) || cap || 1024;
     return { tp: target.tp, kvGb, ctx: cap ? Math.min(ctx, cap) : ctx };
   }
 
   startEdit(): void {
-    if (
-      !this.canEditSettings() ||
-      this.calibrating() ||
-      this.calibrationStarting()
-    ) {
+    if (!this.canEditSettings() || this.calibrating() || this.calibrationStarting()) {
       return;
     }
     // A model without a calibration has no placement: only its settings are edited.
@@ -744,14 +600,8 @@ export class NodeModel implements OnInit {
       return;
     }
     const window = kvWindowGb(target);
-    const kvGb = window
-      ? Math.min(window.max, Math.max(window.min, d.kvGb))
-      : d.kvGb;
-    const cap = contextCapacity(
-      target.pairs,
-      kvGb,
-      this.insight()?.calibration.context_limit,
-    );
+    const kvGb = window ? Math.min(window.max, Math.max(window.min, d.kvGb)) : d.kvGb;
+    const cap = contextCapacity(target.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ tp, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
     this.placementTouched.set(true);
   }
@@ -764,11 +614,7 @@ export class NodeModel implements OnInit {
       return;
     }
     const kvGb = Math.min(window.max, Math.max(window.min, n));
-    const cap = contextCapacity(
-      this.result()!.pairs,
-      kvGb,
-      this.insight()?.calibration.context_limit,
-    );
+    const cap = contextCapacity(this.result()!.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ ...d, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
     this.placementTouched.set(true);
   }
@@ -780,10 +626,7 @@ export class NodeModel implements OnInit {
       return;
     }
     const cap = this.capacity();
-    this.draft.set({
-      ...d,
-      ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n),
-    });
+    this.draft.set({ ...d, ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n) });
     this.placementTouched.set(true);
   }
 
@@ -796,47 +639,29 @@ export class NodeModel implements OnInit {
     }
     // Applying rounds and limits the values to what the editor offers; compare with that result, or a
     // recommendation the editor can only take approximately would never show as in use.
-    const measuredTp = this.insight()?.calibration.results.some(
-      (r) => r.tp === Number(best['tensor_parallel_size']),
-    );
+    const measuredTp = this.insight()?.calibration.results.some((r) => r.tp === Number(best['tensor_parallel_size']));
     const tp = measuredTp ? Number(best['tensor_parallel_size']) : null;
     const window = this.window();
     const wantedKv = kvToGb(best['kv_cache_memory_bytes']);
-    const kv =
-      wantedKv === null || !window
-        ? null
-        : Math.min(window.max, Math.max(window.min, Math.round(wantedKv)));
+    const kv = wantedKv === null || !window ? null : Math.min(window.max, Math.max(window.min, Math.round(wantedKv)));
     const wantedCtx = Number(best['max_model_len']) || null;
     const cap = this.capacity();
-    const steppedCtx =
-      wantedCtx === null
-        ? null
-        : Math.round(wantedCtx / CONTEXT_MIN) * CONTEXT_MIN;
-    const ctx =
-      steppedCtx === null || !window
-        ? null
-        : Math.max(CONTEXT_MIN, cap ? Math.min(steppedCtx, cap) : steppedCtx);
+    const steppedCtx = wantedCtx === null ? null : Math.round(wantedCtx / CONTEXT_MIN) * CONTEXT_MIN;
+    const ctx = steppedCtx === null || !window ? null : Math.max(CONTEXT_MIN, cap ? Math.min(steppedCtx, cap) : steppedCtx);
     const values = this.adv()?.values ?? {};
-    const args = (values['extra_args'] ?? '')
-      .split('\n')
-      .map((line) => line.trim());
+    const args = (values['extra_args'] ?? '').split('\n').map((line) => line.trim());
     const batchApplied = BATCHING_KEYS.every((key) => {
       if (best[key] == null) {
         return true;
       }
       const value = String(best[key]);
       // The flag decides in the launch command; the dedicated field must not say anything else.
-      return (
-        flagValueOf(args, BATCHING_FLAGS[key]) === value &&
-        (key !== 'max_num_seqs' || (values[key] ?? '').trim() === value)
-      );
+      return flagValueOf(args, BATCHING_FLAGS[key]) === value && (key !== 'max_num_seqs' || (values[key] ?? '').trim() === value);
     });
-    return (
-      (tp === null || tp === d.tp) &&
+    return (tp === null || tp === d.tp) &&
       (kv === null || Math.abs(kv - d.kvGb) < 0.05) &&
       (ctx === null || ctx === d.ctx) &&
-      batchApplied
-    );
+      batchApplied;
   });
 
   applyRecommendation(): void {
@@ -858,14 +683,7 @@ export class NodeModel implements OnInit {
       if (key === 'max_num_seqs') {
         this.setAdv(key, value);
       }
-      this.setAdv(
-        'extra_args',
-        withFlag(
-          this.adv()?.values['extra_args'] ?? '',
-          BATCHING_FLAGS[key],
-          value,
-        ),
-      );
+      this.setAdv('extra_args', withFlag(this.adv()?.values['extra_args'] ?? '', BATCHING_FLAGS[key], value));
     }
     const tp = Number(best['tensor_parallel_size']);
     if (tp && this.insight()?.calibration.results.some((r) => r.tp === tp)) {
@@ -882,10 +700,7 @@ export class NodeModel implements OnInit {
   fieldsOf(group: FieldGroup): AdvancedField[] {
     const q = this.filter().trim().toLowerCase();
     return this.fields.filter(
-      (f) =>
-        f.group === group.id &&
-        (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)),
-    );
+      (f) => f.group === group.id && (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)));
   }
 
   /** Whether a group of the lower part has a field left after filtering. */
@@ -911,28 +726,19 @@ export class NodeModel implements OnInit {
   /** A tile adds or drops one GPU; all GPUs clear the setting, and the last GPU cannot be dropped. */
   toggleModelGpu(index: number): void {
     const all = this.nodeGpus().map((g) => g.index);
-    const chosen = all.filter((g) =>
-      g === index ? !this.modelGpuOn(g) : this.modelGpuOn(g),
-    );
+    const chosen = all.filter((g) => (g === index ? !this.modelGpuOn(g) : this.modelGpuOn(g)));
     if (chosen.length === 0) {
       return;
     }
-    this.setAdv(
-      'gpu_devices',
-      chosen.length === all.length ? '' : chosen.join(','),
-    );
+    this.setAdv('gpu_devices', chosen.length === all.length ? '' : chosen.join(','));
   }
 
   gpuFreeGb(gpu: NodeGpuInsight): string {
-    return gpu.total_mb
-      ? `${((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024).toFixed(1)} GB free`
-      : '';
+    return gpu.total_mb ? `${((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024).toFixed(1)} GB free` : '';
   }
 
   gpuUsedPct(gpu: NodeGpuInsight): number {
-    return gpu.total_mb
-      ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100)
-      : 0;
+    return gpu.total_mb ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100) : 0;
   }
 
   setAdv(key: string, value: string): void {
@@ -942,28 +748,18 @@ export class NodeModel implements OnInit {
 
   addCustom(): void {
     const now = this.adv();
-    if (now)
-      this.adv.set({ ...now, custom: [...now.custom, { key: '', value: '' }] });
+    if (now) this.adv.set({ ...now, custom: [...now.custom, { key: '', value: '' }] });
   }
 
   removeCustom(index: number): void {
     const now = this.adv();
-    if (now)
-      this.adv.set({
-        ...now,
-        custom: now.custom.filter((_, i) => i !== index),
-      });
+    if (now) this.adv.set({ ...now, custom: now.custom.filter((_, i) => i !== index) });
   }
 
   setCustom(index: number, part: 'key' | 'value', value: string): void {
     const now = this.adv();
     if (now) {
-      this.adv.set({
-        ...now,
-        custom: now.custom.map((row, i) =>
-          i === index ? { ...row, [part]: value } : row,
-        ),
-      });
+      this.adv.set({ ...now, custom: now.custom.map((row, i) => (i === index ? { ...row, [part]: value } : row)) });
     }
   }
 
@@ -974,10 +770,7 @@ export class NodeModel implements OnInit {
 
   customError(index: number): string | null {
     const row = this.adv()?.custom[index];
-    return (
-      this.advErrors()[`custom:${index}`] ??
-      (row ? (this.fieldError(row.key.trim())?.message ?? null) : null)
-    );
+    return this.advErrors()[`custom:${index}`] ?? (row ? (this.fieldError(row.key.trim())?.message ?? null) : null);
   }
 
   /** The key the worker suggests for a custom setting it did not know. */
@@ -1000,9 +793,7 @@ export class NodeModel implements OnInit {
       case 'write':
         return withPlacement(entries, model, d!, adv ?? undefined);
       case 'clear':
-        return adv
-          ? withSettings(withoutPlacement(entries, model), model, adv)
-          : withoutPlacement(entries, model);
+        return adv ? withSettings(withoutPlacement(entries, model), model, adv) : withoutPlacement(entries, model);
       default:
         return adv ? withSettings(entries, model, adv) : entries;
     }
@@ -1022,9 +813,7 @@ export class NodeModel implements OnInit {
     try {
       await this.service.replaceNodeConfig(
         id,
-        this.editRevision ?? cfg.revision,
-        this.entriesToSave(cfg.entries),
-      );
+        this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
     } catch (e) {
       if (page !== this.pageKey()) {
         return;
@@ -1082,8 +871,7 @@ export class NodeModel implements OnInit {
     } else if (calibration?.status === 'unsupported') {
       this.notice.set({
         title: 'Calibration finished without a result',
-        text:
-          calibration.reason || `${name} cannot be calibrated on this node.`,
+        text: calibration.reason || `${name} cannot be calibrated on this node.`,
       });
     } else {
       this.notice.set({
@@ -1118,11 +906,7 @@ export class NodeModel implements OnInit {
     } catch (e) {
       if (page === this.pageKey()) {
         this.calibrationErrorOf.set('stop');
-        this.calibrationError.set(
-          saveFailure(e).message.replace(
-            'The configuration could not be saved.',
-            'The calibration could not be stopped.',
-          ),
+        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be stopped.'),
         );
       }
     } finally {
@@ -1233,10 +1017,7 @@ export class NodeModel implements OnInit {
     const token = ++this.loadToken;
     const id = this.providerId()!;
     try {
-      const [config, insights] = await Promise.all([
-        this.service.getNodeConfig(id),
-        this.service.getNodeInsights(id),
-      ]);
+      const [config, insights] = await Promise.all([this.service.getNodeConfig(id), this.service.getNodeInsights(id)]);
       if (token !== this.loadToken) {
         return;
       }
