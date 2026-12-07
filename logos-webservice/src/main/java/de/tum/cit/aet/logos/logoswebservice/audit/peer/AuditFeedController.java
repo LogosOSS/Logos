@@ -15,9 +15,10 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * The deployments of this Logos for another Logos, which keeps a copy of them in its Audit Log. The caller is not a
- * user: it shows the token of this Logos ({@code LOGOS_AUDIT_PEER_TOKEN}), which is not a JWT, so the security chain lets
- * the path through and the token is checked here. A Logos without a token has no feed and answers 404 to everyone.
+ * The deployments of this environment for another environment, which keeps a copy of them in its Audit Log. The caller
+ * is not a user: it shows the token of this environment ({@code LOGOS_AUDIT_PEER_TOKEN}), which is not a JWT, so the
+ * security chain lets the path through and the token is checked here. An environment without a token has no feed and
+ * answers 404 to everyone.
  */
 @RestController
 @RequestMapping("/admin/audit-feed")

@@ -678,83 +678,102 @@ its real result later. The page then shows the real result.
 * If you remove a provider, Logos removes its worker from the page
   **Deployments**. The history of its deployments stays.
 
-### Audit Log of other Logos
+### Audit Log of other environments
 
-The [Audit Log](roles/logos-admin.md#audit-log) of a Logos lists the deployments
-of that Logos. It can also list the deployments of other Logos. On Prod, the
-Audit Log then shows who started each deployment on Prod, Dev and Test. It shows
-when each deployment started and which version it used.
+The [Audit Log](roles/logos-admin.md#audit-log) of an environment lists the
+deployments of that environment. It can also list the deployments of other
+environments. On Prod, the Audit Log then shows who started each deployment on
+Prod, Dev and Test. It shows when each deployment started and which version it
+used.
 
-Prod only reads the other Logos. It does not start a deployment on them and does
-not change them. Prod asks each other Logos for new deployments every minute. It
-keeps a copy of each deployment in its own database. A copy stays in the Audit
-Log after the other Logos loses its data. A copy does not stop a deployment of
-Prod.
+Prod only reads the other environments. It does not start a deployment on them
+and does not change them. Prod asks each other environment for new deployments
+every minute. It keeps a copy of each deployment in its own database. A copy
+stays in the Audit Log after the other environment loses its data. A copy does
+not stop a deployment of Prod.
 
 The function is off until you set a token. A token has at least 24 characters.
-Use a different token for each Logos.
+Use a different token for each environment.
 
-1. Make a token for each Logos that Prod reads, for example with
+1. Make a token for each environment that Prod reads, for example with
    `openssl rand -hex 32`.
 2. On Dev and Test, add `LOGOS_AUDIT_PEER_TOKEN` to the `.env` file of the core
-   host. Use the token of that Logos.
+   host. Use the token of that environment.
 3. Deploy Dev and Test again. A new `.env` file takes effect at the next
    deployment (see [Change the settings of a host](#change-the-settings-of-a-host)).
-4. On Prod, add `LOGOS_AUDIT_PEER_1_URL` and `LOGOS_AUDIT_PEER_1_TOKEN` to the
-   `.env` file of the core host. Use the address and the token of Dev.
-5. Add `LOGOS_AUDIT_PEER_2_URL` and `LOGOS_AUDIT_PEER_2_TOKEN` in the same way for
-   Test.
-6. Deploy Prod again.
-7. Open the Audit Log of Prod. After 1 minute, the log lists the deployments of
+4. On Prod, add `LOGOS_AUDIT_PEER_1_NAME=Dev`, `LOGOS_AUDIT_PEER_1_URL` and
+   `LOGOS_AUDIT_PEER_1_TOKEN` to the `.env` file of the core host. Use the
+   address and the token of Dev.
+5. Add `LOGOS_AUDIT_PEER_2_NAME=Test`, `LOGOS_AUDIT_PEER_2_URL` and
+   `LOGOS_AUDIT_PEER_2_TOKEN` in the same way for Test.
+6. On Prod, add `LOGOS_ENVIRONMENT_NAME=Prod`.
+7. Deploy Prod again.
+8. Open the Audit Log of Prod. After 1 minute, the log lists the deployments of
    Dev and Test.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `LOGOS_AUDIT_PEER_TOKEN` | Core of the Logos that others read (Dev, Test) | The token that another Logos must show to read the deployments of this Logos. If it is empty (default), this Logos serves nobody. |
-| `LOGOS_AUDIT_PEER_<n>_URL` | Core of the Logos that reads (Prod) | The address of the management API of another Logos, with `/api`, for example `https://logos-dev.example.org/api`. The number `<n>` is 1 to 4. If it is empty (default), the slot is not in use. |
-| `LOGOS_AUDIT_PEER_<n>_TOKEN` | Core of the Logos that reads (Prod) | The `LOGOS_AUDIT_PEER_TOKEN` of that other Logos. |
+| `LOGOS_ENVIRONMENT_NAME` | Core of each environment | The name of this environment in its own Audit Log, for example `Prod`. If it is empty (default), the Audit Log shows the host name. |
+| `LOGOS_AUDIT_PEER_TOKEN` | Core of the environments that others read (Dev, Test) | The token that another environment must show to read the deployments of this environment. If it is empty (default), this environment serves nobody. |
+| `LOGOS_AUDIT_PEER_<n>_NAME` | Core of the environment that reads (Prod) | The name of the other environment in the Audit Log, for example `Dev`. If it is empty (default), the Audit Log shows the host name of its address. |
+| `LOGOS_AUDIT_PEER_<n>_URL` | Core of the environment that reads (Prod) | The address of the management API of another environment, with `/api`, for example `https://logos-dev.example.org/api`. The number `<n>` is 1 or 2. If it is empty (default), the slot is not in use. |
+| `LOGOS_AUDIT_PEER_<n>_TOKEN` | Core of the environment that reads (Prod) | The `LOGOS_AUDIT_PEER_TOKEN` of that other environment. |
 
 These rules apply to the values:
 
 * The address must start with `https://`. Only an address on the same host
   (`localhost`, `127.0.0.1` or `[::1]`) can start with `http://`. Logos never sends
   a token in clear text to another host.
-* The Audit Log names the other Logos with the host name of its address, in lower
-  case, and with the port if the address has one. The other Logos cannot choose
-  this name.
+* A name only changes what the Audit Log shows. The name comes from the settings
+  of the environment that reads, so another environment cannot show itself as
+  Prod. The host name stays in the Audit Log next to the name.
+* The Audit Log keeps the copies under the host name of the address, in lower
+  case and with the port if the address has one. Thus a new name does not change
+  the history.
+* A name has 40 characters or less. Two environments cannot have the same name.
+  If two names are the same, the Audit Log shows the second environment by its
+  host name.
 * Logos follows no redirect and refuses an answer that is larger than 2 MB.
 * If a value is wrong, Logos still starts. It leaves the setting out and writes a
   warning in the log of the web service. The warning names the host and the
   reason. It never contains a token.
 
-A token lets a Logos read the list of deployments and nothing else. The list has
-these data for each deployment: the number, the image tag, the status, the times,
-the name of the admin who started it, and the first line of the message of a
-failed step. A token gives no access to a user, a team, an API key or a model.
+There are two slots. To read a third environment, copy the three lines of slot 2
+in `logos-webservice/src/main/resources/application.properties` and in the
+service `logos-webservice` of `docker-compose.yaml` and `docker-compose.dev.yaml`.
+Change the numbers to slot 3 (`peers[2]`, `LOGOS_AUDIT_PEER_3_...`). Then deploy
+a new build. A slot that is only in the `.env` file has no effect.
 
-The end of the Audit Log has the list **Other Logos**. It shows when Prod read
-each Logos for the last time. If the last read failed, the list shows the reason.
-Prod tries again every minute and loses no data. The next read starts a few minutes
-before the newest deployment that Prod already has.
+A token lets an environment read the list of deployments and nothing else. The
+list has these data for each deployment: the number, the image tag, the status,
+the times, the name of the admin who started it, and the first line of the
+message of a failed step. A token gives no access to a user, a team, an API key
+or a model.
+
+The end of the Audit Log has the list **Other environments**. It shows when Prod
+read each environment for the last time. If the last read failed, the list shows
+the reason. Prod tries again every minute and loses no data. The next read starts
+a few minutes before the newest deployment that Prod already has.
 
 | Message | Cause and action |
 |---|---|
-| The other Logos refused the token (401/403). | The token on Prod is not the `LOGOS_AUDIT_PEER_TOKEN` of that Logos. Set the same value on both. |
-| The other Logos has no audit feed (404). | That Logos has no token, or it runs a version without the function. Set `LOGOS_AUDIT_PEER_TOKEN` there and deploy it. |
-| No answer from the other Logos. | The address is wrong, the host is off or the network blocks the request. |
-| The other Logos failed (5xx). | The web service of that Logos has an error. Read its log. |
-| The other Logos answered with a status code that is not 2xx. | Read the log of that Logos. A proxy in front of it can refuse the request. |
-| The answer was too large. The answer was not valid. | That Logos runs an incompatible version. Deploy the same version on both. |
+| The other environment refused the token (401/403). | The token on Prod is not the `LOGOS_AUDIT_PEER_TOKEN` of that environment. Set the same value on both. |
+| The other environment has no audit feed (404). | That environment has no token, or it runs a version without the function. Set `LOGOS_AUDIT_PEER_TOKEN` there and deploy it. |
+| No answer from the other environment. | The address is wrong, the host is off or the network blocks the request. |
+| The other environment failed (5xx). | The web service of that environment has an error. Read its log. |
+| The other environment answered with a status code that is not 2xx. | Read the log of that environment. A proxy in front of it can refuse the request. |
+| The answer was too large. The answer was not valid. | That environment runs an incompatible version. Deploy the same version on both. |
 
 The copies have these limits:
 
-* A copy has the status that the other Logos reported at the last read. If the
-  other Logos loses its database, a deployment that ran at that time stays
-  **Running** on Prod.
+* A copy has the status that the other environment reported at the last read. If
+  the other environment loses its database, a deployment that ran at that time
+  stays at **No outcome yet** on Prod.
 * The clocks of the hosts must differ by no more than a few minutes. If another
-  Logos reports a time in the future, Prod uses its own time.
-* If you remove a Logos from the settings, its copies stay in the Audit Log. The
-  list **Other Logos** then shows **No longer set** for it.
+  environment reports a time in the future, Prod uses its own time.
+* If you remove an environment from the settings, its copies stay in the Audit
+  Log under its host name. The list **Other environments** then shows
+  **No longer set** for it.
 * The Audit Log lists the deployments that an admin started on the page
   **Deployments**. It does not list other changes of a host.
 

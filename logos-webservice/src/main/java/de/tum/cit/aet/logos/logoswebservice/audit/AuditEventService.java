@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -23,8 +24,8 @@ import de.tum.cit.aet.logos.logoswebservice.audit.peer.PeerDeploymentStore;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.ImageTags;
 
 /**
- * Reads the Audit Log: the permission changes, the deployments of this Logos and the copies of the deployments of other
- * Logos in one list, newest first.
+ * Reads the Audit Log: the permission changes, the deployments of this environment and the copies of the deployments of
+ * other environments in one list, newest first.
  *
  * <p>The three kinds live in tables of their own. Each is read to one entry more than a page, in the order of the log,
  * and the three are merged, so a page costs three short queries. The extra entry tells whether another page follows.
@@ -102,8 +103,9 @@ public class AuditEventService {
      * which have none of them.
      *
      * @param type   {@link AuditEvents#PERMISSION} or {@link AuditEvents#DEPLOYMENT} for one kind, or null for both
-     * @param source {@link AuditEvents#LOCAL} for what happened in this Logos, the name of another Logos for the copy of
-     *               its deployments, or null for all. Another Logos has no permission changes in the log.
+     * @param source {@link AuditEvents#LOCAL} for what happened in this environment, the host name of another
+     *               environment for the copy of its deployments, or null for all. Another environment has no
+     *               permission changes in the log.
      * @param cursor where the previous page ended, or null for the first page
      */
     public record Query(
@@ -120,11 +122,11 @@ public class AuditEventService {
     ) {
 
         boolean includesPermissions() {
-            return (type == null || AuditEvents.PERMISSION.equals(type)) && fromThisLogos();
+            return (type == null || AuditEvents.PERMISSION.equals(type)) && fromThisEnvironment();
         }
 
         boolean includesDeployments() {
-            return deploymentsWanted() && fromThisLogos();
+            return deploymentsWanted() && fromThisEnvironment();
         }
 
         boolean includesPeerDeployments() {
@@ -136,7 +138,7 @@ public class AuditEventService {
             return (type == null || AuditEvents.DEPLOYMENT.equals(type)) && !permissionFilter;
         }
 
-        private boolean fromThisLogos() {
+        private boolean fromThisEnvironment() {
             return source == null || AuditEvents.LOCAL.equals(source);
         }
     }
@@ -165,8 +167,8 @@ public class AuditEventService {
     }
 
     /**
-     * The other Logos of the log, and how the last read of each went. It lists the ones that are set and the ones that
-     * were set once and have copies in the log.
+     * The name of this environment and the other environments of the log, with how the last read of each went. It lists
+     * the ones that are set and the ones that were set once and have copies in the log.
      */
     public AuditEvents.Sources sources() {
         Map<String, PeerDeploymentStore.SyncState> states = peerStore.states().stream()
@@ -175,21 +177,23 @@ public class AuditEventService {
         List<AuditEvents.PeerSource> sources = new ArrayList<>();
         for (AuditPeers.Peer peer : peers.peers()) {
             configured.add(peer.label());
-            sources.add(source(peer.label(), true, states.get(peer.label())));
+            sources.add(source(peer.label(), peer.name(), true, states.get(peer.label())));
         }
         states.forEach((label, state) -> {
             if (!configured.contains(label)) {
-                sources.add(source(label, false, state));
+                sources.add(source(label, null, false, state));
             }
         });
         sources.sort(Comparator.comparing(AuditEvents.PeerSource::id));
-        return new AuditEvents.Sources(sources);
+        return new AuditEvents.Sources(peers.name(), sources);
     }
 
-    private static AuditEvents.PeerSource source(String id, boolean configured, PeerDeploymentStore.SyncState state) {
+    private static AuditEvents.PeerSource source(String id, String name, boolean configured,
+            PeerDeploymentStore.SyncState state) {
         return state == null
-            ? new AuditEvents.PeerSource(id, configured, null, null, null)
-            : new AuditEvents.PeerSource(id, configured, state.lastAttemptAt(), state.lastSuccessAt(), state.lastError());
+            ? new AuditEvents.PeerSource(id, name, configured, null, null, null)
+            : new AuditEvents.PeerSource(id, name, configured, state.lastAttemptAt(), state.lastSuccessAt(),
+                state.lastError());
     }
 
     private List<Row> permissionChanges(Query query) {
@@ -200,7 +204,8 @@ public class AuditEventService {
     }
 
     private List<Row> deployments(Query query) {
-        return jdbc.query(DEPLOYMENT_SQL, parameters(query, DEPLOYMENT_RANK), (rs, row) -> deploymentRow(rs));
+        String name = peers.name();
+        return jdbc.query(DEPLOYMENT_SQL, parameters(query, DEPLOYMENT_RANK), (rs, row) -> deploymentRow(rs, name));
     }
 
     private List<Row> peerDeployments(Query query) {
@@ -256,7 +261,8 @@ public class AuditEventService {
             new AuditEvents.Event(AuditEvents.PERMISSION, at, AuditEvents.LOCAL, actor, change, null));
     }
 
-    private static Row deploymentRow(ResultSet rs) throws SQLException {
+    /** A deployment of this environment shows the host it recorded and the name that this environment has now. */
+    private static Row deploymentRow(ResultSet rs, String environmentName) throws SQLException {
         Instant at = rs.getTimestamp("created_at").toInstant();
         long number = rs.getLong("number");
         String tag = rs.getString("tag");
@@ -272,6 +278,7 @@ public class AuditEventService {
             build(tag),
             rs.getString("status"),
             rs.getString("environment"),
+            environmentName,
             outcome.failure(),
             outcome.failedDeployer(),
             outcome.message(),
@@ -282,7 +289,10 @@ public class AuditEventService {
             new AuditEvents.Event(AuditEvents.DEPLOYMENT, at, AuditEvents.LOCAL, actor, null, deployment));
     }
 
-    /** A copy shows the name that this Logos gives the other one, and links to the page of the deployment there. */
+    /**
+     * A copy shows the host name of the other environment and the name that the settings of this one give it, and links
+     * to the page of the deployment there. An environment that the settings no longer name has no name and no link.
+     */
     private Row peerDeploymentRow(ResultSet rs) throws SQLException {
         Instant at = rs.getTimestamp("created_at").toInstant();
         long id = rs.getLong("id");
@@ -290,6 +300,7 @@ public class AuditEventService {
         String tag = rs.getString("tag");
         UUID remoteId = rs.getObject("remote_id", UUID.class);
         Timestamp finished = rs.getTimestamp("finished_at");
+        Optional<AuditPeers.Peer> configured = peers.find(peer);
         AuditEvents.Actor actor = new AuditEvents.Actor(null, rs.getString("initiator"), null);
         AuditEvents.Deployment deployment = new AuditEvents.Deployment(
             remoteId,
@@ -299,12 +310,13 @@ public class AuditEventService {
             build(tag),
             rs.getString("status"),
             peer,
+            configured.map(AuditPeers.Peer::name).orElse(null),
             rs.getString("failure"),
             rs.getString("failed_deployer"),
             rs.getString("failure_message"),
             rs.getString("abandoned_by"),
             finished == null ? null : finished.toInstant(),
-            peers.find(peer).map(found -> found.origin() + "/deployments/" + remoteId).orElse(null));
+            configured.map(found -> found.origin() + "/deployments/" + remoteId).orElse(null));
         return new Row(at, PEER_DEPLOYMENT_RANK, id,
             new AuditEvents.Event(AuditEvents.DEPLOYMENT, at, peer, actor, null, deployment));
     }

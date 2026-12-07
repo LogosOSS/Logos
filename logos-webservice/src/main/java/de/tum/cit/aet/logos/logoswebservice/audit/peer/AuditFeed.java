@@ -9,8 +9,9 @@ import java.util.regex.Pattern;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * The deployments of this Logos as another Logos reads them to keep a copy: every plan, oldest activity first, with the
- * step that explains a plan that did not succeed. It has no user ids, no logs and no steps of the deployers.
+ * The deployments of this environment as another environment reads them to keep a copy: every plan, oldest activity
+ * first, with the step that explains a plan that did not succeed. It has no user ids, no logs and no steps of the
+ * deployers.
  */
 public final class AuditFeed {
 

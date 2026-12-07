@@ -6,8 +6,9 @@ import java.sql.SQLException;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.PlanSequencer;
 
 /**
- * Why a deployment did not succeed, as the Audit Log and the feed for other Logos read it from the steps of a plan: the
- * step that {@link PlanSequencer#reasonOf} names, which is the first one by position that failed or was rolled back.
+ * Why a deployment did not succeed, as the Audit Log and the feed for other environments read it from the steps of a
+ * plan: the step that {@link PlanSequencer#reasonOf} names, which is the first one by position that failed or was
+ * rolled back.
  */
 public final class DeploymentOutcomes {
 

@@ -944,16 +944,16 @@ The newest event is first.
 * **Permission changes.** A grant or a removal of a model or provider for a team or an API key.
   Each entry shows the action, time, recorded names, IDs, actor and cause.
 * **Deployments.** A deployment that an admin started on the page [Deployments](#deployments).
-  Each entry shows the number, start time, host, image tag, admin and result.
+  Each entry shows the number, start time, environment, image tag, admin and result.
 
-If this Logos reads other Logos, the log also lists their deployments.
-See [Deployments of other Logos](#deployments-of-other-logos).
+If this environment reads other environments, the log also lists their deployments.
+See [Deployments of other environments](#deployments-of-other-environments).
 
 ![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
 
 1. Open **Audit Log** to see all events.
 2. Select **Permission changes** or **Deployments** to see one kind of event.
-3. If the page shows the buttons **All Logos** and **This Logos**, select one of them or the name of another Logos.
+3. If the page shows the button **All environments**, select it or the button of one environment.
 4. To limit permission changes, enter a team, API key, model or provider ID.
 5. If necessary, enter a local time range.
 6. Select **Apply filters**.
@@ -962,9 +962,9 @@ See [Deployments of other Logos](#deployments-of-other-logos).
 Select **All events** to see both kinds again.
 Select a name in a permission change to filter by its ID.
 Select **Clear filters** to remove all filters.
-The ID fields are off when you select **Deployments** or the name of another Logos.
+The ID fields are off when you select **Deployments** or another environment.
 A deployment has no team, API key, model or provider.
-Another Logos has no permission changes in this log.
+Another environment has no permission changes in this log.
 The end of a time range excludes events at that time.
 The URL keeps the filters when you share or bookmark the page.
 
@@ -976,10 +976,10 @@ A deployment entry has these parts:
 | Column | Content |
 |---|---|
 | **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
-| **WHERE** | The host name of the Logos that ran the deployment, for example `logos-docs.example.org`. |
+| **WHERE** | The name of the environment that ran the deployment, for example **Prod**, and under it its host name, for example `logos-docs.example.org`. If the settings give the environment no name, the column shows only the host name. |
 | **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
 | **ACTOR** | The name of the Logos Admin who started the deployment. |
-| **CAUSE / OUTCOME** | The status: **Running**, **Succeeded**, **Failed** or **Rolled back**. A deployment that did not succeed has more lines. |
+| **CAUSE / OUTCOME** | The outcome: **Succeeded**, **Failed** or **Rolled back**. A deployment that has not ended shows **No outcome yet**. A deployment that did not succeed has more lines. |
 
 The line under the image tag has one of these values:
 
@@ -1023,48 +1023,52 @@ The log has these limits:
 
 * The log lists only deployments that an admin started on the page **Deployments**.
   A GitHub workflow or the command `node-manager deploy` does not add an entry.
-* The host name comes from the setting `LOGOS_DOMAIN` of the Logos that started the deployment.
-  A deployment from an older version shows **Not recorded**.
+* The host name comes from the setting `LOGOS_DOMAIN` of the environment that started the deployment.
+  A deployment from an older version has no host name.
+  If the environment has no name either, the column shows **Not recorded**.
+* The name of this environment comes from its setting `LOGOS_ENVIRONMENT_NAME`.
 * The page does not update itself.
-  Reload the page to see the new status of a running deployment.
+  Reload the page to see the outcome of a deployment that has no outcome yet.
 
-### Deployments of other Logos
+### Deployments of other environments
 
 An administrator of the hosts sets up this function once.
-See [Audit Log of other Logos](../deployment.md#audit-log-of-other-logos).
-Then the log lists the deployments of the other Logos next to the deployments of this Logos.
+See [Audit Log of other environments](../deployment.md#audit-log-of-other-environments).
+Then the log lists the deployments of the other environments next to the deployments of this environment.
 For example, the Audit Log of Prod lists the deployments of Dev and Test.
-Prod reads each other Logos every minute and keeps a copy of each deployment.
+Prod reads each other environment every minute and keeps a copy of each deployment.
 
-A copy has the same columns as a deployment of this Logos:
+A copy has the same columns as a deployment of this environment:
 
-* **WHERE** shows the host name of the other Logos.
-* **ACTOR** shows the name of the admin who started the deployment on that Logos.
+* **WHERE** shows the name that the settings of this environment give the other environment, for example **Dev**, and its host name.
+* **ACTOR** shows the name of the admin who started the deployment in that environment.
 * The number of a copy has an arrow icon.
-  Select the number to open the page of the deployment on the other Logos in a new tab.
-  The other Logos can ask you to sign in.
+  Select the number to open the page of the deployment in the other environment in a new tab.
+  The other environment can ask you to sign in.
 
-The page then shows the buttons **All Logos**, **This Logos** and one button for each other Logos.
-Select a button to see the events of that Logos only.
-**This Logos** shows the permission changes and the deployments of this Logos.
-The button of another Logos shows the copies of its deployments.
+The page then shows the button **All environments**, one button for this environment and one button for each other environment.
+A button shows the name of its environment.
+If the settings give no name, the button of this environment shows **This environment**, and the button of another environment shows its host name.
+Select a button to see the events of that environment only.
+The button of this environment shows the permission changes and the deployments of this environment.
+The button of another environment shows the copies of its deployments.
 
-The end of the page has the list **Other Logos**.
-It shows when this Logos read each other Logos for the last time.
+The end of the page has the list **Other environments**.
+It shows the name and the host name of each other environment, and when this environment read it for the last time.
 If the last read failed, the list shows the reason and the time of the try.
 In the screenshot, the last read of Test failed.
 A copy that was read before the failure stays in the log.
-The list shows **No longer set** for a Logos that is not in the settings any more.
-Its copies stay in the log.
+The list shows **No longer set** for an environment that is not in the settings any more.
+Its copies stay in the log under its host name.
 
 A copy has these limits:
 
-* A copy has the status that the other Logos reported at the last read.
-  If that Logos loses its database, a running deployment stays **Running** in the copy.
+* A copy has the status that the other environment reported at the last read.
+  If that environment loses its database, a deployment that was running stays at **No outcome yet** in the copy.
 * The clocks of the hosts must differ by no more than a few minutes.
-  If another Logos reports a time in the future, this Logos uses its own time.
+  If another environment reports a time in the future, this environment uses its own time.
 * A copy shows who started a deployment and the result.
-  The page of the deployment on the other Logos shows the steps.
+  The page of the deployment in the other environment shows the steps.
 
 ### Deleted teams and API keys
 

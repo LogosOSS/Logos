@@ -15,9 +15,9 @@
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
  * seed/deployments-running.sql for that one shot and removes the deployment again. The Audit Log shot needs
  * seed/deployments.sql too: it lists the seeded deployments next to the permission changes of the role seed, and the
- * copies of the deployments of two other Logos. docker-compose.screenshots.yaml names both other Logos in the settings
- * of the web service and sets the reads to never run, so the state of the reads stays as the seed sets it. Recreate the
- * web service after you change those settings.
+ * copies of the deployments of two other environments. docker-compose.screenshots.yaml names this environment and both
+ * other environments in the settings of the web service and sets the reads to never run, so the state of the reads
+ * stays as the seed sets it. Recreate the web service after you change those settings.
  *
  * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
  * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with

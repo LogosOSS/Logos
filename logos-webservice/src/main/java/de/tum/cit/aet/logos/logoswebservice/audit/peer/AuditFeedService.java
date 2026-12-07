@@ -11,9 +11,9 @@ import org.springframework.stereotype.Service;
 import de.tum.cit.aet.logos.logoswebservice.audit.DeploymentOutcomes;
 
 /**
- * Reads the deployments of this Logos for another Logos. The order is the order of change, not of start: a plan that
- * is still running moves to the end each time a step reports. A page is read to one entry more than its size, and the
- * extra entry tells whether another page follows.
+ * Reads the deployments of this environment for another environment. The order is the order of change, not of start:
+ * a plan that is still running moves to the end each time a step reports. A page is read to one entry more than its
+ * size, and the extra entry tells whether another page follows.
  */
 @Service
 public class AuditFeedService {

@@ -14,9 +14,9 @@ import org.springframework.web.server.ResponseStatusException;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 
 /**
- * The Audit Log: the permission changes and the deployments in one history. The deployments are the ones of this Logos
- * and a copy of the ones of other Logos, if any are set. It is read-only, and only for Logos admins. A deleted key or team
- * stays visible through the names that were recorded with the change.
+ * The Audit Log: the permission changes and the deployments in one history. The deployments are the ones of this
+ * environment and a copy of the ones of other environments, if any are set. It is read-only, and only for Logos
+ * admins. A deleted key or team stays visible through the names that were recorded with the change.
  */
 @RestController
 @RequestMapping("/admin/audit-events")
@@ -60,7 +60,7 @@ public class AuditEventController {
             type, teamId, keyId, modelId, providerId, source, from, to, position, limit)));
     }
 
-    /** The other Logos of the log and how the last read of each went. */
+    /** The name of this environment, the other environments of the log and how the last read of each went. */
     @GetMapping("/sources")
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
     public ResponseEntity<AuditEvents.Sources> sources() {

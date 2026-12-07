@@ -40,9 +40,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures;
 
 /**
- * What a Logos serves to another one that keeps a copy of its deployments. The caller is not a user: it shows the token of
- * this Logos, which is not a JWT, so the feed depends on three places that let that through. A request with the token
- * and no user must reach the controller, and any other must not get a deployment.
+ * What an environment serves to another one that keeps a copy of its deployments. The caller is not a user: it shows
+ * the token of this environment, which is not a JWT, so the feed depends on three places that let that through. A
+ * request with the token and no user must reach the controller, and any other must not get a deployment.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -110,13 +110,13 @@ class AuditFeedTest {
         List<String> keys = new ArrayList<>();
         entry.fieldNames().forEachRemaining(keys::add);
 
-        // The other Logos names the source itself. The user id belongs to the database of this Logos only.
+        // The other environment names the source itself. The user id belongs to the database of this environment only.
         assertThat(keys).containsExactlyInAnyOrder("id", "number", "tag", "status", "initiator", "abandoned_by", "failure",
             "failed_deployer", "failure_message", "created_at", "finished_at", "last_activity_at");
     }
 
     @Test
-    void aRequestWithoutTheTokenOfThisLogosGetsNothing() throws Exception {
+    void aRequestWithoutTheTokenOfThisEnvironmentGetsNothing() throws Exception {
         plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, null, T0, T0);
 
         mvc.perform(get(PATH)).andExpect(status().isUnauthorized());
@@ -200,9 +200,9 @@ class AuditFeedTest {
     }
 
     @Test
-    void aLogosWithoutATokenHasNoFeedAtAll() throws Exception {
+    void anEnvironmentWithoutATokenHasNoFeedAtAll() throws Exception {
         for (String token : new String[] {"", "too-short"}) {
-            AuditPeers off = new AuditPeers(new AuditPeerProperties(token, List.of()));
+            AuditPeers off = new AuditPeers(new AuditPeerProperties(token, List.of(), null));
             MockMvc standalone = MockMvcBuilders.standaloneSetup(new AuditFeedController(off, null)).build();
 
             // Not even a request that shows the token that was set gets an answer: the path does not exist for anyone.

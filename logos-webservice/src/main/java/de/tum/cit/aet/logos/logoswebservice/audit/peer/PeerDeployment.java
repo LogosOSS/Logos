@@ -10,12 +10,12 @@ import java.util.regex.Pattern;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * A deployment of another Logos, read from its feed and checked. The other Logos can run code that nobody reviewed, so
- * nothing it sends is trusted beyond display: a value that does not fit is dropped, text is cut to what the table keeps
- * and loses its control characters, and no time is in the future (an entry from the future would stay at the top of
- * the log, and would push the place where the next read starts out of reach).
+ * A deployment of another environment, read from its feed and checked. The other environment can run code that nobody
+ * reviewed, so nothing it sends is trusted beyond display: a value that does not fit is dropped, text is cut to what
+ * the table keeps and loses its control characters, and no time is in the future (an entry from the future would stay
+ * at the top of the log, and would push the place where the next read starts out of reach).
  *
- * @param remoteId       the id of the plan on the other Logos
+ * @param remoteId       the id of the plan in the other environment
  * @param lastActivityAt when the plan last changed there; the reader remembers the newest one
  */
 record PeerDeployment(

@@ -15,16 +15,16 @@ import org.springframework.stereotype.Component;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * Keeps a copy of the deployments of the other Logos in the Audit Log. Each minute it asks each of them for the
- * deployments that changed since the last read, and stores them. Nothing happens if no other Logos is set.
+ * Keeps a copy of the deployments of the other environments in the Audit Log. Each minute it asks each of them for the
+ * deployments that changed since the last read, and stores them. Nothing happens if no other environment is set.
  *
  * <p>The pages go from the oldest change to the newest, and the place where the last page ended is stored with the page.
  * A read that fails half way, or that is cut off after {@link #MAX_PAGES}, goes on from there at the next turn. A read
  * starts {@link #OVERLAP} before that place, because a deployment is committed a little after the time it carries. What
  * is read twice is written once. Several copies of the webservice may read at the same time for the same reason.
  *
- * <p>A Logos that cannot be reached leaves its earlier copy as it is and shows the reason in the Audit Log. One Logos
- * that fails does not hold up the next.
+ * <p>An environment that cannot be reached leaves its earlier copy as it is and shows the reason in the Audit Log. One
+ * environment that fails does not hold up the next.
  */
 @Component
 public class PeerDeploymentSync {
@@ -60,17 +60,17 @@ public class PeerDeploymentSync {
         }
     }
 
-    /** Reads one Logos. It does not throw: what went wrong is stored for the Audit Log. */
+    /** Reads one environment. It does not throw: what went wrong is stored for the Audit Log. */
     void sync(AuditPeers.Peer peer) {
         Instant started = clock.instant();
         try {
             readNewDeployments(peer);
             store.recordSuccess(peer.label(), started);
         } catch (PeerDeploymentClient.PeerException e) {
-            log.warn("The Audit Log could not read the Logos {}: {}", peer.label(), e.getMessage());
+            log.warn("The Audit Log could not read the environment at {}: {}", peer.label(), e.getMessage());
             fail(peer, started, e.getMessage());
         } catch (RuntimeException e) {
-            log.warn("The Audit Log could not keep the deployments of the Logos {}", peer.label(), e);
+            log.warn("The Audit Log could not keep the deployments of the environment at {}", peer.label(), e);
             fail(peer, started, "The deployments could not be kept.");
         }
     }
@@ -87,8 +87,8 @@ public class PeerDeploymentSync {
                 PeerDeployment.parse(node, now).ifPresent(valid::add);
             }
             if (valid.size() < answer.deployments().size()) {
-                log.warn("The Logos {} sent {} deployment(s) that are not valid. They are left out.", peer.label(),
-                    answer.deployments().size() - valid.size());
+                log.warn("The environment at {} sent {} deployment(s) that are not valid. They are left out.",
+                    peer.label(), answer.deployments().size() - valid.size());
             }
             // The pages go from the oldest change to the newest, so the newest change of a page marks how far the copy is.
             Instant newest = valid.stream().map(PeerDeployment::lastActivityAt).max(Instant::compareTo).orElse(null);
@@ -104,7 +104,7 @@ public class PeerDeploymentSync {
         try {
             store.recordFailure(peer.label(), at, error);
         } catch (RuntimeException e) {
-            log.warn("The Audit Log could not store the state of the Logos {}", peer.label(), e);
+            log.warn("The Audit Log could not store the state of the environment at {}", peer.label(), e);
         }
     }
 }

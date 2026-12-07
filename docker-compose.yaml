@@ -502,21 +502,22 @@ services:
       # The address of this Logos, the one that Traefik serves it under. Each deployment records it, so that the Audit
       # Log says where it ran.
       LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
-      # The Audit Log can list the deployments of other Logos, such as Dev and Test on Prod. Both are off while the
-      # values are empty. LOGOS_AUDIT_PEER_TOKEN lets another Logos read the deployments of this one: set it on Dev
-      # and Test, and use the same value as the token on the Logos that reads them. LOGOS_AUDIT_PEER_<n>_URL is the
-      # address of the management API of another Logos (https, with /api, such as https://logos-dev.example.org/api)
-      # and LOGOS_AUDIT_PEER_<n>_TOKEN is its token. A token has at least 24 characters. See
-      # docs/deployment.md#audit-log-of-other-logos.
+      # The Audit Log can list the deployments of other environments, such as Dev and Test on Prod. Both are off while
+      # the values are empty. LOGOS_AUDIT_PEER_TOKEN lets another environment read the deployments of this one: set it
+      # on Dev and Test, and use the same value as the token on the environment that reads them.
+      # LOGOS_AUDIT_PEER_<n>_URL is the address of the management API of another environment (https, with /api, such as
+      # https://logos-dev.example.org/api) and LOGOS_AUDIT_PEER_<n>_TOKEN is its token. A token has at least 24
+      # characters. The names only change what the Audit Log shows: LOGOS_ENVIRONMENT_NAME names this environment (such
+      # as Prod) and LOGOS_AUDIT_PEER_<n>_NAME another one (such as Dev). Without a name the log shows the host name.
+      # There are two slots. See docs/deployment.md#audit-log-of-other-environments, also to add a slot.
+      LOGOS_ENVIRONMENT_NAME: "${LOGOS_ENVIRONMENT_NAME:-}"
       LOGOS_AUDIT_PEER_TOKEN: "${LOGOS_AUDIT_PEER_TOKEN:-}"
+      LOGOS_AUDIT_PEER_1_NAME: "${LOGOS_AUDIT_PEER_1_NAME:-}"
       LOGOS_AUDIT_PEER_1_URL: "${LOGOS_AUDIT_PEER_1_URL:-}"
       LOGOS_AUDIT_PEER_1_TOKEN: "${LOGOS_AUDIT_PEER_1_TOKEN:-}"
+      LOGOS_AUDIT_PEER_2_NAME: "${LOGOS_AUDIT_PEER_2_NAME:-}"
       LOGOS_AUDIT_PEER_2_URL: "${LOGOS_AUDIT_PEER_2_URL:-}"
       LOGOS_AUDIT_PEER_2_TOKEN: "${LOGOS_AUDIT_PEER_2_TOKEN:-}"
-      LOGOS_AUDIT_PEER_3_URL: "${LOGOS_AUDIT_PEER_3_URL:-}"
-      LOGOS_AUDIT_PEER_3_TOKEN: "${LOGOS_AUDIT_PEER_3_TOKEN:-}"
-      LOGOS_AUDIT_PEER_4_URL: "${LOGOS_AUDIT_PEER_4_URL:-}"
-      LOGOS_AUDIT_PEER_4_TOKEN: "${LOGOS_AUDIT_PEER_4_TOKEN:-}"
       # Origins the webservice accepts browser requests from. Browsers attach an
       # Origin header to POST requests and WebSocket handshakes even when the UI
       # and API share an origin, so the Spring CorsFilter rejects every POST/WS

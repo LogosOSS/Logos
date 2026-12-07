@@ -10,7 +10,7 @@
          `environment` is the host name of the Logos that started the plan (LOGOS_DOMAIN). A Logos deploys only itself,
          so the plans of one Logos carry one value; it lets a copy of the history say where it comes from. Plans from
          before this changelog have none. -->
-    <changeSet id="130-deployment-plan-environment" author="logos">
+    <changeSet id="133-deployment-plan-environment" author="logos">
         <sql>ALTER TABLE deployment_plans ADD COLUMN IF NOT EXISTS environment VARCHAR(255) NULL;</sql>
         <rollback>
             <sql>ALTER TABLE deployment_plans DROP COLUMN IF EXISTS environment;</sql>
@@ -25,7 +25,7 @@
          read of that column compares it with the id of a deployer that exists.
 
          The constraints are found by what they connect, not by name. -->
-    <changeSet id="130-deployment-history-keeps-its-rows" author="logos">
+    <changeSet id="133-deployment-history-keeps-its-rows" author="logos">
         <sql splitStatements="false"><![CDATA[
             DO $$
             DECLARE

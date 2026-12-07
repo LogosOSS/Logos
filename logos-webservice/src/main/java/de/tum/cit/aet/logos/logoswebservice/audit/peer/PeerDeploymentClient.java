@@ -25,10 +25,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * Asks another Logos for its deployments. The token goes only to the address that was set for that Logos: redirects are
- * not followed, and an address without https is refused before it gets here ({@link AuditPeers}). An answer is read to a
- * fixed size, so a Logos that sends too much cannot fill the memory of this one. Every failure is a {@link PeerException}
- * with a short text that is safe to show: it names no address and no token.
+ * Asks another environment for its deployments. The token goes only to the address that was set for that environment:
+ * redirects are not followed, and an address without https is refused before it gets here ({@link AuditPeers}). An
+ * answer is read to a fixed size, so an environment that sends too much cannot fill the memory of this one. Every
+ * failure is a {@link PeerException} with a short text that is safe to show: it names no address and no token.
  */
 @Component
 public class PeerDeploymentClient {
@@ -37,7 +37,7 @@ public class PeerDeploymentClient {
     private static final Pattern CURSOR = Pattern.compile("[0-9]{1,18}_[0-9a-f-]{36}");
     private static final String INVALID = "The answer was not valid.";
 
-    /** The other Logos could not be read. The message says why, in words for the Audit Log. */
+    /** The other environment could not be read. The message says why, in words for the Audit Log. */
     public static final class PeerException extends RuntimeException {
 
         PeerException(String message) {
@@ -49,7 +49,7 @@ public class PeerDeploymentClient {
         }
     }
 
-    /** One page of the feed, as the other Logos sent it. Nothing in it is checked yet. */
+    /** One page of the feed, as the other environment sent it. Nothing in it is checked yet. */
     public record Page(List<JsonNode> deployments, String nextCursor) {
     }
 
@@ -107,7 +107,7 @@ public class PeerDeploymentClient {
         } catch (PeerException e) {
             throw e;
         } catch (RestClientException e) {
-            throw new PeerException("No answer from the other Logos.", e);
+            throw new PeerException("No answer from the other environment.", e);
         }
         return read(body, limit);
     }
@@ -148,13 +148,13 @@ public class PeerDeploymentClient {
 
     private static String describe(int status) {
         if (status == 401 || status == 403) {
-            return "The other Logos refused the token (" + status + ").";
+            return "The other environment refused the token (" + status + ").";
         }
         if (status == 404) {
-            return "The other Logos has no audit feed (404).";
+            return "The other environment has no audit feed (404).";
         }
         return status >= 500
-            ? "The other Logos failed (" + status + ")."
-            : "The other Logos answered " + status + ".";
+            ? "The other environment failed (" + status + ")."
+            : "The other environment answered " + status + ".";
     }
 }

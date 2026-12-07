@@ -49,13 +49,13 @@ describe('AuditLogService', () => {
     http.verify();
   });
 
-  it('reads the other Logos that this one keeps a copy of, and how the last read of each went', async () => {
+  it('reads the name of this environment, the other environments that it keeps a copy of, and how each read went', async () => {
     TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
     const http = TestBed.inject(HttpTestingController);
     const promise = TestBed.inject(AuditLogService).sources();
     const request = http.expectOne('/api/admin/audit-events/sources');
     expect(request.request.method).toBe('GET');
-    const answer = { peers: [{ id: 'logos-dev.example.org', configured: true,
+    const answer = { name: 'Prod', peers: [{ id: 'logos-dev.example.org', name: 'Dev', configured: true,
       last_attempt_at: '2026-12-03T09:10:00Z', last_success_at: '2026-12-03T09:10:00Z', last_error: null }] };
     request.flush(answer);
     expect(await promise).toEqual(answer);

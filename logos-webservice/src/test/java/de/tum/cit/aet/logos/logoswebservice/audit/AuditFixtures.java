@@ -49,7 +49,7 @@ public final class AuditFixtures {
         jdbc.update("UPDATE deployment_plans SET abandoned_by = ? WHERE id = ?", who, plan);
     }
 
-    /** The copy of a deployment of another Logos, which has the outcome of a plan that succeeded or is running. */
+    /** The copy of a deployment of another environment, with the outcome of a plan that succeeded or is running. */
     public static long peerDeployment(JdbcTemplate jdbc, String peer, long number, String tag, String status, String initiator,
                                Instant at, Instant finishedAt) {
         return jdbc.queryForObject("""
@@ -60,7 +60,7 @@ public final class AuditFixtures {
             finishedAt == null ? null : Timestamp.from(finishedAt));
     }
 
-    /** What was read from a Logos the last time. */
+    /** What was read from an environment the last time. */
     public static void syncState(JdbcTemplate jdbc, String peer, Instant attempt, Instant success, String error) {
         jdbc.update("""
             INSERT INTO peer_sync_state (peer, last_attempt_at, last_success_at, last_error)

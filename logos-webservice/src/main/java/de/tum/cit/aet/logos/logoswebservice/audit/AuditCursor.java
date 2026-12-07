@@ -6,14 +6,14 @@ import java.util.regex.Pattern;
 
 /**
  * The place after which the next page of the Audit Log goes on. The log is ordered by time, newest first; entries of the
- * same time go permission changes first, then deployments of this Logos, then copies of the deployments of other Logos,
- * and the higher id first. The cursor is the position of the last entry of a page:
+ * same time go permission changes first, then deployments of this environment, then copies of the deployments of other
+ * environments, and the higher id first. The cursor is the position of the last entry of a page:
  * {@code <microseconds since the epoch>-<rank of the kind>-<id>}. A client hands it back as it got it.
  *
  * @param at   when the entry happened, to the microsecond, which is what the database keeps
- * @param rank 0 for a permission change, 1 for a deployment of this Logos, 2 for a copy of the deployment of another
- *             Logos: the order of the kinds among entries of the same time
- * @param id   the id of a permission change or of a copy, or the number of a deployment of this Logos
+ * @param rank 0 for a permission change, 1 for a deployment of this environment, 2 for a copy of the deployment of
+ *             another environment: the order of the kinds among entries of the same time
+ * @param id   the id of a permission change or of a copy, or the number of a deployment of this environment
  */
 public record AuditCursor(Instant at, int rank, long id) {
 

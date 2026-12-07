@@ -12,11 +12,11 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The copy of the deployments of other Logos, and how far each of them was read.
+ * The copy of the deployments of other environments, and how far each of them was read.
  *
  * <p>What a deployment records at its start (number, tag, initiator, time) is written once; a later read of the same
- * deployment cannot change it. The outcome follows the other Logos, because it can change there after the plan was
- * closed: a deployer that reports late turns a plan that timed out into one that succeeded.
+ * deployment cannot change it. The outcome follows the other environment, because it can change there after the plan
+ * was closed: a deployer that reports late turns a plan that timed out into one that succeeded.
  */
 @Component
 public class PeerDeploymentStore {
@@ -35,7 +35,7 @@ public class PeerDeploymentStore {
             finished_at = EXCLUDED.finished_at
         """;
 
-    /** The watermark only moves forward, also if two copies of the webservice read the same Logos at once. */
+    /** The watermark only moves forward, also if two copies of the webservice read the same environment at once. */
     private static final String ADVANCE = """
         INSERT INTO peer_sync_state (peer, watermark)
         VALUES (:peer, :watermark)
@@ -56,9 +56,9 @@ public class PeerDeploymentStore {
         """;
 
     /**
-     * How a Logos was read the last time.
+     * How an environment was read the last time.
      *
-     * @param watermark     the newest activity of the other Logos that is in the copy
+     * @param watermark     the newest activity of the other environment that is in the copy
      * @param lastAttemptAt when the last read started
      * @param lastSuccessAt when a read last ended without an error
      * @param lastError     why the last read failed, or null if it went through
@@ -107,7 +107,7 @@ public class PeerDeploymentStore {
             .addValue("error", error.length() <= 200 ? error : error.substring(0, 200)));
     }
 
-    /** Every Logos that was read, also one that was taken out of the settings since. */
+    /** Every environment that was read, also one that was taken out of the settings since. */
     public List<SyncState> states() {
         return jdbc.query("""
             SELECT peer, watermark, last_attempt_at, last_success_at, last_error

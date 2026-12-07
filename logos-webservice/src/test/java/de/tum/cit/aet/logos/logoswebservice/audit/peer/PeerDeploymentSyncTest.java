@@ -46,9 +46,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures;
 
 /**
- * The copy of the deployments of another Logos, against a small server on this machine that answers as the other Logos
- * would. The settings of the application have no other Logos, so the scheduled read never runs here; each test reads by
- * hand, at a time that it sets.
+ * The copy of the deployments of another environment, against a small server on this machine that answers as the other
+ * environment would. The settings of the application have no other environment, so the scheduled read never runs here;
+ * each test reads by hand, at a time that it sets.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -93,7 +93,7 @@ class PeerDeploymentSyncTest {
     private PeerDeploymentSync sync;
 
     @BeforeEach
-    void startTheOtherLogos() throws IOException {
+    void startTheOtherEnvironment() throws IOException {
         AuditFixtures.clearDeployments(jdbc);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
@@ -119,11 +119,11 @@ class PeerDeploymentSyncTest {
     }
 
     @AfterEach
-    void stopTheOtherLogos() {
+    void stopTheOtherEnvironment() {
         try {
             server.stop(0);
         } catch (RuntimeException alreadyStopped) {
-            // A test that took the other Logos down has stopped it.
+            // A test that took the other environment down has stopped it.
         }
         AuditFixtures.clearDeployments(jdbc);
     }
@@ -179,7 +179,7 @@ class PeerDeploymentSyncTest {
         script = target -> Reply.ok(page(null, entry(id, 7, "running", "Casey Test", T1, null, T1)));
         readAt(NOW);
 
-        // The other Logos now says something else about who started it, when and with what.
+        // The other environment now says something else about who started it, when and with what.
         ObjectNode rewritten = entry(id, 99, "succeeded", "Someone Else", T0, T2, T2);
         rewritten.put("tag", "1.0.2");
         script = target -> Reply.ok(page(null, rewritten));
@@ -190,7 +190,7 @@ class PeerDeploymentSyncTest {
         assertThat(row.get("initiator")).isEqualTo("Casey Test");
         assertThat(row.get("tag")).isEqualTo(SHA);
         assertThat(instant(row, "created_at")).isEqualTo(T1);
-        // The outcome follows the other Logos.
+        // The outcome follows the other environment.
         assertThat(row.get("status")).isEqualTo("succeeded");
         assertThat(instant(row, "finished_at")).isEqualTo(T2);
     }
@@ -218,7 +218,7 @@ class PeerDeploymentSyncTest {
     // ------------------------------------------------------------------ what is not trusted
 
     @Test
-    void timesInTheFutureAreCutToTheTimeOfThisLogos() {
+    void timesInTheFutureAreCutToTheTimeOfThisEnvironment() {
         Instant future = NOW.plusSeconds(365L * 24 * 3600);
         script = target -> Reply.ok(page(null, entry(UUID.randomUUID(), 1, "succeeded", "Casey Test", future, future,
             future)));
@@ -255,7 +255,7 @@ class PeerDeploymentSyncTest {
         readAt(NOW);
 
         assertThat(requests).hasSize(1).noneMatch(request -> request.startsWith("/elsewhere"));
-        assertThat(state().lastError()).isEqualTo("The other Logos answered 302.");
+        assertThat(state().lastError()).isEqualTo("The other environment answered 302.");
     }
 
     @Test
@@ -298,14 +298,14 @@ class PeerDeploymentSyncTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "401|The other Logos refused the token (401).",
-        "403|The other Logos refused the token (403).",
-        "404|The other Logos has no audit feed (404).",
-        "429|The other Logos answered 429.",
-        "500|The other Logos failed (500).",
-        "503|The other Logos failed (503).",
-        "302|The other Logos answered 302."})
-    void aLogosThatAnswersWithAnErrorKeepsItsCopyAndShowsWhy(int status, String message) {
+        "401|The other environment refused the token (401).",
+        "403|The other environment refused the token (403).",
+        "404|The other environment has no audit feed (404).",
+        "429|The other environment answered 429.",
+        "500|The other environment failed (500).",
+        "503|The other environment failed (503).",
+        "302|The other environment answered 302."})
+    void anEnvironmentThatAnswersWithAnErrorKeepsItsCopyAndShowsWhy(int status, String message) {
         script = target -> Reply.ok(page(null, entry(UUID.randomUUID(), 1, "succeeded", "Casey Test", T0, T0, T0)));
         readAt(NOW);
 
@@ -327,7 +327,7 @@ class PeerDeploymentSyncTest {
     }
 
     @Test
-    void aLogosThatIsDownKeepsItsCopyAndShowsWhy() {
+    void anEnvironmentThatIsDownKeepsItsCopyAndShowsWhy() {
         script = target -> Reply.ok(page(null, entry(UUID.randomUUID(), 1, "succeeded", "Casey Test", T0, T0, T0)));
         readAt(NOW);
         server.stop(0);
@@ -335,7 +335,7 @@ class PeerDeploymentSyncTest {
         readAt(NOW.plusSeconds(60));
 
         assertThat(copies()).isEqualTo(1);
-        assertThat(state().lastError()).isEqualTo("No answer from the other Logos.").doesNotContain(TOKEN);
+        assertThat(state().lastError()).isEqualTo("No answer from the other environment.").doesNotContain(TOKEN);
         assertThat(state().lastSuccessAt()).isEqualTo(NOW);
     }
 
@@ -351,7 +351,7 @@ class PeerDeploymentSyncTest {
 
         assertThat(copies()).isEqualTo(2);
         assertThat(state().watermark()).isEqualTo(T1);
-        assertThat(state().lastError()).isEqualTo("The other Logos failed (500).");
+        assertThat(state().lastError()).isEqualTo("The other environment failed (500).");
         requests.clear();
         ObjectNode third = entry(UUID.randomUUID(), 3, "succeeded", "Casey Test", T2, T2, T2);
         script = target -> Reply.ok(page(null, third));
@@ -365,7 +365,7 @@ class PeerDeploymentSyncTest {
     }
 
     @Test
-    void aLogosThatNeverEndsItsPagesIsCutOff() {
+    void anEnvironmentThatNeverEndsItsPagesIsCutOff() {
         String next = new AuditFeed.Cursor(T0, UUID.randomUUID()).encode();
         script = target -> Reply.ok(page(next));
 
@@ -376,7 +376,7 @@ class PeerDeploymentSyncTest {
     }
 
     @Test
-    void aLogosThatFailsDoesNotHoldUpTheNext() {
+    void anEnvironmentThatFailsDoesNotHoldUpTheNext() {
         script = target -> Reply.ok(page(null, entry(UUID.randomUUID(), 1, "succeeded", "Casey Test", T0, T0, T0)));
         // Nothing listens at port 1 of this machine.
         AuditPeers both = peersOf("http://127.0.0.1:1/api", url());
@@ -388,12 +388,12 @@ class PeerDeploymentSyncTest {
         assertThat(copies()).isEqualTo(1);
         assertThat(store.states()).extracting(PeerDeploymentStore.SyncState::peer, PeerDeploymentStore.SyncState::lastError)
             .containsExactlyInAnyOrder(
-                tuple("127.0.0.1:1", "No answer from the other Logos."),
+                tuple("127.0.0.1:1", "No answer from the other environment."),
                 tuple(peer.label(), null));
     }
 
     @Test
-    void withoutAnotherLogosNothingIsAskedAndNothingIsKept() {
+    void withoutAnotherEnvironmentNothingIsAskedAndNothingIsKept() {
         PeerDeploymentSync alone = new PeerDeploymentSync(peersOf(), new PeerDeploymentClient(json), store);
 
         alone.run();
@@ -415,8 +415,8 @@ class PeerDeploymentSyncTest {
 
     private static AuditPeers peersOf(String... urls) {
         List<AuditPeerProperties.Peer> peers = Arrays.stream(urls)
-            .map(url -> new AuditPeerProperties.Peer(url, TOKEN)).toList();
-        return new AuditPeers(new AuditPeerProperties("", peers));
+            .map(url -> new AuditPeerProperties.Peer(url, TOKEN, null)).toList();
+        return new AuditPeers(new AuditPeerProperties("", peers, null));
     }
 
     private ObjectNode entry(UUID id, long number, String status, String initiator, Instant created, Instant finished,

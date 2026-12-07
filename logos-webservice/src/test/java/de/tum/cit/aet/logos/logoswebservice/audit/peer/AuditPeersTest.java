@@ -1,6 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.audit.peer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 import java.util.Arrays;
 import java.util.List;
@@ -14,7 +15,7 @@ class AuditPeersTest {
     private static final String TOKEN = "t".repeat(32);
 
     @Test
-    void aLogosWithoutATokenServesNothing() {
+    void anEnvironmentWithoutATokenServesNothing() {
         AuditPeers peers = peers("");
 
         assertThat(peers.feedEnabled()).isFalse();
@@ -35,7 +36,7 @@ class AuditPeersTest {
     }
 
     @Test
-    void onlyTheTokenOfThisLogosIsAccepted() {
+    void onlyTheTokenOfThisEnvironmentIsAccepted() {
         AuditPeers peers = peers(TOKEN);
 
         assertThat(peers.feedEnabled()).isTrue();
@@ -46,7 +47,7 @@ class AuditPeersTest {
     }
 
     @Test
-    void anAddressGivesTheNameThatThisLogosShowsAndTheAddressOfItsWebApplication() {
+    void anAddressGivesTheHostNameAndTheAddressOfItsWebApplication() {
         AuditPeers peers = peers("", peer("https://Logos-Dev.example.org:8443/api/"),
             peer("https://logos-test.example.org"), peer("http://localhost:8080/api"), peer("http://127.0.0.1:9000/api"),
             peer("http://[::1]:9001"));
@@ -84,15 +85,17 @@ class AuditPeersTest {
     }
 
     @Test
-    void aTokenThatIsTooShortLeavesTheLogosOut() {
-        AuditPeerProperties.Peer weak = new AuditPeerProperties.Peer("https://logos-dev.example.org/api", "short");
-        AuditPeerProperties.Peer none = new AuditPeerProperties.Peer("https://logos-test.example.org/api", null);
+    void aTokenThatIsTooShortLeavesTheEnvironmentOut() {
+        AuditPeerProperties.Peer weak =
+            new AuditPeerProperties.Peer("https://logos-dev.example.org/api", "short", "Dev");
+        AuditPeerProperties.Peer none =
+            new AuditPeerProperties.Peer("https://logos-test.example.org/api", null, "Test");
 
         assertThat(peers("", weak, none).peers()).isEmpty();
     }
 
     @Test
-    void aLogosIsReadOnceAndTheNameOfThisLogosIsReserved() {
+    void anEnvironmentIsReadOnceAndTheSourceOfThisEnvironmentIsReserved() {
         AuditPeers peers = peers("", peer("https://logos-dev.example.org/api"), peer("https://logos-dev.example.org/other"),
             peer("https://local/api"));
 
@@ -101,9 +104,43 @@ class AuditPeersTest {
     }
 
     @Test
+    void theNamesAreThoseOfTheSettingsAndTheFirstEnvironmentKeepsAName() {
+        AuditPeers peers = new AuditPeers(new AuditPeerProperties("", List.of(
+            named("https://logos-dev.example.org/api", " Dev "),
+            named("https://logos-test.example.org/api", "prod"),
+            named("https://logos-qa.example.org/api", "Test"),
+            named("https://logos-old.example.org/api", "TEST"),
+            peer("https://logos-new.example.org/api")), "Prod"));
+
+        assertThat(peers.name()).isEqualTo("Prod");
+        // Two environments with one name, in any case, would show the deployments of one under the name of the other:
+        // a later one is shown by its host name.
+        assertThat(peers.peers()).extracting(AuditPeers.Peer::label, AuditPeers.Peer::name).containsExactly(
+            tuple("logos-dev.example.org", "Dev"),
+            tuple("logos-test.example.org", null),
+            tuple("logos-qa.example.org", "Test"),
+            tuple("logos-old.example.org", null),
+            tuple("logos-new.example.org", null));
+    }
+
+    @Test
+    void aNameThatIsTooLongOrHoldsAControlCharacterIsNoName() {
+        String longest = "x".repeat(AuditPeers.MAX_NAME_LENGTH);
+        for (String wrong : new String[] {longest + "x", "Dev\nProd", "Dev\u0007", "   "}) {
+            AuditPeers peers = new AuditPeers(
+                new AuditPeerProperties("", List.of(named("https://logos-dev.example.org/api", wrong)), wrong));
+
+            assertThat(peers.name()).as("name %s", wrong).isNull();
+            assertThat(peers.peers().get(0).name()).as("name %s", wrong).isNull();
+        }
+        assertThat(new AuditPeers(new AuditPeerProperties("", List.of(), longest)).name()).isEqualTo(longest);
+    }
+
+    @Test
     void aTokenNeverReachesAStringThatIsLogged() {
         AuditPeers peers = peers(TOKEN, peer("https://logos-dev.example.org/api"));
-        AuditPeerProperties properties = new AuditPeerProperties(TOKEN, List.of(peer("https://logos-dev.example.org/api")));
+        AuditPeerProperties properties =
+            new AuditPeerProperties(TOKEN, List.of(peer("https://logos-dev.example.org/api")), "Prod");
 
         assertThat(peers.peers().get(0).toString()).doesNotContain(TOKEN).contains("logos-dev.example.org");
         assertThat(properties.toString()).doesNotContain(TOKEN).contains("logos-dev.example.org");
@@ -111,10 +148,14 @@ class AuditPeersTest {
     }
 
     private static AuditPeerProperties.Peer peer(String url) {
-        return new AuditPeerProperties.Peer(url, TOKEN);
+        return new AuditPeerProperties.Peer(url, TOKEN, null);
+    }
+
+    private static AuditPeerProperties.Peer named(String url, String name) {
+        return new AuditPeerProperties.Peer(url, TOKEN, name);
     }
 
     private static AuditPeers peers(String served, AuditPeerProperties.Peer... peers) {
-        return new AuditPeers(new AuditPeerProperties(served, Arrays.asList(peers)));
+        return new AuditPeers(new AuditPeerProperties(served, Arrays.asList(peers), null));
     }
 }

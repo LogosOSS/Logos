@@ -26,9 +26,9 @@ public class SchedulingConfig {
     }
 
     /**
-     * Dedicated single-thread scheduler for the copy of the deployments of other Logos into the Audit Log. A read waits
-     * on the network, up to its time limit for each page, so it must not hold the shared scheduling thread. One thread
-     * also guarantees that at most one read is in flight.
+     * Dedicated single-thread scheduler for the copy of the deployments of other environments into the Audit Log. A
+     * read waits on the network, up to its time limit for each page, so it must not hold the shared scheduling thread.
+     * One thread also guarantees that at most one read is in flight.
      */
     @Bean(defaultCandidate = false, destroyMethod = "shutdown")
     public ThreadPoolTaskScheduler auditPeerScheduler() {

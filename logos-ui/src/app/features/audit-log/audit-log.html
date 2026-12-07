@@ -20,20 +20,20 @@
     @if (sources().length > 0) {
       <div class="type-tabs source-tabs" role="group" aria-label="Source">
         <button type="button" class="type-chip" [attr.aria-pressed]="draft.source === ''"
-          (click)="setSource('')">All Logos</button>
+          (click)="setSource('')">All environments</button>
         <button type="button" class="type-chip" [attr.aria-pressed]="draft.source === localSource"
-          (click)="setSource(localSource)">This Logos</button>
+          (click)="setSource(localSource)">{{ environmentName() || 'This environment' }}</button>
         @for (peer of sources(); track peer.id) {
           <button type="button" class="type-chip" [attr.aria-pressed]="draft.source === peer.id"
-            (click)="setSource(peer.id)">{{ peer.id }}</button>
+            (click)="setSource(peer.id)">{{ peer.name || peer.id }}</button>
         }
       </div>
     }
     <p class="filter-hint">
       @if (draft.type === 'deployment') {
         Team, key, model and provider IDs filter permission changes, so they are off for deployments.
-      } @else if (otherLogos()) {
-        Another Logos has no permission changes in this log, so the ID filters are off.
+      } @else if (otherEnvironment()) {
+        Another environment has no permission changes in this log, so the ID filters are off.
       } @else {
         Enter an ID or select a name in the log to filter permission changes. Deleted teams and keys remain in the history.
       }
@@ -118,7 +118,7 @@
           <div role="cell" data-label="When / event">
             @if (run.link) {
               <a class="action-badge deployment" [href]="run.link" target="_blank" rel="noopener noreferrer"
-                [attr.aria-label]="'Open deployment #' + run.number + ' on ' + event.source + ' in a new tab'">
+                [attr.aria-label]="'Open deployment #' + run.number + ' of ' + (run.environment_name || event.source) + ' in a new tab'">
                 <i class="pi pi-box" aria-hidden="true"></i> Deployment #{{ run.number }}
                 <i class="pi pi-external-link" aria-hidden="true"></i>
               </a>
@@ -135,8 +135,11 @@
             <time [attr.datetime]="event.occurred_at">{{ event.occurred_at | date:'mediumDate' }}<br />{{ event.occurred_at | date:'HH:mm:ss' }}</time>
           </div>
           <div role="cell" data-label="Where">
-            @if (run.environment) {
-              <span class="host">{{ run.environment }}</span>
+            @if (run.environment_name) {
+              <span class="environment">{{ run.environment_name }}</span>
+              @if (run.environment) { <span class="meta">{{ run.environment }}</span> }
+            } @else if (run.environment) {
+              <span class="environment">{{ run.environment }}</span>
             } @else { <span class="meta not-recorded">Not recorded</span> }
           </div>
           <div role="cell" data-label="What">
@@ -148,7 +151,7 @@
           </div>
           <div role="cell" data-label="Cause / outcome">
             <div class="outcome">
-              <app-status-pill [tone]="planTone(run.status)" [label]="planLabel[run.status]" />
+              <app-status-pill [tone]="outcomeTone(run.status)" [label]="outcomeLabel[run.status]" />
               @if (run.abandoned_by) { <span class="outcome-line">Abandoned by {{ run.abandoned_by }}</span> }
               @if (outcomeLine(run); as line) { <span class="outcome-line">{{ line }}</span> }
               @if (run.failure_message) {
@@ -169,12 +172,13 @@
   </nav>
   @if (sources().length > 0) {
     <section class="peer-status" aria-labelledby="peer-status-heading">
-      <h2 id="peer-status-heading">Other Logos</h2>
+      <h2 id="peer-status-heading">Other environments</h2>
       <ul>
         @for (peer of sources(); track peer.id) {
           <li>
-            <span class="host">{{ peer.id }}</span>
+            <span class="environment">{{ peer.name || peer.id }}</span>
             <span class="meta">
+              @if (peer.name) { {{ peer.id }} · }
               @if (peer.last_success_at) { Last read {{ peer.last_success_at | date:'MMM d, y, HH:mm:ss' }} } @else { Not read yet }
               @if (!peer.configured) { · No longer set }
             </span>
@@ -191,10 +195,11 @@
     </section>
   }
   <p class="history-note">
-    Names of teams, keys, models and providers are recorded at the time of each change. Deployments of this Logos are
-    listed when an admin starts them on the Deployments page.
+    Names of teams, keys, models and providers are recorded at the time of each change. Deployments of this environment
+    are listed when an admin starts them on the Deployments page.
     @if (sources().length > 0) {
-      Deployments of other Logos are copies that this Logos reads every minute. The page of a deployment opens on that Logos.
+      Deployments of other environments are copies that this environment reads every minute. The page of a deployment
+      opens in that environment.
     }
   </p>
 </section>

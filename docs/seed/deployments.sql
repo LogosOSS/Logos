@@ -13,9 +13,10 @@
 -- The deployment that runs (#143) is not here. capture-screenshots.cjs adds it with deployments-running.sql for one
 -- shot and removes it again, because a running deployment switches the button Deploy off.
 --
--- The seed also keeps the copies that this Logos holds of the deployments of two other Logos (Dev and Test), and the
--- state of the reads, for the Audit Log. docker-compose.screenshots.yaml names both other Logos in the settings of the
--- web service and sets the reads to never run, so the state below stays as it is here.
+-- The seed also keeps the copies that this environment holds of the deployments of two other environments (Dev and
+-- Test), and the state of the reads, for the Audit Log. docker-compose.screenshots.yaml names this environment and both
+-- other environments in the settings of the web service and sets the reads to never run, so the state below stays as
+-- it is here.
 BEGIN;
 
 DO $$
@@ -218,10 +219,11 @@ END $$;
 -- The next deployment gets the number after the last one.
 SELECT setval('deployment_plan_number_seq', 142);
 
--- The deployments of Dev and Test, as this Logos keeps them. The names are the host names of the addresses in the
--- settings LOGOS_AUDIT_PEER_1_URL and LOGOS_AUDIT_PEER_2_URL of the screenshots stack. The numbers are those of the
--- other Logos, so they do not follow the numbers above. A copy has no steps: only the outcome and the first line of
--- what the failed deployer said.
+-- The deployments of Dev and Test, as this environment keeps them. A copy is kept under the host name of the address
+-- in the settings LOGOS_AUDIT_PEER_1_URL and LOGOS_AUDIT_PEER_2_URL of the screenshots stack; the names Dev and Test
+-- that the page shows come from LOGOS_AUDIT_PEER_1_NAME and LOGOS_AUDIT_PEER_2_NAME there. The numbers are those of
+-- the other environments, so they do not follow the numbers above. A copy has no steps: only the outcome and the
+-- first line of what the failed deployer said.
 DELETE FROM peer_deployments WHERE peer IN ('logos-dev.example.org', 'logos-test.example.org');
 DELETE FROM peer_sync_state WHERE peer IN ('logos-dev.example.org', 'logos-test.example.org');
 
@@ -254,6 +256,6 @@ INSERT INTO peer_sync_state (peer, watermark, last_attempt_at, last_success_at, 
 VALUES ('logos-dev.example.org', now() - interval '1 minute', now() - interval '1 minute',
         now() - interval '1 minute', NULL),
        ('logos-test.example.org', now() - interval '4 hours', now() - interval '1 minute',
-        now() - interval '4 hours', 'The other Logos refused the token (401/403).');
+        now() - interval '4 hours', 'The other environment refused the token (401/403).');
 
 COMMIT;

@@ -5,7 +5,7 @@ import { AuditFilters, AuditPage, AuditSources } from '../../shared/models/audit
 
 /**
  * The Audit Log: the permission changes and the deployments in one history, newest first. The deployments are the ones
- * of this Logos and a copy of the ones of other Logos, if any are set.
+ * of this environment and a copy of the ones of other environments, if any are set.
  */
 @Injectable({ providedIn: 'root' })
 export class AuditLogService {
@@ -21,7 +21,7 @@ export class AuditLogService {
     return firstValueFrom(this.http.get<AuditPage>('/api/admin/audit-events', { params }));
   }
 
-  /** The other Logos that this one keeps a copy of, and how the last read of each went. */
+  /** The name of this environment, the other environments that it keeps a copy of, and how the last read of each went. */
   sources(): Promise<AuditSources> {
     return firstValueFrom(this.http.get<AuditSources>('/api/admin/audit-events/sources'));
   }
