@@ -2,7 +2,7 @@
   "name": "logos-agent-workspace-tools",
   "private": true,
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.332",
-    "playwright": "1.65.1"
+    "@anthropic-ai/claude-code": "2.1.336",
+    "playwright": "1.65.2"
   }
 }
