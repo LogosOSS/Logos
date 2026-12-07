@@ -62,6 +62,7 @@ def test_store_exposes_only_the_runner_operations():
     }
     assert not protected.intersection(worker_rpc.handlers)
     assert "analysis_checkout_key" in worker_rpc.handlers
+    assert "fleet_configuration_key" in worker_rpc.handlers
     assert "reachable_deployments" in worker_rpc.handlers
     assert worker_store.router.routes
 

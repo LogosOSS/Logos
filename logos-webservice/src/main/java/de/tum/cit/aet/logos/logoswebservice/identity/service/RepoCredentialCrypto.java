@@ -1,7 +1,13 @@
 package de.tum.cit.aet.logos.logoswebservice.identity.service;
 
 import java.nio.ByteBuffer;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
@@ -20,13 +26,19 @@ import org.springframework.stereotype.Component;
 /**
  * AES-GCM helpers for deploy-key PEMs stored in {@code team_repository_credentials}.
  *
- * <p>Key material comes from {@code LOGOS_REPO_CREDENTIALS_KEY} (URL-safe or
- * standard Base64 of exactly 32 bytes). A development fallback is only used when
- * {@code LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true} is set explicitly — never by
- * default, including in production.
+ * <p>Key material is resolved in this order:
+ * <ol>
+ *   <li>{@code LOGOS_REPO_CREDENTIALS_KEY} (URL-safe or standard Base64 of exactly 32 bytes),
+ *       an optional override;</li>
+ *   <li>the documented development key, only with {@code LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true};</li>
+ *   <li>the key file {@link #DEFAULT_KEY_FILE}, generated randomly on first use. It lives on a
+ *       volume outside the database, so a database dump alone does not reveal stored deploy
+ *       keys, and logos-agent reads the same file to decrypt them for checkouts.</li>
+ * </ol>
  *
- * <p>When neither is set, the bean still starts so linking public repositories
- * keeps working; only {@link #encrypt} and {@link #decrypt} fail.
+ * <p>When no key can be resolved (the key file cannot be read or created), the bean still
+ * starts so linking public repositories keeps working; only {@link #encrypt} and
+ * {@link #decrypt} fail.
  */
 @Component
 public class RepoCredentialCrypto {
@@ -39,6 +51,8 @@ public class RepoCredentialCrypto {
 
     private static final String ENV_KEY = "LOGOS_REPO_CREDENTIALS_KEY";
     private static final String ENV_DEV_FALLBACK = "LOGOS_REPO_CREDENTIALS_DEV_FALLBACK";
+    /** Generated key, shared with logos-agent through a volume. */
+    static final Path DEFAULT_KEY_FILE = Path.of("/var/lib/logos/repo-credentials/aes.key");
     private static final int KEY_BYTES = 32;
     private static final int IV_BYTES = 12;
     private static final int TAG_BITS = 128;
@@ -49,9 +63,9 @@ public class RepoCredentialCrypto {
     private static final AtomicBoolean DEV_WARNED = new AtomicBoolean(false);
 
     public RepoCredentialCrypto() {
-        this(resolveKey());
+        this(resolveKey(DEFAULT_KEY_FILE));
         if (secretKey == null) {
-            log.warn("{} is unset; storing private repository deploy keys is disabled.", ENV_KEY);
+            log.warn("No repository credential key is available; storing private repository deploy keys is disabled.");
         }
     }
 
@@ -112,9 +126,8 @@ public class RepoCredentialCrypto {
     private void requireKey() {
         if (secretKey == null) {
             throw new IllegalStateException(
-                ENV_KEY + " must be set (Base64 of 32 random bytes) before storing "
-                    + "repository credentials. For local development only, set "
-                    + ENV_DEV_FALLBACK + "=true to use the documented fallback key.");
+                "No repository credential key is available: " + DEFAULT_KEY_FILE
+                    + " could not be read or created and " + ENV_KEY + " is unset.");
         }
     }
 
@@ -134,8 +147,8 @@ public class RepoCredentialCrypto {
         }
     }
 
-    /** Returns {@code null} when no key is configured and the dev fallback is off. */
-    static SecretKey resolveKey() {
+    /** Returns {@code null} only when no override is set and the key file is unusable. */
+    static SecretKey resolveKey(Path keyFile) {
         String env = System.getenv(ENV_KEY);
         if (env != null && !env.isBlank()) {
             byte[] raw;
@@ -153,7 +166,7 @@ public class RepoCredentialCrypto {
         }
         String allowDev = System.getenv(ENV_DEV_FALLBACK);
         if (allowDev == null || !allowDev.equalsIgnoreCase("true")) {
-            return null;
+            return keyFromFile(keyFile);
         }
         if (DEV_WARNED.compareAndSet(false, true)) {
             log.warn(
@@ -168,6 +181,60 @@ public class RepoCredentialCrypto {
         }
         catch (Exception e) {
             throw new IllegalStateException("Failed to derive development credential key", e);
+        }
+    }
+
+    /** The generated key file's key, or {@code null} when it can neither be read nor created. */
+    static SecretKey keyFromFile(Path keyFile) {
+        try {
+            return new SecretKeySpec(loadOrCreateKeyFile(keyFile), "AES");
+        }
+        catch (IOException | RuntimeException e) {
+            log.warn("Cannot read or create repository credential key file {}: {}", keyFile, e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * Reads the Base64 key from {@code keyFile}, generating it first only if the file is missing,
+     * so an existing key stays readable even when its directory does not accept writes.
+     */
+    static byte[] loadOrCreateKeyFile(Path keyFile) throws IOException {
+        String encoded;
+        try {
+            encoded = Files.readString(keyFile, StandardCharsets.US_ASCII);
+        }
+        catch (NoSuchFileException e) {
+            createKeyFileIfAbsent(keyFile);
+            encoded = Files.readString(keyFile, StandardCharsets.US_ASCII);
+        }
+        byte[] raw = Base64.getDecoder().decode(encoded.trim());
+        if (raw.length != KEY_BYTES) {
+            throw new IllegalStateException(keyFile + " must hold Base64 of exactly " + KEY_BYTES + " bytes");
+        }
+        return raw;
+    }
+
+    /**
+     * Writes a random key to a temporary file and hard-links it into place. The link fails when
+     * {@code keyFile} exists, so concurrent replicas settle on the first key written.
+     */
+    static void createKeyFileIfAbsent(Path keyFile) throws IOException {
+        Files.createDirectories(keyFile.getParent());
+        byte[] fresh = new byte[KEY_BYTES];
+        RANDOM.nextBytes(fresh);
+        Path tmp = Files.createTempFile(keyFile.getParent(), ".aes.key", ".tmp",
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        try {
+            Files.writeString(tmp, Base64.getEncoder().encodeToString(fresh) + "\n", StandardCharsets.US_ASCII);
+            Files.createLink(keyFile, tmp);
+            log.info("Generated repository credential key {}", keyFile);
+        }
+        catch (FileAlreadyExistsException e) {
+            log.debug("Repository credential key {} was created concurrently; keeping it", keyFile);
+        }
+        finally {
+            Files.deleteIfExists(tmp);
         }
     }
 }

@@ -21,6 +21,7 @@ from .security_fleet import (
     effective_rating,
     pair_key,
 )
+from .security_fleet_config import configuration_link
 
 CLASS_ORDER = {"critical": 0, "relevant": 1, "clean": 2, "unknown": 3}
 RATING_ORDER = {rating: index for index, rating in enumerate(RATINGS)}
@@ -204,6 +205,7 @@ async def overview() -> dict:
     """The fleet page: class counts, classified hosts, image coverage gaps, recently removed hosts."""
     async with db.sessionmaker()() as conn:
         hosts, pairs, container_rows = await _fleet(conn)
+        configuration = await configuration_link(conn)
         removed = await _rows(
             conn,
             f"""SELECT key, display_name, kind, groups, removed_at FROM security_fleet_hosts
@@ -216,6 +218,10 @@ async def overview() -> dict:
         "hosts": hosts,
         "gaps": _gaps(container_rows),
         "removed": [dict(row) for row in removed],
+        "configuration_repository": (
+            {key: configuration["link"][key] for key in ("repo_slug", "branch")} if configuration["link"] else None
+        ),
+        "configuration_reason": configuration["reason"],
     }
 
 

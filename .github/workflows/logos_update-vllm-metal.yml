@@ -199,22 +199,33 @@ jobs:
             # asset yields an empty list and is reported below.
             names=$(gh api "repos/${repo}/releases/tags/${tag}" --jq '.assets[].name' \
               | { grep -E "$pattern" || true; } | sort)
+            # Messages go to stderr: the caller captures stdout as the wheel name.
             case "$(printf '%s' "$names" | grep -c . || true)" in
               1) printf '%s' "$names" ;;
               0)
-                echo "::error::No ${label} wheel matching /${pattern}/ on ${repo}@${tag}."
+                echo "::error::No ${label} wheel matching /${pattern}/ on ${repo}@${tag}." >&2
                 exit 1
                 ;;
               *)
-                echo "::error::Ambiguous ${label} wheels on ${repo}@${tag}:"
-                printf '%s\n' "$names" | sed 's/^/  /'
+                echo "::error::Ambiguous ${label} wheels on ${repo}@${tag}:" >&2
+                printf '%s\n' "$names" | sed 's/^/  /' >&2
                 exit 1
                 ;;
             esac
           }
 
+          # A release can ship one wheel per supported Python. Upstream's
+          # installer, which install-macos.sh runs without VLLM_METAL_PYTHON,
+          # builds its venv on the default Python of lib.sh and installs the
+          # wheel tagged for exactly that version, so pick the same one.
+          METAL_PYTHON=$(sed -nE 's/.*VLLM_METAL_PYTHON:-(3\.[0-9]+).*/\1/p' "$work/lib.sh" | head -n 1)
+          if [ -z "$METAL_PYTHON" ]; then
+            echo "::error::Could not read the default Python of vllm-metal from scripts/lib.sh at ${TAG}." >&2
+            exit 1
+          fi
+          PY_TAG="cp${METAL_PYTHON/./}"
           METAL_WHEEL=$(pick_release_wheel "$UPSTREAM" "$TAG" \
-            "^vllm_metal-${VERSION//./\\.}-.+-macosx_[0-9]+_[0-9]+_arm64\\.whl$" \
+            "^vllm_metal-${VERSION//./\\.}-${PY_TAG}-${PY_TAG}-macosx_[0-9]+_[0-9]+_arm64\\.whl$" \
             "vllm-metal")
           curl --proto =https -fsSL "https://github.com/${UPSTREAM}/releases/download/${TAG}/${METAL_WHEEL}" -o "$work/$METAL_WHEEL"
 

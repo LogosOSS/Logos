@@ -82,7 +82,22 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # change that adds it, published as a release asset of this repository.
 # requirements.lock carries its SHA-256, and the update workflow replaces it
 # with the first PyPI release that is at least as new.
-ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3/vllm-0.35.0rc1.dev243%2Bgc427d05c3-cp38-abi3-manylinux_2_28_x86_64.whl"
+#
+# The wheel also carries vllm-project/vllm#72026, which runs Qwen4's NVFP4 KV
+# cache on SM 12.0 GPUs through FlashInfer's `cake` backend and so requires
+# flashinfer-python 0.7.6.post1 (see the release notes of the wheel). Before
+# replacing it with a PyPI release, check that the release contains that
+# change, or an NVFP4 KV cache on SM 12.0 fails at startup again.
+ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72026/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72026-cp38-abi3-manylinux_2_28_x86_64.whl"
+# FlashInfer's PyPI wheel leaves out most generated kernel sources of its
+# experimental backends to stay under PyPI's size limit (see
+# flashinfer/experimental/KERNEL_SOURCES_EXCLUDED.txt in the wheel), and its
+# `cake` backend compiles the Qwen4 NVFP4 attention from them at first use.
+# The build copies the sources of that one backend from the source
+# distribution of the same release, verified by SHA-256. Both values must
+# change together with the flashinfer-python pin in requirements.lock.
+ARG FLASHINFER_SDIST_URL="https://files.pythonhosted.org/packages/source/f/flashinfer-python/flashinfer_python-0.7.6.post1.tar.gz"
+ARG FLASHINFER_SDIST_SHA256=17ba456befb092d4a20a23c2ac52a9b11335ab5c024b15476d69c06c20541f79
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.
@@ -151,6 +166,8 @@ WORKDIR /app
 ARG VLLM_PIP_SPEC
 ARG TORCH_INDEX_URL
 ARG NCCL_PIP_SPEC
+ARG FLASHINFER_SDIST_URL
+ARG FLASHINFER_SDIST_SHA256
 
 # Every Python package comes from requirements.lock: exact versions with
 # hashes, resolved from VLLM_PIP_SPEC, requirements.txt and the CUDA compiler
@@ -195,6 +212,25 @@ RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
          fi; \
          uv pip install --no-cache --reinstall --no-deps "$NCCL_PIP_SPEC"; \
        fi \
+    # 5. Kernel sources of FlashInfer's `cake` Qwen4 NVFP4 attention, which
+    #    the PyPI wheel leaves out. The source distribution must be the
+    #    installed release; only that backend's csrc/ is taken from it.
+    && fi_version=$(python3 -c "import importlib.metadata as m; print(m.version('flashinfer-python'))") \
+    && case "$FLASHINFER_SDIST_URL" in \
+         */flashinfer_python-"$fi_version".tar.gz) ;; \
+         *) echo "FLASHINFER_SDIST_URL does not match flashinfer-python $fi_version" >&2; exit 1 ;; \
+       esac \
+    && fi_dir=$(python3 -c "import flashinfer, os; print(os.path.dirname(flashinfer.__file__))") \
+    && curl --proto =https -fsSL -o /tmp/flashinfer-sdist.tar.gz "$FLASHINFER_SDIST_URL" \
+    && echo "$FLASHINFER_SDIST_SHA256  /tmp/flashinfer-sdist.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/flashinfer-sdist \
+    && tar -xzf /tmp/flashinfer-sdist.tar.gz -C /tmp/flashinfer-sdist --strip-components=1 \
+         "flashinfer_python-$fi_version/flashinfer/experimental/cake_qsa_nvfp4/csrc" \
+    && test ! -e "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
+    && cp -r /tmp/flashinfer-sdist/flashinfer/experimental/cake_qsa_nvfp4/csrc \
+         "$fi_dir/experimental/cake_qsa_nvfp4/csrc" \
+    && ls "$fi_dir"/experimental/cake_qsa_nvfp4/csrc/*kernel.cu >/dev/null \
+    && rm -rf /tmp/flashinfer-sdist /tmp/flashinfer-sdist.tar.gz \
     # Strip test/benchmark payloads
     && { find /opt/venv -type d \( -name 'tests' -o -name 'test' -o -name 'benchmarks' \) \
          -path '*/torch/*' -exec rm -rf {} + || true; }

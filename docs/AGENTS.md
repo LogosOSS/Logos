@@ -234,7 +234,10 @@ Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeO
 seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
 `seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
 calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
-`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only.
+`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only. It also
+creates the team `Fleet intake` with a placeholder configuration repository. Start
+`logos-agent` with `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` set to the ID of that team, so
+that the top of the Fleet security page names the repository.
 
 For `logos-admin-agent-inference.png`, apply `seed/agent-inference.sql` on the
 same disposable database after the standard seed. The fixture selects Cloud
@@ -274,7 +277,8 @@ capturing.
 
    The seed creates: team **Logos** with the three users as members; developer
    + application keys with rate-limit settings; cloud + local-looking
-   providers and three models (capabilities, aliases, prices), plus one model
+   providers and three models (capabilities, aliases, prices), a team grant on
+the alias `local-default`, application-key requests sent with an alias, plus one model
    automatically allowed through Azure only; policies;
    priced `log_entry` rows (billing + statistics + My Workspace usage bars);
    one `in_progress` and one `completed` batch; agent workspaces/sessions;
@@ -352,11 +356,13 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core and agent worker verification | `roles/logos-admin.md#read-the-result` |
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
-| `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**) | `roles/logos-admin.md` |
+| `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**), application-key requests **via mistral-3.2** | `roles/logos-admin.md` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
 | `logos-admin-models.png` | `tobias.wasner` | `/models` | `roles/logos-admin.md` |
+| `logos-admin-model-alias-move.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, alias `local-default` entered, **Move here** selected (not saved) | `roles/logos-admin.md#model-aliases` |
+| `logos-admin-model-alias-remove.png` | `tobias.wasner` | `/models` — **Edit Model** of `llama-3.1-8b-instruct` without `local-default`, **Remove aliases with grants?** (not confirmed) | `roles/logos-admin.md#model-aliases` |
 | `model-requests.png` | `tobias.wasner` | **Model requests** tab with a team vote | `roles/logos-admin.md#model-requests` |
 | `model-request-license.png` | `tobias.wasner` | **License agreement** with a use policy | `roles/logos-admin.md#model-requests` |
 | `model-request-gated.png` | `tobias.wasner` | **Gated model** dialog | `roles/logos-admin.md#model-requests` |
@@ -396,7 +402,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
-| `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog; the capture adds a fourth catalog model to the answer of `get_models` | `roles/logos-admin.md` |
+| `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog, **Model** list open with the search `qwen4`; the capture adds example catalog models to the answer of `get_models` | `roles/logos-admin.md` |
 | `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
 | `logos-admin-billing.png` | `tobias.wasner` | `/billing` | `roles/logos-admin.md` |
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
@@ -412,6 +418,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-fleet-security.png` | `tobias.wasner` | `/agents/security/fleet` — class totals, **Critical hosts**, collapsed classes; `seed/fleet-security.sql` (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#fleet-security` |
 | `logos-admin-fleet-host.png` | `tobias.wasner` | `/agents/security/fleet` — host `web02.example.org` expanded with containers and findings; `seed/fleet-security.sql` | `roles/logos-admin.md#read-a-host` |
 | `logos-admin-fleet-question.png` | `tobias.wasner` | `/agents/security/fleet` — finding `CVE-2099-2001` expanded, open question with a typed answer, override form; `seed/fleet-security.sql` | `roles/logos-admin.md#answer-a-question` |
+| `logos-admin-fleet-facts.png` | `tobias.wasner` | `/agents/security/fleet` — **Standing facts** opened with the seeded facts (one matching no host), the form filled for a new fact; `seed/fleet-security.sql` | `roles/logos-admin.md#keep-standing-facts` |
 | `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
 | `logos-admin-agents-messages.png` | `tobias.wasner` | Expanded **Agent messages** with parent and child output, a list and code | `roles/logos-admin.md#agent-sessions` |
@@ -428,7 +435,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models** | same |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) | `roles/app-admin.md#alias-grants` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |

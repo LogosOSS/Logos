@@ -1039,6 +1039,78 @@ COMPOSE_FILE=docker-compose.yaml \
   scripts/gateway-failover-demo.sh https://logos.example.org 30
 ```
 
+## Health Endpoint
+
+`GET /health` on the orchestrator is the health signal for external monitors.
+It does not need a credential. A per-IP rate limit applies to it. The body
+contains states and counts only, and no model names, provider names or errors.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `status` | `UP`, `DEGRADED`, `DOWN` | `UP` if the instance serves completely. `DEGRADED` if a part still serves. `DOWN` if nothing serves. |
+| `local_models` | `UP`, `DOWN` | `UP` if an online worker node has 1 or more capable models. |
+| `cloud_models` | `UP`, `DEGRADED`, `DOWN` | The state of the cloud providers that have a model deployment. |
+| `cloud_providers_total` | number | The number of cloud providers that the inference gateway checks. |
+| `cloud_providers_down` | number | The number of these providers that are down. |
+| `detail` | text | The reason if `status` is not `UP`. |
+
+The value of `cloud_models` comes from the inference gateway. The gateway
+sends the cloud requests, so only the gateway knows the result. If a cloud
+provider has no requests and no checks yet, then the gateway counts the
+provider as up.
+
+| `cloud_models` | Condition |
+|---|---|
+| `UP` | No cloud provider is down. |
+| `DEGRADED` | Some cloud providers are down. |
+| `DOWN` | All cloud providers are down, or the orchestrator cannot read the state from the gateway in 2 s. |
+| `DOWN` | No cloud deployment exists. In this case, `cloud_models` has no effect on `status`. |
+
+The HTTP status is `200` only if `local_models` is `UP` and `cloud_models` is
+`UP`. If no cloud deployment exists, `local_models` alone sets the HTTP status.
+In all other conditions, the HTTP status is `503`.
+
+### Cloud Provider State
+
+The gateway keeps a state for each cloud provider. It uses these results:
+
+- **Requests.** A cloud request fails if the connection to the provider fails,
+  or if the provider sends HTTP `401`, `403` or a status of `500` or more. A
+  request also fails if the response body stops with a connection error. All
+  other requests are a success. If the client stops the request before the
+  response is complete, the gateway does not count the request.
+- **Checks.** Every 60 s, the gateway checks each provider without a request
+  in the last 5 min. A check sends a `GET` without credentials to the scheme
+  and host of each model deployment of the provider. The gateway finds this
+  host with the same rules as for requests: the endpoint of the deployment if
+  it is a full URL, else the provider URL. A check uses the same connection
+  settings as a request. An HTTP status below `500`, also `401` or `404`, is a
+  success. A connection error, a status of `500` or more, or no answer in
+  10 s is a failure. If one host fails, the check of the provider fails.
+
+These rules prevent a fast change between up and down:
+
+1. A provider is down after 2 failures in sequence.
+2. A successful request makes the provider up again.
+3. If a provider is down, 2 successful checks in sequence make it up again.
+4. A check does not send credentials. Thus, a check never clears a failure
+   that contains an HTTP `401` or `403` from a request. Send a request to a
+   model of the provider to clear this failure.
+
+The orchestrator reads the state from `GET /internal/cloud_health` on the
+gateway. This endpoint needs `Authorization: Bearer <LOGOS_INTERNAL_SECRET>`.
+Thus, set the same `LOGOS_INTERNAL_SECRET` for the orchestrator and the
+gateway. Without it, `cloud_models` is `DOWN`. The endpoint shows the state,
+the number of failures in sequence, the time of the last success and failure,
+and a short error class for each provider. It does not show URLs or
+credentials. The gateway `GET /health` stays a liveness check: it always
+returns `200` while the gateway runs.
+
+The authenticated `/metrics` endpoint of the orchestrator shows the gauge
+`logos_cloud_provider_up{provider="<name>"}`. The value is `1` if the provider
+is up and `0` if it is down. If the orchestrator cannot read the state from
+the gateway, the gauge has no series.
+
 ## Environment Variables
 
 All runtime configuration is in the `.env` file next to the compose file. The
@@ -1052,7 +1124,7 @@ variables:
 | `ACME_EMAIL` | the Let's Encrypt contact address | — |
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
 | `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |
-| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service and orchestrator | — |
+| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service, orchestrator and inference gateway | — |
 | `KEYCLOAK_ISSUER_URI` | your identity provider's issuer (`https://<idp>/realms/<realm>`) | — |
 | `PROMETHEUS_API_KEY` | optional — gates `/metrics`; unset denies all | — |
 | `HF_TOKEN` | optional — HuggingFace token for gated models; also distributed to connected workers | or set per worker |

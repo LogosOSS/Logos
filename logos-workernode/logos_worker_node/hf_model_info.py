@@ -169,6 +169,8 @@ _DTYPE_BYTES = {
     "fp8": 1,
     "int8": 1,
     "float8": 1,
+    # vLLM --kv-cache-dtype nvfp4: 4-bit values plus one fp8 scale per 16.
+    "nvfp4": 0.5625,
 }
 
 

@@ -23,6 +23,8 @@ CHANGELOG_FILES = (
     "081_security_manual_updates.xml",
     "094_security_feed_retry_window.xml",
     "112_fleet_security.xml",
+    "129_fleet_container_exposure.xml",
+    "130_fleet_notes.xml",
 )
 
 
@@ -47,7 +49,13 @@ async def fleet_database(monkeypatch, tmp_path):
                 task text, status text, created_by text, open_pull_request boolean,
                 deploy_to_dev boolean, screenshot_paths jsonb, no_push boolean, trigger_kind text,
                 trigger_ref text, priority integer, priority_reason text, repo_url text, repo_slug text,
-                error text, pr_url text, verification_command text)"""))
+                error text, pr_url text, verification_command text, team_repository_id integer)"""))
+            await conn.execute(text("""CREATE TABLE team_repositories (
+                id SERIAL PRIMARY KEY, team_id integer, repo_url text, repo_slug text, branch text DEFAULT 'main',
+                agent_enabled boolean DEFAULT false, automatic_workflow_analysis boolean DEFAULT false)"""))
+            await conn.execute(text("""CREATE TABLE team_repository_credentials (
+                id SERIAL PRIMARY KEY, team_repository_id integer, encrypted_private_key text,
+                revoked_at timestamptz)"""))
             await conn.execute(text("""CREATE TABLE api_keys (
                 id SERIAL PRIMARY KEY, key_value TEXT UNIQUE, team_id INT, is_active BOOL)"""))
             for name in CHANGELOG_FILES:

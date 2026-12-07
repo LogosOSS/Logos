@@ -14,7 +14,10 @@ ENV JAVA_VERSION=jdk-25.0.5.1+2
 WORKDIR /build/logos-webservice
 COPY logos-webservice/pom.xml ./pom.xml
 COPY logos-webservice/src ./src
-RUN mvn --batch-mode --no-transfer-progress \
+# Same Central-to-mirror failover as the application image.
+COPY logos-webservice/maven-central /opt/maven-central
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=2"
+RUN /opt/maven-central/mvn.sh --batch-mode --no-transfer-progress \
       -Dmaven.repo.local=/opt/logos-verification/maven-repository test-compile
 RUN --network=none rm -rf target \
   && mvn --offline --batch-mode --no-transfer-progress \
