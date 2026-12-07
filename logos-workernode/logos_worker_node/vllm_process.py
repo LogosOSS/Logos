@@ -66,8 +66,10 @@ from logos_worker_node.vllm_compat import (
     _VLLM_METRIC_PROMPT_TOKENS_TOTAL,
     _VLLM_METRIC_QUEUE_WAITING,
     _VLLM_METRIC_REQUESTS_RUNNING,
+    _VLLM_METRIC_SPEC_ACCEPTED_PER_POS,
     _VLLM_METRIC_SPEC_ACCEPTED_TOKENS,
     _VLLM_METRIC_SPEC_DRAFT_TOKENS,
+    _VLLM_METRIC_SPEC_DRAFTS,
     _VLLM_METRIC_TPOT_BUCKET,
     _VLLM_METRIC_TPOT_COUNT,
     _VLLM_METRIC_TPOT_SUM,
@@ -1675,6 +1677,7 @@ class VllmProcessHandle:
             "mtp_acceptance_rate": None,
             "mtp_draft_tokens_total": None,
             "mtp_accepted_tokens_total": None,
+            "mtp_acceptance_rate_per_position": None,
             "prompt_tokens_total": None,
             "generation_tokens_total": None,
             "ttft_histogram": {},
@@ -1693,6 +1696,8 @@ class VllmProcessHandle:
             _prefix_hits: float = 0.0
             _spec_draft_tokens_total: float = 0.0
             _spec_accepted_tokens_total: float = 0.0
+            _spec_drafts_total: float = 0.0
+            _spec_accepted_per_pos: dict[int, float] = {}
             _ttft_sum: float = self._prev_ttft_sum
             _ttft_count: float = self._prev_ttft_count
             _tpot_sum: float = self._prev_tpot_sum
@@ -1729,6 +1734,13 @@ class VllmProcessHandle:
                     # vLLM speculative decoding (e.g. MTP draft heads):
                     # cumulative tokens proposed by the draft model.
                     _spec_draft_tokens_total += value
+                elif metric_name.endswith(_VLLM_METRIC_SPEC_DRAFTS):
+                    _spec_drafts_total += value
+                elif metric_name.endswith(_VLLM_METRIC_SPEC_ACCEPTED_PER_POS):
+                    position = name.split('position="', 1)[1].split('"', 1)[0] if 'position="' in name else ""
+                    if position.isdigit():
+                        pos = int(position)
+                        _spec_accepted_per_pos[pos] = _spec_accepted_per_pos.get(pos, 0.0) + value
                 elif metric_name.endswith(_VLLM_METRIC_SPEC_ACCEPTED_TOKENS):
                     # Cumulative draft tokens accepted by the target model.
                     # Only present when --speculative-config is active.
@@ -1776,6 +1788,14 @@ class VllmProcessHandle:
                 # token-weighted aggregation in the orchestrator).
                 metrics["mtp_draft_tokens_total"] = _spec_draft_tokens_total
                 metrics["mtp_accepted_tokens_total"] = _spec_accepted_tokens_total
+            # Acceptance per draft position: how often the 1st, 2nd, ... draft
+            # token is accepted. A low last position means a shorter draft
+            # would waste less work.
+            if _spec_drafts_total > 0 and _spec_accepted_per_pos:
+                metrics["mtp_acceptance_rate_per_position"] = [
+                    _spec_accepted_per_pos.get(i, 0.0) / _spec_drafts_total
+                    for i in range(max(_spec_accepted_per_pos) + 1)
+                ]
             # Compute genuine prefill duration as TTFT − TPOT.
             # Both require positive deltas; a negative delta means the vLLM process
             # restarted and counters reset — skip that poll to avoid wrong estimates.
