@@ -146,7 +146,7 @@ public class AuditPeers {
         }
         // The authority holds only the host and the port: an address with a user name was left out above.
         String origin = uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getRawAuthority().toLowerCase(Locale.ROOT);
-        String path = uri.getRawPath() == null ? "" : uri.getRawPath().replaceAll("/+$", "");
+        String path = withoutClosingSlashes(uri.getRawPath() == null ? "" : uri.getRawPath());
         String name = validName(raw.name(), "The name of the environment at " + label);
         return Optional.of(new Peer(label, name, URI.create(origin + path), origin, token));
     }
@@ -154,6 +154,15 @@ public class AuditPeers {
     private static Optional<Peer> skip(String url, String reason) {
         log.warn("The Audit Log does not read the environment at {}: {}.", hostOf(url), reason);
         return Optional.empty();
+    }
+
+    /** The path without its closing slashes: a loop, as the pattern {@code /+$} backtracks on long runs of slashes. */
+    private static String withoutClosingSlashes(String path) {
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        return path.substring(0, end);
     }
 
     /** A name that is empty, too long or holds a control character is no name: the page shows the host name instead. */

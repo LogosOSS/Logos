@@ -34,7 +34,7 @@ record PeerDeployment(
 ) {
 
     private static final Set<String> STATUSES = Set.of("running", "succeeded", "failed", "rolled_back");
-    private static final Pattern FAILURE = Pattern.compile("[a-z_]{1,40}");
+    private static final Pattern FAILURE_CODE = Pattern.compile("[a-z_]{1,40}");
 
     /**
      * Reads one entry of the feed, or returns empty if it is not a deployment.
@@ -77,7 +77,7 @@ record PeerDeployment(
             status,
             initiator == null ? "unknown" : initiator,
             clean(text(node, "abandoned_by"), 200),
-            failure != null && FAILURE.matcher(failure).matches() ? failure : null,
+            failure != null && FAILURE_CODE.matcher(failure).matches() ? failure : null,
             clean(text(node, "failed_deployer"), 100),
             clean(text(node, "failure_message"), 300),
             created,

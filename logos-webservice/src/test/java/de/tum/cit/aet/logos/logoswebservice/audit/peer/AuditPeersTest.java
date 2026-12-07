@@ -8,6 +8,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class AuditPeersTest {
@@ -62,6 +63,18 @@ class AuditPeersTest {
         assertThat(peers.peers().get(1).base()).hasToString("https://logos-test.example.org");
         assertThat(peers.find("localhost:8080")).isPresent();
         assertThat(peers.find("logos-dev.example.org")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "https://logos-dev.example.org/api///, https://logos-dev.example.org/api",
+        "https://logos-dev.example.org/, https://logos-dev.example.org"
+    })
+    void anAddressLosesAllItsClosingSlashes(String url, String base) {
+        AuditPeers peers = peers("", peer(url));
+
+        assertThat(peers.peers()).hasSize(1);
+        assertThat(peers.peers().get(0).base()).hasToString(base);
     }
 
     @ParameterizedTest

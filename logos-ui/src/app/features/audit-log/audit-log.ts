@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, OnInit, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -35,7 +35,7 @@ const MAX_SOURCE_LENGTH = 255;
   styleUrl: './audit-log.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class AuditLog {
+export class AuditLog implements OnInit {
   private readonly service = inject(AuditLogService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -79,7 +79,6 @@ export class AuditLog {
 
   constructor() {
     this.destroyRef.onDestroy(() => this.requestVersion++);
-    void this.refreshSources();
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
       this.draft = emptyDraft();
       const type = params.get('type');
@@ -93,6 +92,11 @@ export class AuditLog {
       }
       void this.applyFilters(false);
     });
+  }
+
+  /** Loads the list of other environments next to the first page: the log does not wait for it. */
+  ngOnInit(): void {
+    void this.refreshSources();
   }
 
   /**
