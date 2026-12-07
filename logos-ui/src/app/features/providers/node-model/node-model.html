@@ -253,35 +253,6 @@
       </div>
     }
 
-    @if (tuning() && recommendation(); as rec) {
-      @if (editing()) {
-        <div class="banner banner--rec" role="status">
-          <div>
-            <small>Recommended by benchmark</small>
-            <b>{{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
-          </div>
-          <button class="btn-primary" type="button" [disabled]="recommendationApplied()" (click)="applyRecommendation()">
-            @if (recommendationApplied()) {
-              <i class="pi pi-check" aria-hidden="true"></i>
-              Recommendation in use
-            } @else {
-              <i class="pi pi-bolt" aria-hidden="true"></i>
-              Use recommendation
-            }
-          </button>
-        </div>
-      } @else {
-        <div class="banner banner--rec banner--rec-view" role="status">
-          <div>
-            <small><i class="pi pi-bolt" aria-hidden="true"></i>Recommendation not in use</small>
-            <b>Benchmark suggests {{ describeRecommendation(rec.settings) }}</b>
-            <span>{{ selectionMetric(rec, true) }}, benchmark #{{ rec.benchmark_id }}.</span>
-          </div>
-        </div>
-      }
-    }
-
     <div class="grid" [class.grid--single]="!hasSideColumn()" [attr.inert]="saving() ? '' : null" [attr.aria-busy]="saving()">
       <div class="stack">
         @if (figures().length) {
@@ -295,50 +266,51 @@
           </section>
         }
 
-        <section class="card" aria-labelledby="lane-settings-title">
-          <h2 id="lane-settings-title">Serving settings</h2>
-          <div class="lane-scroll">
-            <table class="lane-settings" aria-labelledby="lane-settings-title" [class.edit-placement]="draft()">
-              <thead>
-                <tr>
-                  <th scope="col">Setting</th>
-                  <th scope="col">Configured</th>
-                  @for (heading of reportedHeadings(); track $index) {
-                    <th scope="col">{{ heading }}</th>
-                  } @empty {
-                    <th scope="col">Reported <small class="report-status">{{ reportMessage() }}</small></th>
+        <section class="card" aria-labelledby="configuration-title">
+          <h2 id="configuration-title">Configuration</h2>
+          <div class="placement-fields" [class.placement-fields--editing]="draft()">
+            @for (row of placementRows(); track row.key) {
+              <div class="placement-field">
+                <h3>{{ row.label }}</h3>
+                @if (draft()) {
+                  @switch (row.key) {
+                    @case ('tensor_parallel_size') { <ng-container *ngTemplateOutlet="tpEditor" /> }
+                    @case ('kv_cache_memory') { <ng-container *ngTemplateOutlet="kvEditor" /> }
+                    @case ('max_model_len') { <ng-container *ngTemplateOutlet="contextEditor" /> }
                   }
-                </tr>
-              </thead>
-              <tbody>
-                @for (row of comparison(); track row.key) {
-                  <tr>
-                    <th scope="row">{{ row.label }}</th>
-                    <td data-label="Configured">
-                      @if (draft()) {
-                        @switch (row.key) {
-                          @case ('tensor_parallel_size') { <ng-container *ngTemplateOutlet="tpEditor" /> }
-                          @case ('kv_cache_memory') { <ng-container *ngTemplateOutlet="kvEditor" /> }
-                          @case ('max_model_len') { <ng-container *ngTemplateOutlet="contextEditor" /> }
-                          @default { {{ row.configured }} }
-                        }
-                        @if (placementChanged(row.key, row.configured)) { <small>Saved: {{ row.configured }}</small> }
-                      } @else {
-                        {{ row.configured }}
-                        @if (row.expected) { <small>Expected when loaded: {{ row.expected }}</small> }
-                        @if (row.expected && row.key === 'kv_cache_memory' && expectedKvMin(); as min) {
-                          <small>With less free memory: down to {{ min }}.</small>
-                        }
-                      }
-                    </td>
-                    @for (value of row.reported; track $index) {
-                      <td [attr.data-label]="reportedHeadings()[$index]">{{ value ?? 'Not reported' }}</td>
-                    } @empty { <td class="empty-report" aria-label="No reported value">—</td> }
-                  </tr>
+                  @if (placementChanged(row.key, row.configured)) { <small>Saved: {{ row.configured }}</small> }
+                } @else {
+                  <strong>{{ row.configured }}</strong>
+                  @if (row.expected) { <small>Expected when loaded: {{ row.expected }}</small> }
+                  @if (row.expected && row.key === 'kv_cache_memory' && expectedKvMin(); as min) {
+                    <small>With less free memory: down to {{ min }}.</small>
+                  }
                 }
-              </tbody>
-            </table>
+              </div>
+            }
           </div>
+          @if (visibleRecommendation(); as rec) {
+            <div class="banner banner--rec" [class.banner--rec-view]="!editing()">
+              <div>
+                <b>{{ editing() ? 'Recommended by benchmark' : 'Recommendation not in use' }}</b>
+                <span>{{ selectionMetric(rec, true) }}, <ng-container [ngTemplateOutlet]="benchmarkLink" [ngTemplateOutletContext]="{ $implicit: rec.benchmark_id }" />.</span>
+                <ul class="change-preview">
+                  @for (change of recommendationChanges(); track change.label) {
+                    <li>{{ change.label }}: <strong>{{ change.from }} → {{ change.to }}</strong></li>
+                  }
+                </ul>
+              </div>
+              @if (editing()) {
+                <button class="btn-primary" type="button" [disabled]="!recommendationChanges().length" (click)="applyRecommendation()">
+                  @if (!recommendationChanges().length) {
+                    <i class="pi pi-check" aria-hidden="true"></i> Recommendation in use
+                  } @else {
+                    <i class="pi pi-bolt" aria-hidden="true"></i> Use recommendation
+                  }
+                </button>
+              }
+            </div>
+          }
         </section>
 
         @if (editing() && adv(); as a) {
@@ -450,12 +422,40 @@
               </p>
               <dl class="facts">
                 @for (a of advanced(); track a.key) {
-                  <div><dt class="mono">{{ a.key }}</dt><dd class="mono">{{ a.value }}</dd></div>
+                  <div><dt>
+                    @if (fieldByKey.get(a.key); as field) {
+                      {{ field.label }} <ng-container [ngTemplateOutlet]="helpButton" [ngTemplateOutletContext]="{ $implicit: field }" />
+                    } @else { {{ a.key }} }
+                  </dt><dd>{{ a.value }}</dd></div>
                 }
               </dl>
             }
           </section>
         }
+        <details class="card reports" [open]="reportsOpen()" (toggle)="reportsOpen.set($any($event.target).open)">
+          <summary><span>Reported by lane</span><small>{{ reportedHeadings().length ? reportedHeadings().length + (reportedHeadings().length === 1 ? ' active lane' : ' active lanes') : reportMessage() }}</small></summary>
+          @if (reportedLanes().length) {
+            <div class="lane-scroll">
+              <table class="lane-settings" aria-label="Reported by lane">
+                <thead><tr><th scope="col">Setting</th>
+                  @for (heading of reportedHeadings(); track $index) { <th scope="col">{{ heading }}</th> }
+                </tr></thead>
+                <tbody>
+                  @for (row of comparison(); track row.key) {
+                    <tr><th scope="row">{{ row.label }}</th>
+                      @for (value of row.reported; track $index) {
+                        <td [attr.data-label]="reportedHeadings()[$index]">
+                          <span>{{ value ?? 'Not reported' }}</span>
+                          @if (value !== row.configured && (value !== null || row.configured !== 'Automatic')) { <small>Configured: {{ row.configured }}</small> }
+                        </td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else { <p class="sub">Live values appear when a serving lane reports them.</p> }
+        </details>
       </div>
 
       @if (hasSideColumn()) {
@@ -471,7 +471,7 @@
                       <span class="best-tag">Best</span>
                     }
                   </div>
-                  <span>{{ describeRecommendation(best.settings) }} · #{{ best.benchmark_id }}</span>
+                  <span>{{ describeRecommendation(best.settings) }} · <ng-container [ngTemplateOutlet]="benchmarkLink" [ngTemplateOutletContext]="{ $implicit: best.benchmark_id }" /></span>
                 </div>
               }
               @if (insight()?.model_id; as modelId) {
@@ -516,17 +516,36 @@
     }
   }
 </div>
+<ng-template #benchmarkLink let-id>
+  @if (insight()?.model_id; as modelId) {
+    <a [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId(), benchmark: id }">benchmark #{{ id }}</a>
+  } @else {<span>benchmark #{{ id }}</span>}
+</ng-template>
+<ng-template #helpButton let-field>
+  <button type="button" class="field-info" aria-haspopup="dialog" [attr.aria-label]="'About ' + field.label"
+    (click)="helpField.set(field); helpDialog.showModal()"><i class="pi pi-info-circle" aria-hidden="true"></i></button>
+</ng-template>
+<dialog #helpDialog class="setting-help" aria-labelledby="help-title">
+  @if (helpField(); as field) {
+    <h2 id="help-title">{{ field.label }}</h2>
+    <p>{{ field.help }}</p>
+    @if (field.states; as states) {
+      <dl><dt>Off</dt><dd>{{ states.off }}</dd><dt>On</dt><dd>{{ states.on }}</dd></dl>
+    }
+    <h3>Example</h3><p>{{ field.example }}</p>
+    <code>{{ field.key }}</code>
+  }
+  <form method="dialog"><button class="btn-secondary" type="submit">Close</button></form>
+</dialog>
 <ng-template #row let-f>
   <div class="row" [class.row--wide]="f.kind === 'lines' || f.kind === 'gpus'">
     <div class="row-text">
-      <label class="label" [for]="'adv-' + f.key">
-        {{ f.label }}
-        @if (isSet(f.key)) {
-          <span class="set-dot" title="Set" aria-label="Set"></span>
-        }
-        <code class="key">{{ f.key }}</code>
-      </label>
-      <p class="hint">{{ f.help }}</p>
+      <div class="field-heading">
+        <label class="label" [for]="'adv-' + f.key">{{ f.label }}
+          @if (isSet(f.key)) { <span class="set-dot" title="Set" aria-label="Set"></span> }
+        </label>
+        <ng-container [ngTemplateOutlet]="helpButton" [ngTemplateOutletContext]="{ $implicit: f }" />
+      </div>
     </div>
     <div class="row-control">
       @switch (f.kind) {

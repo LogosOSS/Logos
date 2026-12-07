@@ -20,7 +20,7 @@ import { combineLatest } from 'rxjs';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
-import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
+import { CalibrationLabel, calibrationLabel } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
   AdvancedDraft,
@@ -55,7 +55,6 @@ import {
   formatTokens,
   kvToGb,
   mbToGb,
-  storedSettings,
   withFlag,
 } from './node-model-format';
 import { liveLaneMessage, servingComparison } from './node-model-serving';
@@ -90,7 +89,16 @@ export class NodeModel implements OnInit {
   readonly entry = computed(() => this.config()?.entries.find((e) => e.model_name === this.modelName()));
   readonly workerOnline = computed(() => this.insights()?.worker.online ?? false);
   readonly settings = computed(() => entrySettings(this.entry()));
-  readonly advanced = computed(() => advancedSettings(this.entry()));
+  readonly advanced = computed(() => {
+    const draft = initialAdvanced(this.entry());
+    return advancedSettings(this.entry()).map(row => {
+      const field = this.fieldByKey.get(row.key);
+      if (!field) return row;
+      const raw = draft.values[row.key];
+      if (field.kind === 'tri') return { ...row, value: raw === 'true' ? 'On' : 'Off' };
+      return { ...row, value: field.unit ? `${raw} ${field.unit}` : raw };
+    });
+  });
   readonly deployment = computed(() => this.insight()?.deployment);
   readonly reportedLanes = computed(() => {
     const deployment = this.deployment();
@@ -107,6 +115,12 @@ export class NodeModel implements OnInit {
   readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes(),
     !this.reportedLanes().length && !this.saved() ? this.insight()?.expected : null));
 
+  readonly placementRows = computed(() => this.comparison().filter(row =>
+    ['tensor_parallel_size', 'kv_cache_memory', 'max_model_len'].includes(row.key)));
+  readonly reportsOpen = signal(false);
+  readonly helpField = signal<AdvancedField | null>(null);
+  readonly fieldByKey = new Map(ADVANCED_FIELDS.map(field => [field.key, field]));
+
   placementChanged(key: string, configured: string): boolean {
     const draft = this.draft();
     if (!draft) return false;
@@ -120,10 +134,6 @@ export class NodeModel implements OnInit {
   readonly label = computed<CalibrationLabel | null>(() => {
     const insight = this.insight();
     return insight ? calibrationLabel(insight) : null;
-  });
-  readonly tuning = computed(() => {
-    const insight = this.insight();
-    return insight !== null && hasTuning(insight, storedSettings(this.entry()));
   });
   readonly recommendation = computed(() => this.insight()?.benchmark?.best_eligible ?? null);
   /** The measured result of the tensor-parallel size being edited or placed, else the one the lane uses. */
@@ -472,6 +482,7 @@ export class NodeModel implements OnInit {
     this.advStart.set(null);
     this.filter.set('');
     this.allOpen.set(false);
+    this.reportsOpen.set(false);
   }
 
   async load(): Promise<void> {
@@ -542,6 +553,7 @@ export class NodeModel implements OnInit {
       return;
     }
     // A model without a calibration has no placement: only its settings are edited.
+    this.reportsOpen.set(false);
     this.draft.set(this.initialPlacement());
     const settings = initialAdvanced(this.entry());
     this.adv.set(settings);
@@ -600,72 +612,74 @@ export class NodeModel implements OnInit {
     this.draft.set({ ...d, ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n) });
   }
 
-  /** Whether the placement being edited is the one the benchmark recommends, in every value the run recorded. */
-  readonly recommendationApplied = computed(() => {
-    const d = this.draft();
-    const best = this.recommendation()?.settings ?? {};
-    if (!d) {
-      return false;
+  /** Apply the same measured limits in the preview and in the editor. */
+  private readonly recommendedPlacement = computed(() => {
+    const current = this.draft() ?? this.initialPlacement();
+    const best = this.recommendation()?.settings;
+    if (!current || !best) return null;
+    const results = this.insight()?.calibration.results ?? [];
+    const wanted = results.find(r => r.tp === Number(best['tensor_parallel_size']) && kvWindowGb(r));
+    const result = wanted ?? results.find(r => r.tp === current.tp);
+    const window = kvWindowGb(result ?? null);
+    if (!result || !window) return current;
+    const kv = kvToGb(best['kv_cache_memory_bytes']);
+    const kvGb = Math.min(window.max, Math.max(window.min, Math.round(kv ?? current.kvGb)));
+    const capacity = contextCapacity(result.pairs, kvGb, this.insight()?.calibration.context_limit);
+    const requested = Number(best['max_model_len']);
+    const ctx = requested > 0 ? Math.round(requested / CONTEXT_MIN) * CONTEXT_MIN : current.ctx;
+    return { tp: result.tp, kvGb, ctx: Math.max(CONTEXT_MIN, Math.min(capacity ?? ctx, ctx)) };
+  });
+
+  readonly recommendationChanges = computed(() => {
+    const best = this.recommendation()?.settings;
+    const changes: { label: string; from: string; to: string }[] = [];
+    if (!best) return changes;
+    const add = (label: string, from: string, to: string) => {
+      if (from !== to) changes.push({ label, from, to });
+    };
+    const placement = this.recommendedPlacement();
+    const current = this.draft();
+    if (placement) {
+      const rows = this.placementRows();
+      const saved = (key: string) => rows.find(row => row.key === key)?.configured ?? 'Automatic';
+      add('Tensor parallel size', current ? String(current.tp) : saved('tensor_parallel_size'), String(placement.tp));
+      add('KV cache per GPU', current ? formatGb(current.kvGb) : saved('kv_cache_memory'), formatGb(placement.kvGb));
+      const tokens = (n: number) => `${formatTokens(n)} tokens`;
+      add('Max. context length', current ? tokens(current.ctx) : saved('max_model_len'), tokens(placement.ctx));
     }
-    // Applying rounds and limits the values to what the editor offers; compare with that result, or a
-    // recommendation the editor can only take approximately would never show as in use.
-    const measuredTp = this.insight()?.calibration.results.some((r) => r.tp === Number(best['tensor_parallel_size']));
-    const tp = measuredTp ? Number(best['tensor_parallel_size']) : null;
-    const window = this.window();
-    const wantedKv = kvToGb(best['kv_cache_memory_bytes']);
-    const kv = wantedKv === null || !window ? null : Math.min(window.max, Math.max(window.min, Math.round(wantedKv)));
-    const wantedCtx = Number(best['max_model_len']) || null;
-    const cap = this.capacity();
-    const steppedCtx = wantedCtx === null ? null : Math.round(wantedCtx / CONTEXT_MIN) * CONTEXT_MIN;
-    const ctx = steppedCtx === null || !window ? null : Math.max(CONTEXT_MIN, cap ? Math.min(steppedCtx, cap) : steppedCtx);
-    const values = this.adv()?.values ?? {};
-    const args = (values['extra_args'] ?? '').split('\n').map((line) => line.trim());
-    const batchApplied = BATCHING_KEYS.every((key) => {
-      if (best[key] == null) {
-        return true;
-      }
-      const value = String(best[key]);
-      // The flag decides in the launch command; the dedicated field must not say anything else.
-      return flagValueOf(args, BATCHING_FLAGS[key]) === value && (key !== 'max_num_seqs' || (values[key] ?? '').trim() === value);
-    });
-    return (
-      (tp === null || tp === d.tp) &&
-      (kv === null || Math.abs(kv - d.kvGb) < 0.05) &&
-      (ctx === null || ctx === d.ctx) &&
-      batchApplied
-    );
+    const advanced = this.adv() ?? initialAdvanced(this.entry());
+    const args = (advanced.values['extra_args'] ?? '').split('\n').map(line => line.trim());
+    for (const key of BATCHING_KEYS) {
+      if (best[key] == null) continue;
+      const label = key === 'max_num_seqs' ? 'Parallel requests' : 'Max. batched tokens';
+      const target = String(best[key]);
+      const flag = flagValueOf(args, BATCHING_FLAGS[key]);
+      const field = advanced.values[key] || advanced.custom.find(row => row.key === key)?.value || 'Automatic';
+      if ((flag ?? field) !== target) add(label, flag ?? field, target);
+      else if (flag === null) add(label + ' launch argument', 'Not set', target);
+      else if (key === 'max_num_seqs') add(label + ' field', field, target);
+    }
+    return changes;
+  });
+
+  readonly visibleRecommendation = computed(() => {
+    if (!this.insight()?.benchmark?.eligible_for_comparison) return null;
+    return this.editing() || this.recommendationChanges().length ? this.recommendation() : null;
   });
 
   applyRecommendation(): void {
-    if (!this.editing()) {
-      this.startEdit();
-    }
-    const d = this.draft();
-    const best = this.recommendation()?.settings ?? {};
-    if (!d) {
-      return;
-    }
-    // The batch values do not depend on a measurement; the placement does. The extra arguments come after the
-    // dedicated setting in the launch command, and worker-wide arguments before them: the flag last decides.
+    if (!this.editing()) this.startEdit();
+    if (!this.editing()) return;
+    const best = this.recommendation()?.settings;
+    if (!best) return;
+    const placement = this.recommendedPlacement();
+    if (placement) this.draft.set(placement);
     for (const key of BATCHING_KEYS) {
-      if (best[key] == null) {
-        continue;
-      }
+      if (best[key] == null) continue;
       const value = String(best[key]);
-      if (key === 'max_num_seqs') {
-        this.setAdv(key, value);
-      }
+      if (key === 'max_num_seqs') this.setAdv(key, value);
       this.setAdv('extra_args', withFlag(this.adv()?.values['extra_args'] ?? '', BATCHING_FLAGS[key], value));
     }
-    const tp = Number(best['tensor_parallel_size']);
-    if (tp && this.insight()?.calibration.results.some((r) => r.tp === tp)) {
-      this.setTp(tp);
-    }
-    if (!this.window()) {
-      return;
-    }
-    this.setKv(kvToGb(best['kv_cache_memory_bytes']) ?? this.draft()!.kvGb);
-    this.setCtx(Number(best['max_model_len']) || this.draft()!.ctx);
   }
 
   /** The fields of a group that match the filter. */

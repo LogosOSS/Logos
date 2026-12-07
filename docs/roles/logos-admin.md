@@ -340,7 +340,7 @@ If the model has no active lane, then only configured values can appear.
 The card identifies temporary benchmark settings and differences between replicas.
 
 Select **Edit configuration** to open the model editor for the selected worker.
-Under **Serving settings**, compare the saved values with the values each lane reports.
+Expand **Reported by lane** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
 Expand **Benchmark history** to inspect measurements and previous adoption decisions.
@@ -607,20 +607,23 @@ The model page shows the configuration of one model on one worker node.
 The page has these parts:
 
 - **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
-- **Serving settings** lists each setting once. Compare the **Configured** value with the **Reported**
-  column for each lane. **Automatic** means the worker chooses the value. **Not reported** means an
-  active lane omitted the field. With no active lane, the table shows the saved values and a single status.
-- **Advanced settings**: the settings of the model that are not part of the placement.
-  Select **N set** to open or close the list.
+- **Configuration** shows tensor parallel size, KV cache per GPU and maximum context length.
+  **Automatic** delegates the choice to the worker.
+- **Advanced settings** shows the other saved options. Select the information icon beside a setting
+  for an explanation and example.
+- Expand **Reported by lane** to see the running values for each lane. A differing value shows its
+  saved configuration underneath. **Not reported** means an active lane omitted the field.
+  With no active lane, the section shows the worker’s status.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
   Select **Open all benchmarks** to see them all. The part is not shown if the model has no benchmark.
 
 If a comparable benchmark found better values, then the page shows the purple banner
-**Recommendation not in use**. It names the placement, the number of parallel requests and the batch size,
-and how much faster the run was. The page compares the run with the stored configuration of the model.
-The nightly benchmark changes only the running lane and never the stored configuration.
-Select **Edit configuration** and then **Use recommendation** to store the values.
-The button sets the placement and **Max. parallel requests**.
+**Recommendation not in use**. Each affected parameter shows its current and proposed values.
+The benchmark number opens that exact run for this model and worker.
+Select **Edit configuration** to compare the proposal against your draft. Select **Use recommendation**
+to apply the previewed changes to the draft, then **Save** to store them.
+The nightly benchmark changes only the running lane. The recommendation can set the placement
+and **Max. parallel requests**.
 It also writes `--max-num-seqs` and `--max-num-batched-tokens` as the last lines of **Extra arguments**.
 A flag in **Extra arguments** decides over the field and over the global arguments of the node.
 A change of these batch values makes the calibration outdated.
@@ -640,12 +643,12 @@ You can edit a model that has a calibration. The worker must be online.
 
 ![Editor of a model configuration](/img/roles/logos-admin-node-model-edit.png)
 
-Edit TP, KV cache per GPU and maximum context length directly in the **Configured** column.
+Edit TP, KV cache per GPU and maximum context length under **Configuration**.
 The sliders mark the calibrated range. Changing a value shows its previous value under **Saved**.
-The **Reported** columns continue to show what each lane is running.
+Expand **Reported by lane** to check the running values while editing.
 A choice of the size, the KV cache memory or the context length does not make the calibration
 outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
-The **Figures** above **Serving settings** update as you edit.
+The **Figures** above **Configuration** update as you edit.
 
 If a comparable benchmark found a better placement, then the purple banner
 **Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
@@ -653,6 +656,11 @@ KV cache memory and the context length. You can change them afterwards.
 
 **Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
 **Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
+Use the information button next to a field to see an example and, where applicable, what **Off** and
+**On** do. Close the dialog with **Close** or Escape to continue editing.
+
+![Help for speculative decoding](/img/roles/logos-admin-node-model-field-help.png)
+
 In **Memory and precision**, the field **Base residency** replaces the memory that the calibration
 measured for the weights. Use it only if the calibration cannot measure the model.
 A new value marks the calibration as outdated.

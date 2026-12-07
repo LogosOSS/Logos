@@ -672,6 +672,17 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-node-model-field-help.png",
+    user: ADMIN,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "llama-3.1-8b-instruct");
+      await button(p, "Edit configuration").click();
+      await button(p, "All engine settings").click();
+      await button(p, "About Speculative decoding").click();
+      await p.getByRole("dialog", { name: "Speculative decoding" }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-node-model-calibrate.png",
     user: ADMIN,
     full: true,

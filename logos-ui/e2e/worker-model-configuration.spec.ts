@@ -13,7 +13,7 @@ const replicas = [
 ];
 
 /** Workers can serve the same catalog model with different numbers of active lanes. */
-async function workerConfiguration(page: Page, serving: boolean) {
+async function workerConfiguration(page: Page, serving: boolean, withBenchmark = false) {
   const pairs = workers.map(worker => ({
     model_id: model.id, model_name: model.name, provider_id: worker.id, provider_name: worker.name,
     model_provider_id: worker.pair, provider_type: 'logosnode', endpoint_configured: true, authentication_configured: true,
@@ -21,8 +21,14 @@ async function workerConfiguration(page: Page, serving: boolean) {
   const saved = serving ? { max_num_seqs: 8 } : { max_num_seqs: 8, tensor_parallel_size: 2, kv_cache_memory_bytes: '3G', max_model_len: 4096 };
   const secondLanes = serving ? replicas : [];
   await page.route('**/api/logosdb/get_model', route => route.fulfill({ json: model }));
-  await page.route('**/api/logosdb/model_benchmarks', route => route.fulfill({ json: { benchmarks: [], pairs, runs: [] } }));
-  await page.route('**/api/logosdb/model_benchmarks/limits', route => route.fulfill({ json: { gpu_count: 2 } }));
+  const best = { benchmark_id: 731, throughput: 48, settings: { max_num_seqs: 16 } };
+  const benchmark = { ...pairs[1], id: best.benchmark_id, dataset: 'example/questions', sample_size: 10,
+    configuration: { serving: best.settings }, metrics: {}, recorded_at: '2026-01-02T10:00:00Z' };
+  await page.route('**/api/logosdb/model_benchmarks', route => route.fulfill({ json: { benchmarks: withBenchmark ? [benchmark] : [], pairs, runs: [] } }));
+  await page.route('**/api/logosdb/model_benchmarks/datasets/metadata', route => route.fulfill({ json: {
+    dataset: benchmark.dataset, subset: 'main', split: 'test', splits: [{ subset: 'main', split: 'test' }], text_columns: ['question'],
+  } }));
+  await page.route('**/api/logosdb/model_benchmarks/limits', route => route.fulfill({ json: { gpu_count: 2, gpu_memory_bytes: null, current: {} } }));
   await page.route('**/api/logosdb/get_model_calibration_logs', route => route.fulfill({ json: { logs: [] } }));
   await page.route('**/api/logosdb/get_model_prices', route => route.fulfill({ json: { providers: [] } }));
   await page.route('**/api/logosdb/model_benchmarks/nightly/status', route => {
@@ -47,7 +53,8 @@ async function workerConfiguration(page: Page, serving: boolean) {
       provider_id: secondWorker.id, worker: { online: true, supports_actions: {}, config_revision: 1 }, gpus: [],
       models: [{
         model_id: model.id, model_name: model.name, row: true, configured: !serving, reported: true, source: 'ui',
-        calibrating: false, calibration: { status: 'not_calibrated', reason: null, results: [] }, benchmark: null,
+        calibrating: false, calibration: { status: 'not_calibrated', reason: null, results: [] },
+        benchmark: withBenchmark ? { best_eligible: best, best_observed: best, current: saved, eligible_for_comparison: true } : null,
         deployment: { status: serving ? 'active' : 'configured', replicas: secondLanes },
       }],
     } });
@@ -67,17 +74,26 @@ test('opens the selected worker’s editor and returns to its performance overvi
   await expect(page.getByRole('heading', { name: model.name, exact: true })).toBeVisible();
   const editor = page.getByRole('region', { name: 'Save changes' });
   await expect(editor).toBeVisible();
+  await page.getByRole('button', { name: 'All engine settings' }).click();
+  const helpButton = page.getByRole('button', { name: 'About Speculative decoding' });
+  await helpButton.click();
+  const help = page.getByRole('dialog', { name: 'Speculative decoding' });
+  await expect(help.getByText('On', { exact: true })).toBeVisible();
+  await expect(help.getByText('Off', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(helpButton).toBeFocused();
   await page.goBack();
   await expect(selectedWorker).toHaveAttribute('aria-pressed', 'true');
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
   await edit.click();
   await editor.getByRole('button', { name: 'Cancel' }).click();
 
-  const settings = page.getByRole('table', { name: 'Serving settings' });
-  await expect(settings.locator('thead th')).toHaveText(['Setting', 'Configured', 'Reported · alpha', 'Reported · beta']);
-  await expect(settings.getByRole('row', { name: /Tensor parallel size/ }).locator('td')).toHaveText(['Automatic', '2', '1']);
-  await expect(settings.getByRole('row', { name: /KV cache per GPU/ }).locator('td')).toHaveText(['Automatic', '2 GB', 'Not reported']);
-  await expect(settings.getByRole('row', { name: /Max\. context length/ }).locator('td')).toHaveText(['Automatic', '16,384 tokens', '8,192 tokens']);
+  await page.locator('.reports summary').click();
+  const settings = page.getByRole('table', { name: 'Reported by lane' });
+  await expect(settings.locator('thead th')).toHaveText(['Setting', 'Reported · alpha', 'Reported · beta']);
+  await expect(settings.getByRole('row', { name: /Tensor parallel size/ }).locator('td > span')).toHaveText(['2', '1']);
+  await expect(settings.getByRole('row', { name: /KV cache per GPU/ }).locator('td > span')).toHaveText(['2 GB', 'Not reported']);
+  await expect(settings.getByRole('row', { name: /Max\. context length/ }).locator('td > span')).toHaveText(['16,384 tokens', '8,192 tokens']);
   await page.getByRole('link', { name: 'View performance' }).click();
   await expect(selectedWorker).toHaveAttribute('aria-pressed', 'true');
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
@@ -87,12 +103,33 @@ test('a configured model with no live lane links back to the same worker', async
   await workerConfiguration(page, false);
   await page.goto(`/providers/${secondWorker.id}/models?model=${encodeURIComponent(model.name)}`);
   await expect(page.getByText('No active lane')).toBeVisible();
-  const settings = page.getByRole('table', { name: 'Serving settings' });
-  await expect(settings.getByRole('row', { name: /KV cache per GPU/ })).toHaveText(/KV cache per GPU\s*3 GB\s*—/);
+  await expect(page.getByRole('region', { name: 'Configuration', exact: true }).getByText('3 GB', { exact: true })).toBeVisible();
+  await expect(page.locator('.reports table')).toHaveCount(0);
   await page.getByRole('link', { name: 'View performance' }).click();
   const deployment = page.getByRole('region', { name: 'Currently deployed', exact: true });
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
   await expect(deployment.getByText('Configured · no active replica', { exact: true })).toBeVisible();
   await deployment.getByRole('link', { name: 'Edit configuration' }).click();
   await expect(page.getByRole('region', { name: 'Save changes' })).toBeVisible();
+});
+
+test('previews draft changes and opens the recommended benchmark for the selected worker', async ({ page }) => {
+  await workerConfiguration(page, true, true);
+  const modelUrl = `/providers/${secondWorker.id}/models?model=${encodeURIComponent(model.name)}`;
+  for (const edit of [false, true]) {
+    await page.goto(modelUrl + (edit ? '&edit=true' : ''));
+    const configuration = page.getByRole('region', { name: 'Configuration', exact: true });
+    await expect(configuration.getByText('8 → 16')).toBeVisible();
+    if (edit) {
+      await page.getByLabel('Max. parallel requests', { exact: true }).fill('6');
+      await expect(configuration.getByText('6 → 16')).toBeVisible();
+      await configuration.getByRole('button', { name: 'Use recommendation' }).click();
+      await expect(page.getByLabel('Max. parallel requests', { exact: true })).toHaveValue('16');
+      await expect(configuration.getByRole('button', { name: 'Recommendation in use' })).toBeDisabled();
+    }
+    await configuration.getByRole('link', { name: 'benchmark #731' }).click();
+    await expect(page).toHaveURL(/models\/501\/details\?tab=performance&worker=83&benchmark=731/);
+    const dialog = page.getByRole('dialog', { name: 'Benchmark #731' });
+    await expect(dialog.getByText(/example\/questions.*Example worker B/)).toBeVisible();
+  }
 });
