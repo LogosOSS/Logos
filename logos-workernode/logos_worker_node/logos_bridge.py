@@ -2610,6 +2610,17 @@ class LogosBridgeClient:
                     # profile must be announced now, or Logos never learns the
                     # worker can serve them.
                     self._announce_calibrated_capabilities()
+                    hf_weight_bytes = plan.get("_hf_weight_bytes")
+                    if hf_weight_bytes:
+                        from logos_worker_node.hf_model_info import weight_estimate_drift_message  # noqa: PLC0415
+
+                        drift = weight_estimate_drift_message(
+                            model_name,
+                            hf_weight_bytes / (1024 * 1024),
+                            result.base_residency_mb - result.kv_cache_sent_mb,
+                        )
+                        if drift:
+                            logger.warning("[Calibration] %s", drift)
                     logger.info(
                         "[Calibration] Completed model=%s base_residency=%.0f MB",
                         model_name,

@@ -771,3 +771,48 @@ def test_min_feasible_tp_kv_replication_does_not_over_shrink_past_head_count():
         min_feasible_tp(1_000_000, per_gpu_free_mb=1000.0, hardware_max_tp=8, min_kv_mb=4000.0, num_key_value_heads=4)
         is None
     )
+
+
+def test_shipped_host_table_rules_cover_qwen4():
+    from logos_worker_node.hf_model_info import _HOST_TABLE_ARCHITECTURES
+
+    assert _HOST_TABLE_ARCHITECTURES["Qwen4MoeForConditionalGeneration"] == ("ple_layer_ids", ".ple_embedding.")
+
+
+def test_host_table_rules_load_from_a_data_file(tmp_path):
+    from logos_worker_node.hf_model_info import _load_host_table_rules
+
+    path = tmp_path / "rules.json"
+    path.write_text(
+        json.dumps({"rules": [{"architectures": ["AForCausalLM", "B"], "layer_field": "f", "tensor_fragment": ".t."}]})
+    )
+
+    assert _load_host_table_rules(path) == {"AForCausalLM": ("f", ".t."), "B": ("f", ".t.")}
+
+
+@pytest.mark.parametrize("content", ["not json", '{"rules": [{"architectures": ["A"]}]}', "{}"])
+def test_malformed_host_table_rules_leave_the_estimate_unreduced(tmp_path, content):
+    from logos_worker_node.hf_model_info import _load_host_table_rules
+
+    path = tmp_path / "rules.json"
+    path.write_text(content)
+
+    assert _load_host_table_rules(path) == {}
+    assert _load_host_table_rules(tmp_path / "missing.json") == {}
+
+
+def test_drift_message_flags_an_estimate_far_above_the_measured_footprint():
+    from logos_worker_node.hf_model_info import weight_estimate_drift_message
+
+    msg = weight_estimate_drift_message("org/m", 108_382, 79_000)
+    assert msg is not None and "host_resident_tables.json" in msg
+
+
+@pytest.mark.parametrize(
+    ("estimated", "measured"),
+    [(70_000, 79_000), (80_000, 79_000), (6_000, 3_000), (108_000, 0), (0, 5_000)],
+)
+def test_drift_message_stays_quiet_for_estimates_that_match_or_are_small(estimated, measured):
+    from logos_worker_node.hf_model_info import weight_estimate_drift_message
+
+    assert weight_estimate_drift_message("org/m", estimated, measured) is None

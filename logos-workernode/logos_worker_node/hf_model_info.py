@@ -42,15 +42,31 @@ _CACHE_SCHEMA_VERSION = 4
 _CACHE_VERSION_KEY = "_cache_schema_version"  # not a real field — see put()/_is_valid_entry
 
 # Architectures whose n-gram embedding tables vLLM keeps in pinned host memory
-# by default (EngramConfig.cpu_offload), with the config.json field that marks
-# the layers carrying such a table and the tensor-name fragment of the table.
-# The table can outweigh the rest of the checkpoint, so counting it as GPU
-# weights makes a model look as if it needed a larger tensor-parallel size.
-_HOST_TABLE_ARCHITECTURES: dict[str, tuple[str, str]] = {
-    "Qwen4ExpForCausalLM": ("ple_layer_ids", ".ple_embedding."),
-    "Qwen4ExpForConditionalGeneration": ("ple_layer_ids", ".ple_embedding."),
-    "Qwen4MoeForConditionalGeneration": ("ple_layer_ids", ".ple_embedding."),
-}
+# by default (EngramConfig.cpu_offload) live in host_resident_tables.json next
+# to this module. The table can outweigh the rest of the checkpoint, so counting
+# it as GPU weights makes a model look as if it needed a larger tensor-parallel
+# size. A missing or malformed file leaves the estimate unreduced (the
+# conservative direction) and is logged.
+_HOST_TABLES_PATH = Path(__file__).with_name("host_resident_tables.json")
+
+
+def _load_host_table_rules(path: Path = _HOST_TABLES_PATH) -> dict[str, tuple[str, str]]:
+    """Architecture name -> (config.json layer field, tensor-name fragment)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rules = json.load(f)["rules"]
+        by_architecture: dict[str, tuple[str, str]] = {}
+        for rule in rules:
+            spec = (str(rule["layer_field"]), str(rule["tensor_fragment"]))
+            for architecture in rule["architectures"]:
+                by_architecture[str(architecture)] = spec
+        return by_architecture
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("[HF precheck] could not read %s — host-resident tables count as GPU weights", path, exc_info=True)
+        return {}
+
+
+_HOST_TABLE_ARCHITECTURES: dict[str, tuple[str, str]] = _load_host_table_rules()
 
 # "can serve at least one short request" bar for the min-KV skip gate.
 MIN_VIABLE_CONTEXT_TOKENS = 2048
@@ -673,6 +689,28 @@ def fetch_hf_model_metadata(
     if cache is not None:
         cache.put(cache_key, meta)
     return meta
+
+
+# Estimate-vs-measurement drift: the KV cache and activations only add to the
+# measured non-KV footprint, so an estimate far above it means checkpoint bytes
+# that never reach the GPU (a host-offloaded table) were counted as weights.
+_DRIFT_RATIO = 1.25
+_DRIFT_MIN_MB = 4096.0
+
+
+def weight_estimate_drift_message(model_name: str, estimated_weights_mb: float, measured_non_kv_mb: float) -> str | None:
+    """Warning text when the HF weight estimate clearly exceeds what calibration
+    measured outside the KV cache, else None."""
+    if measured_non_kv_mb <= 0 or estimated_weights_mb <= 0:
+        return None
+    excess = estimated_weights_mb - measured_non_kv_mb
+    if excess < _DRIFT_MIN_MB or estimated_weights_mb < measured_non_kv_mb * _DRIFT_RATIO:
+        return None
+    return (
+        f"HF weight estimate for {model_name} is {estimated_weights_mb:.0f} MB but calibration measured "
+        f"{measured_non_kv_mb:.0f} MB outside the KV cache — likely checkpoint tensors kept in host memory; "
+        f"add a rule to host_resident_tables.json"
+    )
 
 
 def _fits_at_tp(
