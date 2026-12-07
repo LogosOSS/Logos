@@ -252,7 +252,7 @@ public class ModelService {
         Map<String, Object> after = new LinkedHashMap<>(before);
         after.put("model_id", target.getId());
         after.put("model_name", target.getName());
-        auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
+        auditLog.recordAliasMove(alias.getId(), before, after);
         return new AliasMove(alias.getId(), fromModelId, true);
     }
 

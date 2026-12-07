@@ -4,10 +4,6 @@
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
     <changeSet id="133-model-alias-history" author="LogosOSS">
         <sql splitStatements="false"><![CDATA[
-            CREATE INDEX idx_audit_log_model_alias ON audit_log (target_id, id DESC)
-                WHERE target_type = 'model_alias';
-
-            -- An insert starts a new alias history, even if a configuration import reuses its numeric ID.
             CREATE FUNCTION logos_record_alias_binding(binding model_aliases, assigned boolean)
             RETURNS void LANGUAGE plpgsql AS $$
             DECLARE
@@ -59,7 +55,6 @@
             DROP TRIGGER model_alias_binding ON model_aliases;
             DROP FUNCTION logos_audit_alias_binding();
             DROP FUNCTION logos_record_alias_binding(model_aliases, boolean);
-            DROP INDEX idx_audit_log_model_alias;
         </sql></rollback>
     </changeSet>
 </databaseChangeLog>

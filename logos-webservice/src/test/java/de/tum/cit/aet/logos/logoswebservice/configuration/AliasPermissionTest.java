@@ -215,6 +215,29 @@ class AliasPermissionTest {
     }
 
     @Test
+    void globalAliasHistoryIsVisibleOnlyInTheLogosAdminAuditLog() throws Exception {
+        moveAlias("TEAM-DEFAULT", 5002).andExpect(status().isOk());
+        mvc.perform(get("/admin/audit-log").with(TestJwt.logosAdmin()).param("limit", "1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].action").value("model.alias_moved"))
+            .andExpect(jsonPath("$[0].occurred_at").exists())
+            .andExpect(jsonPath("$[0].actor_username").value("logosadmin"))
+            .andExpect(jsonPath("$[0].before_state.alias").value("team-default"))
+            .andExpect(jsonPath("$[0].before_state.model_id").value(5001))
+            .andExpect(jsonPath("$[0].before_state.model_name").value("gpt-4"))
+            .andExpect(jsonPath("$[0].after_state.alias").value("team-default"))
+            .andExpect(jsonPath("$[0].after_state.model_id").value(5002))
+            .andExpect(jsonPath("$[0].after_state.model_name").value("gpt-3.5"));
+
+        mvc.perform(get("/admin/audit-log")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/admin/audit-log").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/audit-log").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/audit-log").with(TestJwt.adminUser()).param("team_id", String.valueOf(TEAM)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.target_type == 'model_alias')]").isEmpty());
+    }
+
+    @Test
     void modelEditRecordsTheInitialAliasBindingOnceWithItsActor() throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
             mvc.perform(post("/logosdb/update_model_info").with(TestJwt.logosAdmin())

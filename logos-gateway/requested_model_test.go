@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-func aliasTestDB(t *testing.T) *sql.DB {
-	t.Helper()
+func TestRequestedModelRecordsAliasRequestsOnly(t *testing.T) {
 	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
 	if dsn == "" {
 		t.Skip("set LOGOS_GATEWAY_TEST_DSN for the disposable ledger integration test")
@@ -25,13 +24,6 @@ func aliasTestDB(t *testing.T) *sql.DB {
 	if err != nil || !allowed {
 		t.Fatalf("expected isolated, seeded logos_gateway_test: %v", err)
 	}
-	return db
-}
-
-func TestRequestedModelRecordsAliasRequestsOnly(t *testing.T) {
-	db := aliasTestDB(t)
-	ctx := t.Context()
-	var err error
 	alias := queueID("requested-alias")
 	if _, err := db.ExecContext(ctx, "INSERT INTO model_aliases(model_id,alias) VALUES(501,$1)", alias); err != nil {
 		t.Fatal(err)
@@ -88,7 +80,15 @@ func TestRequestedModelRecordsAliasRequestsOnly(t *testing.T) {
 }
 
 func TestAliasGrantFollowsTheAlias(t *testing.T) {
-	db := aliasTestDB(t)
+	dsn := os.Getenv("LOGOS_GATEWAY_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable gateway database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	tx, err := db.Begin()
 	if err != nil {
 		t.Fatal(err)

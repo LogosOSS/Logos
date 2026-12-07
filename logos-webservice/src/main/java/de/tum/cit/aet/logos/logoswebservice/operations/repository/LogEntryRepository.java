@@ -718,7 +718,6 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
     @Transactional(readOnly = true)
     @Query(value = """
         SELECT le.request_id AS requestId,
-               le.requested_model AS requestedModel,
                COALESCE(m.name, le.model_name, 'Model ' || le.model_id) AS modelName,
                COALESCE(p.name, 'Provider ' || le.provider_id) AS providerName,
                le.result_status::text AS resultStatus,
@@ -761,7 +760,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         LEFT JOIN token_types tt ON tt.id = ut.type_id
         WHERE (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND le.request_id IN (:requestIds)
-        GROUP BY le.request_id, le.requested_model, m.name, le.model_name, le.model_id, p.name, le.provider_id,
+        GROUP BY le.request_id, m.name, le.model_name, le.model_id, p.name, le.provider_id,
                  le.result_status, le.timestamp_request, le.timestamp_forwarding,
                  le.timestamp_provider_call,
                  le.timestamp_provider_response,
@@ -1021,7 +1020,6 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
     @Transactional(readOnly = true)
     @Query(value = """
         SELECT le.request_id AS requestId,
-               le.requested_model AS requestedModel,
                COALESCE(m.name, le.model_name, 'Model ' || le.model_id) AS modelName,
                COALESCE(p.name, 'Provider ' || le.provider_id) AS providerName,
                le.result_status::text AS resultStatus,
@@ -1064,7 +1062,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         LEFT JOIN token_types tt ON tt.id = ut.type_id
         WHERE le.api_key_id IN (SELECT id FROM api_keys WHERE user_id = :userId)
           AND le.request_id IN (:requestIds)
-        GROUP BY le.request_id, le.requested_model, m.name, le.model_name, le.model_id, p.name, le.provider_id,
+        GROUP BY le.request_id, m.name, le.model_name, le.model_id, p.name, le.provider_id,
                  le.result_status, le.timestamp_request, le.timestamp_forwarding,
                  le.timestamp_provider_call,
                  le.timestamp_provider_response,

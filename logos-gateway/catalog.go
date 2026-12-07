@@ -83,10 +83,6 @@ func (m catalogEntry) openAI(id string) map[string]any {
 }
 func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gatewayKey) bool {
 	path := normalizedPath(r.URL.Path)
-	if path == "/v1/model-aliases/history" && r.Method == http.MethodGet {
-		g.aliasHistory(w, r, k)
-		return true
-	}
 	if !listingOrWarmup(path, r.Method) {
 		return false
 	}
