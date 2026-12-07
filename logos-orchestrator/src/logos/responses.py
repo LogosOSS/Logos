@@ -1,9 +1,6 @@
 import logging
 import math
-from pathlib import Path
 from typing import Any, Dict, List, Union
-
-import yaml
 
 from logos.client_address import get_client_ip  # noqa: F401 — shared import for existing callers
 from logos.dbutils.dbmanager import DBManager, get_unique_models_from_deployments
@@ -83,32 +80,6 @@ def extract_model(json_data: dict) -> str:
     return ""
 
 
-def parse_provider_config(name: str) -> dict:
-    """Load provider configuration from YAML file."""
-    try:
-        cwd_path = Path.cwd() / "config" / f"config-{name}.yaml"
-        repo_path = Path(__file__).resolve().parents[3] / "config" / f"config-{name}.yaml"
-        for candidate in (cwd_path, repo_path):
-            if candidate.exists():
-                with candidate.open() as stream:
-                    return yaml.safe_load(stream)
-    except (FileNotFoundError, yaml.YAMLError):
-        pass
-
-    logging.warning(
-        "parse_provider_config: missing config for %s (cwd=%s); using default openwebui config",
-        name,
-        Path.cwd(),
-    )
-    # Fallback to default openwebui config
-    return {
-        "provider": "openwebui",
-        "forward_url": "{base_url}/{path}",
-        "required_headers": ["Authorization"],
-        "auth": {"header": "Authorization", "format": "{Authorization}"},
-    }
-
-
 def request_setup(
     headers: dict,
     api_key_id: int,
@@ -139,89 +110,6 @@ def request_setup(
 
     allowed_models = get_unique_models_from_deployments(deployments)
     return deployments, allowed_models
-
-
-def proxy_behaviour(headers: dict, providers: list, path: str):
-    """
-    Handle proxy mode: forward request directly to provider without classification.
-    Returns (proxy_headers, forward_url, provider_id) or error dict.
-    """
-    proxy_headers = None
-    forward_url = None
-    provider_info = None
-
-    def _provider_label(item: object) -> str:
-        if isinstance(item, dict):
-            return item.get("name", str(item))
-        return str(item)
-
-    for provider in providers:
-        with DBManager() as db:
-            provider_info = db.get_provider(provider)
-
-        if "azure" in provider_info["name"].lower():
-            config = parse_provider_config("azure")
-        elif "openwebui" in provider_info["name"].lower():
-            config = parse_provider_config("openwebui")
-        elif (
-            "openai" in provider_info["name"].lower()
-            and "Authorization" in headers
-            and "sk-" in headers["Authorization"]
-        ):
-            config = parse_provider_config("openai")
-        else:
-            logging.debug(
-                "proxy_behaviour: skipping provider %s (name=%s) no matching handler",
-                provider_info.get("id"),
-                provider_info.get("name"),
-            )
-            continue
-
-        req_headers = config["required_headers"]
-        logging.debug(
-            "proxy_behaviour: required headers for %s (%s) -> %s",
-            provider_info.get("id"),
-            provider_info.get("name"),
-            req_headers,
-        )
-        check = True
-        for req_header in req_headers:
-            if req_header not in headers:
-                logging.warning(
-                    "proxy_behaviour: missing required header '%s' for provider %s (%s)",
-                    req_header,
-                    provider_info.get("id"),
-                    provider_info.get("name"),
-                )
-                check = False
-                break
-        if not check:
-            continue
-
-        req_headers = {i: headers[i] for i in req_headers}
-        req_headers["base_url"] = provider_info["base_url"]
-        req_headers["path"] = path
-
-        forward_url = config["forward_url"].format(**req_headers)
-        forward_url = forward_url[:8] + forward_url[8:].replace("//", "/")
-
-        proxy_headers = {
-            config["auth"]["header"]: config["auth"]["format"].format(**req_headers),
-            "Content-Type": "application/json",
-        }
-        break  # Found a suitable provider
-
-    if proxy_headers is None:
-        logging.error(
-            "proxy_behaviour: no suitable provider found for path=%s headers=%s providers=%s",
-            path,
-            list(headers.keys()),
-            ([_provider_label(p) for p in providers] if isinstance(providers, list) else _provider_label(providers)),
-        )
-        return {
-            "error": "Could not identify suitable provider. Please check your headers and registered provider names"
-        }, 500
-    return proxy_headers, forward_url, int(provider_info["id"])
 
 
 # Billing, rate limiting and token pricing are keyed to one canonical usage

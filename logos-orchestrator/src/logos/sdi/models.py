@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 # Import queue state from queue subsystem
 from logos.queue.models import QueueStatePerPriority
 
-_MODEL_SCALE_RE = re.compile(r"(?i)(\d+(?:\.\d+)?)([bm])")
+_MODEL_SCALE_RE = re.compile(r"(?i)(?<!\d)(\d+(?:\.\d+)?)([bm])")
 
 
 def _estimated_disk_size_bytes_from_model_name(model_name: str) -> int | None:

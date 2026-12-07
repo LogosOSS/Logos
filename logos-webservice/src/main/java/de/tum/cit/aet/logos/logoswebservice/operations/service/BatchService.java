@@ -21,6 +21,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriUtils;
@@ -304,7 +305,7 @@ public class BatchService {
     }
 
     private ProxiedResponse exchange(HttpMethod method, String path, HttpEntity<?> entity) {
-        String url = gatewayUrl.replaceAll("/+$", "") + path;
+        String url = StringUtils.trimTrailingCharacter(gatewayUrl, '/') + path;
         try {
             ResponseEntity<byte[]> response = restTemplate.exchange(url, method, entity, byte[].class);
             if (response.getStatusCode().is3xxRedirection()) {
