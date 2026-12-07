@@ -691,6 +691,7 @@ const SHOTS = [
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit configuration").click();
       await p.locator(".savebar").waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       // The save bar sticks to the window; in a full-page shot it belongs at the end.
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
@@ -712,6 +713,7 @@ const SHOTS = [
       await nodeModel(p, ids, "mistral-small-3.2-24b");
       await button(p, "Edit settings").click();
       await p.locator(".grid--single .stack").first().waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },
