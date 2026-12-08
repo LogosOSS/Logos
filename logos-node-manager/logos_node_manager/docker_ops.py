@@ -484,6 +484,34 @@ class ProjectDocker(Docker):
             return None
         return ran_tags.most_common(1)[0][0]
 
+    def rollback_tag(self, previous_tag: str) -> str:
+        """The tag that names the kept images for a rollback: ``previous_tag`` if it still does, else ``ROLLBACK_TAG``.
+
+        With the tag the services ran under, Compose finds the containers that the failed deployment did not replace
+        unchanged and leaves them alone, and a later deployment of that tag has nothing to replace. That holds only
+        while the tag names the kept images for every service of the compose file in use. A tag that has moved on
+        since (``latest``), or any doubt, means ``ROLLBACK_TAG``, under which Compose makes every service anew.
+        """
+        if not previous_tag or previous_tag == ROLLBACK_TAG:
+            return ROLLBACK_TAG
+        try:
+            kept = self._image_ids(ROLLBACK_TAG)
+            if kept and None not in kept.values() and kept == self._image_ids(previous_tag):
+                return previous_tag
+        except DockerError as exc:
+            logger.warning("The rollback uses the tag %s: %s", ROLLBACK_TAG, exc)
+        return ROLLBACK_TAG
+
+    def _image_ids(self, tag: str) -> dict[str, str | None]:
+        """The local image that each image name of the project stands for with ``tag``."""
+        result = self._runner.run(
+            self._compose("config", "--images"), timeout_s=CONFIG_TIMEOUT_S, env=self._tag_env(tag)
+        )
+        if not result.ok:
+            raise DockerError(f"docker compose config failed: {result.tail()}")
+        refs = dict.fromkeys(line.strip() for line in result.stdout.splitlines() if line.strip())
+        return {split_image_ref(ref)[0]: self.image_id(ref) for ref in refs}
+
     def missing_bind_sources(self, tag: str) -> list[str]:
         """The bind mounts of the project whose source Docker would refuse, as ``service: source``.
 
