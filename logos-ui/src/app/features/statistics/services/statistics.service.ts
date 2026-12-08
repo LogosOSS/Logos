@@ -87,21 +87,6 @@ export interface MaintenanceWindow {
 }
 
 /** What holds the maintenance slot, as `GET /api/logosdb/maintenance` returns it. */
-/** A lane a calibration stopped that does not serve again yet. */
-export interface MaintenanceLaneRestore {
-  provider_id: number;
-  provider_name: string | null;
-  lane_id: string;
-  model_name: string;
-  gpu_devices: string;
-  reason: string;
-  sleeping: boolean;
-  attempts: number;
-  last_error: string | null;
-  since: string | null;
-  age_s: number;
-}
-
 export interface MaintenanceStatus {
   limit: number;
   free: boolean;
@@ -109,7 +94,6 @@ export interface MaintenanceStatus {
   benchmarks: MaintenanceBenchmark[];
   recoveries: MaintenanceRecovery[];
   node_maintenance?: MaintenanceNode[];
-  lane_restores?: MaintenanceLaneRestore[];
 }
 
 /** Position to continue a request-feed page from, as the server hands it back. */
@@ -450,22 +434,6 @@ export class StatisticsService {
     return firstValueFrom(this.http.post<{ released: boolean; forced: boolean; message?: string }>(
       '/api/logosdb/maintenance/release_recovery',
       { model_provider_id: modelProviderId, force },
-    ));
-  }
-
-  /** Try a lane again that a calibration stopped and that did not come back. */
-  retryLaneRestore(providerId: number, laneId: string): Promise<{ retrying: boolean }> {
-    return firstValueFrom(this.http.post<{ retrying: boolean }>(
-      '/api/logosdb/maintenance/lane_restore/retry',
-      { provider_id: providerId, lane_id: laneId },
-    ));
-  }
-
-  /** Stop restoring a lane that a calibration stopped and nobody wants back. */
-  dismissLaneRestore(providerId: number, laneId: string): Promise<{ dismissed: boolean }> {
-    return firstValueFrom(this.http.post<{ dismissed: boolean }>(
-      '/api/logosdb/maintenance/lane_restore/dismiss',
-      { provider_id: providerId, lane_id: laneId },
     ));
   }
 

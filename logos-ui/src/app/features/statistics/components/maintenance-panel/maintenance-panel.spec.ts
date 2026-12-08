@@ -1,17 +1,9 @@
 import { SimpleChange } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { vi } from 'vitest';
-import {
-  MaintenancePanel,
-  benchmarkRow,
-  calibrationRow,
-  holderRows,
-  laneRestoreRow,
-  recoveryRow,
-} from './maintenance-panel';
+import { MaintenancePanel, benchmarkRow, calibrationRow, holderRows, recoveryRow } from './maintenance-panel';
 import {
   MaintenanceCalibration,
-  MaintenanceLaneRestore,
   MaintenanceStatus,
   StatisticsService,
 } from '../../services/statistics.service';
@@ -45,42 +37,6 @@ const RECOVERY = {
   model_provider_id: 31, status: 'restoring', provider_id: 3, provider_name: 'gpu-a',
   model_name: 'Qwen', since: SINCE, age_s: 5,
 };
-
-function laneRestore(overrides: Partial<MaintenanceLaneRestore> = {}): MaintenanceLaneRestore {
-  return {
-    provider_id: 5, provider_name: 'gpu-a', lane_id: 'planner-Mellum', model_name: 'Mellum', gpu_devices: '0,1',
-    reason: 'calibration', sleeping: false, attempts: 0, last_error: null,
-    since: SINCE, age_s: 60, ...overrides,
-  };
-}
-
-describe('lane restore rows', () => {
-  it('says that a lane loads again on its own while nothing has failed', () => {
-    const row = laneRestoreRow(laneRestore());
-    expect(row.details).toEqual(['Mellum', 'planner-Mellum', 'GPU 0,1', 'Stopped for a calibration',
-      'Locked: loads again automatically']);
-    expect(row.canRetry).toBe(false);
-    expect(row.warning).toBeNull();
-  });
-
-  it('shows the error and offers a retry once an attempt failed', () => {
-    const row = laneRestoreRow(laneRestore({ attempts: 1, last_error: 'not enough VRAM' }));
-    expect(row.details).toContain('Locked: Logos keeps trying');
-    expect(row.warning).toBe('not enough VRAM');
-    expect(row.canRetry).toBe(true);
-  });
-
-  it('mentions a lane that goes back to sleep and falls back to the provider id', () => {
-    const row = laneRestoreRow(laneRestore({ sleeping: true, provider_name: null, reason: 'nightly' }));
-    expect(row.details).toContain('Goes back to sleep');
-    expect(row.details).toContain('Stopped for nightly');
-    expect(row.provider).toBe('Provider 5');
-  });
-
-  it('is not a holder of the slot', () => {
-    expect(holderRows(status({ free: true, lane_restores: [laneRestore()] }))).toEqual([]);
-  });
-});
 
 describe('maintenance holder rows', () => {
   it('offers only a stop for a running calibration on a reachable provider', () => {
@@ -184,8 +140,6 @@ describe('MaintenancePanel', () => {
   let cancelBenchmark: ReturnType<typeof vi.fn>;
   let releaseRecovery: ReturnType<typeof vi.fn>;
   let releaseNodeMaintenance: ReturnType<typeof vi.fn>;
-  let retryLaneRestore: ReturnType<typeof vi.fn>;
-  let dismissLaneRestore: ReturnType<typeof vi.fn>;
 
   async function render(initial: MaintenanceStatus): Promise<HTMLElement> {
     getMaintenanceStatus.mockResolvedValue(initial);
@@ -208,12 +162,10 @@ describe('MaintenancePanel', () => {
     cancelBenchmark = vi.fn().mockResolvedValue({ job_id: 7, status: 'failed' });
     releaseRecovery = vi.fn().mockResolvedValue({ released: true, forced: false });
     releaseNodeMaintenance = vi.fn().mockResolvedValue({ released: true });
-    retryLaneRestore = vi.fn().mockResolvedValue({ retrying: true });
-    dismissLaneRestore = vi.fn().mockResolvedValue({ dismissed: true });
     await TestBed.configureTestingModule({
       imports: [MaintenancePanel],
       providers: [
-        { provide: StatisticsService, useValue: { getMaintenanceStatus, stopCalibration, releaseCalibrationClaim, releaseRecovery, releaseNodeMaintenance, retryLaneRestore, dismissLaneRestore } },
+        { provide: StatisticsService, useValue: { getMaintenanceStatus, stopCalibration, releaseCalibrationClaim, releaseRecovery, releaseNodeMaintenance } },
         { provide: ModelManagementService, useValue: { cancelBenchmark } },
       ],
     }).compileComponents();
@@ -222,55 +174,6 @@ describe('MaintenancePanel', () => {
   const NODE = {
     provider_id: 24, provider_name: 'worker-a', deployment_id: 'deploy-1', age_s: 120, remaining_s: 1800,
   };
-
-  it('lists lanes to restore beside a free slot', async () => {
-    const root = await render({ ...FREE, lane_restores: [laneRestore({ attempts: 1, last_error: 'no room' })] });
-    expect(root.querySelector('.maintenance__badge')!.textContent!.trim()).toBe('Free');
-    const item = root.querySelector('[data-kind="lane-restore"]')!;
-    expect(item.textContent).toContain('gpu-a');
-    expect(item.textContent).toContain('no room');
-    expect(buttons(root)).toEqual(['Retry now', 'Do not restore']);
-  });
-
-  it('shows no lane section when every lane is back', async () => {
-    const root = await render({ ...FREE, lane_restores: [] });
-    expect(root.querySelector('[data-kind="lane-restore"]')).toBeNull();
-  });
-
-  it('retries a lane that did not come back', async () => {
-    const root = await render({ ...FREE, lane_restores: [laneRestore({ attempts: 3 })] });
-    (root.querySelector('.maintenance__btn') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    expect(retryLaneRestore).toHaveBeenCalledWith(5, 'planner-Mellum');
-    expect(component.notice()!.kind).toBe('success');
-  });
-
-  it('reports a refused retry and re-reads when the lane is gone', async () => {
-    retryLaneRestore.mockRejectedValue({ status: 404, error: { detail: 'gone' } });
-    const root = await render({ ...FREE, lane_restores: [laneRestore({ attempts: 1 })] });
-    (root.querySelector('.maintenance__btn') as HTMLButtonElement).click();
-    await fixture.whenStable();
-    expect(component.notice()!.kind).toBe('error');
-    expect(getMaintenanceStatus).toHaveBeenCalledTimes(2);
-  });
-
-  it('stops restoring a lane after confirmation', async () => {
-    await render({ ...FREE, lane_restores: [laneRestore()] });
-    component.askDismiss(component.laneRestores()[0]);
-    await component.confirmDismiss();
-    expect(dismissLaneRestore).toHaveBeenCalledWith(5, 'planner-Mellum');
-    expect(component.dismissTarget()).toBeNull();
-    expect(component.notice()!.kind).toBe('success');
-  });
-
-  it('keeps the dialog open with the reason when dismissing fails', async () => {
-    dismissLaneRestore.mockRejectedValue({ status: 404, error: { detail: 'No longer waiting' } });
-    await render({ ...FREE, lane_restores: [laneRestore()] });
-    component.askDismiss(component.laneRestores()[0]);
-    await component.confirmDismiss();
-    expect(component.dismissTarget()).not.toBeNull();
-    expect(component.dismissError()).toBe('No longer waiting');
-  });
 
   it('shows a node lease even when the calibration slot is free and confirms its release', async () => {
     const root = await render({ ...FREE, node_maintenance: [NODE] });

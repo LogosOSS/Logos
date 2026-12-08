@@ -30,7 +30,6 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.dto.RetryCalibrationRe
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ReplaceNodeSettingsRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.CloudProviderOrderDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.ConnectModelProviderRequestDTO;
-import de.tum.cit.aet.logos.logoswebservice.configuration.dto.LaneRestoreRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteLaneRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DeleteProviderRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.configuration.dto.DisconnectModelProviderRequestDTO;
@@ -359,46 +358,6 @@ public class ProviderController {
             after.put("confirmed_by_worker", !Boolean.TRUE.equals(body.get("forced")));
             auditLog.record("provider.calibration_claim_released", "provider", req.providerId(), null,
                 Map.of("calibration_claim", req.claimToken()), after);
-        }
-        return response;
-    }
-
-    /**
-     * Tries a lane again that a calibration stopped and that did not come back.
-     * Recorded in the audit trail.
-     */
-    @PostMapping({"/maintenance/lane_restore/retry", "/providers/logosnode/maintenance/lane_restore/retry"})
-    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<?> retryLaneRestore(@RequestBody LaneRestoreRequestDTO req) {
-        return laneRestore(req, "provider.lane_restore_retried", true);
-    }
-
-    /**
-     * Stops restoring a lane that a calibration stopped and nobody wants back.
-     * Recorded in the audit trail.
-     */
-    @PostMapping({"/maintenance/lane_restore/dismiss", "/providers/logosnode/maintenance/lane_restore/dismiss"})
-    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<?> dismissLaneRestore(@RequestBody LaneRestoreRequestDTO req) {
-        return laneRestore(req, "provider.lane_restore_dismissed", false);
-    }
-
-    private ResponseEntity<?> laneRestore(LaneRestoreRequestDTO req, String action, boolean retry) {
-        if (req == null || req.providerId() == null || req.laneId() == null || req.laneId().isBlank())
-            return ResponseEntity.badRequest().body(Map.of("error", "provider_id and lane_id are required"));
-        ResponseEntity<Map> response;
-        try {
-            response = retry
-                ? workerAdminClient.retryLaneRestore(req.providerId(), req.laneId())
-                : workerAdminClient.dismissLaneRestore(req.providerId(), req.laneId());
-        } catch (RestClientResponseException e) {
-            return ResponseEntity.status(e.getStatusCode()).body(parseOrWrap(e.getResponseBodyAsString()));
-        } catch (Exception e) {
-            return ResponseEntity.status(503).body(errorBody(e));
-        }
-        if (response.getStatusCode().is2xxSuccessful()) {
-            auditLog.record(action, "provider", req.providerId(), null,
-                Map.of("lane_restore", req.laneId()), Map.of("lane_restore", retry ? "retrying" : "dismissed"));
         }
         return response;
     }

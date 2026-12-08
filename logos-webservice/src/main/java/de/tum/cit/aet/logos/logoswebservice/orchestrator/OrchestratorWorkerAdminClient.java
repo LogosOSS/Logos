@@ -127,18 +127,6 @@ public class OrchestratorWorkerAdminClient {
             Map.of("model_provider_id", modelProviderId, "force", force));
     }
 
-    /** Tries a lane again that a calibration stopped. */
-    public ResponseEntity<Map> retryLaneRestore(int providerId, String laneId) {
-        return post("/internal/maintenance/lane-restore/retry",
-            Map.of("provider_id", providerId, "lane_id", laneId));
-    }
-
-    /** Stops restoring a lane that a calibration stopped. */
-    public ResponseEntity<Map> dismissLaneRestore(int providerId, String laneId) {
-        return post("/internal/maintenance/lane-restore/dismiss",
-            Map.of("provider_id", providerId, "lane_id", laneId));
-    }
-
     /** Revoke the node lease selected by an administrator. */
     public ResponseEntity<Map> releaseNodeMaintenance(int providerId, String deploymentId) {
         return post("/internal/maintenance/node/release",

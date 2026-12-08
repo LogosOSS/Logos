@@ -63,7 +63,6 @@ from logos.dbutils.dbrequest import (
     InternalDeleteLaneRequest,
     InternalDrainLaneRequest,
     InternalLaneLoadStatusRequest,
-    InternalLaneRestoreRequest,
     InternalNodeConfigInsightsRequest,
     InternalNodeConfigReplaceRequest,
     InternalNodeConfigRequest,
@@ -1399,8 +1398,6 @@ async def internal_maintenance_status(request: Request):
         if not holder.get("provider_name") and holder.get("provider_id") is not None:
             holder["provider_name"] = _resolve_provider_name(int(holder["provider_id"]))
     status["node_maintenance"] = _main._node_maintenance.admin_status() if _main._node_maintenance else []
-    restore = _main._maintenance_coordinator.lane_restore
-    status["lane_restores"] = await restore.status() if restore is not None else []
     return jsonable_encoder(status)
 
 
@@ -1421,35 +1418,6 @@ async def internal_release_node_maintenance(data: ReleaseNodeMaintenanceRequest,
     """Release a node lease after the application server has checked the administrator's role."""
     _require_internal_secret(request)
     return release_node_maintenance(data)
-
-
-def _lane_restore_service():
-    service = _main._maintenance_coordinator.lane_restore if _main._maintenance_coordinator else None
-    if service is None:
-        raise HTTPException(status_code=503, detail="Maintenance coordination is unavailable")
-    return service
-
-
-@router.post("/internal/maintenance/lane-restore/retry", tags=["admin"])
-async def internal_retry_lane_restore(data: InternalLaneRestoreRequest, request: Request):
-    """Try a lane again that did not come back."""
-    _require_internal_secret(request)
-    if not await _lane_restore_service().retry(data.provider_id, data.lane_id):
-        raise HTTPException(status_code=404, detail="This lane is no longer waiting to be restored")
-    return {"provider_id": data.provider_id, "lane_id": data.lane_id, "retrying": True}
-
-
-@router.post("/internal/maintenance/lane-restore/dismiss", tags=["admin"])
-async def internal_dismiss_lane_restore(data: InternalLaneRestoreRequest, request: Request):
-    """Stop restoring a lane that is not wanted back."""
-    _require_internal_secret(request)
-    try:
-        removed = await _lane_restore_service().dismiss(data.provider_id, data.lane_id)
-    except RestoreRecordError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if not removed:
-        raise HTTPException(status_code=404, detail="This lane is no longer waiting to be restored")
-    return {"provider_id": data.provider_id, "lane_id": data.lane_id, "dismissed": True}
 
 
 @router.post("/internal/maintenance/calibration/release", tags=["admin"])

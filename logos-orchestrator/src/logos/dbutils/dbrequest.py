@@ -336,11 +336,6 @@ class InternalReleaseCalibrationClaimRequest(BaseModel):
     claim_token: str
 
 
-class InternalLaneRestoreRequest(BaseModel):
-    provider_id: int = Field(gt=0)
-    lane_id: str = Field(min_length=1)
-
-
 class ReleaseNodeMaintenanceRequest(BaseModel):
     provider_id: int = Field(gt=0)
     deployment_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
