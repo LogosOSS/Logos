@@ -101,7 +101,7 @@
       }
 
       @if (activeTab() === 'models') {
-        <app-models-tab [teamId]="teamId()" [canEdit]="canEdit()" />
+        <app-models-tab [teamId]="teamId()" [canEdit]="canEdit()" [showModelRequests]="isTeamOwner()" />
       }
 
       @if (activeTab() === 'settings') {

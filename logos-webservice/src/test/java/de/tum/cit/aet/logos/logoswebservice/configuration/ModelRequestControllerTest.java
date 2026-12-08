@@ -1104,6 +1104,216 @@ class ModelRequestControllerTest {
            .andExpect(jsonPath("$.models[0].license_approved").value(false));
     }
 
+    // ── The team's (app admin's) license handling ────────────────────────────
+
+    /** A non-gated row with a license, first requested by the given team. */
+    private int seedTeamModelWithLicense(String name, String licenseId, int firstRequestingTeam) {
+        jdbc.update("INSERT INTO requested_models "
+                + "(name, is_gated, first_requesting_team, license_id, license_text, license_fetched_date) "
+                + "VALUES (?, false, ?, ?, ?, now())",
+            name, firstRequestingTeam, licenseId, licenseId == null ? null : "License text of " + name);
+        return jdbc.queryForObject("SELECT id FROM requested_models WHERE name = ?", Integer.class, name);
+    }
+
+    @Test
+    void teamList_showsOnlyThisTeamsRequestsAndTheAcceptanceStates() throws Exception {
+        int mine = seedTeamModelWithLicense("acme/team-licensed", "apache-2.0", 2001);
+        seedTeamModelWithLicense("acme/other-team", "mit", 2002);
+        // The global acceptance exists, the team's does not: the waiting state.
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now())", mine);
+
+        mvc.perform(post("/logosdb/get_team_model_requests")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.require_admin_license_approval").value(true))
+           .andExpect(jsonPath("$.models.length()").value(1))
+           .andExpect(jsonPath("$.models[0].id").value(mine))
+           .andExpect(jsonPath("$.models[0].license_status").value("available"))
+           .andExpect(jsonPath("$.models[0].license_approved").value(false))
+           .andExpect(jsonPath("$.models[0].admin_license_approved").value(true));
+    }
+
+    @Test
+    void teamList_isRefusedForANonOwnerMemberAndForANonMember() throws Exception {
+        seedTeamModelWithLicense("acme/owner-only", "mit", 2001);
+        // logosadmin (1003) is a member of 2001 but not an owner: this step
+        // deliberately bypasses the Logos admin.
+        mvc.perform(post("/logosdb/get_team_model_requests")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001}"))
+           .andExpect(status().isBadRequest());
+        // kcmember (1006) is not a member of 2001 at all.
+        mvc.perform(post("/logosdb/get_team_model_requests")
+                .with(TestJwt.forSeededUser(1006, "kcmember"))
+                .contentType("application/json")
+                .content("{\"team_id\": 2001}"))
+           .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void teamApprove_isRefusedBeforeTheLogosAdminAccepted() throws Exception {
+        int id = seedTeamModelWithLicense("acme/awaiting-admin", "mit", 2001);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isBadRequest());
+
+        // The refusal comes before any write: nothing was recorded.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?",
+            Integer.class, id)).isZero();
+    }
+
+    @Test
+    void teamApprove_recordsTheTeamAcceptanceAfterTheGlobalOne() throws Exception {
+        int id = seedTeamModelWithLicense("acme/both-accepted", "mit", 2001);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now())", id);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.approved").value(true))
+           .andExpect(jsonPath("$.approved_at").isNotEmpty())
+           .andExpect(jsonPath("$.admin_approved").value(true));
+
+        // The per-team row: exactly one, and the accepting user is the audit record.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND team_id = 2001",
+            Integer.class, id)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+            "SELECT user_id FROM model_license_approvals WHERE requested_model_id = ? AND team_id = 2001",
+            Integer.class, id)).isEqualTo(1002);
+
+        // Accepting again refreshes the row — it does not add one.
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND team_id = 2001",
+            Integer.class, id)).isEqualTo(1);
+    }
+
+    @Test
+    void teamApprove_isRefusedForAGatedModel() throws Exception {
+        // Gated models stay with the Logos admin. The precheck is stubbed to
+        // a decisive still-gated verdict so the scheduled recheck does not
+        // unflag the row out from under the test.
+        String name = "acme/team-gated";
+        Mockito.when(hfReachabilityClient.check(name)).thenReturn(new HfReachabilityResult(
+            HfReachabilityResult.STATUS_REJECTED, HfReachabilityResult.REASON_MODEL_GATED, null));
+        jdbc.update("INSERT INTO requested_models (name, is_gated, first_requesting_team) VALUES (?, true, 2001)",
+            name);
+        int id = jdbc.queryForObject("SELECT id FROM requested_models WHERE name = ?", Integer.class, name);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isBadRequest());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?",
+            Integer.class, id)).isZero();
+    }
+
+    @Test
+    void teamApprove_isRefusedWhenTheModelWasFirstRequestedByAnotherTeam() throws Exception {
+        int id = seedTeamModelWithLicense("acme/other-teams", "mit", 2002);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void teamApprove_isRefusedWhileTheLicenseIsStillPending() throws Exception {
+        // The vote's license fetch fails: the row stays pending, so there is
+        // nothing to accept yet. The stub outlives the scheduled recheck's
+        // backfill, so the row cannot gain a license out from under the test.
+        Mockito.when(hfLicenseClient.fetch("acme/no-license-yet"))
+            .thenReturn(HfLicenseResult.failure("Hugging Face Hub could not be reached."));
+        int id = voteFor("acme/no-license-yet", TestJwt.testUser());
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void teamLicense_reportsTheTeamAndAdminAcceptance() throws Exception {
+        int id = seedTeamModelWithLicense("acme/license-view", "mit", 2001);
+
+        mvc.perform(post("/logosdb/get_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.status").value("available"))
+           .andExpect(jsonPath("$.license_text").value("License text of acme/license-view"))
+           .andExpect(jsonPath("$.approved").value(false))
+           .andExpect(jsonPath("$.approved_at").isEmpty())
+           .andExpect(jsonPath("$.admin_approved").value(false));
+
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, 2001, 1002, now())", id);
+
+        mvc.perform(post("/logosdb/get_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(jsonPath("$.approved").value(true))
+           .andExpect(jsonPath("$.approved_at").isNotEmpty());
+    }
+
+    @Test
+    void teamApprove_isRefusedForANonOwner() throws Exception {
+        int id = seedTeamModelWithLicense("acme/approve-owner-only", "mit", 2001);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now())", id);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isBadRequest());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND team_id = 2001",
+            Integer.class, id)).isZero();
+    }
+
+    @Test
+    void revokingTheGlobalAcceptance_removesTheTeamAcceptance() throws Exception {
+        int id = seedTeamModelWithLicense("acme/revoked", "mit", 2001);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now()), (?, 2001, 1002, now())", id, id);
+
+        mvc.perform(post("/logosdb/revoke_model_license")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?",
+            Integer.class, id)).isZero();
+    }
+
     private int seedModelWithLicense(String name, String licenseId) {
         jdbc.update("INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date) "
             + "VALUES (?, false, ?, ?, now())",

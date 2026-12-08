@@ -59,6 +59,10 @@
         </div>
       }
     </app-data-table>
+
+    @if (showModelRequests) {
+      <app-team-model-requests [teamId]="teamId" />
+    }
   }
 </div>
 

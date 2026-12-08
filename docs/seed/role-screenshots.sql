@@ -949,6 +949,62 @@ SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
 WHERE m.name = 'logos-docs/example-chat' AND u.username = 'alexandra.szuminska'
 ON CONFLICT (requested_model_id, user_id) DO NOTHING;
 
+-- The models the "Logos" team asked for first, shown in the **Model requests**
+-- section of its Models tab. Under the default
+-- REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL the Logos admin's acceptance precedes
+-- the team's: one model is ready for the team to accept, the other is already
+-- accepted.
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-vision', false, t.id,
+       'example-license', 'Example agreement for the vision model.', now(),
+       'USE_POLICY.md', 'Example use policy for the vision model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-audio', false, t.id,
+       'example-license', 'Example agreement for the audio model.', now(),
+       'USE_POLICY.md', 'Example use policy for the audio model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+-- The app admin's team requested both; the vote shows in the Votes column.
+INSERT INTO requested_model_votes (requested_model_id, user_id)
+SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'alexandra.szuminska'
+ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The Logos admin accepted both licenses (the global, team_id NULL rows) so the
+-- team's app admin can accept them.
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, NULL, u.id, now()
+FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'tobias.wasner'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id IS NULL)
+;
+
+-- The team already accepted the audio model's license (the check in the table).
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, t.id, u.id, now()
+FROM requested_models m
+CROSS JOIN teams t
+CROSS JOIN users u
+WHERE m.name = 'logos-docs/example-audio'
+  AND t.name = 'Logos'
+  AND u.username = 'alexandra.szuminska'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id = t.id)
+;
+
 COMMIT;
 
 SELECT 'docs role-screenshots seed applied' AS status,

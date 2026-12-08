@@ -113,6 +113,42 @@ class ModelRequestLicenseSettingTest {
     }
 
     @Test
+    void teamApprove_recordsTheAcceptanceWithoutTheLogosAdmin() throws Exception {
+        // While the setting is false the team's acceptance is the only one:
+        // no global row is required — and none is created by accepting.
+        int id = seedTeamModelWithLicense("acme/team-only", "apache-2.0");
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.approved").value(true))
+           .andExpect(jsonPath("$.admin_approved").value(false));
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND team_id = 2001",
+            Integer.class, id)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND team_id IS NULL",
+            Integer.class, id)).isZero();
+    }
+
+    @Test
+    void teamList_reportsTheDisabledSetting() throws Exception {
+        seedTeamModelWithLicense("acme/team-reference", "apache-2.0");
+
+        mvc.perform(post("/logosdb/get_team_model_requests")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.models").isArray())
+           .andExpect(jsonPath("$.models.length()").value(1))
+           .andExpect(jsonPath("$.require_admin_license_approval").value(false));
+    }
+
+    @Test
     void list_keepsReportingTheLicenseStateOfANonGatedModel() throws Exception {
         // The setting changes who handles the license, not what the listing
         // reports: the row's license state is unchanged.
@@ -130,6 +166,15 @@ class ModelRequestLicenseSettingTest {
         jdbc.update("INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date) "
             + "VALUES (?, ?, ?, ?, now())",
             name, gated, licenseId, licenseId == null ? null : "License text of " + name);
+        return jdbc.queryForObject("SELECT id FROM requested_models WHERE name = ?", Integer.class, name);
+    }
+
+    /** A non-gated row with a license, first requested by team 2001. */
+    private int seedTeamModelWithLicense(String name, String licenseId) {
+        jdbc.update("INSERT INTO requested_models "
+                + "(name, is_gated, first_requesting_team, license_id, license_text, license_fetched_date) "
+                + "VALUES (?, false, 2001, ?, ?, now())",
+            name, licenseId, licenseId == null ? null : "License text of " + name);
         return jdbc.queryForObject("SELECT id FROM requested_models WHERE name = ?", Integer.class, name);
     }
 }

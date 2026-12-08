@@ -6,6 +6,7 @@ import { TeamManagementService } from '../../../../core/services/team-management
 import { DataTableComponent } from '../../../../shared/components/data-table/data-table';
 import { SearchInputComponent } from '../../../../shared/components/search-input/search-input';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
+import { TeamModelRequests } from './model-requests/model-requests';
 
 interface ModelRow {
   id: number;
@@ -23,6 +24,7 @@ interface ModelRow {
     DataTableComponent,
     SearchInputComponent,
     ErrorMessageComponent,
+    TeamModelRequests,
   ],
   templateUrl: './models-tab.html',
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -31,6 +33,12 @@ interface ModelRow {
 export class ModelsTabComponent implements OnInit {
   @Input() teamId!: number;
   @Input() canEdit = false;
+  /**
+   * Whether the caller is the team's app admin — the one who accepts the
+   * licenses of the models the team asked for first (the Logos admin is
+   * bypassed for that step), so only they see the Model requests section.
+   */
+  @Input() showModelRequests = false;
 
   private teamService = inject(TeamManagementService);
 
