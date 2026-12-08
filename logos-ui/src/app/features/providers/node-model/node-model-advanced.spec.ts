@@ -178,6 +178,26 @@ describe('writing the settings', () => {
   });
 });
 
+describe('the speculative decoding field', () => {
+  const config = '{"method":"mtp","num_speculative_tokens":2}';
+
+  it('keeps the config as the text the worker expects, not as an object', () => {
+    const draft = initialAdvanced(undefined);
+    draft.values['speculative_config'] = config;
+
+    const result = applyAdvanced({ model_name: 'm', capability: {}, overrides: {} }, draft);
+
+    expect(result.overrides).toEqual({ speculative_config: config });
+  });
+
+  it('shows a stored config in its field instead of under custom settings', () => {
+    const draft = initialAdvanced({ model_name: 'm', capability: {}, overrides: { speculative_config: config } });
+
+    expect(draft.values['speculative_config']).toBe(config);
+    expect(draft.custom).toEqual([]);
+  });
+});
+
 describe('listing the changes', () => {
   it('names changed fields and a changed custom list, and nothing else', () => {
     const start = initialAdvanced(entry);
@@ -211,7 +231,7 @@ describe('the groups of the advanced settings', () => {
     const select = (key: string) => ADVANCED_FIELDS.find((f) => f.key === key)!;
 
     expect(select('dtype').options!.map((o) => o.value)).toEqual(['', 'auto', 'half', 'bfloat16', 'float32']);
-    expect(select('kv_cache_dtype').options!.map((o) => o.value)).toContain('fp8');
+    expect(select('kv_cache_dtype').options!.map((o) => o.value)).toEqual(['', 'auto', 'fp8', 'fp8_e4m3', 'fp8_e5m2', 'nvfp4']);
     expect(select('attention_backend').options!.map((o) => o.value)).toContain('FLASH_ATTN');
   });
 

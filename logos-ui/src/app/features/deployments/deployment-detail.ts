@@ -15,11 +15,13 @@ import {
   DeploymentStep,
   PLAN_STATUS_LABEL,
   clockTime,
+  earlyDownloadProblem,
   eventTitle,
   fullDate,
   nodeKindLabel,
   phaseStates,
   planTone,
+  shortTag,
   stepStatusText,
   stepTone,
 } from '../../shared/models/deployment.model';
@@ -49,10 +51,12 @@ export class DeploymentDetail implements OnInit {
   readonly stepTone = stepTone;
   readonly phaseStates = phaseStates;
   readonly stepStatusText = stepStatusText;
+  readonly earlyDownloadProblem = earlyDownloadProblem;
   readonly nodeKindLabel = nodeKindLabel;
   readonly clockTime = clockTime;
   readonly eventTitle = eventTitle;
   readonly fullDate = fullDate;
+  readonly shortTag = shortTag;
 
   plan = signal<DeploymentPlan | null>(null);
   loading = signal(true);

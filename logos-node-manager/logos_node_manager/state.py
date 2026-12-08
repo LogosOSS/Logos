@@ -37,6 +37,9 @@ KEEP_FINISHED = 30
 # The local name ``<image>:previous`` keeps the image of the version that ran before. A deployment cannot ask for this
 # tag: the manager moves the name to the running image before it swaps, so the requested release would be lost.
 PREVIOUS_TAG = "previous"
+# The local name ``<image>:prefetched`` keeps an image that was downloaded before its deployment was ordered. A
+# deployment cannot ask for this tag either: it takes the name away after its pull, and the requested release with it.
+PREFETCHED_TAG = "prefetched"
 
 
 class Phase(str, Enum):
@@ -89,6 +92,8 @@ def validate_tag(value: str) -> str:
         raise ValueError(f"invalid image tag {value!r}")
     if value == PREVIOUS_TAG:
         raise ValueError(f"the image tag {value!r} is reserved for the previous version")
+    if value == PREFETCHED_TAG:
+        raise ValueError(f"the image tag {value!r} is reserved for an image that was downloaded early")
     return value
 
 
@@ -161,6 +166,8 @@ class Deployment:
     compose_sha256: str = ""
     # Whether it is settled which compose file the deployment uses, so that a step that is repeated does not ask again.
     compose_settled: bool = False
+    # The registry and both immutable digests selected together before replacing an agent-worker project.
+    agent_image_env: dict[str, str] = field(default_factory=dict)
     # Worker only: the compose file that ran before, which the rollback needs. Empty means the compose file of the host.
     previous_compose_file: str = ""
 

@@ -8,6 +8,7 @@ values that are safe on a developer machine; production overrides them in
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from urllib.parse import quote
@@ -19,6 +20,20 @@ def _int(name: str, default: int) -> int:
         return int(raw) if raw else default
     except ValueError:
         return default
+
+
+def _analysis_refresh_days() -> int:
+    default = 30
+    days = _int("LOGOS_AGENT_ANALYSIS_REFRESH_DAYS", default)
+    return days if 1 <= days <= 36500 else default
+
+
+def _optional_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def _float(name: str, default: float) -> float:
@@ -41,6 +56,20 @@ def _csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
         return default
     return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+SEVERITY_NAMES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def _severities(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Upper-cased known severity names of a comma-separated setting; unknown names are logged and dropped."""
+    values = tuple(s.upper() for s in _csv(name, default))
+    unknown = [s for s in values if s not in SEVERITY_NAMES]
+    if unknown:
+        logging.getLogger(__name__).warning(
+            "%s: ignoring unknown severities %s (known: %s)", name, ", ".join(unknown), ", ".join(SEVERITY_NAMES)
+        )
+    return tuple(s for s in values if s in SEVERITY_NAMES)
 
 
 # The file a session writes an answer into, relative to its artefact
@@ -108,6 +137,14 @@ class Settings:
     auth_disabled: bool = _bool("LOGOS_AGENT_AUTH_DISABLED", False)
     dev_mode: bool = _bool("LOGOS_AGENT_DEV_MODE", False)
 
+    # The team whose API keys may submit fleet-security data (host inventory,
+    # findings, model ratings). Unset refuses every key; operators still pass.
+    security_ingest_team_id: int | None = _optional_int("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID")
+    # Severities the model rates in the fleet view, in addition to CRITICAL and known-exploited
+    # advisories, which are always rated.
+    fleet_assess_severities: tuple[str, ...] = _severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL", "HIGH"))
+    fleet_max_active: int = _int("LOGOS_AGENT_FLEET_MAX_ACTIVE", 2)
+
     # --- the platform this runner serves ---------------------------------
     # This service (on the stack's internal network) reads capacity and
     # dispatches deploys from here.
@@ -147,6 +184,7 @@ class Settings:
     # *internal* bridge: no external egress at all, so the only reachable
     # peer is the credential-injecting model gateway on the same network.
     session_network: str = os.getenv("LOGOS_AGENT_SESSION_NETWORK", "logos-agent-net")
+    remote_inference_network: str = os.getenv("LOGOS_AGENT_REMOTE_NETWORK", "logos-agent-remote-net")
     # The network the trusted helper containers run on — checkout
     # preparation, post-agent commit/push, screenshots. Unlike the session
     # network it may reach the outside (GitHub, the dev environment); the
@@ -269,17 +307,6 @@ class Settings:
     session_github_token: str = os.getenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "") or os.getenv(
         "LOGOS_AGENT_GITHUB_TOKEN", ""
     )
-    # Deploys are triggered by this service, never from inside a session
-    # container: the container never holds a token that can reach production.
-    deploy_workflow: str = os.getenv("LOGOS_AGENT_DEPLOY_WORKFLOW", "logos_deploy-dev.yml")
-    # Builds and publishes the service images. It runs on pull requests (and
-    # main/release) but never on plain branch pushes, and PR builds publish
-    # pr-<number> tags, never latest — so a deploy of a session branch must
-    # wait for this workflow's run and use the PR tag it published.
-    build_workflow: str = os.getenv("LOGOS_AGENT_BUILD_WORKFLOW", "logos_build-and-push-docker.yml")
-    deploy_enabled: bool = _bool("LOGOS_AGENT_DEPLOY_ENABLED", False)
-    # The only environment a session is ever allowed to affect.
-    allowed_environment: str = os.getenv("LOGOS_AGENT_ALLOWED_ENVIRONMENT", "logos-dev")
     dev_base_url: str = os.getenv("LOGOS_AGENT_DEV_BASE_URL", "https://logos-dev.aet.cit.tum.de")
 
     # The prefix of branches this runner *creates*. Everything in this
@@ -312,8 +339,13 @@ class Settings:
     # turns it off. A repository whose branch head is still the commit its
     # latest analysis described is not analysed again.
     analysis_nightly_hour_utc: int = _int("LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC", 0)
+    analysis_refresh_days: int = field(default_factory=_analysis_refresh_days)
 
     # --- storage ----------------------------------------------------------
+    verification_scratch_volume: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME", "")
+    # Shared-filesystem pressure guard, not a kernel disk quota.
+    verification_scratch_max_gib: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB", "20")
+    verification_scratch_min_free_gib: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB", "10")
     # Where session artefacts (logs, screenshots) are kept, on a volume shared
     # with the session containers.
     artifact_root: str = os.getenv("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts")

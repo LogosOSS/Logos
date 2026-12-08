@@ -173,6 +173,93 @@
   color: rgb(var(--color-typography-700));
 }
 
+// ── Alias grants ───────────────────────────────────────────────────────────
+.section-header--aliases {
+  margin-top: 24px;
+  margin-bottom: 4px;
+}
+
+.section-hint {
+  margin: 0 0 10px;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-700));
+}
+
+.alias-list {
+  @include glass-surface;
+  overflow: hidden;
+}
+
+.alias-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgb(var(--glass-stroke) / var(--glass-stroke-opacity));
+
+  &:last-child { border-bottom: none; }
+
+  &--granted { background: rgb(var(--color-primary-400) / var(--opacity-faint)); }
+}
+
+.alias-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.alias-name {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  color: rgb(var(--color-typography-0));
+  overflow-wrap: anywhere;
+}
+
+.alias-target {
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-700));
+  overflow-wrap: anywhere;
+}
+
+.alias-scope {
+  font-size: var(--font-size-xs);
+  font-style: italic;
+  color: rgb(var(--color-typography-700));
+}
+
+.toggle-btn {
+  position: relative;
+  flex-shrink: 0;
+  width: 44px;
+  height: 24px;
+  padding: 2px;
+  border: none;
+  border-radius: 8px;
+  background: rgb(var(--color-outline-300));
+  cursor: pointer;
+  transition: background-color 0.2s;
+
+  &--on { background: rgb(var(--color-primary-500)); }
+
+  &:disabled { opacity: var(--opacity-overlay); cursor: not-allowed; }
+}
+
+.toggle-thumb {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 8px;
+  background: rgb(var(--color-white));
+  box-shadow: 0 1px 3px rgb(var(--shadow-color) / var(--opacity-border));
+  transition: transform 0.2s;
+  transform: translateX(0);
+
+  .toggle-btn--on & { transform: translateX(20px); }
+}
+
 // ── Mobile ─────────────────────────────────────────────────────────────────
 @media (max-width: 768px) {
   .col-actions { display: none; }

@@ -15,7 +15,7 @@ safe for an instance that is open to the internet.
 | `LOGOS_CORS_ALLOWED_ORIGINS` | Exact browser origins that the API allows |
 | `KEYCLOAK_ISSUER_URI` | OIDC issuer that validates user tokens |
 | `KEYCLOAK_CLIENT_ID` | Public OIDC client of the UI |
-| `LOGOS_INTERNAL_SECRET` | Shared secret between the Spring API and the orchestrator |
+| `LOGOS_INTERNAL_SECRET` | Shared secret between the Spring API, the orchestrator and the inference gateway. The orchestrator `/health` needs it to read the cloud provider state from the gateway. |
 | `PROMETHEUS_API_KEY` | Credential that the metrics endpoint requires |
 | `HF_TOKEN` | Optional token for gated Hugging Face models |
 
@@ -35,3 +35,12 @@ Traefik with a certificate). An upstream that needs no credentials is not
 affected: when the provider has no API key, Logos forwards over plain HTTP.
 Worker nodes (`logosnode` providers) connect over their own websocket and are
 not affected either.
+
+## Model alias audit
+
+Logos administrators can read global model alias changes in the settings audit log at `GET /api/admin/audit-log`.
+Each new entry records the time, the actor, the alias name and its ID.
+An assignment records the model name and ID in `after_state`.
+A move records the old model in `before_state` and the new model in `after_state`.
+A removal keeps the last binding in `before_state`, even after the model or alias is deleted.
+Earlier move entries keep the fields that Logos recorded at the time.

@@ -23,7 +23,7 @@ from typing import Callable, TypeVar
 
 from logos_node_manager.compose_source import ComposeSource
 from logos_node_manager.config import Settings
-from logos_node_manager.docker_ops import Docker
+from logos_node_manager.docker_ops import AgentWorkerDocker, Docker
 from logos_node_manager.errors import ComposeError, DockerError, Interrupted
 from logos_node_manager.orchestrator import OrchestratorClient, OrchestratorUnavailable
 from logos_node_manager.state import MAX_EVENTS, Deployment, FailureKind, Outcome, Phase, StateStore, utc_now
@@ -121,6 +121,19 @@ class Deployer:
         target.clean_up(deployment)
         return deployment
 
+    def prefetch(self, tag: str) -> str | None:
+        """Download what a deployment of ``tag`` will need, before it is ordered. No record is made.
+
+        The images are the ones that the compose file names that ran last, or the compose file of the host. The file of
+        the tag is not taken out of its image for this. It names the same images, unless a release renames one, and then
+        the deployment downloads that one itself.
+
+        Returns why the images could not be downloaded, or None when they are on the host.
+        """
+        if self.compose is not None and self.docker is not None:
+            self.docker.use_compose(self.compose.current_path() if self.compose.enabled() else None)
+        return self.target.prefetch(tag)
+
     def _prepare(self, deployment: Deployment) -> None:
         """Settle what the phases need: which compose file the deployment uses.
 
@@ -129,6 +142,15 @@ class Deployer:
         started with. If the start fails, the deployment ends as failed before it touches the host.
         """
         docker = self.docker
+        if isinstance(docker, AgentWorkerDocker):
+            if not deployment.agent_image_env:
+                try:
+                    deployment.agent_image_env = docker.resolve_images(deployment.tag)
+                except DockerError as exc:
+                    self.finish(deployment, Outcome.FAILED, FailureKind.PULL_FAILED, str(exc))
+                    return
+                self.store.save(deployment)
+            docker.use_release(deployment.agent_image_env)
         if self.compose is not None and docker is not None:
             docker.use_compose(self._recorded_compose(deployment))
         if deployment.phase not in (Phase.QUEUED, Phase.PULLING):

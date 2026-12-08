@@ -535,7 +535,9 @@
 
           @for (pair of benchmarkPairs(); track pair.model_provider_id) {
             @if (latestBenchmarkRun(pair.model_provider_id); as run) {
-              @if (isBenchmarkActive(run) || run.status === 'failed') {
+              @if ((isBenchmarkActive(run) || run.status === 'failed') &&
+                (performanceView() !== 'results' || pair.provider_type !== 'logosnode' ||
+                 (overviewPair()?.model_provider_id === pair.model_provider_id && !isBenchmarkWindowStop(run)))) {
                 <section class="benchmark-current-run" [attr.aria-label]="'Benchmark status on ' + pair.provider_name">
                   <div class="benchmark-current-run__content">
                   <h3>{{ pair.provider_name }}</h3>
@@ -576,40 +578,53 @@
           @if (!performanceLoading() && !performanceError()) {
           <div class="performance-overview">
           @if (deployedPairs().length) {
-            <section class="nightly-overview" aria-labelledby="nightly-rotation-heading">
-              <h3 id="nightly-rotation-heading"><i class="pi pi-moon" aria-hidden="true"></i> Automatic benchmarks</h3>
-              <div class="nightly-overview__workers">
+            <section class="nightly-overview" aria-labelledby="overview-worker-heading">
+              <h3 id="overview-worker-heading"><i class="pi pi-server" aria-hidden="true"></i> Workers</h3>
+              <div class="nightly-overview__workers" role="group" aria-labelledby="overview-worker-heading">
                 @for (pair of deployedPairs(); track pair.model_provider_id) {
                   <app-nightly-benchmarks [pairId]="pair.model_provider_id" [providerName]="pair.provider_name"
-                    [selected]="selectedNightlyPairId() === pair.model_provider_id" (selectionChange)="toggleNightlyWorker(pair.model_provider_id)" />
+                    [availability]="benchmarkAvailability().get(pair.model_provider_id)"
+                    [selected]="overviewPair()?.model_provider_id === pair.model_provider_id"
+                    (selectionChange)="selectedOverviewPairId.set(pair.model_provider_id)" />
                 }
               </div>
               @if (selectedNightlyWorker(); as worker) {
-                <ng-container [ngTemplateOutlet]="worker.details()" />
+                @for (pairId of [worker.pairId]; track pairId) {
+                  @let session = worker.state()?.optimizer?.nightly_session;
+                  @if (session && session.rounds > 0) {
+                    <p class="nightly-outcome"><strong>Nightly · {{ session.date }}</strong> · {{ session.rounds }}
+                      {{ session.rounds === 1 ? 'round' : 'rounds' }} · {{ session.successful_configurations }}
+                      successful {{ session.successful_configurations === 1 ? 'measurement' : 'measurements' }}
+                      @if (session.production_adoption; as adoption) { · Adopted #{{ adoption.benchmark_id }} }
+                    </p>
+                  }
+                  @if (latestBenchmarkRun(pairId); as last) {
+                    @if (isBenchmarkWindowStop(last)) {
+                      <details class="worker-disclosure">
+                        <summary>Last attempt stopped at the end of the maintenance window</summary>
+                        <app-benchmark-run-failure [run]="last" />
+                      </details>
+                    }
+                  }
+                  <details class="worker-disclosure" #schedule (toggle)="schedule.open || worker.discardWorkloadEdits()">
+                    <summary>Edit schedule</summary>
+                    <ng-container [ngTemplateOutlet]="worker.details()" />
+                  </details>
+                }
               }
             </section>
-          }
-          @if (deployedPairs().length > 1) {
-            <div class="overview-worker-tabs" role="group" aria-label="Worker for deployment and timeline">
-              <span>Worker</span>
-              @for (pair of deployedPairs(); track pair.model_provider_id) {
-                <button type="button" [attr.aria-pressed]="overviewPair()?.model_provider_id === pair.model_provider_id"
-                  aria-controls="performance-deployment performance-timeline"
-                  (click)="selectedOverviewPairId.set(pair.model_provider_id)">{{ pair.provider_name }}</button>
-              }
-            </div>
           }
           <section id="performance-deployment" class="deployment-overview" aria-label="Currently deployed">
             <h3><i class="pi pi-server" aria-hidden="true"></i> Currently deployed</h3>
             @for (pair of deployedPairs(); track pair.model_provider_id) {
               @if (overviewPair()?.model_provider_id === pair.model_provider_id) {
-                <app-deployed-configuration [pairId]="pair.model_provider_id" [providerName]="pair.provider_name" [runs]="overviewTimelineRuns()" />
+                <app-deployed-configuration [pairId]="pair.model_provider_id" [providerName]="pair.provider_name" [runs]="overviewTimelineRuns()" [visible]="performanceView() === 'results'" />
               }
             } @empty { <p>No local worker configurations are available for this model.</p> }
           </section>
             <app-benchmark-results id="performance-timeline" [runs]="overviewTimelineRuns()" [workerName]="overviewPair()?.provider_name ?? null"
               [deployedBenchmarkIds]="deployedBenchmarkIds()" [lastAdoptionId]="deployedConfiguration()?.adoption()?.benchmark_id ?? null"
-              [deploymentNote]="timelineDeploymentNote()" [showHistory]="false" />
+              [showHistory]="false" />
           </div>
           }
 
@@ -637,7 +652,7 @@
 
           }
           @if (performance().length || linkedBenchmarkId() !== null) {
-            <app-benchmark-results [runs]="performance()" [selectedRunId]="linkedBenchmarkId()" [showProgress]="false"
+            <app-benchmark-results [runs]="performance()" [selectedRunId]="linkedBenchmarkId()" [lastAdoptionId]="linkedRunAdoptionId()" [showProgress]="false"
               [loading]="performanceLoading()" [loadError]="performanceError()"
               [showHistory]="!performanceLoading() && !performanceError() && performance().length > 0"
               (closeSelectedRun)="closeLinkedBenchmark()" />
@@ -742,9 +757,6 @@
           <section id="performance-measurements" class="performance-view performance-request-view" aria-label="Request measurements" [hidden]="performanceView() !== 'measurements'">
           <div class="delays">
             <div class="delays__header">
-              <div>
-                  <p class="delays__subtitle">Request timings by provider and reasoning effort. Prompt and response content are excluded.</p>
-              </div>
               <app-time-range-bar
                 [preset]="delayPreset()"
                 [offset]="delayOffset()"

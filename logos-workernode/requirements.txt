@@ -6,8 +6,8 @@
 # satisfy vLLM's own requirements (e.g. its fastapi cap). Re-run the script
 # and commit the locks after any change here.
 fastapi==0.136.3
-uvicorn==0.54.0
-httpx==0.28.1
+uvicorn==0.55.0
+httpx==0.29.0
 pyyaml==6.0.4
 pydantic==2.14.4
 websockets==17.4
@@ -16,4 +16,4 @@ prometheus-client==0.26.0
 # helper and the HF model-info lookup (hf_model_info) import this directly; on
 # the Linux image it previously arrived transitively via vLLM, but the
 # isolated macOS worker venv only installs this file.
-huggingface-hub==2.4.0
+huggingface-hub==2.6.0

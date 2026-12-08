@@ -1,10 +1,18 @@
 package de.tum.cit.aet.logos.logoswebservice.operations;
 
+import java.util.ArrayList;
+
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.data.Offset.offset;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -26,7 +34,7 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
  * timeout that share the key, team and provider of successful rows — the
  * asserted totals are what you get when only the successes count. Team
  * 2002 stays off the public page so its traffic must not leak into any
- * aggregate.
+ * team-level aggregate. The local-arrivals series is the documented fleet-wide exception.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -50,7 +58,77 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 class PublicStatsControllerTest {
 
     @Autowired MockMvc mvc;
+    @Autowired JdbcTemplate jdbc;
     @MockitoBean JwtDecoder jwtDecoder;
+
+    @Test
+    void publicLocalArrivalsCountAllTeamsAndOutcomesWithoutCloudOrUnclassifiedTraffic() throws Exception {
+        try {
+            jdbc.update("""
+                INSERT INTO teams (id, name, show_on_public_stats) VALUES
+                    (2201, 'Published', true), (2202, 'Not published', false)
+                """);
+            jdbc.update("""
+                INSERT INTO providers (id, name, base_url, provider_type, auth_name, auth_format)
+                VALUES (6201, 'Fixture Local worker', 'http://unused.invalid', 'logosnode', 'Authorization', 'Bearer {}')
+                """);
+            jdbc.update("""
+                WITH samples(team_id, provider_id, status, agent, benchmark, hours_ago) AS (
+                    VALUES (2201, 6201, 'success', false, false, 26),
+                           (2202, 6201, 'error', false, false, 26),
+                           (2202, 6201, NULL, false, false, 26),
+                           (2202, 6201, 'success', true, false, 26),
+                           (NULL, NULL, 'error', false, true, 26),
+                           (2201, 6001, 'success', false, false, 26),
+                           (2201, 6001, 'success', true, false, 26),
+                           (2201, NULL, 'error', false, false, 26),
+                           (2202, 6201, 'success', false, false, 27),
+                           (2201, 6201, 'success', false, false, 24),
+                           (2201, 6201, 'success', false, false, 362)
+                )
+                INSERT INTO log_entry (request_id, team_id, provider_id, api_key_id, timestamp_request,
+                                       timestamp_response, result_status, benchmark_job_id)
+                SELECT 'public-hourly-test-' || nextval('log_entry_id_seq'), s.team_id, s.provider_id,
+                    CASE WHEN s.agent THEN (SELECT id FROM api_keys WHERE internal_service = 'agent') END,
+                    CASE WHEN s.hours_ago = 362 THEN
+                        ((date_trunc('hour', now(), 'UTC') - interval '26 hours' + interval '59 minutes')
+                          AT TIME ZONE 'Europe/Berlin' - interval '14 days') AT TIME ZONE 'Europe/Berlin'
+                        ELSE date_trunc('hour', now(), 'UTC') + interval '59 minutes' - s.hours_ago * interval '1 hour' END,
+                    CASE WHEN s.status IS NOT NULL THEN
+                        date_trunc('hour', now(), 'UTC') + interval '62 minutes' - s.hours_ago * interval '1 hour' END,
+                    s.status::result_status_enum, CASE WHEN s.benchmark THEN 123 END
+                FROM samples s
+                """);
+            for (String window : java.util.List.of("7", "all")) {
+                mvc.perform(get("/public/stats").param("days", window))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.successful_requests").value("all".equals(window) ? 4 : 3))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours.length()").value(24))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].hour").value(0))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[23].hour").value(23))
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].start").doesNotExist())
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].team").doesNotExist())
+                    .andExpect(jsonPath("$.local_request_arrivals.hours[0].provider").doesNotExist())
+                    .andExpect(result -> assertHourlyMeans(result.getResponse().getContentAsString(), window));
+            }
+        } finally {
+            jdbc.update("DELETE FROM log_entry WHERE request_id LIKE 'public-hourly-test-%'");
+            jdbc.update("DELETE FROM providers WHERE id = 6201");
+            jdbc.update("DELETE FROM teams WHERE id BETWEEN 2201 AND 2202");
+        }
+    }
+
+    private static void assertHourlyMeans(String json, String window) {
+        var hours = new ObjectMapper().readTree(json).at("/local_request_arrivals/hours");
+        var sources = new ArrayList<JsonNode>();
+        hours.forEach(hour -> { if (hour.get("agent").asDouble() > 0) sources.add(hour); });
+        assertThat(sources).hasSize(1);
+        var peak = sources.getFirst();
+        double agents = peak.get("agent").asDouble();
+        assertThat(peak.get("benchmark").asDouble()).isEqualTo(agents);
+        assertThat(peak.get("regular").asDouble())
+            .isCloseTo(("all".equals(window) ? 4 : 3) * agents, offset(1e-8));
+    }
 
     @Test
     @Sql(scripts = "/sql/seed-public-stats.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)

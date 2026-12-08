@@ -58,6 +58,28 @@ AZURE_PROVIDER = {
     "capability_checked_at": datetime.now(timezone.utc),
 }
 
+
+@pytest.mark.parametrize("resource", ["files", "batches"])
+@pytest.mark.parametrize("status", [402, 503])
+async def test_native_batch_spend_admission_runs_before_chargeable_forwarding(monkeypatch, resource, status):
+    calls = []
+
+    async def check(provider_id):
+        calls.append(provider_id)
+        raise HTTPException(status, "Provider spend admission refused")
+
+    def unexpected_upstream():
+        pytest.fail("Denied uploads and batch creations must not reach the provider")
+
+    monkeypatch.setattr(batch_api.provider_spend, "check", check)
+    monkeypatch.setattr(batch_api, "_http_client", unexpected_upstream)
+    operation = BatchOperation(resource=resource, method="POST", path=f"v1/{resource}")
+    with pytest.raises(HTTPException) as exc:
+        await batch_api.forward_batch_operation(OPENAI_PROVIDER, operation)
+    assert exc.value.status_code == status
+    assert calls == [OPENAI_PROVIDER["id"]]
+
+
 # What the key may run, as get_batch_model_deployments returns it.
 OPENAI_DEPLOYMENTS = [
     {
@@ -559,12 +581,16 @@ class _FakeDB:
         self.ineligible = {}
         self.eligibility_records = []
         self.fail_registration = False
+        self.batch_submission_allowed = True
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return False
+
+    def can_create_batch(self, api_key_id):
+        return self.batch_submission_allowed
 
     # resolution
     def get_batch_provider_candidates(self, api_key_id):
@@ -848,6 +874,32 @@ def test_batch_routes_are_registered_before_the_catch_alls():
             assert f"/{prefix}/{operation}" in paths, f"missing route /{prefix}/{operation}"
         assert paths.index(f"/{prefix}/files") < paths.index(f"/{prefix}/{{path:path}}")
         assert paths.index(f"/{prefix}/batches") < paths.index(f"/{prefix}/{{path:path}}")
+
+
+@pytest.mark.parametrize("prefix", ["v1", "openai", "jobs/v1", "jobs/openai"])
+def test_batch_creation_requires_the_current_admin_role_before_it_reads_the_body(monkeypatch, prefix):
+    db = _FakeDB([AZURE_PROVIDER], AZURE_DEPLOYMENTS)
+    db.batch_submission_allowed = False
+    cached_admin = _auth()
+    cached_admin.role = "logos_admin"
+    seen = _patch_env(monkeypatch, db, lambda _: httpx.Response(200), auth=cached_admin)
+
+    response = client.post(f"/{prefix}/batches", content="not JSON", headers={"X-Logos-Role": "app_admin"})
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "batch_admin_required"
+    assert not seen and not db.registered and not db.local_batches and db.log_usage_kwargs is None
+
+
+def test_existing_own_batch_stays_visible_and_cancellable_without_the_submission_role(monkeypatch):
+    db = _FakeDB([OPENAI_PROVIDER], OPENAI_DEPLOYMENTS, owned={("batch", "batch-1"): _remote(1, OWN_TEAM)})
+    db.batch_submission_allowed = False
+    seen = _patch_env(monkeypatch, db, lambda _: httpx.Response(200, json={"id": "batch-1", "status": "cancelling"}))
+
+    assert client.get("/v1/batches/batch-1").status_code == 200
+    assert client.post("/openai/batches/batch-1/cancel").status_code == 200
+    assert client.post("/jobs/v1/batches/foreign-batch/cancel").status_code == 404
+    assert [request.method for request in seen] == ["GET", "POST"]
 
 
 def test_file_upload_forwards_the_rewritten_file_and_records_ownership(monkeypatch):
@@ -2071,11 +2123,45 @@ def test_a_result_row_without_a_model_falls_back_to_the_input_file():
         {"api_key_id": 11, "team_id": OWN_TEAM, "user_id": 13},
         OPENAI_PROVIDER,
         {"gpt-4.1": 25},
-        {"one": "gpt-4.1"},
+        {"one": {"model": "gpt-4.1"}},
         {"environment": "test", "log_level": "BILLING"},
     )
     assert rows[0]["model_id"] == 25
     assert rows[0]["result_status"] == "error"
+
+
+def test_batch_image_tool_usage_is_matched_to_the_input_line_and_kept_out_of_chat_usage():
+    request = {
+        "model": "chat-model",
+        "tools": [{"type": "image_generation", "model": "image-alias"}],
+        "input": "private text",
+    }
+    input_map = batch_api._input_model_map(
+        json.dumps({"custom_id": "one", "url": "/v1/responses", "body": request}).encode()
+    )
+    assert "private text" not in repr(input_map)
+    body = {
+        "usage": {"input_tokens": 5, "output_tokens": 10},
+        "tool_usage": {
+            "image_gen": {"output_tokens": 15, "output_tokens_details": {"text_tokens": 6, "image_tokens": 9}}
+        },
+        "output": [{"type": "image_generation_call", "result": "private image"}],
+    }
+    rows = batch_api._usage_rows_from_output(
+        json.dumps({"custom_id": "one", "response": {"status_code": 200, "body": body}}).encode(),
+        {"id": 3, "team_id": OWN_TEAM},
+        OPENAI_PROVIDER,
+        {"chat-model": 25},
+        input_map,
+        {"log_level": "BILLING"},
+    )
+    assert rows[0]["usage"]["completion_tokens"] == 10
+    assert rows[0]["model_id"] == 25
+    assert rows[0]["image_tool"] == (
+        "image-alias",
+        {"completion_tokens": 15, "completion_text_tokens": 6, "completion_image_tokens": 9, "billed_output_images": 1},
+    )
+    assert "private image" not in repr(rows[0])
 
 
 def test_the_batch_operation_dataclass_knows_its_shapes():

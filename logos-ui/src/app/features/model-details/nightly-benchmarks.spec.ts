@@ -25,7 +25,7 @@ describe('Nightly benchmark management', () => {
   let control: NightlyBenchmarks;
   let http: HttpTestingController;
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
     http = TestBed.inject(HttpTestingController);
     control = TestBed.runInInjectionContext(() => new NightlyBenchmarks());
     control.pairId = 31;
@@ -35,71 +35,23 @@ describe('Nightly benchmark management', () => {
   });
   afterEach(() => { control.ngOnDestroy(); http.verify(); });
 
-  it('saves the selected pair window with its previous bounds and leaves rotation enabled', async () => {
-    control.state.update(state => ({ ...state!, enabled: true }));
-    control.openEditor();
-    expect(control.windowStart).toBe('05:00');
-    expect(control.windowEnd).toBe('08:00');
-    control.windowStart = '11:15';
-    control.windowEnd = '11:25';
-    expect(control.windowInvalid).toBe(true);
-    control.windowEnd = '13:00';
-    expect(control.windowInvalid).toBe(false);
+  it('links to the shared maintenance window and asks for confirmation before disabling the pair', async () => {
+    const fixture = TestBed.createComponent(NightlySettingsHost);
+    fixture.detectChanges();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...control.state(), enabled: true });
+    await fixture.whenStable();
 
-    const operation = control.saveWindow();
-    const request = http.expectOne('/api/logosdb/model_benchmarks/nightly/window');
-    expect(request.request.body).toEqual({
-      model_provider_id: 31, start: '11:15', end: '13:00', expected_start: '05:00', expected_end: '08:00',
-    });
-    request.flush({ window: { ...control.window, start: '11:15', end: '13:00', benchmark_start_cutoff: '13:00' } });
-    await operation;
-    expect(control.editing()).toBe(false);
-    expect(control.state()?.enabled).toBe(true);
-    expect(control.window?.start).toBe('11:15');
-  });
-
-  it('refreshes a conflicting schedule and keeps the draft until the editor is reopened', async () => {
-    control.openEditor();
-    control.windowEnd = '09:00';
-    const operation = control.saveWindow();
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/window').flush({ detail: 'Window changed' }, {
-      status: 409, statusText: 'Conflict',
-    });
-    await operation;
-    const newer = { ...control.window!, end: '10:00', benchmark_start_cutoff: '10:00' };
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...control.state()!, window: newer });
-    await Promise.resolve();
-    expect(control.editing()).toBe(true);
-    expect(control.windowEnd).toBe('09:00');
-    expect(control.windowError()).toBe('Window changed');
-    control.openEditor();
-    expect(control.windowEnd).toBe('10:00');
-    expect(control.windowError()).toBeNull();
-  });
-
-  it('keeps the editor open on a server failure and waits for confirmation before disabling', async () => {
-    control.state.update(state => ({ ...state!, enabled: true }));
-    control.openEditor();
-    await control.saveWindow();
-    http.expectNone('/api/logosdb/model_benchmarks/nightly/window');
-    control.windowEnd = '09:00';
-    const operation = control.saveWindow();
-    http.expectOne('/api/logosdb/model_benchmarks/nightly/window').flush(null, {
-      status: 500, statusText: 'Server Error',
-    });
-    await operation;
-    expect(control.editing()).toBe(true);
-    expect(control.windowError()).toContain('Could not save');
-    control.disableFromEditor();
-    expect(control.editing()).toBe(false);
-    expect(control.confirming()).toBe(true);
+    fixture.detectChanges();
+    const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
+    expect(details.querySelector('a')?.getAttribute('href')).toBe('/statistics?tab=maintenance');
+    const disable = details.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    disable.click();
+    await fixture.whenStable();
+    const confirmation = document.querySelector('[role="dialog"][aria-label="Disable automatic benchmarks?"]')!;
+    confirmation.querySelector<HTMLButtonElement>('.btn-secondary')!.click();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.worker().state()?.enabled).toBe(true);
     http.expectNone('/api/logosdb/model_benchmarks/nightly/configure');
-    const disable = control.confirmDisable();
-    const request = http.expectOne('/api/logosdb/model_benchmarks/nightly/configure');
-    expect(request.request.body).toEqual({ model_provider_id: 31, enabled: false, expected_enabled: true });
-    request.flush({ ...control.state()!, enabled: false, status: 'disabled' });
-    await disable;
-    expect(control.state()?.enabled).toBe(false);
   });
 
   it('labels the rotation status and distinguishes worker recovery', async () => {
@@ -112,19 +64,19 @@ describe('Nightly benchmark management', () => {
     fixture.detectChanges();
 
     const status: HTMLElement = fixture.nativeElement.querySelector('.nightly__status');
-    expect(status.textContent.trim()).toBe('Disabled');
+    expect(status.textContent.trim()).toBe('Nightly disabled');
     expect(status.querySelector('.status-dot--gray')).not.toBeNull();
 
     worker.state.set({ ...ready, enabled: true, status: 'scheduled' });
     fixture.detectChanges();
-    expect(status.textContent.trim()).toBe('Enabled');
+    expect(status.textContent.trim()).toBe('Nightly enabled');
     expect(status.querySelector('.status-dot--gray, .status-dot--warn')).toBeNull();
 
     const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
     for (const [phase, label] of [['preparing', 'Preparing benchmark lane'], ['running', 'Benchmark in progress']]) {
       worker.state.set({ ...ready, enabled: true, status: phase, recovery_required: true });
       fixture.detectChanges();
-      expect(status.textContent.trim()).toBe('Enabled');
+      expect(status.textContent.trim()).toBe('Nightly enabled');
       expect(status.querySelector('.status-dot--warn')).toBeNull();
       expect(details.querySelector('[role="alert"]')).toBeNull();
       expect(details.querySelector('[role="status"]')?.textContent).toContain(label);
@@ -132,12 +84,12 @@ describe('Nightly benchmark management', () => {
 
     worker.state.set({ ...ready, enabled: true, status: 'recovery_required', recovery_required: true });
     fixture.detectChanges();
-    expect(status.textContent).toMatch(/Enabled\s*· Recovery pending/);
+    expect(status.textContent).toMatch(/Nightly enabled\s*· Recovery pending/);
     expect(status.querySelector('.status-dot--warn')).not.toBeNull();
     expect(details.querySelector('[role="alert"]')?.textContent).toContain('Worker recovery is pending');
   });
 
-  it('shows the workload inline and enables scheduling after applying the selection', async () => {
+  it('shows the current workload and enables scheduling after applying a saved dataset', async () => {
     const fixture = TestBed.createComponent(NightlySettingsHost);
     fixture.detectChanges();
     const worker = fixture.componentInstance.worker();
@@ -152,11 +104,15 @@ describe('Nightly benchmark management', () => {
     const toggle = section.querySelector<HTMLButtonElement>('.nightly__toggle')!;
     const scheduleButtons = Array.from(section.querySelectorAll('.nightly__actions button'));
     expect(scheduleButtons.map(button => button.textContent.trim())).toEqual(['Enable automatic benchmarks']);
-    expect(workload.labels?.[0].textContent).toBe('Request workload');
-    expect(workload.closest('details')).toBeNull();
+    expect(workload.labels?.[0].textContent).toBe('Dataset source');
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toBe('Hugging Face · GSM8K');
+    const picker = workload.closest('details')!;
+    expect(picker.open).toBe(false);
+    picker.querySelector('summary')!.click();
+    expect(picker.open).toBe(true);
     expect(toggle.disabled).toBe(false);
 
-    workload.value = dataset.id;
+    workload.value = Array.from(workload.options).find(option => option.textContent.includes('Saved requests'))!.value;
     workload.dispatchEvent(new Event('change'));
     fixture.detectChanges();
     expect(toggle.disabled).toBe(true);
@@ -172,8 +128,82 @@ describe('Nightly benchmark management', () => {
     await save.mock.results[0].value;
     fixture.detectChanges();
     expect(worker.selectedWorkload).toBe(dataset.id);
-    expect(workload.value).toBe(dataset.id);
+    expect(workload.selectedOptions[0].textContent).toContain(dataset.name);
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain(dataset.name);
     expect(toggle.disabled).toBe(false);
+  });
+
+  it('groups saved snapshots, keeps the active snapshot and requires an explicit choice from another group', async () => {
+    const fixture = TestBed.createComponent(NightlySettingsHost);
+    fixture.detectChanges();
+    const snapshot = (id: string, name: string, provenance = 'synthetic') => ({
+      id: id.padEnd(64, '0'), name, provenance, request_count: 10, created_at: '2026-11-25T05:00:00Z',
+    });
+    const smokeA = snapshot('abc', 'Nightly smoke');
+    const smokeB = snapshot('abd', 'Nightly smoke');
+    const newer = snapshot('c', 'Coding pilot · v2');
+    const active = snapshot('d', 'Coding pilot · v1');
+    const distinctSource = snapshot('e', 'Nightly smoke', 'production');
+    const state = { ...control.state()!, workload_id: active.id, workloads: [smokeA, smokeB, newer, active, distinctSource] };
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush(state);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const section: HTMLElement = fixture.nativeElement.querySelector('section');
+    const picker = section.querySelector<HTMLSelectElement>('#nightly-workload-31')!;
+    const snapshots = () => section.querySelector<HTMLSelectElement>('#nightly-snapshot-31')!;
+    const apply = () => Array.from(section.querySelectorAll('button')).find(button => button.textContent.trim() === 'Apply dataset');
+    const selectOption = async (select: HTMLSelectElement, value: string) => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    section.querySelector('summary')!.click();
+    expect(picker.querySelectorAll('optgroup option')).toHaveLength(3);
+    expect(picker.selectedOptions[0].textContent).toContain('Coding pilot · 2 snapshots');
+    expect(snapshots().value).toBe(active.id);
+    expect(snapshots().selectedOptions[0].textContent).toBe('v1 · 2026-11-25 · 10 requests');
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain('Coding pilot · v1');
+    const activeGroup = picker.value;
+    const smoke = Array.from(picker.options).find(option => option.textContent.trim().startsWith('Nightly smoke'))!;
+    await selectOption(picker, smoke.value);
+    const worker = fixture.componentInstance.worker();
+    const refresh = worker.refresh();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...state, workloads: [...state.workloads] });
+    await refresh;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(snapshots().selectedIndex).toBe(0);
+    expect(snapshots().value).toBe('');
+    expect(apply()).toBeUndefined();
+    expect(snapshots().options[1].textContent).toBe(`${smokeA.id.slice(0, 8)} · 2026-11-25 · 10 requests`);
+    expect(snapshots().options[2].textContent).toContain(smokeB.id.slice(0, 8));
+
+    await selectOption(snapshots(), smokeB.id);
+    expect(apply()).toBeDefined();
+    const editor = picker.closest('details')!;
+    editor.querySelector('summary')!.click();
+    editor.dispatchEvent(new Event('toggle'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(editor.open).toBe(false);
+    expect(picker.value).toBe(activeGroup);
+    expect(snapshots().value).toBe(active.id);
+    expect(apply()).toBeUndefined();
+
+    editor.querySelector('summary')!.click();
+    await selectOption(picker, smoke.value);
+    await selectOption(snapshots(), smokeB.id);
+    apply()!.click();
+    const configure = http.expectOne('/api/logosdb/model_benchmarks/nightly/configure');
+    expect(configure.request.body).toMatchObject({ workload_id: smokeB.id, expected_workload_id: active.id });
+    configure.flush({ ...state, workload_id: smokeB.id });
+    await Promise.resolve();
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ ...state, workload_id: smokeB.id });
+    await fixture.whenStable();
+    expect(section.querySelector('.nightly__active-workload')?.textContent).toContain(smokeB.id.slice(0, 8));
   });
 
   it('changes the dataset with the saved dataset as its compare-and-set expectation', async () => {
@@ -361,27 +391,25 @@ describe('Nightly worker selection', () => {
     const overview: HTMLElement = fixture.nativeElement.querySelector('.nightly-overview');
     const tiles = Array.from(overview.querySelectorAll<HTMLButtonElement>('app-nightly-benchmarks button'));
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).toContain('Enabled');
-    expect(tiles[1].textContent).toContain('Disabled');
-    expect(tiles[2].textContent).toMatch(/Offline/i);
-    expect(overview.querySelector('.nightly__toggle')).toBeNull();
-
-    tiles[0].click();
-    fixture.detectChanges();
-    expect(tiles[0].getAttribute('aria-expanded')).toBe('true');
-    expect(overview.querySelector('#nightly-workload-31')).not.toBeNull();
+    expect(tiles[0].textContent).toContain('Nightly enabled');
+    expect(tiles[1].textContent).toContain('Nightly disabled');
+    expect(tiles[2].textContent).toContain('Offline');
+    expect(tiles[0].getAttribute('aria-pressed')).toBe('true');
+    const schedule = () => overview.querySelector<HTMLDetailsElement>('details.worker-disclosure')!;
+    expect(schedule().open).toBe(false);
+    schedule().querySelector('summary')!.click();
+    expect(schedule().open).toBe(true);
+    expect(schedule().querySelector('#nightly-workload-31')).not.toBeNull();
 
     tiles[1].click();
     fixture.detectChanges();
-    expect(tiles[0].getAttribute('aria-expanded')).toBe('false');
-    expect(tiles[1].getAttribute('aria-expanded')).toBe('true');
+    http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ enabled: false, status: 'disabled' });
+    await fixture.whenStable();
+    expect(tiles[0].getAttribute('aria-pressed')).toBe('false');
+    expect(tiles[1].getAttribute('aria-pressed')).toBe('true');
+    expect(schedule().open).toBe(false);
     expect(overview.querySelector('#nightly-workload-31')).toBeNull();
-    expect(overview.querySelector('#nightly-workload-32')).not.toBeNull();
-
-    tiles[1].click();
-    fixture.detectChanges();
-    expect(tiles[1].getAttribute('aria-expanded')).toBe('false');
-    expect(overview.querySelector('.nightly__toggle')).toBeNull();
+    expect(schedule().querySelector('#nightly-workload-32')).not.toBeNull();
     http.verify();
   });
 
@@ -406,9 +434,9 @@ describe('Nightly worker selection', () => {
       measurement(3, 33, 3), measurement(4, 33, 3),
     ]);
     const root: HTMLElement = fixture.nativeElement;
-    const workers = root.querySelectorAll<HTMLButtonElement>('.overview-worker-tabs button');
+    const workers = root.querySelectorAll<HTMLButtonElement>('.nightly-tile');
     const deployed = () => root.querySelector('#performance-deployment app-deployed-configuration');
-    const deploymentNote = () => root.querySelector('#performance-timeline figcaption [role="status"]')?.textContent?.trim();
+    const deploymentNote = () => root.querySelector('#performance-deployment .deployment-match summary')?.textContent?.trim();
     const timelineRunIds = () => Array.from(root.querySelectorAll<HTMLAnchorElement>('#performance-timeline .timeline-run'),
       link => new URLSearchParams(link.search).get('benchmark'));
 
@@ -416,7 +444,7 @@ describe('Nightly worker selection', () => {
     expect(workers[1].getAttribute('aria-pressed')).toBe('true');
     expect(deployed()?.textContent).toContain('Worker 32');
     expect(timelineRunIds()).toEqual(['1', '2']);
-    expect(deploymentNote()).toBe('Live benchmark unverified · Batching limit not reported');
+    expect(deploymentNote()).toBe('Benchmark match unverified');
     expect(root.querySelector('#performance-timeline .timeline-run--deployed')).toBeNull();
 
     workers[2].click();

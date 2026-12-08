@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -17,7 +18,7 @@ class SessionStatus(StrEnum):
     QUEUED = "queued"  # accepted, waiting for capacity
     STARTING = "starting"  # container being created
     RUNNING = "running"  # agent working
-    PAUSED = "paused"  # container stopped to give capacity back
+    PAUSED = "paused"  # container frozen to give capacity back
     FINALIZING = "finalizing"  # agent exited, the trusted finalizer is pushing
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -119,6 +120,16 @@ class Workspace(BaseModel):
     active_sessions: int = 0
 
 
+class ArtifactFilesystem(BaseModel):
+    total_bytes: int = Field(gt=0)
+    available_bytes: int = Field(ge=0)
+
+
+class WorkspaceStorage(BaseModel):
+    artifact_filesystem: ArtifactFilesystem | None = None
+    workspace_used_bytes: dict[int, int | None] = Field(default_factory=dict)
+
+
 # --- sessions -------------------------------------------------------------
 
 
@@ -130,14 +141,18 @@ class SessionCreate(BaseModel):
     model: str | None = Field(default=None, max_length=200)
     # Open a pull request when the work finishes and the diff is non-empty.
     open_pull_request: bool = True
-    # Deploy the resulting build to the dev environment after the PR is opened.
-    # Refused unless the service is configured with deploy_enabled.
+    # Manual private work may read its repository but must not publish to GitHub.
+    no_push: bool = False
+    # Retained for old clients. The endpoint rejects true and accepts false.
     deploy_to_dev: bool = False
-    # URLs (paths on the dev environment) to screenshot once deployed.
+    # Paths to capture on the Dev instance already running.
     screenshot_paths: list[str] = Field(default_factory=list, max_length=10)
     # A linked team repository with coding work enabled to work on instead
     # of the platform's own repository. Absent means the platform repository.
     team_repository_id: int | None = Field(default=None, ge=1)
+
+    # A manual session may request a limit in MiB without changing the runner default.
+    memory_override_mb: int | None = Field(default=None, strict=True, ge=512, le=1_048_576)
 
     @field_validator("screenshot_paths")
     @classmethod
@@ -148,13 +163,36 @@ class SessionCreate(BaseModel):
         return v
 
 
+class InferenceSettingsUpdate(BaseModel):
+    mode: Literal["local", "cloud"]
+    model: str | None = Field(default=None, min_length=1, max_length=255)
+    provider_id: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+    model_id: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
+
+
+class CloudInferenceOption(BaseModel):
+    provider_id: int
+    provider_name: str
+    model_id: int
+    model: str
+
+
+class InferenceSettings(InferenceSettingsUpdate):
+    local_models: list[str]
+    cloud_options: list[CloudInferenceOption]
+    cloud_selection_valid: bool = True
+
+
 class SessionSummary(BaseModel):
+    worker_id: str | None = None
     id: int
     workspace_id: int
     workspace_name: str
     task: str
     status: SessionStatus
     model: str | None
+    inference_provider_id: int | None = None
+    inference_model_id: int | None = None
     branch_name: str | None
     pr_url: str | None
     created_by: str
@@ -169,6 +207,7 @@ class SessionSummary(BaseModel):
     # Claude Code reports. Authoritative accounting stays in the request log.
     cost_usd: float
     memory_mb: int | None = None  # Per-container limit at admission, in MiB.
+    memory_override_mb: int | None = None
     memory_current_bytes: int | None = None
     memory_peak_bytes: int | None = None
     subagent_count: int | None = None
@@ -177,6 +216,8 @@ class SessionSummary(BaseModel):
     progress_reported_at: datetime | None = None
     active_seconds: float = 0
     active_since: datetime | None = None
+    paused_seconds: float = 0  # Completed, recorded pauses only.
+    paused_since: datetime | None = None
     screenshot_count: int = 0
     # Set when the runner queued this session itself in response to the
     # repository: what kind of event it was ('issue', 'review') and which one
@@ -319,6 +360,8 @@ class CapacityState(BaseModel):
     max_parallel: int
     may_start: bool
     reason: str
+    remote_may_start: bool
+    remote_reason: str
     # Whether every model the runner's key can reach is served locally. False
     # stops admission outright: agent work is paid for in idle GPU time, never
     # in cloud tokens.

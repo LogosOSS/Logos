@@ -1,9 +1,10 @@
 """Decrypt per-link deploy keys for trusted checkout (outside the agent sandbox).
 
 Matches logos-webservice ``RepoCredentialCrypto``: AES-GCM, 12-byte IV prefix,
-Base64 ciphertext, key from ``LOGOS_REPO_CREDENTIALS_KEY`` (32 raw bytes) or —
-only when ``LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true`` — SHA-256 of the
-documented development passphrase.
+Base64 ciphertext. The key is ``LOGOS_REPO_CREDENTIALS_KEY`` (32 raw bytes) when
+set, SHA-256 of the documented development passphrase when
+``LOGOS_REPO_CREDENTIALS_DEV_FALLBACK=true``, and otherwise the key file that
+logos-webservice generates on a volume shared with this service.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import text
 
-from . import db
+from . import db, security_fleet_config, worker_rpc
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ ENV_KEY = "LOGOS_REPO_CREDENTIALS_KEY"
 ENV_DEV_FALLBACK = "LOGOS_REPO_CREDENTIALS_DEV_FALLBACK"
 DEV_DEFAULT_PASSPHRASE = "logos-dev-repo-credentials-key-do-not-use-in-prod"
 IV_BYTES = 12
+KEY_FILE = Path("/var/lib/logos/repo-credentials/aes.key")
 
 
 def _aes_key() -> bytes | None:
@@ -41,13 +43,19 @@ def _aes_key() -> bytes | None:
         return key
     if os.environ.get(ENV_DEV_FALLBACK, "").lower() == "true":
         return hashlib.sha256(DEV_DEFAULT_PASSPHRASE.encode("utf-8")).digest()
-    return None
+    try:
+        key = base64.b64decode(KEY_FILE.read_text(encoding="ascii").strip(), validate=True)
+    except FileNotFoundError:
+        return None
+    if len(key) != 32:
+        raise ValueError(f"{KEY_FILE} must hold Base64 of 32 bytes, got {len(key)}")
+    return key
 
 
 def decrypt_pem(encoded: str) -> str:
     key = _aes_key()
     if key is None:
-        raise ValueError(f"{ENV_KEY} is unset; cannot decrypt repository credentials")
+        raise ValueError(f"{ENV_KEY} is unset and {KEY_FILE} does not exist; cannot decrypt repository credentials")
     blob = base64.b64decode(encoded)
     if len(blob) <= IV_BYTES:
         raise ValueError("ciphertext too short")
@@ -55,7 +63,37 @@ def decrypt_pem(encoded: str) -> str:
     return AESGCM(key).decrypt(iv, ct, None).decode("utf-8")
 
 
-async def load_deploy_key_pem(team_repository_id: int) -> str | None:
+@worker_rpc.read
+async def analysis_checkout_key(session_id: int) -> str | None:
+    """Only an assigned, starting read-only analysis receives its own current link's key."""
+    session = await db.get_session(session_id)
+    if not session or session["status"] != "starting" or session.get("trigger_kind") != "analysis":
+        return None
+    if not session.get("no_push") or not session.get("team_repository_id") or not session.get("repo_slug"):
+        return None
+    return await load_deploy_key_pem(int(session["team_repository_id"]), repo_slug=session.get("repo_slug"))
+
+
+@worker_rpc.read
+async def fleet_configuration_key(session_id: int) -> str | None:
+    """Only a starting fleet session receives the key, and only of the current configuration link.
+
+    The link may have been replaced, unlinked or its key revoked since the session was queued.
+    """
+    session = await db.get_session(session_id)
+    if not session or session["status"] != "starting" or session.get("trigger_kind") != "security-fleet":
+        return None
+    if not session.get("no_push") or not session.get("team_repository_id") or not session.get("repo_slug"):
+        return None
+    link = await security_fleet_config.current_link()
+    if link is None or link["id"] != session["team_repository_id"]:
+        return None
+    if link["repo_slug"].lower() != str(session["repo_slug"]).lower():
+        return None
+    return await load_deploy_key_pem(int(session["team_repository_id"]), repo_slug=session["repo_slug"])
+
+
+async def load_deploy_key_pem(team_repository_id: int, *, repo_slug: str | None = None) -> str | None:
     """Return the decrypted deploy-key PEM for a non-revoked credential, or None."""
     async with db.sessionmaker()() as conn:
         row = (
@@ -65,11 +103,13 @@ async def load_deploy_key_pem(team_repository_id: int) -> str | None:
                     SELECT encrypted_private_key
                       FROM team_repository_credentials
                      WHERE team_repository_id = :id
+                       AND (CAST(:slug AS text) IS NULL OR EXISTS (SELECT 1 FROM team_repositories link
+                            WHERE link.id = team_repository_id AND lower(link.repo_slug) = lower(:slug)))
                        AND revoked_at IS NULL
                        AND encrypted_private_key IS NOT NULL
                        AND encrypted_private_key <> ''
                     """),
-                    {"id": team_repository_id},
+                    {"id": team_repository_id, "slug": repo_slug},
                 )
             )
             .mappings()

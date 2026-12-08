@@ -173,7 +173,7 @@ WHERE m.name IN (
 )
   AND NOT EXISTS (SELECT 1 FROM model_provider mp WHERE mp.model_id = m.id);
 DELETE FROM providers WHERE name IN (
-    'Docs Cloud (EU)', 'Docs Local Worker'
+    'Docs Cloud (EU)', 'Docs Cloud (Global)', 'Docs Local Worker'
 );
 
 DELETE FROM api_keys WHERE name LIKE 'docs-role-%';
@@ -261,14 +261,36 @@ WHERE name = 'docs-role-logos-app-key'
 
 -- Providers + models (names match the committed shots' catalogue style).
 INSERT INTO providers (name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format, eu_processing_verified)
-SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format, v.provider_type = 'cloud'
+SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format, v.privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER'
 FROM (VALUES
     ('Docs Cloud (EU)', 'https://example.invalid/openai', 'cloud'::provider_type_enum,
      'azure'::cloud_provider_type_enum, 'CLOUD_IN_EU_BY_US_PROVIDER'::threshold_enum, 'api-key', '{}'),
+    ('Docs Cloud (Global)', 'https://global.example.invalid/v1', 'cloud'::provider_type_enum,
+     'openai'::cloud_provider_type_enum, 'CLOUD_NOT_IN_EU_BY_US_PROVIDER'::threshold_enum, 'Authorization', 'Bearer {}'),
     ('Docs Local Worker', 'http://logosnode.invalid', 'logosnode'::provider_type_enum,
      NULL::cloud_provider_type_enum, 'LOCAL'::threshold_enum, 'Authorization', 'Bearer {}')
 ) AS v(name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format)
-WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name);
+WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name)
+ORDER BY v.name;
+
+-- Synthetic cap and usage for the namespaced cloud provider. Never target a real provider.
+INSERT INTO provider_spend_policies (provider_id, effective_month, limit_micro_cents)
+SELECT p.id, (date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + v.month_offset)::date, v.limit_micro_cents
+FROM providers p
+CROSS JOIN (VALUES (interval '0 month', 40000000000::bigint), (interval '1 month', 50000000000::bigint))
+    AS v(month_offset, limit_micro_cents)
+WHERE p.name = 'Docs Cloud (EU)' AND p.base_url = 'https://example.invalid/openai'
+ON CONFLICT (provider_id, effective_month) DO NOTHING;
+
+INSERT INTO log_entry (provider_id, timestamp_request, result_status, cost_finalized,
+                       settled_cost_micro_cents, environment, request_id)
+SELECT id, clock_timestamp(), 'success', true, 8725000000, 'docs-role-screenshots', 'docs-provider-cap-history'
+  FROM providers WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai'
+ON CONFLICT DO NOTHING;
+
+-- Display a configured key in the provider dialogs with a nonfunctional example.
+UPDATE providers SET api_key = 'docs-example-cloud-key'
+WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai';
 
 -- Documentation-only worker identity for nightly-worker.mjs. This worker
 -- reports example telemetry but rejects inference and control commands.
@@ -329,7 +351,8 @@ FROM models m
 JOIN (VALUES
     ('llama-3.1-8b-instruct', 'llama-3.1-8b'),
     ('qwen-2.5-72b-instruct', 'qwen-72b'),
-    ('mistral-small-3.2-24b', 'mistral-3.2')
+    ('mistral-small-3.2-24b', 'mistral-3.2'),
+    ('llama-3.1-8b-instruct', 'local-default')
 ) AS a(model_name, alias) ON a.model_name = m.name
 WHERE NOT EXISTS (
     SELECT 1 FROM model_aliases ma WHERE lower(ma.alias) = lower(a.alias)
@@ -382,12 +405,48 @@ WHERE t.name = 'Logos'
   AND m.name IN ('llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b')
 ON CONFLICT DO NOTHING;
 
+-- The team also holds a grant on the alias local-default. The grant follows
+-- the alias when an administrator moves it to another model.
+INSERT INTO team_alias_permissions (team_id, alias_id)
+SELECT t.id, a.id
+FROM teams t
+JOIN model_aliases a ON a.alias = 'local-default'
+WHERE t.name = 'Logos'
+ON CONFLICT DO NOTHING;
+
 INSERT INTO team_provider_permissions (team_id, provider_id)
 SELECT t.id, p.id
 FROM teams t
 CROSS JOIN providers p
 WHERE t.name = 'Logos'
   AND p.name IN ('Docs Cloud (EU)', 'Docs Local Worker')
+ON CONFLICT DO NOTHING;
+
+-- Shown in the Access matrix and expanded default key, with no manual model
+-- grant. Put it on a second allowed host to demonstrate pair scoping in docs.
+INSERT INTO models (name, weight_latency, weight_accuracy, weight_cost, weight_quality, tags, description)
+SELECT 'docs-azure-model', 0, 0, 0, 0, 'chat',
+       'Example Azure deployment. [docs-role-screenshots]'
+WHERE NOT EXISTS (SELECT 1 FROM models WHERE name = 'docs-azure-model');
+
+INSERT INTO model_provider (provider_id, model_id, endpoint, azure_synced_endpoint, azure_synced_provider_url)
+SELECT p.id, m.id,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN 'docs-azure-model' END,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN 'docs-azure-model' END,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN p.base_url END
+FROM providers p
+CROSS JOIN models m
+WHERE p.name IN ('Docs Cloud (EU)', 'Docs Local Worker')
+  AND m.name = 'docs-azure-model'
+  AND m.description LIKE '%[docs-role-screenshots]'
+ON CONFLICT (provider_id, model_id) DO NOTHING;
+
+INSERT INTO team_azure_model_auto_access (team_id, provider_id)
+SELECT tpp.team_id, tpp.provider_id
+FROM team_provider_permissions tpp
+JOIN teams t ON t.id = tpp.team_id
+JOIN providers p ON p.id = tpp.provider_id
+WHERE t.name = 'Logos' AND p.name = 'Docs Cloud (EU)'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO policies (
@@ -465,12 +524,14 @@ JOIN providers pl ON pl.name = 'Docs Local Worker'
 WHERE u.username IN ('tobias.wasner', 'alexandra.szuminska', 'henriette.huhn');
 
 -- A few application-key requests so Statistics Recent requests can show the
--- environment chip (key icon + "production") next to the team.
+-- environment chip (key icon + "production") next to the team. The
+-- application sends the alias mistral-3.2, so the feed shows "via mistral-3.2".
+-- These rows are newer than the rate-limit rows, so they are on the first page.
 INSERT INTO log_entry (
     request_id, api_key_id, model_id, provider_id, result_status,
     timestamp_request, timestamp_forwarding, time_at_first_token, timestamp_response,
     was_cold_start, queue_depth_at_enqueue, user_id, team_id, environment,
-    rate_limit_admitted, cost_finalized, settled_cost_micro_cents
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, requested_model
 )
 SELECT
     'docs-role-app-' || g.n,
@@ -478,12 +539,12 @@ SELECT
     m.id,
     p.id,
     'success',
-    now() - ((g.n + 3) || ' seconds')::interval,
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.2 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.3 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.9 seconds',
+    now() - make_interval(secs => g.n * 0.2),
+    now() - make_interval(secs => g.n * 0.2) + interval '0.2 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.3 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.9 seconds',
     false, 0, NULL, k.team_id, 'docs-role-screenshots',
-    true, true, 42000
+    true, true, 42000, 'mistral-3.2'
 FROM generate_series(1, 3) AS g(n)
 JOIN api_keys k ON k.name = 'docs-role-logos-app-key'
 JOIN models m ON m.name = 'mistral-small-3.2-24b'
@@ -540,6 +601,16 @@ JOIN models m ON m.name = 'gpt-4o-mini'
              AND m.description LIKE '%[docs-role-screenshots]'
 JOIN providers p ON p.name = 'Docs Local Worker';
 
+-- The newest queued sample shows the source badge next to its usual state.
+-- It has no user, team, or API key.
+INSERT INTO log_entry (
+    request_id, model_id, provider_id, timestamp_request, environment, benchmark_job_id
+)
+SELECT 'docs-role-zz-benchmark-request', m.id, p.id, now(), 'docs-role-screenshots', 1
+FROM models m
+JOIN providers p ON p.name = 'Docs Local Worker'
+WHERE m.name = 'llama-3.1-8b-instruct';
+
 -- Retire the demo model. The BEFORE DELETE trigger stamps the model name onto
 -- every usage row before the foreign key nulls the id, so the statistics
 -- page keeps showing the usage under the model's former name — flagged
@@ -570,6 +641,22 @@ WHERE le.environment = 'docs-role-screenshots'
   );
 
 -- Batches: one running, one finished.
+-- Illustrative settled history for the App Admin's estimate preview.
+INSERT INTO log_entry (
+    request_id, api_key_id, model_id, provider_id, result_status,
+    timestamp_request, timestamp_response, user_id, team_id, environment,
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, service_tier
+)
+SELECT CASE WHEN mode.tier = 'batch' THEN 'batch-' ELSE '' END || 'docs-estimate-' || g.n,
+       k.id, m.id, p.id, 'success',
+       now() - interval '2 days', now() - interval '2 days' + interval '1 second',
+       k.user_id, k.team_id, 'docs-role-screenshots', true, true, mode.cost, mode.tier
+FROM (VALUES ('batch', 3600000), ('default', 7200000)) AS mode(tier, cost)
+CROSS JOIN generate_series(1, 3) AS g(n)
+JOIN api_keys k ON k.name = 'docs-role-alexandra.szuminska-key'
+JOIN models m ON m.name = 'llama-3.1-8b-instruct'
+JOIN providers p ON p.name = 'Docs Cloud (EU)';
+
 INSERT INTO batch_objects (
     kind, upstream_id, execution, api_key_id, team_id, user_id, status,
     endpoint, total_requests, completed_requests, failed_requests,
@@ -896,6 +983,28 @@ WHERE v.configuration->'metadata'->>'purpose' = 'docs-role-screenshots'
 
 UPDATE model_provider_benchmarks SET configuration = jsonb_set(configuration, '{nightly,baseline_id}', to_jsonb(id))
 WHERE configuration->'metadata'->>'purpose' = 'docs-role-screenshots' AND NOT configuration->'nightly' ? 'parameters';
+
+-- Two further single-parameter trials illustrate the categorical comparison charts.
+INSERT INTO model_provider_benchmarks(model_provider_id, configuration, dataset, sample_size, metrics, recorded_at)
+SELECT b.model_provider_id, b.configuration || jsonb_build_object(
+  'serving', b.configuration->'serving' || '{"enable_prefix_caching":true,"speculative_config":""}'::jsonb || trial.parameters,
+  'nightly', jsonb_build_object('baseline_id', b.id,
+    'original', b.configuration->'serving' || '{"enable_prefix_caching":true,"speculative_config":""}'::jsonb,
+    'parameters', trial.parameters),
+  'measurement', jsonb_build_object('started_at', b.recorded_at + trial.offset_time - interval '3 minutes',
+    'ended_at', b.recorded_at + trial.offset_time)),
+  b.dataset, b.sample_size, jsonb_set(b.metrics - 'aggregate_output_tokens_per_second',
+    '{output_tokens_per_second,successful,mean}', to_jsonb(trial.rate)),
+  b.recorded_at + trial.offset_time
+FROM model_provider_benchmarks b
+CROSS JOIN (VALUES
+  ('{"enable_prefix_caching":false}'::jsonb, interval '10 minutes', 40),
+  (jsonb_build_object('speculative_config',
+    '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}'::text),
+    interval '14 minutes', 45)
+) AS trial(parameters, offset_time, rate)
+WHERE b.configuration->'metadata'->>'purpose' = 'docs-role-screenshots'
+  AND NOT b.configuration->'nightly' ? 'parameters' AND b.recorded_at::date = CURRENT_DATE;
 
 -- ---------------------------------------------------------------------------
 -- Node models and node settings of the documentation worker (Providers page).

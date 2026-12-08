@@ -40,7 +40,7 @@ from logos.asyncio_tasks import cancel_and_wait
 # one definition keeps the two from drifting apart.
 from logos.logosnode_registry import TERMINAL_CALIBRATION_SESSION_EVENTS as _TERMINAL_SESSION_EVENTS
 from logos.maintenance_window import MaintenanceWindow, maintenance_node_limit
-from logos.model_profile_store import profile_needs_calibration
+from logos.model_profile_store import profile_needs_calibration, snapshot_is_metal
 
 # Commands a worker must list in its hello before it is calibrated automatically.
 _CALIBRATION_ACTIONS = ("start_calibration_session", "stop_calibration_session", "get_calibration_status")
@@ -129,6 +129,9 @@ class CalibrationOrchestrator:
         self._registry = registry
         self._facade = facade
         self._config = config or CalibrationConfig.from_env()
+        self._configured_window = (
+            MaintenanceWindow(config.window_start, config.window_end, config.timezone) if config is not None else None
+        )
         # Whether an operator locked a worker; automatic calibration skips it.
         self._worker_locked: Callable[[int], bool] = worker_locked or (lambda _provider_id: False)
         self._task: asyncio.Task[None] | None = None
@@ -159,12 +162,13 @@ class CalibrationOrchestrator:
         subscribe = getattr(self._registry, "subscribe_to_events", None)
         if callable(subscribe):
             subscribe(self._on_provider_event)
+        window = self._configured_window or MaintenanceWindow.current()
         self._task = asyncio.create_task(self._tick_loop(), name="calibration-orchestrator")
         logger.info(
             "CalibrationOrchestrator: started (window %s–%s %s, tick=%.0fs)",
-            self._config.window_start.strftime("%H:%M"),
-            self._config.window_end.strftime("%H:%M"),
-            self._config.timezone,
+            window.start.strftime("%H:%M"),
+            window.end.strftime("%H:%M"),
+            window.timezone,
             self._config.tick_seconds,
         )
 
@@ -238,7 +242,7 @@ class CalibrationOrchestrator:
         )
 
     def _is_in_window(self) -> bool:
-        window = MaintenanceWindow(self._config.window_start, self._config.window_end, self._config.timezone)
+        window = self._configured_window or MaintenanceWindow.current()
         return window.contains(datetime.now(ZoneInfo(window.timezone)))
 
     # ------------------------------------------------------------------
@@ -430,12 +434,13 @@ class CalibrationOrchestrator:
         except Exception:
             profiles = {}
         capacity_skip = self._capacity_skip_models(provider_id)
+        metal = snapshot_is_metal(self._registry.peek_runtime_snapshot(provider_id))
 
         for model_name in candidates:
             if model_name in capacity_skip:
                 continue
             profile = profiles.get(model_name)
-            if profile_needs_calibration(vars(profile) if profile is not None else None):
+            if profile_needs_calibration(vars(profile) if profile is not None else None, metal=metal):
                 return True
         return False
 

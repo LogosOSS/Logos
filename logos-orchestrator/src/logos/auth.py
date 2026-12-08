@@ -1,4 +1,5 @@
 import hashlib
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -229,14 +230,19 @@ def _auth_context_from_key_row(row: Dict[str, Any]) -> AuthContext:
 
 
 def _lookup_api_key_row(logos_key: str) -> Optional[Dict[str, Any]]:
-    # The digest keeps the bearer value out of cache keys and diagnostics.
-    cache_key = hashlib.sha256(logos_key.encode("utf-8")).hexdigest()
+    cache = refcache.get_ref_cache()
+    cache_key = ("api_key", hashlib.sha256(logos_key.encode("utf-8")).hexdigest())
+    metadata = cache.get(cache_key, max_age_s=1.0)
+    if metadata is not refcache._MISSING:
+        return {**metadata, "key_value": logos_key}
 
-    def _load() -> Optional[Dict[str, Any]]:
-        with DBManager() as db:
-            return db.get_api_key_by_value(logos_key)
-
-    return refcache.get_ref_cache().load(("api_key", cache_key), _load)
+    lookup_started = time.monotonic()
+    with DBManager() as db:
+        row = db.get_api_key_by_value(logos_key)
+    if row is not None:
+        # The request already carries the bearer. Keep only its metadata between requests.
+        cache.set(cache_key, {k: v for k, v in row.items() if k != "key_value"}, built_at=lookup_started)
+    return row
 
 
 def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[str] = None) -> AuthContext:
@@ -259,8 +265,7 @@ def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[
     try:
         logos_key = _resolve_logos_key(headers)
         if logos_key.startswith(agent_credential.AGENT_CREDENTIAL_PREFIX):
-            # Validate expiry on every request, never via the key cache. A
-            # revoked identity stops accepting even previously issued tokens.
+            # Validate expiry and check the backing identity on every request.
             key_id = agent_credential.resolve_agent_credential(logos_key)
             row = None
             if key_id is not None:
@@ -316,7 +321,7 @@ def authenticate_batch_api_key(headers: Optional[Dict[str, str]]) -> AuthContext
     admin-owned key, the role-gated routes — for its whole TTL.
     """
     logos_key = _resolve_logos_key(headers)
-    # Same revocation semantics as authenticate_api_key: fresh row per call.
+    # Regular keys share the snapshot used by inference requests.
     row = _lookup_api_key_row(logos_key)
     if row is None:
         # A key value that is not a key value: try the scoped credential the

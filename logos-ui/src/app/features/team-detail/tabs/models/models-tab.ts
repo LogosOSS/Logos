@@ -2,7 +2,10 @@ import { Component, Input, OnInit, signal, inject, ChangeDetectionStrategy } fro
 import { FormsModule } from '@angular/forms';
 import { ModalFormComponent } from '../../../../shared/components/modal/modal-form/modal-form';
 import { ModalConfirmComponent } from '../../../../shared/components/modal/modal-confirm/modal-confirm';
-import { TeamManagementService } from '../../../../core/services/team-management.service';
+import {
+  AliasCatalogEntry,
+  TeamManagementService,
+} from '../../../../core/services/team-management.service';
 import { DataTableComponent } from '../../../../shared/components/data-table/data-table';
 import { SearchInputComponent } from '../../../../shared/components/search-input/search-input';
 import { ErrorMessageComponent } from '../../../../shared/components/error-message/error-message';
@@ -144,13 +147,63 @@ export class ModelsTabComponent implements OnInit {
     }
   }
 
+  // ── Alias grants ───────────────────────────────────────────────────────────
+  // A grant on an alias gives the team the model that currently carries the
+  // alias, so moving the alias moves the access without a team change.
+  aliases = signal<AliasCatalogEntry[]>([]);
+  grantedAliasIds = signal<Set<number>>(new Set());
+  aliasSaving = signal<Set<number>>(new Set());
+  aliasError = signal('');
+
+  get grantedAliasCount(): number {
+    return this.grantedAliasIds().size;
+  }
+
+  isAliasGranted(aliasId: number): boolean {
+    return this.grantedAliasIds().has(aliasId);
+  }
+
+  /** An alias outside the privacy scope can only be revoked, never granted. */
+  canToggleAlias(entry: AliasCatalogEntry): boolean {
+    if (!this.canEdit || this.aliasSaving().has(entry.alias_id)) return false;
+    return entry.in_scope || this.isAliasGranted(entry.alias_id);
+  }
+
+  async toggleAlias(entry: AliasCatalogEntry): Promise<void> {
+    if (!this.canToggleAlias(entry)) return;
+    const enabled = !this.isAliasGranted(entry.alias_id);
+    this.aliasError.set('');
+    this.aliasSaving.update((ids) => new Set(ids).add(entry.alias_id));
+    try {
+      await this.teamService.setTeamAliasGrant(this.teamId, entry.alias_id, enabled);
+      this.grantedAliasIds.update((ids) => {
+        const next = new Set(ids);
+        if (enabled) next.add(entry.alias_id);
+        else next.delete(entry.alias_id);
+        return next;
+      });
+    } catch {
+      this.aliasError.set(`Failed to update the alias ${entry.alias}, please try again.`);
+    } finally {
+      this.aliasSaving.update((ids) => {
+        const next = new Set(ids);
+        next.delete(entry.alias_id);
+        return next;
+      });
+    }
+  }
+
   async ngOnInit(): Promise<void> {
     try {
-      const [modelIds, providerIds, providers] = await Promise.all([
+      const [modelIds, providerIds, providers, aliases, aliasIds] = await Promise.all([
         this.teamService.getTeamModelPermissions(this.teamId),
-        this.teamService.getTeamProviderPermissions(this.teamId),
+        this.teamService.getTeamProviderPermissions(this.teamId, true),
         this.teamService.getAllProviders(),
+        this.teamService.getTeamAliasCatalog(this.teamId),
+        this.teamService.getTeamAliasPermissions(this.teamId),
       ]);
+      this.aliases.set(aliases);
+      this.grantedAliasIds.set(new Set(aliasIds));
 
       const providerIdSet = new Set(providerIds);
       const teamProviders = providers.filter((p) => providerIdSet.has(p.id));

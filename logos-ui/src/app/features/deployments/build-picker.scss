@@ -1,0 +1,136 @@
+:host {
+  display: block;
+}
+
+.picker {
+  position: relative;
+}
+
+.picker__field {
+  display: flex;
+  gap: 6px;
+}
+
+.picker__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.picker__button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--color-outline-200));
+  background: transparent;
+  color: rgb(var(--color-typography-300));
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    background: rgb(var(--color-surface-100));
+    color: rgb(var(--color-typography-0));
+  }
+
+  &:disabled {
+    opacity: var(--opacity-disabled);
+    cursor: not-allowed;
+  }
+}
+
+/* Drawn over the page below the field, and part of the page, so that it scrolls with the field. */
+.picker__panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  z-index: 20;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid rgb(var(--color-outline-200));
+  border-radius: 8px;
+  background: rgb(var(--color-surface-0));
+  box-shadow: 0 12px 28px rgb(0 0 0 / 0.18);
+  outline: none;
+}
+
+.picker__list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+}
+
+.picker__option {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &--active {
+    background: rgb(var(--color-primary-400) / var(--nav-active-fill-opacity));
+  }
+
+  &[aria-selected='true'] .picker__title {
+    font-weight: var(--font-weight-semibold);
+  }
+}
+
+.picker__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-md);
+  color: rgb(var(--color-typography-100));
+}
+
+.picker__meta {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 10px;
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-typography-500));
+  white-space: nowrap;
+}
+
+.picker__pr {
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--color-outline-200));
+  font-weight: var(--font-weight-semibold);
+}
+
+.picker__sha {
+  font-family: var(--font-family-mono, ui-monospace, monospace);
+  color: rgb(var(--color-typography-300));
+}
+
+.picker__empty {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-500));
+}
+
+@media (max-width: 767px) {
+  .picker__option {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .picker__title {
+    white-space: normal;
+  }
+
+  .picker__meta {
+    flex-wrap: wrap;
+  }
+}

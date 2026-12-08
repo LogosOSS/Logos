@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="120-team-local-provider-access" author="LogosOSS">
+        <sql><![CDATA[
+            ALTER TABLE teams ADD COLUMN all_local_providers BOOLEAN NOT NULL DEFAULT false;
+
+            -- The team grants the model separately. This preference covers only
+            -- institution-operated Logos workers; it never includes third-party
+            -- hardware or duplicates an existing explicit provider grant.
+            CREATE OR REPLACE VIEW allowed_team_provider_grants AS
+            SELECT g.team_id, g.provider_id
+            FROM team_provider_permissions g
+            JOIN team_privacy_providers p USING (team_id, provider_id)
+            UNION ALL
+            SELECT t.id, p.id
+            FROM teams t JOIN team_privacy_providers eligible ON eligible.team_id = t.id
+            JOIN providers p ON p.id = eligible.provider_id
+            WHERE t.all_local_providers AND p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM team_provider_permissions explicit
+                  WHERE explicit.team_id = t.id AND explicit.provider_id = p.id);
+        ]]></sql>
+        <rollback>
+            <sql>
+                CREATE OR REPLACE VIEW allowed_team_provider_grants AS
+                SELECT g.team_id, g.provider_id
+                FROM team_provider_permissions g
+                JOIN team_privacy_providers p USING (team_id, provider_id);
+                ALTER TABLE teams DROP COLUMN all_local_providers;
+            </sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

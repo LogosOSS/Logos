@@ -10,11 +10,17 @@ script in the repository (tracked files) and rejects:
   (no wildcards or ranges), or a local project with `--no-deps`; `uv sync` must
   pass `--locked`.
 - `uv tool install` / `pipx install` / `uvx` without an exact version.
-- `apt-get install` / `apt install` / `apk add` packages without `=version`.
 - `npm install` / `npm i` (use `npm ci`), and global installs or `npx` calls
   without an exact `@version`.
+- npm manifests with version ranges, tags or non-local sources for direct
+  dependencies, or overrides that do not point to a reviewed exact pin.
 - `brew install` (Homebrew cannot pin versions) and `curl … | sh` installers.
 - `uv python install` without an exact x.y.z version.
+
+Distribution packages (`apt-get install`, `apk add`) are not checked: the
+distributions drop superseded versions from their archives, so exact pins only
+resolve through snapshot archives, whose outages failed builds for hours. The
+images pin their base image by digest instead.
 - Dockerfile `FROM` images without a version tag (or with `latest`).
 - Workflow build args that set an image (`BASE_IMAGE=…`) without a digest.
 - `astral-sh/setup-uv` without `version:`, and setup-python / setup-java /
@@ -221,17 +227,6 @@ def check_command(command: str) -> list[str]:
             versions = [w for w in rest if not w.startswith("-")]
             if not versions or not all(EXACT_VERSION.match(v) for v in versions):
                 problems.append("uv-python: `uv python install` without exact x.y.z versions")
-        for prefix in (("apt-get", "install"), ("apt", "install")):
-            rest = after(words, *prefix)
-            if rest is not None:
-                bad = [w for w in rest if not w.startswith("-") and "=" not in w and w not in ("|", ">")]
-                if bad:
-                    problems.append("apt: packages without =version: " + " ".join(bad))
-        rest = after(words, "apk", "add")
-        if rest is not None:
-            bad = [w for w in rest if not w.startswith("-") and "=" not in w]
-            if bad:
-                problems.append("apk: packages without =version: " + " ".join(bad))
         if words[0] == "npm" and len(words) > 1 and words[1] in ("install", "i", "add"):
             pkgs = [w for w in words[2:] if not w.startswith("-")]
             if not pkgs:
@@ -318,22 +313,43 @@ def check_workflow_steps(text: str) -> list[tuple[int, str]]:
     return problems
 
 
+def check_npm_manifest(manifest: dict, directory: Path) -> list[str]:
+    """Keep npm's direct requirements exact; npm ci verifies the hashed lock."""
+    problems = []
+    direct = {}
+    for section in ("dependencies", "devDependencies", "optionalDependencies"):
+        for name, version in manifest.get(section, {}).items():
+            direct[name] = version
+            if isinstance(version, str):
+                if EXACT_VERSION.fullmatch(version):
+                    continue
+                if version.startswith("file:"):
+                    target = (directory / version.removeprefix("file:")).resolve()
+                    if target.is_relative_to(directory.resolve()) and (target / "package.json").is_file():
+                        continue
+            problems.append(f"npm: {section} {name!r} must use an exact version or checked-in local package")
+    for name, version in manifest.get("overrides", {}).items():
+        if isinstance(version, str):
+            if EXACT_VERSION.fullmatch(version) or (version.startswith("$") and version[1:] in direct):
+                continue
+        problems.append(f"npm: override {name!r} must use an exact version or refer to a direct dependency")
+    return problems
+
+
 def check_file(path: Path, root: Path = ROOT) -> list[tuple[int, str]]:
     rel = path.relative_to(root).as_posix()
     text = path.read_text(encoding="utf-8", errors="replace")
     problems: list[tuple[int, str]] = []
     if path.name == "package.json":
         try:
-            scripts = json.loads(text).get("scripts", {})
+            manifest = json.loads(text)
         except json.JSONDecodeError:
-            scripts = {}
+            manifest = {}
+        problems.extend((0, problem) for problem in check_npm_manifest(manifest, path.parent))
+        scripts = manifest.get("scripts", {})
         for name, command in scripts.items():
             for problem in check_command(command):
                 problems.append((0, f"{problem} (script {name!r})"))
-        # `playwright install --with-deps` installs system packages without versions.
-        for name, command in scripts.items():
-            if "--with-deps" in command:
-                problems.append((0, f"apt: `--with-deps` installs system packages without versions (script {name!r})"))
     else:
         is_dockerfile = path.name.startswith("Dockerfile")
         is_workflow = path.suffix in (".yml", ".yaml")

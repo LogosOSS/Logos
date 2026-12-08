@@ -8,7 +8,7 @@ Spring Boot service that handles all management REST APIs for the Logos LLM plat
 Browser / logos-ui / API clients
       │
   Traefik :8080
-      ├── /v1/*, /openai/*, /jobs/*             → logos-webservice gateway (priority 100; scaleable)
+      ├── /v1/*, /openai/*, /jobs/*             → logos-gateway (priority 100)
       │                                            cloud named-model → Azure/OpenAI directly
       │                                            local / mixed → reverse-proxy to orchestrator
       ├── /api/me, /api/users, /api/teams      → logos-webservice (priority 200, strip /api)
@@ -166,9 +166,10 @@ Example changeset:
 
 ## Public stats (`GET /public/stats`)
 
-Unauthenticated aggregates for the `/stats` page. Rate-limited per source IP, and
-cached per window for `logos.public-stats.cache-ttl` (default `PT5M`, `0s` turns
-the cache off), so figures can be a few minutes old.
+Unauthenticated aggregates for the `/usage` page. Rate-limited per source IP, and
+cached per window for `logos.public-stats.cache-ttl` (default `PT30M`, `0s`
+turns the cache off). The hourly chart uses one delayed four-week release
+for all windows.
 
 Query parameter `days` (default `30`): `7`, `30`, `90`, `365`, or `all`. Applied to
 every request-derived figure (per-team, key type, lane, active students, average).

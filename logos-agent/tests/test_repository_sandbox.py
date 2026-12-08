@@ -12,7 +12,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app import conventions, db, disclosure, docker_engine, egress_proxy, github, github_broker, main, sessions
+from app import (
+    conventions,
+    db,
+    disclosure,
+    docker_engine,
+    egress_proxy,
+    github,
+    github_broker,
+    main,
+    sessions,
+)
 from app.auth import Principal
 from app.schemas import SessionCreate
 from fastapi import HTTPException
@@ -343,13 +353,13 @@ class TestEgressProxy:
         return base64.b64encode(f"{user}:{password}".encode()).decode()
 
     @pytest.fixture
-    def proxy(self, monkeypatch):
+    def proxy(self, grant_socket, monkeypatch):
         async def grant(session_id):
             if session_id != 7:
                 return None
             return {"status": "running", "token_hash": egress_proxy.token_hash("tok"), "hosts": ["github.com"]}
 
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
         return egress_proxy.EgressProxy()
 
     async def test_plain_http_is_refused(self, proxy):
@@ -376,7 +386,7 @@ class TestEgressProxy:
         async def grant(_session_id):
             return {"status": "succeeded", "token_hash": egress_proxy.token_hash("tok"), "hosts": ["github.com"]}
 
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
         answer = await self._ask(
             proxy, f"CONNECT github.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {self._auth()}\r\n\r\n".encode()
         )
@@ -434,25 +444,46 @@ class TestUnrestrictedEgress:
         return grant
 
     def test_an_unrestricted_grant_reaches_any_host(self):
-        assert egress_proxy.authorised(self._grant(), "tok", "example.com")
-        assert egress_proxy.authorised(self._grant(), "tok", "pypi.org")
+        assert egress_proxy.authorised(self._grant(), "example.com")
+        assert egress_proxy.authorised(self._grant(), "pypi.org")
 
-    def test_it_still_needs_the_sessions_token_and_a_running_session(self):
-        assert not egress_proxy.authorised(self._grant(), "other", "example.com")
-        assert not egress_proxy.authorised(self._grant(status="succeeded"), "tok", "example.com")
-        assert not egress_proxy.authorised(self._grant(token_hash=None), "tok", "example.com")
+    async def test_only_the_running_session_token_can_read_its_policy(self, grant_socket, monkeypatch):
+        row = self._grant()
+
+        async def grant(session_id):
+            return row if session_id == 7 else None
+
+        monkeypatch.setattr(db, "egress_grant", grant)
+        fresh = egress_proxy.EgressProxy()
+        assert await fresh._grant(7, "tok") == {"hosts": [], "unrestricted": True}
+        assert await fresh._grant(7, "wrong") is None
+        assert await fresh._grant(8, "tok") is None
+        monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0)
+        row["token_hash"] = egress_proxy.token_hash("new")
+        assert await fresh._grant(7, "tok") is None
+        assert await fresh._grant(7, "new") == {"hosts": [], "unrestricted": True}
+        row["status"] = "succeeded"
+        assert await fresh._grant(7, "new") is None
+        row.update(status="running", token_hash=None)
+        assert await fresh._grant(7, "new") is None
+
+    async def test_lost_runner_connection_closes_open_tunnel(self, proxy, monkeypatch):
+        assert await proxy._grant(7, "tok")
+        monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
+        monkeypatch.delenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET")
+        await asyncio.wait_for(proxy._watch(7, "tok", "example.com"), timeout=1)
 
     def test_only_an_explicit_opt_in_lifts_the_list(self):
-        assert not egress_proxy.authorised(self._grant(unrestricted="true"), "tok", "example.com")
-        assert not egress_proxy.authorised(self._grant(unrestricted=False), "tok", "example.com")
-        assert egress_proxy.authorised(self._grant(unrestricted=False, hosts=["example.com"]), "tok", "example.com")
+        assert not egress_proxy.authorised(self._grant(unrestricted="true"), "example.com")
+        assert not egress_proxy.authorised(self._grant(unrestricted=False), "example.com")
+        assert egress_proxy.authorised(self._grant(unrestricted=False, hosts=["example.com"]), "example.com")
 
     @pytest.fixture
-    def proxy(self, monkeypatch):
+    def proxy(self, grant_socket, monkeypatch):
         async def grant(_session_id):
             return self._grant()
 
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
         return egress_proxy.EgressProxy()
 
     @staticmethod
@@ -479,7 +510,7 @@ class TestUnrestrictedEgress:
         assert answer.startswith(b"HTTP/1.1 403")
         assert b"public address" in answer
 
-    async def test_an_open_tunnel_closes_when_the_opt_in_is_withdrawn(self, monkeypatch):
+    async def test_an_open_tunnel_closes_when_the_opt_in_is_withdrawn(self, grant_socket, monkeypatch):
         proxy = egress_proxy.EgressProxy()
         grants = [self._grant(), self._grant(unrestricted=False)]
 
@@ -487,11 +518,12 @@ class TestUnrestrictedEgress:
             return grants[0] if len(grants) == 1 else grants.pop(0)
 
         monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
 
         await asyncio.wait_for(proxy._watch(7, "tok", "example.com"), timeout=1)
 
 
+@pytest.mark.usefixtures("grant_socket")
 class TestEgressTunnels:
     @staticmethod
     def _grant_for(hosts):
@@ -509,7 +541,7 @@ class TestEgressTunnels:
             started.append(1)
             await release.wait()
 
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
         monkeypatch.setattr(egress_proxy, "MAX_CONNECTIONS_PER_SESSION", 2)
         monkeypatch.setattr(proxy, "_tunnel", tunnel)
         auth = TestEgressProxy._auth()
@@ -532,7 +564,7 @@ class TestEgressTunnels:
             return grants[0] if len(grants) == 1 else grants.pop(0)
 
         monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
 
         await asyncio.wait_for(proxy._watch(7, "tok", "github.com"), timeout=1)
 
@@ -543,7 +575,7 @@ class TestEgressTunnels:
             return self._grant_for(["github.com"])
 
         monkeypatch.setattr(egress_proxy, "GRANT_TTL_S", 0.01)
-        monkeypatch.setattr(egress_proxy.db, "egress_grant", grant)
+        monkeypatch.setattr(db, "egress_grant", grant)
 
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(proxy._watch(7, "tok", "github.com"), timeout=0.1)
@@ -619,6 +651,7 @@ class TestWorkspaceCache:
             artifact_host_path="/a",
             session_id=1,
             cache_volume="logos_agent_cache_ws",
+            verification_scratch=("verifier-scratch", "verifier-" + "b" * 32, "a" * 64) if phase == "verify" else None,
         )
         return sent[0]["HostConfig"]["Binds"]
 
@@ -678,7 +711,6 @@ class TestManualLinkedSessions:
         monkeypatch.setattr(db, "create_session", create_session)
         monkeypatch.setattr(db, "get_session", get_session)
         monkeypatch.setattr(main, "_summary_fields", lambda row: dict(row))
-        monkeypatch.setattr(main.manager, "request_scheduler_pass", lambda: None)
         return rows
 
     async def test_the_session_targets_the_repository_with_its_instructions(self, created):

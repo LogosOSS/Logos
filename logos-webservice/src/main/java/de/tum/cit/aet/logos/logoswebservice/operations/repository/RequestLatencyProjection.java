@@ -23,4 +23,11 @@ public interface RequestLatencyProjection {
     Long getTtftSamples();
     Double getTtftP50Ms();
     Double getTtftP95Ms();
+    Long getTimelineSamples();
+    Double getTimelineLogosP50Ms();
+    Double getTimelineLogosP95Ms();
+    Double getTimelineProviderFirstP50Ms();
+    Double getTimelineProviderFirstP95Ms();
+    Double getTimelineAfterFirstP50Ms();
+    Double getTimelineAfterFirstP95Ms();
 }

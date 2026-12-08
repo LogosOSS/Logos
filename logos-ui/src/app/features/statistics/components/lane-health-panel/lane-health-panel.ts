@@ -14,6 +14,7 @@ import { StatisticsService, ProviderModel } from '../../services/statistics.serv
 import { getLaneStateColor } from '../../statistics.constants';
 import { formatTokenCount } from '../../statistics.utils';
 import { LaneSignalData, LaneTransferStatus, VramProviderMeta } from '../../statistics.models';
+import { NodeModelInsight } from '../../../../shared/models/node-config.model';
 import { EmptyState } from '../empty-state/empty-state';
 
 const STATE_ORDER: Record<string, number> = {
@@ -68,6 +69,26 @@ function runningLabel(
   // so clamp b to the guaranteed minimum instead of dipping below it.
   const b = Math.max(c, a + Math.floor(c * free));
   return b > c ? `${a} / ${b} (min. ${c})` : `${a} / ${b}`;
+}
+
+/**
+ * The per-position MTP acceptance as a lane row shows it: "80 · 64", one
+ * whole percentage per draft position, and a tooltip with the exact values.
+ * Null when the lane reports no positions; a single position adds nothing to
+ * the overall rate, so it stays hidden too.
+ */
+export function mtpPositions(
+  rates: readonly number[] | null | undefined,
+): { label: string; tooltip: string } | null {
+  if (!rates || rates.length < 2) return null;
+  const label = rates.map((rate) => Math.round(rate * 100)).join(' · ');
+  const detail = rates.map((rate, i) => `token ${i + 1}: ${(rate * 100).toFixed(1)}%`).join(', ');
+  return {
+    label,
+    tooltip:
+      `Share of draft tokens the model accepts. In parentheses, by draft position (${detail}). ` +
+      'A low last position means fewer draft tokens could be faster.',
+  };
 }
 
 /** Lane states that do not count towards a model's live replica count. */
@@ -165,6 +186,10 @@ export interface LaneRow {
   runningLabel: string | null;
   /** Tooltip explaining the running/capacity numbers; null when none apply. */
   runningTooltip: string | null;
+  /** MTP acceptance by draft position, "80 · 64" — see mtpPositions(). */
+  mtpPositionsLabel: string | null;
+  /** Tooltip of the MTP acceptance. */
+  mtpTooltip: string;
 }
 
 /**
@@ -299,6 +324,43 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   modelsLoading = signal(false);
   loadModels = signal<ProviderModel[]>([]);
   selectedModel = signal<string | null>(null);
+  readonly laneKv = signal<number | undefined>(undefined);
+  readonly laneKvLoading = signal(false);
+  readonly laneKvReadFailed = signal(false);
+  readonly laneKvInsight = signal<NodeModelInsight | null>(null);
+  private laneKvRequest = 0;
+  readonly laneKvOptions = computed(() => {
+    const insight = this.laneKvInsight();
+    if (insight?.calibration.status !== 'calibrated' || insight.configured_kv) return [];
+    const result = insight.calibration.results.find((item) => item.active);
+    const choices = new Map<number, { mib: number; context: number; parallelity: number | null }>();
+    for (const pair of result?.pairs ?? []) {
+      const mib = pair.kv_mb;
+      const context = pair.max_model_len;
+      if (!pair.measured || mib == null || !Number.isSafeInteger(mib) || mib <= 0 ||
+          context == null || !Number.isSafeInteger(context) || context <= 0) continue;
+      const existing = choices.get(mib);
+      if (!existing || context > existing.context) {
+        const measured = pair.parallelity;
+        choices.set(mib, { mib, context,
+          parallelity: measured != null && Number.isFinite(measured) && measured > 0 ? measured : null });
+      }
+    }
+    return [...choices.values()]
+      .filter((choice) => choice.context >= (insight.min_context_tokens ?? 0)
+        && (!insight.configured_context || choice.context === Number(insight.configured_context)))
+      .sort((first, second) => first.mib - second.mib);
+  });
+  readonly laneKvDefault = computed(() => {
+    const insight = this.laneKvInsight();
+    const bytes = insight?.manual_lane_default_kv_bytes;
+    if (bytes == null || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+    const context = Number(insight?.manual_lane_default_context) || null;
+    const measured = this.laneKvOptions().find((choice) => choice.mib * 1024 ** 2 === bytes
+      && choice.context === context);
+    return { bytes, context, measured };
+  });
+  readonly laneKvSelection = computed(() => this.laneKv() ?? this.laneKvDefault()?.measured?.mib ?? '');
   addingLane = signal(false);
   addError = signal<string | null>(null);
   /** Model whose background load was accepted and has not shown up as a lane yet. */
@@ -366,6 +428,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
         const ttft = lane.ttft_p95_seconds;
         const running = runningLabel(lane, kvPct);
         const state = laneDisplayState(lane);
+        const positions = mtpPositions(lane.mtp_acceptance_rate_per_position);
         return {
           laneId,
           lane,
@@ -385,6 +448,8 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
             running != null && lane.num_parallel != null && lane.num_parallel > 0
               ? 'Currently running / current capacity (live KV headroom). (min. N): guaranteed at full context — the worker-reported KV budget.'
               : null,
+          mtpPositionsLabel: positions?.label ?? null,
+          mtpTooltip: positions?.tooltip ?? 'Share of draft tokens the model accepts.',
         };
       });
   }
@@ -514,7 +579,10 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     if (this.unloadAttempts.get(key) !== attempt || this.providerId !== pid) return;
     this.unloadAttempts.delete(key);
     this.setUnloading(laneId, false);
-    if (failed === null) return;
+    if (failed === null) {
+      if (this.isLocked(laneId)) await this.refreshLocks();
+      return;
+    }
     const e = failed as { status?: number };
     if (e.status === 404 || e.status === 501 || e.status === 0) {
       this.unloadError.set('Action not available on this server yet.');
@@ -666,6 +734,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   closePicker(): void {
     this.pickerOpen.set(false);
     this.selectedModel.set(null);
+    this.resetLaneKv();
     this.addError.set(null);
     this.pickerProviderId = null;
     // The outcome poll deliberately keeps running: the picker's Close button
@@ -827,6 +896,40 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   selectModel(event: Event): void {
     const value = (event.target as HTMLSelectElement).value;
     this.selectedModel.set(value || null);
+    this.resetLaneKv();
+    const pid = this.pickerProviderId;
+    if (!value || pid == null) return;
+    void this.loadLaneKvInsight(pid, value);
+  }
+
+  selectLaneKv(event: Event): void {
+    const value = Number((event.target as HTMLSelectElement).value);
+    const option = this.laneKvOptions().find((choice) => choice.mib === value);
+    // Leaving the default selected preserves live planning at dispatch.
+    this.laneKv.set(option?.mib === this.laneKvDefault()?.measured?.mib ? undefined : option?.mib);
+  }
+
+  private resetLaneKv(): void {
+    this.laneKvRequest++;
+    this.laneKv.set(undefined);
+    this.laneKvLoading.set(false);
+    this.laneKvReadFailed.set(false);
+    this.laneKvInsight.set(null);
+  }
+
+  private async loadLaneKvInsight(provider: number, model: string): Promise<void> {
+    const request = this.laneKvRequest;
+    this.laneKvLoading.set(true);
+    try {
+      const insights = await this.statisticsService.getLaneKvInsights(provider, model);
+      if (request === this.laneKvRequest) {
+        this.laneKvInsight.set(insights.models.find((item) => item.model_name === model) ?? null);
+      }
+    } catch {
+      if (request === this.laneKvRequest) this.laneKvReadFailed.set(true);
+    } finally {
+      if (request === this.laneKvRequest) this.laneKvLoading.set(false);
+    }
   }
 
   /**
@@ -937,7 +1040,7 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
   async handleAddLane(): Promise<void> {
     const pid = this.providerId;
     const model = this.selectedModel();
-    if (pid == null || model == null || this.addingLane()) return;
+    if (pid == null || model == null || this.addingLane() || this.laneKvLoading()) return;
     // Guard against a provider switch between picking and submitting.
     if (this.pickerProviderId !== pid || !this.loadModels().some((m) => m.model_name === model)) {
       this.addError.set('The provider changed — reopen the picker and select a model again.');
@@ -948,6 +1051,11 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     // the first load is still running is this pending model.
     if (this.acceptedModel()?.trim().toLowerCase() === model.trim().toLowerCase()) {
       this.addError.set(`${model} is already being loaded.`);
+      return;
+    }
+    const kv = this.laneKv();
+    if (kv !== undefined && !this.laneKvOptions().some((choice) => choice.mib === kv)) {
+      this.addError.set('The selected KV cache is no longer available. Choose a calibrated point again.');
       return;
     }
     this.addingLane.set(true);
@@ -962,7 +1070,11 @@ export class LaneHealthPanel implements OnChanges, OnDestroy {
     const name = this.providerName;
     const preRequestLaneIds = new Set(Object.keys(name ? (this.lanesByProvider[name] ?? {}) : {}));
     try {
-      await this.statisticsService.addLane(pid, model);
+      if (kv === undefined) {
+        await this.statisticsService.addLane(pid, model);
+      } else {
+        await this.statisticsService.addLane(pid, model, kv);
+      }
       this.addingLane.set(false);
       this.closePicker();
       // The orchestrator answers 202: it accepted the load and runs it in the

@@ -14,6 +14,18 @@ public interface TeamProviderPermissionRepository
 
     List<TeamProviderPermission> findById_TeamId(Integer teamId);
 
+    @Query(value = "SELECT provider_id FROM allowed_team_provider_grants WHERE team_id = :teamId ORDER BY provider_id",
+        nativeQuery = true)
+    List<Integer> findEffectiveProviderIds(@Param("teamId") int teamId);
+
+    @Query(value = "SELECT all_local_providers FROM teams WHERE id = :teamId", nativeQuery = true)
+    java.util.Optional<Boolean> findAllLocalProviders(@Param("teamId") int teamId);
+
+    @Modifying
+    @Query(value = "UPDATE teams SET all_local_providers = :enabled WHERE id = :teamId AND all_local_providers <> :enabled",
+        nativeQuery = true)
+    int setAllLocalProviders(@Param("teamId") int teamId, @Param("enabled") boolean enabled);
+
     /**
      * Acquires a transaction-scoped advisory lock on the given key, blocking
      * until any other holder's transaction commits or rolls back. Used to
@@ -55,4 +67,22 @@ public interface TeamProviderPermissionRepository
         WHERE team_id = :teamId AND provider_id = :providerId
         """, nativeQuery = true)
     void revoke(@Param("teamId") int teamId, @Param("providerId") int providerId);
+    @Query(value = """
+        SELECT provider_id FROM team_azure_model_auto_access WHERE team_id = :teamId ORDER BY provider_id
+        """, nativeQuery = true)
+    List<Integer> findAzureAutoAccess(@Param("teamId") int teamId);
+
+    @Modifying
+    @Query(value = """
+        INSERT INTO team_azure_model_auto_access (team_id, provider_id)
+        VALUES (:teamId, :providerId)
+        ON CONFLICT DO NOTHING
+        """, nativeQuery = true)
+    int enableAzureAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
+
+    @Modifying
+    @Query(value = """
+        DELETE FROM team_azure_model_auto_access WHERE team_id = :teamId AND provider_id = :providerId
+        """, nativeQuery = true)
+    int disableAzureAutoAccess(@Param("teamId") int teamId, @Param("providerId") int providerId);
 }

@@ -110,6 +110,7 @@ class User(Base):
 
 class Team(Base):
     __tablename__ = "teams"
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
     privacy_scope = Column(String, nullable=False, default="LOCAL")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
@@ -162,7 +163,9 @@ class Model(Base):
 
 class Provider(Base):
     __tablename__ = "providers"
+    cloud_routing_position = Column(BigInteger, nullable=True)
     eu_processing_verified = Column(Boolean, nullable=False, default=False)
+    reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     base_url = Column(Text, nullable=True)
@@ -196,6 +199,8 @@ class ModelProvider(Base):
 
     api_key = Column(Text, nullable=True, default=None)
     endpoint = Column(Text, nullable=True, default=None)
+    azure_synced_endpoint = Column(Text, nullable=True)
+    azure_synced_provider_url = Column(Text, nullable=True)
     __table_args__ = (UniqueConstraint("model_id", "provider_id", name="uq_model_provider_mapping"),)
 
     provider = relationship("Provider")
@@ -250,6 +255,9 @@ class LogEntry(Base):
     response_payload = Column(JSON)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="SET NULL"))
     model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
+    # The model name the caller sent, only when it differs case-insensitively
+    # from the canonical name of model_id (for example an alias).
+    requested_model = Column(Text, nullable=True)
     policy_id = Column(Integer, ForeignKey("policies.id", ondelete="SET NULL"))
 
     classification_statistics = Column(JSON)
@@ -340,6 +348,7 @@ class TeamProviderPermission(Base):
     __tablename__ = "team_provider_permissions"
     team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
+    auto_azure_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class TeamProviderBudget(Base):

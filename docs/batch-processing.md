@@ -178,6 +178,11 @@ authorizes, routes, logs and meters it in the same way as a request from a
 client. The batch therefore shows in the statistics and budgets request by
 request while it runs.
 
+`LOGOS_GATEWAY_ASYNC_TIMEOUT_MS` sets the time limit for each cloud request
+attempt. The default is 30 minutes. The 24-hour completion window can end the
+attempt earlier. If a request exceeds either limit, Logos records HTTP 504 for
+that line in the output file.
+
 Logos holds the input files and result files in the
 database. The UI can serve them, and a redeploy does not delete them. Logos
 publishes the progress while the batch runs, so `request_counts.completed`
@@ -193,6 +198,10 @@ batch that a client submitted while the process was down.
 Permission to use a provider does not give permission for everything that the
 provider can do. Logos therefore does not pass requests through without checks:
 
+- **Submission role.** To create a batch, use your active developer key as an
+  App Admin or Logos Admin. Team application keys and service keys cannot
+  create batches. This rule also applies to the API mirrors. It does not
+  change the ownership checks for files or for existing batches.
 - **Model permissions per request line.** Each line of the input file names its
   own model. Before Logos accepts the file, it checks every line against the
   model permissions of the key on the target provider. If a line names a model
@@ -241,9 +250,15 @@ same budget, statistics and export surfaces as all other spend.
 
 These rows have `service_tier = 'batch'`. This makes the price lookup use the
 batch rate of the provider. Logos imports this rate from the `*_batches` prices
-of the model catalogue. If a model has no published batch rate, then Logos uses
-its standard rate. An unpriced batch is therefore over-charged and not
-under-charged.
+of the model catalogue. If a model has no published batch rate, Logos uses
+its standard rate when available.
+
+For a Responses line that generates an image, Logos records the chat tokens from
+`usage` and the image model tokens from `tool_usage.image_gen`. It applies the
+catalog price of each model on the serving provider, then adds the two amounts.
+If Logos cannot calculate the charge for a successful cloud batch line, it keeps
+the reported usage and leaves the cost empty. A Logos Admin receives a
+**No charge could be calculated** notification. A measured cost of zero stays zero.
 
 Logos latches the settlement in the database. A batch is metered exactly once,
 also when the poll of the client and the reconciler reach it at the same time.
@@ -307,18 +322,24 @@ batch shows its progress. A finished batch offers its results as a download. You
 can cancel a batch that is not finished. The page refreshes every 30 seconds
 while a batch is in progress.
 
-The **New batch** form reads the model names from the request bodies in the input file.
-It shows the request count, an input token estimate and an **Estimated cost** in USD.
-The input estimate uses the number of characters in each body divided by 4, rounded up.
-Set **Average response length (tokens per request)** to the expected response length.
-The initial value uses the mean output token limit from the lines, with 500 tokens for each line without a limit.
-Embedding requests have no output tokens.
+If you are using an agent to prepare the file, select **Copy the batch setup prompt**
+under **Input file (.jsonl)**. Paste the prompt into your agent with your task and
+non-secret inputs. It asks the agent to prepare and validate the file locally,
+explain the cost assumptions, and leave uploading and starting the batch to
+you. Do not paste API keys or other credentials. Verify the file and choose
+the matching **Endpoint** before starting.
 
-The estimate multiplies input and output tokens by the highest current standard prices across permitted providers and context tiers.
-It adds these costs for all models in the file.
-It excludes batch discounts, cache discounts and charges that do not use tokens.
-If a required price is missing, then the form shows that the estimate is unavailable.
-The estimate does not reserve budget or change the request bodies. Actual costs can differ.
+The **New batch** form reads model names and counts request lines in the input file.
+For each model it multiplies that count by the average finalized cost of comparable
+successful requests on the selected key, then adds the estimates. The sample covers
+up to 20,000 recent requests in the last 30 days and requires at least three eligible
+observations per model and execution mode. An estimate is unavailable if any model
+has insufficient history; the form does not silently assume zero.
+
+Provider batch uses settled costs from native batch results. Logos replay uses ordinary
+request costs as a proxy. Automatic mode shows both scenarios separately because the
+actual route is decided at submission. The estimate does not reserve budget, set a
+spending cap, or change request bodies. Actual costs can be higher.
 
 The page is an admin function. Only app admins and logos admins see the menu
 item, and the endpoints behind it refuse all other users. Script use does not
@@ -351,7 +372,10 @@ refuses a key that is not yours.
 
 Use the async job API for work that can wait but is not large. It frees the
 client from the wait and does not need the machinery of the Batch API.
-`POST /jobs/v1/chat/completions` returns `202` with a `Location` header.
+`POST /jobs/v1/chat/completions` returns `202` with a `Location` header pointing to the job on the same origin.
+In Compose the JSON `status_url` uses the configured public origin. Set
+`LOGOS_GATEWAY_PUBLIC_ORIGIN` when serving the API under a different hostname
+or port. A standalone gateway without a public origin returns a relative URL.
 `GET /jobs/{job_id}` polls for the result. These jobs run the ordinary pipeline.
 Logos bills them at the **standard** per-token rate. The batch discount comes
 from the batch endpoint of the provider, and only the routes above use it.

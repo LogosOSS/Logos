@@ -17,6 +17,8 @@
 !logos-orchestrator/uv.lock
 !logos-orchestrator/src
 !logos-orchestrator/tests
+# The license of the embedding model the orchestrator image bakes in.
+!logos-gateway/licenses/Apache-2.0.txt
 # Agent runner: the service package and the session-image entrypoints.
 # Deliberately not the whole directory — no README, no tests in the image.
 !logos-agent/pyproject.toml
@@ -27,9 +29,12 @@
 !logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
 !logos-agent/workspace/logos_github.py
+!logos-agent/workspace/package.json
+!logos-agent/workspace/package-lock.json
 # Compile caches are resolved at image build time for offline session checks.
 !logos-webservice/pom.xml
 !logos-webservice/install-temurin.sh
+!logos-webservice/maven-central
 !logos-webservice/src
 !logos-ui/package.json
 !logos-ui/package-lock.json
@@ -51,6 +56,8 @@
 !docker-compose.yaml
 !logos-workernode/docker-compose.yml
 !logos-node-manager/docker-compose.core.yml
+!logos-node-manager/docker-compose.agent-worker.yml
+!logos-agent/compose.worker.yaml
 # The session image installs the repository's own hook environments at build
 # time, because a session has no network to install them with.
 !.pre-commit-config.yaml
@@ -59,6 +66,9 @@
 # bind-mounted: a deployment copies only the compose file to its VM.
 !agent-gateway/nginx.conf
 !agent-gateway/internal-secret.envsh
+!agent-gateway/remote-model-gateway.conf.template
+!agent-gateway/remote-model-proxy.conf.template
+!agent-gateway/select-model-gateway.sh
 # The per-IP rate-limit gateway's nginx configuration and entrypoint, same
 # reasoning as the agent gateway above.
 !rate-limit-gateway/nginx.conf

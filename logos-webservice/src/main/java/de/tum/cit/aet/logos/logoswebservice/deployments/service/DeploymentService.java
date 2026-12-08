@@ -4,17 +4,16 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
@@ -22,6 +21,7 @@ import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
 import de.tum.cit.aet.logos.logoswebservice.deployments.DeploymentProperties;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.OverviewDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.PlanDTO;
+import de.tum.cit.aet.logos.logoswebservice.deployments.dto.TagCheckDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.entity.Deployer;
 import de.tum.cit.aet.logos.logoswebservice.deployments.entity.DeployerKind;
 import de.tum.cit.aet.logos.logoswebservice.deployments.entity.DeploymentPlan;
@@ -44,32 +44,34 @@ import de.tum.cit.aet.logos.logoswebservice.identity.repository.UserRepository;
 public class DeploymentService {
 
     private static final int MAX_LIST = 50;
-    private static final int MAX_SUGGESTED_TAGS = 12;
 
     private final DeploymentProperties properties;
-    private final TagPolicy tagPolicy;
+    private final DeploymentChecks checks;
     private final DeploymentPlanRepository plans;
     private final DeploymentStepRepository steps;
     private final DeployerService deployers;
     private final UserRepository users;
     private final DeploymentViews views;
+    private final TransactionTemplate transactions;
     private Clock clock = Clock.systemUTC();
 
     public DeploymentService(
             DeploymentProperties properties,
-            TagPolicy tagPolicy,
+            DeploymentChecks checks,
             DeploymentPlanRepository plans,
             DeploymentStepRepository steps,
             DeployerService deployers,
             UserRepository users,
-            DeploymentViews views) {
+            DeploymentViews views,
+            TransactionTemplate transactions) {
         this.properties = properties;
-        this.tagPolicy = tagPolicy;
+        this.checks = checks;
         this.plans = plans;
         this.steps = steps;
         this.deployers = deployers;
         this.users = users;
         this.views = views;
+        this.transactions = transactions;
     }
 
     void setClock(Clock clock) {
@@ -87,8 +89,7 @@ public class DeploymentService {
             properties.protect(),
             all.stream().map(deployer -> views.deployer(deployer, now)).toList(),
             blocked == null,
-            blocked,
-            suggestedTags());
+            blocked);
     }
 
     @Transactional(readOnly = true)
@@ -113,13 +114,23 @@ public class DeploymentService {
     // ------------------------------------------------------------------ Starting and abandoning
 
     /**
-     * Start a deployment. A core deployer has to exist and to be online: the core goes first, and an order that nobody
-     * takes would only wait. A worker makes its own row when its node manager asks for orders, so workers can be there
-     * before the core deployer is. An offline worker does not block the start; its step ends by the silence limit.
+     * Start a deployment of a tag, after the checks of {@link DeploymentChecks}. They ask GitHub, so they run before
+     * the transaction. On an unprotected Logos the plan can have another tag than the one asked for: the exact tag of a
+     * moving one.
+     *
+     * <p>A core deployer has to exist and to be online: the core goes first, and an order that nobody takes would only
+     * wait. A worker makes its own row when its node manager asks for orders, so workers can be there before the core
+     * deployer is. An offline worker does not block the start; its step ends by the silence limit.
      */
-    @Transactional
-    public PlanDTO start(String tag, AuthContext auth) {
-        tagPolicy.check(tag);
+    public PlanDTO start(String requested, AuthContext auth) {
+        TagCheckDTO check = checks.check(requested);
+        if (check.refusal() != null) {
+            throw new ConflictException(check.refusal());
+        }
+        return transactions.execute(status -> create(check.tag(), auth));
+    }
+
+    private PlanDTO create(String tag, AuthContext auth) {
         Instant now = clock.instant();
         List<Deployer> all = deployers.list();
         Optional<DeploymentPlan> running = plans.findFirstByStatus(PlanStatus.running);
@@ -191,11 +202,16 @@ public class DeploymentService {
         if (all.stream().noneMatch(deployer -> deployer.getKind() == DeployerKind.core)) {
             return "No core deployer is set up yet. The core deployer goes first.";
         }
+        if (all.stream().noneMatch(deployer -> deployer.getKind() == DeployerKind.agent_worker)
+                && (properties.agentWorkerRequired() || deployers.hasRegisteredAgentWorker())) {
+            return "The dedicated agent worker requires an agent-worker deployer. Add it on the Deployments page.";
+        }
         for (Deployer deployer : all) {
-            if (deployer.getKind() == DeployerKind.core && !deployers.isOnline(deployer, now)) {
+            if (deployer.getKind() != DeployerKind.worker && !deployers.isOnline(deployer, now)) {
+                String role = deployer.getKind() == DeployerKind.core ? "core" : "agent-worker";
                 return deployer.getLastSeenAt() == null
-                    ? "The core deployer " + deployer.getName() + " has not connected yet."
-                    : "The core deployer " + deployer.getName() + " was last seen "
+                    ? "The " + role + " deployer " + deployer.getName() + " has not connected yet."
+                    : "The " + role + " deployer " + deployer.getName() + " was last seen "
                         + minutesSince(deployer.getLastSeenAt(), now) + " min ago.";
             }
         }
@@ -204,13 +220,6 @@ public class DeploymentService {
 
     private static long minutesSince(Instant then, Instant now) {
         return Math.max(1, Duration.between(then, now).toMinutes());
-    }
-
-    private List<String> suggestedTags() {
-        Set<String> tags = new LinkedHashSet<>();
-        tags.add("latest");
-        plans.findTop30ByOrderByCreatedAtDesc().forEach(plan -> tags.add(plan.getTag()));
-        return tags.stream().limit(MAX_SUGGESTED_TAGS).toList();
     }
 
     /** The name of the admin for the history. A user without a name shows the user name. */

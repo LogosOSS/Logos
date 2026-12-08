@@ -1,0 +1,334 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strings"
+	"time"
+)
+
+func (g *Gateway) serveBatch(w http.ResponseWriter, r *http.Request, k gatewayKey, policy admissionPolicy, body []byte, arrived time.Time) bool {
+	if !isBatchRoute(r.URL.Path) {
+		return false
+	}
+	audit := &batchAudit{ResponseWriter: w}
+	op, err := parseBatchRoute(r.URL.Path, r.Method)
+	if err == nil {
+		err = g.processBatch(audit, r, k, policy, arrived, op, body)
+	}
+	if err != nil {
+		writeBatchError(audit, err)
+	}
+	g.recordBatchControl(audit, k, arrived, err)
+	return true
+}
+func (g *Gateway) processBatch(w *batchAudit, r *http.Request, k gatewayKey, policy admissionPolicy, arrived time.Time, op batchRoute, body []byte) error {
+	ctx := r.Context()
+	if op.id == "" && r.Method == "GET" {
+		w.ready = true
+		return g.listBatch(w, ctx, k, op.kind())
+	}
+	var p batchProvider
+	var owner batchOwner
+	var u *batchUpload
+	var err error
+	out := []byte(nil)
+	media := ""
+	switch {
+	case op.id == "" && op.resource == "files":
+		u, err = readUpload(body, r.Header.Get("Content-Type"))
+		if err != nil {
+			return err
+		}
+		u.models, err = inspectBatchLines(u.content, nil)
+		if err != nil {
+			return err
+		}
+		ds, err := g.batchModels(ctx, k)
+		if err != nil {
+			return err
+		}
+		target, err := selectBatchTarget(ctx, g, k, r.Header, u.models, ds)
+		if err != nil {
+			return err
+		}
+		pid := 0
+		if target != nil {
+			pid = target.id
+		}
+		u.content, err = rewriteBatch(u.content, batchCatalog(ds, pid), target != nil && strings.EqualFold(target.kind, "azure"))
+		if err != nil {
+			return err
+		}
+		w.upload(u, pid)
+		if target == nil {
+			return g.handleCloudQueue(w, r, k, policy, arrived, op, nil, u, body)
+		}
+		p = *target
+		if f := g.admission.checkProviderCap(ctx, p.id); f != nil {
+			return batchFail(f.status, "provider_spend_limit", f.message)
+		}
+		out, media, err = batchMultipart(u)
+		if err != nil {
+			return err
+		}
+	case op.id == "" && op.resource == "batches":
+		var can bool
+		err = g.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM api_keys ak JOIN users u ON u.id=ak.user_id WHERE ak.id=$1 AND ak.is_active
+ AND ak.internal_service IS NULL AND ak.key_type='developer' AND u.is_active AND u.role IN ('app_admin','logos_admin'))`, k.id).Scan(&can)
+		if err != nil {
+			return err
+		}
+		if !can {
+			return batchFail(403, "batch_admin_required", "App Admin access required to create a batch")
+		}
+		fields := parseObject(body)
+		input := batchText(fields["input_file_id"])
+		if input == "" {
+			return batchFail(400, "invalid_request_error", "A batch needs an input_file_id")
+		}
+		owner, err = g.ownedBatch(ctx, k, "file", input)
+		if err != nil {
+			return err
+		}
+		if owner.execution == "logos" {
+			w.ready = true
+			return g.handleCloudQueue(w, r, k, policy, arrived, op, &owner, nil, body)
+		}
+		p, err = g.batchGrant(ctx, k.id, owner.provider)
+		if errors.Is(err, sql.ErrNoRows) {
+			return batchFail(403, "batch_provider_not_authorized", "The file's provider is no longer permitted")
+		}
+		if err != nil {
+			return err
+		}
+		budget := policy
+		budget.rpm, budget.tpm = 0, 0
+		if _, f := g.admission.check(ctx, k, budget, deployment{provider: p.id}, 0); f != nil {
+			return batchFail(f.status, "budget_exceeded", f.message)
+		}
+		ds, err := g.batchModels(ctx, k)
+		if err != nil {
+			return err
+		}
+		if err = verifyBatchInput(ctx, g, p, owner, ds); err != nil {
+			return err
+		}
+		w.summary = body
+		out, media = body, "application/json"
+	default:
+		owner, err = g.ownedBatch(ctx, k, op.kind(), op.id)
+		if err != nil {
+			return err
+		}
+		if owner.execution == "logos" {
+			w.ready = true
+			return g.handleCloudQueue(w, r, k, policy, arrived, op, &owner, nil, body)
+		}
+		if r.Method == "DELETE" || op.sub == "cancel" {
+			p, err = g.batchProvider(ctx, owner.provider)
+		} else {
+			p, err = g.batchGrant(ctx, k.id, owner.provider)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return batchFail(403, "provider_not_permitted", "This provider is no longer permitted")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	w.ready = true
+	w.provider = p.id
+	remoteID := op.id
+	if owner.providerObject != "" && remoteID != "" {
+		remoteID = owner.providerObject
+	}
+	resp, err := g.batchCall(ctx, p, r.Method, op.resource, remoteID, op.sub, r.URL.RawQuery, out, media)
+	if err != nil {
+		return err
+	}
+	if op.sub == "content" {
+		defer resp.Body.Close()
+		w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		w.WriteHeader(resp.StatusCode)
+		_, err = io.Copy(w, resp.Body)
+		if err != nil {
+			log.Printf("batch file transfer interrupted: %T", err)
+		}
+		return nil
+	}
+	raw, err := readBatchResponse(resp, 4<<20)
+	if err != nil {
+		return err
+	}
+	payload := parseObject(raw)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if op.id == "" && op.resource == "batches" {
+			if reason := refusalReason(payload); reason != "" {
+				recovered, e := g.recoverBatchRefusal(w, r, k, policy, arrived, p, owner, reason, body)
+				if recovered {
+					return e
+				}
+			}
+		}
+		if json.Valid(raw) {
+			return sendBatchJSON(w, resp.StatusCode, raw)
+		}
+		return batchFail(resp.StatusCode, "upstream_error", "Batch provider rejected the operation")
+	}
+	if payload == nil {
+		return batchFail(502, "batch_upstream_unreachable", "Batch provider returned a non-object response")
+	}
+	if op.id == "" {
+		id := batchText(payload["id"])
+		if !batchObjectID(id) {
+			return batchFail(502, "batch_ownership_unrecorded", "Provider response is missing a valid object ID")
+		}
+		b := batchOwner{kind: op.kind(), upstream: id, provider: p.id, key: k.id, team: k.team, user: k.user}
+		if u != nil {
+			b.models = u.models
+		} else {
+			b.inputFile = owner.upstream
+			b.level = batchConsent(r.Header)
+		}
+		// A client disconnect must not leave an upstream object without an owner.
+		commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		if err := g.registerMinted(commit, b, batchText(payload["status"])); err != nil {
+			var collision *batchError
+			if !errors.As(err, &collision) {
+				g.undoMinted(commit, p, op, id)
+			}
+			return batchFail(502, "batch_ownership_unrecorded", "Could not record ownership of the provider object")
+		}
+	} else if op.resource == "batches" {
+		g.learnFailedPoll(ctx, p, owner, payload)
+		exposed, err := g.updateBatch(ctx, p, owner, payload)
+		if err != nil {
+			return err
+		}
+		if terminalBatch(batchText(payload["status"])) {
+			go func() {
+				if err := g.settleBatch(context.WithoutCancel(ctx), p, owner, payload); err != nil {
+					log.Printf("batch settlement will retry: %T", err)
+				}
+			}()
+		}
+		raw, err = json.Marshal(exposed)
+		if err != nil {
+			return err
+		}
+	} else {
+		if r.Method == "DELETE" {
+			_, err = g.db.ExecContext(ctx, "DELETE FROM batch_objects WHERE id=$1", owner.id)
+			if err != nil {
+				return err
+			}
+		}
+		if owner.providerObject != "" {
+			payload["id"], _ = json.Marshal(owner.upstream)
+			raw, err = json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return sendBatchJSON(w, resp.StatusCode, raw)
+}
+
+func verifyBatchInput(ctx context.Context, g *Gateway, p batchProvider, b batchOwner, ds []batchModel) error {
+	catalog := batchCatalog(ds, p.id)
+	if err := permitBatch(b.models, catalog); err != nil {
+		return err
+	}
+	// Historical files can omit their model list or use Azure deployment names.
+	// Re-read every line before spending against a shared provider credential.
+	raw, err := g.batchContent(ctx, p, b.upstream)
+	if err != nil {
+		return err
+	}
+	byDeployment := make(map[string]batchModel, len(catalog))
+	for n, m := range catalog {
+		byDeployment[n] = m
+		if m.azureName != "" {
+			byDeployment[strings.ToLower(m.azureName)] = m
+		}
+	}
+	_, err = inspectBatchLines(raw, func(line, body object, name, endpoint string) error {
+		if _, ok := byDeployment[strings.ToLower(name)]; !ok {
+			return batchFail(403, "model_not_permitted", "The input file requests a model this key may no longer run")
+		}
+		return permitBatch(imageModels(body), catalog)
+	})
+	return err
+}
+func batchMultipart(u *batchUpload) ([]byte, string, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if err := mw.WriteField("purpose", "batch"); err != nil {
+		return nil, "", err
+	}
+	if u.metadata != "" {
+		if err := mw.WriteField("metadata", u.metadata); err != nil {
+			return nil, "", err
+		}
+	}
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": u.filename}))
+	media := u.media
+	if media == "" {
+		media = "application/octet-stream"
+	}
+	h.Set("Content-Type", media)
+	file, err := mw.CreatePart(h)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err = file.Write(u.content); err != nil {
+		return nil, "", err
+	}
+	if err = mw.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), mw.FormDataContentType(), nil
+}
+func batchConsent(h http.Header) string {
+	for _, key := range []string{"logos-logging", "logos_logging"} {
+		if strings.TrimSpace(h.Get(key)) != "" {
+			return effectiveLogLevel(h, "BILLING")
+		}
+	}
+	return ""
+}
+func sendBatchJSON(w http.ResponseWriter, status int, data []byte) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+	return nil
+}
+func (g *Gateway) undoMinted(ctx context.Context, p batchProvider, op batchRoute, id string) {
+	method, sub := "DELETE", ""
+	if op.resource == "batches" {
+		method, sub = "POST", "cancel"
+	}
+	resp, err := g.batchCall(ctx, p, method, op.resource, id, sub, "", nil, "")
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+func terminalBatch(status string) bool {
+	switch status {
+	case "completed", "failed", "expired", "cancelled":
+		return true
+	}
+	return false
+}

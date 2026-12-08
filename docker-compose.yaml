@@ -5,16 +5,37 @@
 # The deploy workflows use the same registry; no registry login is required.
 # Self-built installations can override REGISTRY with their own image source.
 services:
+  traefik-discovery:
+    image: ghcr.io/codeswhat/sockguard:3.3.0@sha256:e0c58816dc27f4a20ababcae72be7f0b4f401507512574243433b9ca7aea051f
+    command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
+    # The daemon socket belongs to root on the deployment hosts. The consumer
+    # socket also belongs to root, so Traefik needs no extra capabilities.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    restart: unless-stopped
+    environment:
+      SOCKGUARD_LISTEN_SOCKET: /run/logos-discovery/docker.sock
+      SOCKGUARD_RESPONSE_VISIBLE_RESOURCE_LABELS: "com.docker.compose.project=${COMPOSE_PROJECT_NAME},traefik.enable=true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery
+
   traefik:
-    image: traefik:v3.7.19
+    image: traefik:v3.8.0
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     container_name: traefik
     restart: unless-stopped
+    depends_on:
+      - traefik-discovery
     command:
       - "--providers.docker=true"
+      - "--providers.docker.endpoint=unix:///run/logos-discovery/docker.sock"
       - "--providers.docker.exposedbydefault=false"
       # Plain HTTP (default port 80) permanently redirects to HTTPS, so the
       # stack is reachable on both default ports without serving cleartext.
@@ -82,7 +103,7 @@ services:
       - "${LOGOS_TRAEFIK_HTTPS_PORT:-443}:443"
       - "${LOGOS_TRAEFIK_SECURE8080_PORT:-8080}:8080"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-discovery:/run/logos-discovery:ro
       - ./letsencrypt:/letsencrypt
     labels:
       # strip-api is referenced by routers on multiple app containers (the
@@ -219,6 +240,7 @@ services:
       - data_volume:/src/logos
     environment:
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"
       LOGOS_DOMAIN: "${LOGOS_DOMAIN:-localhost}"
       LOGOS_CAPACITY_PLANNER_ENABLED: "${LOGOS_CAPACITY_PLANNER_ENABLED:-true}"
@@ -274,6 +296,7 @@ services:
       LOGOS_AUTH_FAILURE_RPM: "${LOGOS_AUTH_FAILURE_RPM:-20}"
       # Container port of the webservice (server.port=8081), not the
       # host-mapped port — container-to-container DNS bypasses Traefik.
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-webservice:8081"
       TZ: "${TZ:-Europe/Berlin}"
     expose:
@@ -286,7 +309,7 @@ services:
       # restarts.
 
       # ── User-facing inference (/v1, /openai, /jobs) ──
-      # Served by logos-webservice (multi-instance gateway). Cloud traffic is
+      # Served by logos-gateway. Cloud traffic is
       # answered there; local/logosnode and mixed paths are reverse-proxied to
       # this orchestrator on the compose network. Do not re-attach public
       # Traefik routes for those prefixes here — that would bypass the gateway.
@@ -357,20 +380,89 @@ services:
     networks:
       - internal
 
+  logos-gateway:
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-gateway:${IMAGE_TAG:-latest}
+    deploy:
+      replicas: ${LOGOS_GATEWAY_REPLICAS:-1}
+    stop_grace_period: ${LOGOS_GATEWAY_STOP_GRACE_PERIOD:-150s}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      logos-db:
+        condition: service_healthy
+      logos-redis:
+        condition: service_healthy
+    environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-https://${LOGOS_DOMAIN:-localhost}}"
+      DB_HOST: logos-db
+      DB_PORT: 5432
+      DB_NAME: logosdb
+      DB_USER: postgres
+      DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
+      REDIS_HOST: logos-redis
+      REDIS_PASSWORD: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
+      REDIS_PORT: 6379
+      LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
+      LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
+      LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
+      LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
+      LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS:-1000000}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES: "${LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES:-30}"
+      LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
+      LOGOS_CORS_ALLOWED_ORIGINS: "${LOGOS_CORS_ALLOWED_ORIGINS:-https://${LOGOS_DOMAIN:-localhost}}"
+      LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
+      GO_GATEWAY_DB_POOL_SIZE: "${LOGOS_GATEWAY_DB_POOL_SIZE:-10}"
+      LOGOS_STREAM_DRAIN_TIMEOUT_SECONDS:
+      LOGOS_ANTHROPIC_VERSION:
+      LOGOS_AZURE_CHAT_API_VERSION:
+      LOGOS_AZURE_RESPONSES_API_VERSION:
+      LOGOS_AZURE_AUDIO_API_VERSION:
+      LOGOS_AZURE_BATCH_API_VERSION:
+      LOGOS_MAX_BATCH_REQUEST_BYTES:
+      LOGOS_MAX_BATCH_FILE_BYTES:
+      LOGOS_MAX_BATCH_REQUESTS:
+      LOGOS_BATCH_LOCAL_CONCURRENCY:
+      LOGOS_BATCH_LOCAL_POLL_INTERVAL_S:
+      LOGOS_BATCH_LEASE_TTL_S:
+      LOGOS_BATCH_RECONCILE_INTERVAL_S:
+      LOGOS_BATCH_SETTLEMENT_LEASE_TTL_S:
+      LOGOS_BATCH_CREDENTIAL_TTL_S:
+      LOGOS_BATCH_CAPABILITY_TTL_HOURS:
+      LOGOS_BATCH_MODEL_ELIGIBILITY_TTL_DAYS:
+      LOGOS_GATEWAY_MAX_ASYNC_JOBS:
+      LOGOS_GATEWAY_ASYNC_TIMEOUT_MS:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.logos-gateway-svc.loadbalancer.server.port=8081"
+      - "traefik.http.routers.inference-v1.rule=PathPrefix(`/v1`) || PathPrefix(`/v2`) || Path(`/pooling`) || Path(`/score`) || Path(`/rerank`) || Path(`/classify`) || Path(`/tokenize`) || Path(`/detokenize`)"
+      - "traefik.http.routers.inference-v1.entrypoints=internal8090"
+      - "traefik.http.routers.inference-v1.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-v1.middlewares=rl-model"
+      - "traefik.http.routers.inference-v1.priority=100"
+      - "traefik.http.routers.inference-openai.rule=PathPrefix(`/openai`)"
+      - "traefik.http.routers.inference-openai.entrypoints=internal8090"
+      - "traefik.http.routers.inference-openai.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-openai.middlewares=rl-model"
+      - "traefik.http.routers.inference-openai.priority=100"
+      - "traefik.http.routers.inference-jobs.rule=PathPrefix(`/jobs`)"
+      - "traefik.http.routers.inference-jobs.entrypoints=internal8090"
+      - "traefik.http.routers.inference-jobs.service=logos-gateway-svc"
+      - "traefik.http.routers.inference-jobs.middlewares=rl-jobs"
+      - "traefik.http.routers.inference-jobs.priority=100"
+    networks: [internal]
+
   logos-webservice:
+    deploy:
+      replicas: ${LOGOS_WEBSERVICE_REPLICAS:-1}
     image: ${REGISTRY:-ghcr.io/logososs}/logos-webservice:${IMAGE_TAG:-latest}
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # No fixed container_name: Traefik load-balances across replicas.
-    # Production/dev/test deploy workflows scale from the node's .env:
-    #   LOGOS_WEBSERVICE_REPLICAS=<N>   # default 1
-    # via `docker compose up -d --remove-orphans --scale logos-webservice=$N`
-    # on docker-compose.yaml only (worker compose files skip --scale). See
-    # docs/deployment.md#inference-gateway-replicas. Cloud RPM/TPM stay shared
-    # across replicas via Redis (`logos-redis`).
-    # Liquibase serialises schema apply via its database changelog lock.
+    # Traefik balances management traffic across replicas. Liquibase serialises
+    # concurrent schema migrations through its database changelog lock.
     restart: unless-stopped
     depends_on:
       logos-db:
@@ -378,6 +470,7 @@ services:
       logos-redis:
         condition: service_healthy
     environment:
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -395,19 +488,10 @@ services:
       SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "${LOGOS_WEBSERVICE_DB_POOL_MIN_IDLE:-10}"
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
-      # Deploy-key PEM encryption. Production must set LOGOS_REPO_CREDENTIALS_KEY.
+      # Deploy-key PEM encryption. Without an override the key is generated
+      # once into the repo_credentials volume, which logos-agent also mounts.
       LOGOS_REPO_CREDENTIALS_KEY: "${LOGOS_REPO_CREDENTIALS_KEY:-}"
       LOGOS_REPO_CREDENTIALS_DEV_FALLBACK: "${LOGOS_REPO_CREDENTIALS_DEV_FALLBACK:-}"
-      # Inference gateway (Phase 1 of the cloud/local split). When false, the
-      # webservice still accepts /v1|/openai|/jobs but proxies every request to
-      # the orchestrator after API-key auth.
-      LOGOS_GATEWAY_ENABLED: "${LOGOS_GATEWAY_ENABLED:-true}"
-      LOGOS_GATEWAY_MAX_IN_FLIGHT: "${LOGOS_GATEWAY_MAX_IN_FLIGHT:-0}"
-      LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS:-15}"
-      LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS: "${LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS:-60}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS:-1000000}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES: "${LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES:-30}"
-      LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS: "${LOGOS_GATEWAY_BUDGET_RESERVATION_RECONCILE_SECONDS:-60}"
       # Per-IP rate limits: /info (no credential) and repeated auth failures on
       # /logosdb/get_model_health. See application.properties (logos.rate-limiting.*).
       LOGOS_RATE_LIMITING_ENABLED: "${LOGOS_RATE_LIMITING_ENABLED:-true}"
@@ -432,10 +516,13 @@ services:
       KEYCLOAK_SYNC_CLIENT_ID: "${KEYCLOAK_SYNC_CLIENT_ID:-logos-sync}"
       KEYCLOAK_SYNC_CLIENT_SECRET: "${KEYCLOAK_SYNC_CLIENT_SECRET:-}"
       # Deployments from Logos. A Logos deploys only itself. A protected Logos (the default) asks for a confirmation in
-      # a dialog and accepts only latest and release versions such as 1.0.2. Set LOGOS_DEPLOYMENTS_PROTECTED to false
-      # on Dev and Test. See docs/deployment.md#deployments-from-logos.
+      # a dialog and accepts only builds of main and release versions such as 1.0.2. Set LOGOS_DEPLOYMENTS_PROTECTED
+      # to false on Dev and Test. LOGOS_DEPLOYMENTS_GITHUB_TOKEN is optional: it raises GitHub's request limit for the
+      # list of builds. See docs/deployment.md#deployments-from-logos.
       LOGOS_DEPLOYMENTS_PROTECTED: "${LOGOS_DEPLOYMENTS_PROTECTED:-true}"
+      LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED: "${LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED:-false}"
       LOGOS_DEPLOYMENTS_SILENCE_LIMIT: "${LOGOS_DEPLOYMENTS_SILENCE_LIMIT:-30m}"
+      LOGOS_DEPLOYMENTS_GITHUB_TOKEN: "${LOGOS_DEPLOYMENTS_GITHUB_TOKEN:-}"
       # Origins the webservice accepts browser requests from. Browsers attach an
       # Origin header to POST requests and WebSocket handshakes even when the UI
       # and API share an origin, so the Spring CorsFilter rejects every POST/WS
@@ -444,32 +531,13 @@ services:
       # The UI is served on the default HTTPS port, so default to the
       # bare-domain origin.
       LOGOS_CORS_ALLOWED_ORIGINS: "${LOGOS_CORS_ALLOWED_ORIGINS:-https://${LOGOS_DOMAIN:-localhost}}"
+    volumes:
+      - repo_credentials:/var/lib/logos/repo-credentials
     expose:
       - "8081"
     labels:
       - "traefik.enable=true"
       # strip-api middleware is defined on the Traefik container (see above).
-
-      # === Routing: public inference gateway (/v1, /openai, /jobs) ===
-      # Priority 100 matches the former orchestrator public routes. Multiple
-      # webservice replicas share logos-webservice-svc and are load-balanced.
-      - "traefik.http.routers.webservice-v1.rule=PathPrefix(`/v1`)"
-      - "traefik.http.routers.webservice-v1.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-v1.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-v1.middlewares=rl-model"
-      - "traefik.http.routers.webservice-v1.priority=100"
-
-      - "traefik.http.routers.webservice-openai.rule=PathPrefix(`/openai`)"
-      - "traefik.http.routers.webservice-openai.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-openai.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-openai.middlewares=rl-model"
-      - "traefik.http.routers.webservice-openai.priority=100"
-
-      - "traefik.http.routers.webservice-jobs.rule=PathPrefix(`/jobs`)"
-      - "traefik.http.routers.webservice-jobs.entrypoints=internal8090"
-      - "traefik.http.routers.webservice-jobs.service=logos-webservice-svc"
-      - "traefik.http.routers.webservice-jobs.middlewares=rl-jobs"
-      - "traefik.http.routers.webservice-jobs.priority=100"
 
       # === Routing: /api/me, /api/users, /api/teams, /api/info ===
       - "traefik.http.routers.webservice-identity.rule=PathPrefix(`/api/me`) || PathPrefix(`/api/users`) || PathPrefix(`/api/teams`) || Path(`/api/info`)"
@@ -575,14 +643,17 @@ services:
 
   # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
   # a restart clears the sliding window (limits reset for up to 60 s).
+  # Keep the Compose service name and credential keys for in-place upgrades and rollback.
   logos-redis:
-    image: redis:7-alpine
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+    tmpfs:
+      - /data
     container_name: logos-redis
     restart: unless-stopped
     environment:
-      REDISCLI_AUTH: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
+      VALKEYCLI_AUTH: "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
     command:
-      - redis-server
+      - valkey-server
       - --save
       - ""
       - --appendonly
@@ -590,7 +661,7 @@ services:
       - --requirepass
       - "${LOGOS_REDIS_PASSWORD:?LOGOS_REDIS_PASSWORD must be set}"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "valkey-cli", "-e", "ping"]
       interval: 2s
       timeout: 3s
       retries: 10
@@ -603,17 +674,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # The runner hands session directories to their UID and maintains their files.
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
-      - FOWNER
+    # Historical artifacts may belong to a workspace UID.
+    cap_add: [DAC_OVERRIDE]
     container_name: logos-agent
-    # Long enough to freeze every running session before the process is
-    # killed. A deploy restarts this service and the model gateway together;
-    # a session frozen first survives that, one left talking to a gateway
-    # being replaced loses the turn it was in the middle of.
-    stop_grace_period: 30s
     restart: unless-stopped
     # Opt-in: the service does nothing until a profile enables it, so an
     # existing deployment that does not want agent sessions is unchanged by
@@ -622,16 +685,13 @@ services:
     depends_on:
       logos-db:
         condition: service_healthy
-      # The sessions' model endpoint is this gateway. A targeted
-      # `docker compose up -d logos-agent` must bring it up with the runner,
-      # or every session's model call fails DNS resolution.
       logos-agent-gateway:
         condition: service_healthy
-      # Sessions of linked repositories with allowed hosts reach the internet
-      # only through this proxy.
-      logos-agent-egress-proxy:
+      logos-agent-remote-gateway:
         condition: service_healthy
     environment:
+      LOGOS_AGENT_ENVIRONMENT: "${LOGOS_AGENT_ENVIRONMENT:-}"
+      LOGOS_AGENT_WORKER_KEYS_FILE: /run/secrets/agent_worker_keys
       DB_HOST: logos-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -639,8 +699,9 @@ services:
       DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
-      # Same encryption secret as logos-webservice — needed to decrypt
-      # per-link deploy keys for private analysis checkouts.
+      # Same encryption key as logos-webservice (override or the generated
+      # key in repo_credentials) — needed to decrypt per-link deploy keys
+      # for private analysis checkouts.
       LOGOS_REPO_CREDENTIALS_KEY: "${LOGOS_REPO_CREDENTIALS_KEY:-}"
       LOGOS_REPO_CREDENTIALS_DEV_FALLBACK: "${LOGOS_REPO_CREDENTIALS_DEV_FALLBACK:-}"
 
@@ -656,33 +717,6 @@ services:
 
       # Optional default among the managed identity's locally served models.
       LOGOS_AGENT_DEFAULT_MODEL: "${LOGOS_AGENT_DEFAULT_MODEL:-}"
-
-      # Sessions run in this image, on this network, under these ceilings.
-      LOGOS_AGENT_WORKSPACE_IMAGE: "${REGISTRY:-ghcr.io/logososs}/logos-agent-workspace:${IMAGE_TAG:-latest}"
-      # The internal session network: no external egress, the model gateway
-      # is the only reachable peer. The egress network is for the runner's
-      # trusted helper containers (checkout preparation, post-agent
-      # commit/push, screenshots) — never for the agent itself.
-      LOGOS_AGENT_SESSION_NETWORK: "${LOGOS_AGENT_SESSION_NETWORK:-logos-agent-net}"
-      LOGOS_AGENT_SESSION_EGRESS_NETWORK: "${LOGOS_AGENT_SESSION_EGRESS_NETWORK:-logos-agent-egress-net}"
-      # Where sessions send model traffic: the gateway that exposes only the
-      # orchestrator's /v1 model surface on the session network.
-      LOGOS_AGENT_SESSION_MODEL_URL: "${LOGOS_AGENT_SESSION_MODEL_URL:-http://logos-agent-gateway}"
-      # The allowlisting HTTPS proxy on the session network; empty disables
-      # internet access for every session.
-      LOGOS_AGENT_EGRESS_PROXY_URL: "${LOGOS_AGENT_EGRESS_PROXY_URL-http://logos-agent-egress-proxy:3128}"
-      LOGOS_AGENT_MAX_PARALLEL_SESSIONS: "${LOGOS_AGENT_MAX_PARALLEL_SESSIONS:-10}"
-      LOGOS_AGENT_SESSION_MEMORY_MB: "${LOGOS_AGENT_SESSION_MEMORY_MB:-4096}"
-      LOGOS_AGENT_MEMORY_BUDGET_MB: "${LOGOS_AGENT_MEMORY_BUDGET_MB:-0}"
-      LOGOS_AGENT_HOST_MEMORY_SHARE: "${LOGOS_AGENT_HOST_MEMORY_SHARE:-0.5}"
-      LOGOS_AGENT_SESSION_CPUS: "${LOGOS_AGENT_SESSION_CPUS:-2}"
-      # The uid the session image runs as; the runner chowns the per-session
-      # artefact directories it creates to this user.
-      LOGOS_AGENT_SESSION_UID: "${LOGOS_AGENT_SESSION_UID:-10001}"
-      # Empty by default: a session ends when the agent is done, not when a
-      # clock says so. Set a number of seconds only if a deployment wants
-      # one — what protects capacity here is the pause and the ceilings,
-      # neither of which cares how long a session has been at it.
       # Whose word the agent acts on: membership of these teams in the
       # repository's organisation. Empty falls back to "may write to this
       # repository", which is what the runner used before.
@@ -719,35 +753,38 @@ services:
       # mention is the per-item consent.
       LOGOS_AGENT_SECURITY_ENABLED: "${LOGOS_AGENT_SECURITY_ENABLED:-true}"
       LOGOS_AGENT_SECURITY_FEEDS_ENABLED: "${LOGOS_AGENT_SECURITY_FEEDS_ENABLED:-true}"
+      # Fleet security intake: the ID of the one team whose API keys may post
+      # inventory and scans. Empty keeps key intake off.
+      LOGOS_AGENT_SECURITY_INGEST_TEAM_ID: "${LOGOS_AGENT_SECURITY_INGEST_TEAM_ID:-}"
+      LOGOS_AGENT_FLEET_ASSESS_SEVERITIES: "${LOGOS_AGENT_FLEET_ASSESS_SEVERITIES:-CRITICAL,HIGH}"
+      LOGOS_AGENT_FLEET_MAX_ACTIVE: "${LOGOS_AGENT_FLEET_MAX_ACTIVE:-2}"
       LOGOS_AGENT_TRIGGERS_ENABLED: "${LOGOS_AGENT_TRIGGERS_ENABLED:-true}"
-      LOGOS_AGENT_DEPLOY_ENABLED: "${LOGOS_AGENT_DEPLOY_ENABLED:-false}"
+      LOGOS_AGENT_ANALYSIS_REFRESH_DAYS: "${LOGOS_AGENT_ANALYSIS_REFRESH_DAYS:-30}"
       LOGOS_AGENT_DEV_BASE_URL: "${LOGOS_AGENT_DEV_BASE_URL:-https://logos-dev.aet.cit.tum.de}"
-      # The volume that backs the runner's per-session state (the pause mark).
-      # It must name the *actual* Docker volume behind the mount below. A
-      # compose volume with no explicit name is project-scoped
-      # (<project>_agent_state), which is not this name — so the volume is given
-      # a literal name and this matches it. That is what keeps the child's bind
-      # source on the same storage the runner writes the mark into.
-      LOGOS_AGENT_STATE_VOLUME: "${LOGOS_AGENT_STATE_VOLUME:-logos_agent_state}"
     volumes:
-      # Needed to create session containers. This is the one privileged thing
-      # the runner holds — and precisely what it never passes on: session
-      # containers get no socket, no root, and no capabilities.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - agent_artifacts:/var/lib/logos-agent/artifacts
-      # Runner-owned session state, shared with the child read-only: a pause
-      # mark written here is the mark the agent container reads.
-      - agent_state:/var/lib/logos-agent/state
+      - agent_model_local:/run/logos-agent-local:ro
+      - agent_model_cloud:/run/logos-agent-cloud:ro
+      - agent_artifacts:/var/lib/logos-agent/artifacts:ro
+      - agent_state:/var/lib/logos-agent/state:ro
+      - repo_credentials:/var/lib/logos/repo-credentials:ro
+      # Mount the directory so atomic file replacement is visible on the next request.
+      - type: bind
+        source: "${LOGOS_AGENT_IDENTITIES_DIR:-./agent-worker-identities}"
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
     expose:
       - "8082"
-    # On purpose *not* attached to the agent network: the runner controls
-    # everything through the Docker socket, and attaching it there would let
-    # an agent container reach the runner's own API. The only peer on that
-    # network is the gateway, and that is the whole design.
     labels:
       - "traefik.enable=true"
 
       # === Routing: /api/agent ===
+      - "traefik.http.routers.agent-worker.rule=PathPrefix(`/api/agent/worker/v1/`)"
+      - "traefik.http.routers.agent-worker.entrypoints=internal8090"
+      - "traefik.http.routers.agent-worker.service=logos-agent-svc"
+      - "traefik.http.routers.agent-worker.middlewares=strip-api-agent,rl-model"
+      - "traefik.http.routers.agent-worker.priority=210"
       - "traefik.http.routers.agent-api.rule=PathPrefix(`/api/agent`)"
       - "traefik.http.routers.agent-api.entrypoints=internal8090"
       - "traefik.http.routers.agent-api.service=logos-agent-svc"
@@ -758,13 +795,7 @@ services:
     networks:
       - internal
 
-  # The only bridge between the session network and the internal network.
-  # Sessions run with permission prompts disabled and hold no credentials,
-  # so they must not be able to reach the orchestrator's other endpoints
-  # (or, via `internal`, the database, Keycloak, and worker APIs): this
-  # gateway forwards exactly the /v1 model surface, and nothing else — and
-  # it is also where the model credential lives, injected into the traffic
-  # so the session containers never carry it. See agent-gateway/nginx.conf.
+  # The authenticated agent API forwards model requests to these internal gateways.
   logos-agent-gateway:
     # The nginx configuration is baked into this image, not mounted from the
     # host: a deployment copies only the compose file to its VM, so a bind
@@ -786,50 +817,35 @@ services:
       retries: 5
     depends_on:
       - logos-orchestrator
+      - logos-gateway
+    volumes:
+      - agent_model_local:/run/logos-agent-model
     environment:
       # Existing internal trust root; only short-lived inference tokens are
       # forwarded, never this secret or credentials to session containers.
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
     networks:
       - internal
-      - agent
 
-  # The only route from the session network to the internet, and only for
-  # sessions of a linked repository whose link names allowed hosts: HTTPS
-  # CONNECT to those hosts, to public addresses, authenticated with a
-  # per-session token. Everything else is refused. See app/egress_proxy.py.
-  logos-agent-egress-proxy:
-    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent:${IMAGE_TAG:-latest}
-    container_name: logos-agent-egress-proxy
-    command: ["python", "-m", "app.egress_proxy"]
-    # Unlike the runner it needs no Docker socket and no root.
-    user: "65534:65534"
+  # The cloud route requires a grant for the session and selected deployment.
+  logos-agent-remote-gateway:
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent-gateway:${IMAGE_TAG:-latest}
     restart: unless-stopped
     profiles: ["agent"]
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    read_only: true
-    depends_on:
-      logos-db:
-        condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
+      test: ["CMD-SHELL", "nginx -t && wget -q --spider http://127.0.0.1/healthz"]
       interval: 10s
       timeout: 5s
       retries: 5
+    depends_on:
+      - logos-gateway
+    volumes:
+      - agent_model_cloud:/run/logos-agent-model
     environment:
-      # Reads only the session's status, token hash and its repository's
-      # host list.
-      DB_HOST: logos-db
-      DB_PORT: 5432
-      DB_NAME: logosdb
-      DB_USER: postgres
-      DB_PASSWORD: "${LOGOS_DB_PASSWORD:?LOGOS_DB_PASSWORD must be set}"
+      LOGOS_AGENT_MODEL_GATEWAY_MODE: "remote"
+      LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
     networks:
       - internal
-      - agent
 
   logos-ui:
     image: ${REGISTRY:-ghcr.io/logososs}/logos-ui:${IMAGE_TAG:-latest}
@@ -856,15 +872,16 @@ services:
       - internal
 
 volumes:
+  traefik-discovery:
+  agent_model_local:
+  agent_model_cloud:
   data_volume:
   postgres_data:
   agent_artifacts:
-  # Named literally (not project-scoped) so its Docker name is exactly the
-  # value LOGOS_AGENT_STATE_VOLUME hands to the runner: a bind source is
-  # resolved on the daemon host, so the two must name the same volume, or the
-  # child mounts a directory the runner never writes the pause mark into.
   agent_state:
     name: logos_agent_state
+  repo_credentials:
+    name: logos_repo_credentials
 
 networks:
   internal:
@@ -873,19 +890,4 @@ networks:
   # gateway share it, so the gateway — which sees every public request —
   # cannot reach any other service on its own.
   ratelimit:
-    driver: bridge
-  # The untrusted agent phase lives here. It is *internal*: Docker gives
-  # containers on it no external egress at all, so the only reachable peer
-  # is the gateway on the same network, which is precisely where model
-  # traffic must go. The runner creates it if it does not exist.
-  agent:
-    name: ${LOGOS_AGENT_SESSION_NETWORK:-logos-agent-net}
-    driver: bridge
-    internal: true
-  # The runner's trusted helper containers (checkout preparation, post-agent
-  # commit/push, screenshots) run here: a plain bridge with egress, because
-  # they legitimately talk to GitHub and the dev environment — and because
-  # the agent itself never runs on it.
-  agent-egress:
-    name: ${LOGOS_AGENT_SESSION_EGRESS_NETWORK:-logos-agent-egress-net}
     driver: bridge
