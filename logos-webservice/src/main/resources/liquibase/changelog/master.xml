@@ -128,4 +128,5 @@
     <include file="liquibase/changelog/133_model_alias_history.xml"/>
     <include file="liquibase/changelog/134_lane_displacements.xml"/>
     <include file="liquibase/changelog/135_lane_displacement_restored.xml"/>
+    <include file="liquibase/changelog/136_lane_displacement_trim.xml"/>
 </databaseChangeLog>
