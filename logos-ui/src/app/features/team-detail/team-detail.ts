@@ -93,12 +93,17 @@ export class TeamDetail implements OnInit {
   canEdit = computed(() => this.isLogosAdmin() || this.isCallerOwner());
 
   /**
-   * Whether the caller is an owner of the team without the Logos admin
-   * bypass (`is_caller_owner` is also true for every Logos admin): the team's
-   * model requests are accepted by the team's app admin, never by the Logos
-   * admin, so only this one sees that section.
+   * Whether the caller really owns this team, read from the loaded membership
+   * rather than `is_caller_owner` (which is also true for every Logos admin).
+   * The team's model requests are accepted by the team's app admin, so an
+   * owner of either supported role keeps access while an administrator who is
+   * not an owner does not see that section.
    */
-  isTeamOwner = computed(() => this.isCallerOwner() && !this.isLogosAdmin());
+  isTeamOwner = computed(() => {
+    const me = this.auth.currentUser();
+    if (!me) return false;
+    return this.members().some((m) => m.username === me.username && m.is_owner);
+  });
 
   visibleTabs = computed((): Tab[] => {
     const admin = this.isLogosAdmin();
