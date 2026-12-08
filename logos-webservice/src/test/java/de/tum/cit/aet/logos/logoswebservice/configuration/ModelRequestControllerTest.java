@@ -26,6 +26,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -36,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelHfRechecker;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelService;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfLicenseClient;
@@ -66,6 +69,9 @@ class ModelRequestControllerTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired RequestedModelHfRechecker hfStatusRechecker;
+    @Autowired RequestedModelService requestedModelService;
+    @Autowired RequestedModelRepository requestedModelRepository;
+    @Autowired PlatformTransactionManager transactionManager;
     @MockitoBean JwtDecoder jwtDecoder;
     @MockitoBean OrchestratorHfReachabilityClient hfReachabilityClient;
     @MockitoBean OrchestratorHfLicenseClient hfLicenseClient;
@@ -1334,6 +1340,54 @@ class ModelRequestControllerTest {
         assertThat(jdbc.queryForObject(
             "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?",
             Integer.class, id)).isZero();
+    }
+
+    @Test
+    void licenseAcceptance_serializesWithGlobalRevocationOnTheModelLock() throws Exception {
+        int modelId = seedTeamModelWithLicense("acme/locked", "mit", 2001);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now())", modelId);
+
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService holder = Executors.newSingleThreadExecutor();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            // A transaction that holds the model's lock, like a revocation in flight.
+            Future<?> hold = holder.submit(() -> tx.executeWithoutResult(status -> {
+                requestedModelRepository.lockRequestedModel(modelId);
+                locked.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+            Future<?> accept = workers.submit(() -> requestedModelService.approveTeamLicense(2001, modelId, 1002));
+            Future<?> revoke = workers.submit(() -> requestedModelService.revokeLicense(modelId));
+            Thread.sleep(300);
+            // Both wait on the lock the holder owns, so neither completes while it
+            // is held: a team acceptance cannot interleave with the revocation.
+            assertThat(accept.isDone()).isFalse();
+            assertThat(revoke.isDone()).isFalse();
+
+            release.countDown();
+            hold.get(10, TimeUnit.SECONDS);
+            workers.shutdown();
+            assertThat(workers.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+            holder.shutdownNow();
+            workers.shutdownNow();
+        }
+        // However the two landed, no team acceptance may outlive the global one.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals a WHERE a.team_id IS NOT NULL AND NOT EXISTS ("
+                + "SELECT 1 FROM model_license_approvals g WHERE g.requested_model_id = a.requested_model_id "
+                + "AND g.team_id IS NULL)", Integer.class)).isZero();
     }
 
     private int seedModelWithLicense(String name, String licenseId) {

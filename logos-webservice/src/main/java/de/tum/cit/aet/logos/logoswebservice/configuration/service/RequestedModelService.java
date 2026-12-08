@@ -693,6 +693,9 @@ public class RequestedModelService {
     @Transactional
     public ModelLicenseResponse revokeLicense(Integer modelId) {
         RequestedModel model = requireModel(modelId);
+        // Hold the model's lock across the delete so a concurrent team
+        // acceptance cannot slip a row in after the global one is gone.
+        requestedModelRepository.lockRequestedModel(modelId);
         licenseApprovalRepository.deleteByRequestedModelId(modelId);
         return license(modelId);
     }
@@ -803,6 +806,10 @@ public class RequestedModelService {
     public TeamModelLicenseResponse approveTeamLicense(Integer teamId, Integer modelId, Integer userId) {
         requireTeamAppAdmin(teamId, userId);
         RequestedModel model = requireTeamModel(teamId, modelId);
+        // Hold the model's lock across the check and the write so a concurrent
+        // global revocation cannot remove the acceptance this row depends on
+        // between the two, leaving a team acceptance with no global one.
+        requestedModelRepository.lockRequestedModel(modelId);
         if (Boolean.TRUE.equals(model.getIsGated())) {
             throw new IllegalArgumentException(
                 "The license agreement of a gated model is accepted by the Logos admin, not by a team.");
