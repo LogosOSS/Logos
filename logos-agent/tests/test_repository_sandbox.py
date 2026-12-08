@@ -107,7 +107,7 @@ class TestDisclosure:
     @pytest.mark.parametrize(
         "interrupted,notice",
         [
-            ("1", "Draft: memory or process limits stopped the check before it finished, in every attempt."),
+            ("1", "Draft: verification was interrupted before it finished, in every attempt."),
             ("", "Draft: fix the reported failure or unavailable dependencies"),
         ],
     )

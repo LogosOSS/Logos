@@ -236,8 +236,9 @@ mark an existing draft ready for review. Python and other services still need
 their normal tests; this automatic gate covers Java and Angular.
 
 The verifier container has the memory, CPU and PID limits of its session. A
-check that the kernel kills for memory, or that a signal stops, did not finish
-and is no result for the tree. The verifier reports it as
+check that the kernel kills for memory, that a signal stops, or that fails
+after the process limit refused a new process did not finish and is no result
+for the tree. The verifier reports it as
 `[verify] INTERRUPTED` with the signal, the elapsed time, the memory peak and
 limit, and the cause: the container memory limit, a host that ran out of
 memory while the container was far below its limit, the process limit, or no

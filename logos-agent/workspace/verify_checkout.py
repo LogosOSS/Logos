@@ -146,7 +146,9 @@ def _megabytes(value: int | None) -> str:
 def _interruption(returncode: int, before: tuple[int, int], seconds: float) -> str | None:
     """Why a failed command counts as stopped by its container, or None for an ordinary failure."""
     killed, refused = (now - earlier for now, earlier in zip(_limit_events(), before))
-    if returncode >= 0 and not killed:
+    # A refused fork fails with EAGAIN; the build tool may then exit with an
+    # ordinary status, without a signal or a memory kill.
+    if returncode >= 0 and not killed and not refused:
         return None
     if returncode < 0:
         try:

@@ -295,6 +295,15 @@ def test_refused_process_is_named_when_a_command_is_killed(tmp_path, monkeypatch
         verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
 
 
+def test_refused_process_with_an_ordinary_exit_status_is_interrupted(tmp_path, monkeypatch):
+    root = _cgroup(tmp_path, monkeypatch)
+    script = f"open({str(root / 'pids.events')!r}, 'w').write('max 1\\n'); raise SystemExit(1)"
+    with pytest.raises(
+        verify_checkout.Interrupted, match="exit status 1 .* container process limit of 512 was reached"
+    ):
+        verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
+
+
 def test_ordinary_failure_stays_a_result_where_limit_counters_predate_the_command(tmp_path, monkeypatch):
     _cgroup(tmp_path, monkeypatch, oom_kill=5, pids_max=7)
     with pytest.raises(subprocess.CalledProcessError):
