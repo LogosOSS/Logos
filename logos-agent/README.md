@@ -236,12 +236,15 @@ mark an existing draft ready for review. Python and other services still need
 their normal tests; this automatic gate covers Java and Angular.
 
 The verifier container has the memory, CPU and PID limits of its session. A
-check that the kernel kills at one of these limits, or that a signal stops, did
-not finish and is no result for the tree. The verifier reports it as
+check that the kernel kills for memory, or that a signal stops, did not finish
+and is no result for the tree. The verifier reports it as
 `[verify] INTERRUPTED` with the signal, the elapsed time, the memory peak and
-limit, and whether the kernel recorded a memory or process limit event, and
-exits with status 75. The runner then repeats the check once for the same tree
-in a new container. A second interruption fails verification, and the draft PR
+limit, and the cause: the container memory limit, a host that ran out of
+memory while the container was far below its limit, the process limit, or no
+recorded limit event. It exits with status 75. The runner then repeats the
+check for the same tree in a new container, after 30 seconds and once more
+after a further 180 seconds, so that memory pressure on the host can pass. A
+check interrupted in all three attempts fails verification, and the draft PR
 says that the check did not finish instead of asking for a repair of the
 change. A session whose memory setting is below what the build needs is
 interrupted every time; raise the memory per session on the Agents page.

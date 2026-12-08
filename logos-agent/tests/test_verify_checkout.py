@@ -274,6 +274,17 @@ def test_memory_limit_kill_of_a_child_is_interrupted_even_with_an_ordinary_exit_
         verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
 
 
+def test_kill_far_below_the_container_limit_is_attributed_to_the_host(tmp_path, monkeypatch):
+    root = _cgroup(tmp_path, monkeypatch)
+    (root / "memory.peak").write_text(f"{1900 * 1024 * 1024}\n")
+    script = (
+        f"open({str(root / 'memory.events')!r}, 'w').write('oom_kill 1\\n');"
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+    )
+    with pytest.raises(verify_checkout.Interrupted, match="host was out of memory .memory peak 1900 MiB of 4096 MiB"):
+        verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
+
+
 def test_refused_process_is_named_when_a_command_is_killed(tmp_path, monkeypatch):
     root = _cgroup(tmp_path, monkeypatch)
     script = (

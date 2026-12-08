@@ -205,9 +205,11 @@ def _footer(session_id: int, session: dict[str, Any] | None) -> str:
 # for the same container only over-reserve for a moment.
 _held_memory: dict[object, int] = {}
 # workspace/verify_checkout.py exits with this status when a container limit
-# stopped a check before it finished. Such a check runs once more.
+# stopped a check before it finished. Such a check is repeated after each of
+# these waits in seconds: memory pressure on the host outlasts an immediate
+# repeat, so the waits grow.
 _VERIFICATION_INTERRUPTED = 75
-_VERIFICATION_ATTEMPTS = 2
+_VERIFICATION_REPEAT_AFTER_S = (30, 180)
 
 # Docker states that confirm a container has no running processes.
 _STOPPED_CONTAINER_STATES = frozenset({"created", "exited", "dead", "gone"})
@@ -2660,7 +2662,7 @@ class SessionManager:
             )
             await db.add_event(session_id, EventKind.LOG, {"text": output})
             return None
-        for attempt in range(_VERIFICATION_ATTEMPTS):
+        for wait_s in (*_VERIFICATION_REPEAT_AFTER_S, None):
             code = await self._run_helper(
                 phase="verify",
                 session_id=session_id,
@@ -2683,13 +2685,16 @@ class SessionManager:
                 cache_volume=cache_volume_for(workspace) if _uses_repository_sandbox(row) else None,
             )
             output = self._last_helper_output.pop(session_id, "")
-            if code != _VERIFICATION_INTERRUPTED or attempt + 1 == _VERIFICATION_ATTEMPTS:
+            if code != _VERIFICATION_INTERRUPTED or wait_s is None:
                 break
             # A check its container stopped says nothing about the tree. Repeat
             # the same tree in a fresh container before reporting a failure.
             await db.add_event(
-                session_id, EventKind.LOG, {"text": f"Verification interrupted (exit {code}); repeating it\n{output}"}
+                session_id,
+                EventKind.LOG,
+                {"text": f"Verification interrupted (exit {code}); repeating it in {wait_s} s\n{output}"},
             )
+            await asyncio.sleep(wait_s)
             row = await db.get_session(session_id)
             if not row or row.get("status") in {state.value for state in TERMINAL_STATUSES}:
                 raise RuntimeError("session was cancelled before verification")

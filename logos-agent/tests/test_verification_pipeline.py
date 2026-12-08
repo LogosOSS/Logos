@@ -121,23 +121,33 @@ async def _verify_with(monkeypatch, exit_codes):
     )
     monkeypatch.setattr(sessions.db, "get_session", active)
     monkeypatch.setattr(sessions.db, "add_event", event)
+    monkeypatch.setattr(sessions.asyncio, "sleep", AsyncMock())
     env = await manager._verify_before_push(7, {"volume_name": "workspace"}, {}, "/artifacts/7")
-    return env, phases, events
+    return env, phases, events, [call.args[0] for call in sessions.asyncio.sleep.await_args_list]
 
 
-async def test_interrupted_check_is_repeated_once_for_the_same_tree(monkeypatch):
-    env, phases, events = await _verify_with(monkeypatch, [75, 0])
+async def test_interrupted_check_is_repeated_for_the_same_tree_after_a_wait(monkeypatch):
+    env, phases, events, waits = await _verify_with(monkeypatch, [75, 0])
     assert phases == ["snapshot", "verify", "verify"]
+    assert waits == [30]
     assert env["LOGOS_SESSION_VERIFICATION"] == "passed"
     assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == ""
     assert env["LOGOS_SESSION_VERIFICATION_OUTPUT"] == "output 1"
-    assert events[0].startswith("Verification interrupted (exit 75); repeating it\noutput 2")
+    assert events[0].startswith("Verification interrupted (exit 75); repeating it in 30 s\noutput 2")
     assert json.loads((sessions.state_dir(7) / "verification.json").read_text())["status"] == "passed"
 
 
-async def test_check_interrupted_twice_fails_and_is_marked_as_unfinished(monkeypatch):
-    env, phases, _events = await _verify_with(monkeypatch, [75, 75])
-    assert phases == ["snapshot", "verify", "verify"]
+async def test_later_repeat_waits_longer(monkeypatch):
+    env, phases, _events, waits = await _verify_with(monkeypatch, [75, 75, 0])
+    assert phases == ["snapshot", "verify", "verify", "verify"]
+    assert waits == [30, 180]
+    assert env["LOGOS_SESSION_VERIFICATION"] == "passed"
+
+
+async def test_check_interrupted_in_every_attempt_fails_and_is_marked_as_unfinished(monkeypatch):
+    env, phases, _events, waits = await _verify_with(monkeypatch, [75, 75, 75])
+    assert phases == ["snapshot", "verify", "verify", "verify"]
+    assert waits == [30, 180]
     assert env["LOGOS_SESSION_VERIFICATION"] == "failed"
     assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == "1"
     proof = json.loads((sessions.state_dir(7) / "verification.json").read_text())
@@ -146,8 +156,9 @@ async def test_check_interrupted_twice_fails_and_is_marked_as_unfinished(monkeyp
 
 @pytest.mark.parametrize("exit_code", [1, 124])
 async def test_ordinary_failure_and_timeout_are_not_repeated(monkeypatch, exit_code):
-    env, phases, _events = await _verify_with(monkeypatch, [exit_code])
+    env, phases, _events, waits = await _verify_with(monkeypatch, [exit_code])
     assert phases == ["snapshot", "verify"]
+    assert waits == []
     assert env["LOGOS_SESSION_VERIFICATION"] == "failed"
     assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == ""
 
@@ -171,6 +182,7 @@ async def test_cancellation_between_attempts_stops_the_repeat(monkeypatch):
     )
     monkeypatch.setattr(sessions.db, "get_session", row)
     monkeypatch.setattr(sessions.db, "add_event", no_event)
+    monkeypatch.setattr(sessions.asyncio, "sleep", AsyncMock())
     with pytest.raises(RuntimeError, match="cancelled before verification"):
         await manager._verify_before_push(7, {"volume_name": "workspace"}, {}, "/artifacts/7")
     assert phases == ["snapshot", "verify"]

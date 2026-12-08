@@ -156,8 +156,13 @@ def _interruption(returncode: int, before: tuple[int, int], seconds: float) -> s
         stopped = f"stopped by {name} after {seconds:.0f} s"
     else:
         stopped = f"failed with exit status {returncode} after {seconds:.0f} s"
-    memory = f"memory peak {_megabytes(_cgroup_value('memory.peak'))} of {_megabytes(_cgroup_value('memory.max'))}"
-    if killed:
+    peak, limit = _cgroup_value("memory.peak"), _cgroup_value("memory.max")
+    memory = f"memory peak {_megabytes(peak)} of {_megabytes(limit)}"
+    if killed and peak is not None and limit is not None and peak < limit * 0.9:
+        # The kernel also counts its host-wide kills here. A container far
+        # below its own limit was not the one that ran out of memory.
+        cause = f"the kernel killed {killed} process(es) while the host was out of memory ({memory})"
+    elif killed:
         cause = f"the kernel killed {killed} process(es) at the container memory limit ({memory})"
     elif refused:
         cause = f"the container process limit of {_cgroup_value('pids.max')} was reached ({memory})"
