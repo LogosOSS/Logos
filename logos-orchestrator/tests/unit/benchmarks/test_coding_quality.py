@@ -1,10 +1,8 @@
 import copy
-from unittest.mock import MagicMock
 
 import pytest
 
 from logos.benchmarks import coding_quality as quality
-from logos.benchmarks import dev_nightly_pilot as pilot
 from logos.benchmarks import optimization
 
 PAGE = (
@@ -14,27 +12,18 @@ PAGE = (
 PARTS = "SELECT part_number, byte_size, sha256 FROM upload_parts WHERE session_id=:session ORDER BY part_number"
 
 
-def test_revised_snapshot_preserves_fifty_original_prompts_and_is_selected_separately(monkeypatch):
-    old = pilot.build_workload(1)
-    revised = pilot.build_workload(1, functional_checks=True)
-    assert revised["requests"][:50] == old["requests"]
-    assert revised["request_count"] == 52 and old["id"] != revised["id"]
-    assert revised == pilot.build_workload(1, functional_checks=True)
-    checks = {"51": quality.CURSOR, "52": quality.PARTS}
-    assert quality.workload_checks(revised) == checks
-    assert quality.workload_checks(old) == {}
-    assert quality.workload_checks({**revised, "provenance": "production"}) == {}
-    revised["requests"][-1]["body"]["messages"][-1]["content"] += " different task"
-    assert quality.workload_checks(revised) == {"51": quality.CURSOR}
-
-    db = MagicMock()
-    session = db.return_value.__enter__.return_value.session
-    session.execute.return_value.scalar_one.return_value = 1
-    monkeypatch.setattr(pilot, "DBManager", db)
-    monkeypatch.setattr(pilot.nightly_store, "set_enabled", lambda *a, **k: pytest.fail("Changed active schedule"))
-    pilot.save_quality_workload()
-    session.commit.assert_called_once()
-    assert len(session.execute.call_args_list) == 2
+def test_saved_workload_checks_only_exact_synthetic_task_prompts():
+    snapshot = {
+        "provenance": "synthetic",
+        "requests": [
+            {"source_log_id": source_id, "body": {"messages": [{"role": "user", "content": prompt}]}}
+            for source_id, prompt in [(51, quality.PROMPTS[quality.CURSOR]), (52, quality.PROMPTS[quality.PARTS])]
+        ],
+    }
+    assert quality.workload_checks(snapshot) == {"51": quality.CURSOR, "52": quality.PARTS}
+    assert quality.workload_checks({**snapshot, "provenance": "production"}) == {}
+    snapshot["requests"][-1]["body"]["messages"][-1]["content"] += " different task"
+    assert quality.workload_checks(snapshot) == {"51": quality.CURSOR}
 
 
 def test_sql_answers_are_scored_by_ordered_results_only():

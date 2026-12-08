@@ -207,9 +207,7 @@ They do not contain response text.
 
 ## Deployment-Specific Request Sources
 
-Dev can retain its manually selected, fixed 10-request pilot workload.
-Leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty on Dev.
-To select the pilot workload after a change of the corpus, run `docker exec logos-orchestrator python -m logos.benchmarks.dev_nightly_pilot` on the Dev core host.
+To use a saved pilot dataset on Dev, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty and select the dataset in **Edit schedule**.
 
 For Prod, set `LOGOS_NIGHTLY_REQUEST_USERNAME` to the exact username of the intended source user.
 Use the username from the Prod user record. Do not use a display name or a user ID from Dev.
@@ -339,8 +337,7 @@ Use repeated measurements and a separate evaluation dataset before drawing perfo
 
 Version 4 adds 2 SQLite tasks and checks the answers against 6 test cases after the timed replay.
 The cases check cursor pagination and the order of resumed upload parts on isolated test data.
-To register it inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --save-quality-workload`.
-In **Edit schedule**, select the version 4 snapshot and choose **Apply dataset** to start its comparison series.
+If the version 4 snapshot is saved, select it in **Edit schedule** and choose **Apply dataset** to start its comparison series.
 
 ## Completion Notifications
 
