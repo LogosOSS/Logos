@@ -70,6 +70,12 @@ public class UserService {
         user.setRole(body.role());
         User saved = userRepository.save(user);
 
+        // The role an account is created with grants the same privileges as a
+        // later change to it, and the account can be deleted again, so the
+        // trail keeps the grant even after the user is gone.
+        auditLog.record("user.role_assigned", "user", saved.getId(), null,
+            Map.of(), Map.of("role", saved.getRole()));
+
         List<String> logosKeys = new ArrayList<>();
         if (body.team_ids() != null) {
             for (Integer teamId : body.team_ids()) {
