@@ -142,7 +142,7 @@ export interface LaneRestoreRow {
   details: string[];
   warning: string | null;
   since: string | null;
-  /** Given up, or failed before: trying it now is worth offering. */
+  /** Failed before: trying it now is worth offering. */
   canRetry: boolean;
 }
 
@@ -150,10 +150,7 @@ export function laneRestoreRow(l: MaintenanceLaneRestore): LaneRestoreRow {
   const details = [l.model_name, l.lane_id];
   if (l.gpu_devices) details.push(`GPU ${l.gpu_devices}`);
   details.push(l.reason === 'calibration' ? 'Stopped for a calibration' : `Stopped for ${l.reason}`);
-  if (l.locked) details.push('Locked: Logos keeps trying');
-  else if (l.status === 'failed') details.push('Given up');
-  else if (l.attempts > 0) details.push(`Attempt ${l.attempts} failed, trying again`);
-  else details.push('Loads again automatically');
+  details.push(l.attempts > 0 ? 'Locked: Logos keeps trying' : 'Locked: loads again automatically');
   if (l.sleeping) details.push('Goes back to sleep');
   return {
     key: `lane-restore:${l.provider_id}:${l.lane_id}`,
@@ -163,7 +160,7 @@ export function laneRestoreRow(l: MaintenanceLaneRestore): LaneRestoreRow {
     details,
     warning: l.last_error,
     since: l.since,
-    canRetry: l.status === 'failed' || l.attempts > 0,
+    canRetry: l.attempts > 0,
   };
 }
 

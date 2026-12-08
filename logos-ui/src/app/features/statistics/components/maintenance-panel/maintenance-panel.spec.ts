@@ -49,7 +49,7 @@ const RECOVERY = {
 function laneRestore(overrides: Partial<MaintenanceLaneRestore> = {}): MaintenanceLaneRestore {
   return {
     provider_id: 5, provider_name: 'gpu-a', lane_id: 'planner-Mellum', model_name: 'Mellum', gpu_devices: '0,1',
-    reason: 'calibration', locked: false, sleeping: false, status: 'pending', attempts: 0, last_error: null,
+    reason: 'calibration', sleeping: false, attempts: 0, last_error: null,
     since: SINCE, age_s: 60, ...overrides,
   };
 }
@@ -58,23 +58,16 @@ describe('lane restore rows', () => {
   it('says that a lane loads again on its own while nothing has failed', () => {
     const row = laneRestoreRow(laneRestore());
     expect(row.details).toEqual(['Mellum', 'planner-Mellum', 'GPU 0,1', 'Stopped for a calibration',
-      'Loads again automatically']);
+      'Locked: loads again automatically']);
     expect(row.canRetry).toBe(false);
     expect(row.warning).toBeNull();
   });
 
   it('shows the error and offers a retry once an attempt failed', () => {
     const row = laneRestoreRow(laneRestore({ attempts: 1, last_error: 'not enough VRAM' }));
-    expect(row.details).toContain('Attempt 1 failed, trying again');
+    expect(row.details).toContain('Locked: Logos keeps trying');
     expect(row.warning).toBe('not enough VRAM');
     expect(row.canRetry).toBe(true);
-  });
-
-  it('marks a lane that was given up, and a locked lane that is never given up', () => {
-    expect(laneRestoreRow(laneRestore({ status: 'failed', attempts: 3 })).details).toContain('Given up');
-    const locked = laneRestoreRow(laneRestore({ locked: true, attempts: 2 }));
-    expect(locked.details).toContain('Locked: Logos keeps trying');
-    expect(locked.details).not.toContain('Given up');
   });
 
   it('mentions a lane that goes back to sleep and falls back to the provider id', () => {
@@ -245,7 +238,7 @@ describe('MaintenancePanel', () => {
   });
 
   it('retries a lane that did not come back', async () => {
-    const root = await render({ ...FREE, lane_restores: [laneRestore({ status: 'failed', attempts: 3 })] });
+    const root = await render({ ...FREE, lane_restores: [laneRestore({ attempts: 3 })] });
     (root.querySelector('.maintenance__btn') as HTMLButtonElement).click();
     await fixture.whenStable();
     expect(retryLaneRestore).toHaveBeenCalledWith(5, 'planner-Mellum');

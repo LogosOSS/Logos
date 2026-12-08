@@ -55,7 +55,6 @@ class _Journal:
                     "lane_config": entry["lane_config"],
                     "sleeping": bool(entry.get("sleeping")),
                     "reason": reason,
-                    "status": "pending",
                     "attempts": 0,
                     "last_error": None,
                     "next_attempt_at": None,
@@ -83,9 +82,9 @@ class _Journal:
             del self.rows[key]
         return len(keys)
 
-    def mark_failed(self, provider_id, lane_id, error, delay_s, *, gave_up):
+    def mark_failed(self, provider_id, lane_id, error, delay_s):  # noqa: ARG002
         row = self.rows[(provider_id, lane_id)]
-        row.update(attempts=row["attempts"] + 1, last_error=error, status="failed" if gave_up else "pending")
+        row.update(attempts=row["attempts"] + 1, last_error=error)
         row["due"] = False
 
     def mark_notified(self, provider_id, lane_id):
@@ -97,7 +96,7 @@ class _Journal:
         row = self.rows.get((provider_id, lane_id))
         if row is None:
             return False
-        row.update(status="pending", attempts=0, notified_at=None, due=True)
+        row.update(attempts=0, notified_at=None, due=True)
         return True
 
 
@@ -267,8 +266,6 @@ def test_a_locked_lane_is_never_given_up_and_reported_at_the_first_failure(table
     for _ in range(6):
         table.rows[(PROVIDER, LANE)]["due"] = True
         _pass(service)
-        if table.rows:
-            assert table.rows[(PROVIDER, LANE)]["status"] == "pending"
     assert restorer.added == [LANE] and table.rows == {}
     assert notify.await_count == 1
 
@@ -311,9 +308,9 @@ def test_an_operator_unload_and_dismiss_drop_the_entry(table):
 def test_retry_makes_a_failed_lane_due_again(table):
     service = _service([_lane()])
     service.journal_lanes(PROVIDER)
-    table.rows[(PROVIDER, LANE)].update(status="failed", attempts=3)
+    table.rows[(PROVIDER, LANE)].update(attempts=3, due=False)
     assert asyncio.run(service.retry(PROVIDER, LANE)) is True
-    assert table.rows[(PROVIDER, LANE)]["status"] == "pending"
+    assert table.rows[(PROVIDER, LANE)]["attempts"] == 0
     assert asyncio.run(service.retry(PROVIDER, "missing")) is False
 
 
@@ -322,7 +319,7 @@ def test_status_lists_what_the_panel_shows(table):
     service.journal_lanes(PROVIDER)
     (entry,) = asyncio.run(service.status())
     assert (entry["provider_name"], entry["lane_id"], entry["gpu_devices"]) == ("deioma", LANE, "0,1")
-    assert (entry["locked"], entry["reason"], entry["status"]) == (True, "calibration", "pending")
+    assert entry["reason"] == "calibration"
 
 
 def test_sleepers_are_restored_before_awake_lanes_that_share_their_gpus(table, monkeypatch):
@@ -476,7 +473,7 @@ def test_a_dismissal_keeps_the_gpus_of_other_pending_lanes_reserved(table):
 
 def test_the_backoff_of_a_locked_lane_survives_a_thousand_failures(table, monkeypatch):
     seen = []
-    monkeypatch.setattr(journal, "mark_failed", lambda pid, lane, error, delay, *, gave_up: seen.append(delay))
+    monkeypatch.setattr(journal, "mark_failed", lambda pid, lane, error, delay: seen.append(delay))
     service = _service([_lane()], planner=_Planner(locked={LANE}))
     service.journal_lanes(PROVIDER)
     row = {**table.rows[(PROVIDER, LANE)], "attempts": 5000}

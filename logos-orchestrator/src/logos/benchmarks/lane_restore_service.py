@@ -118,8 +118,7 @@ class LaneRestoreService:
         rows = await asyncio.to_thread(journal.rows)
         self._reserved = {}
         for row in rows:
-            if self._locked(row):
-                self._reserve(row["provider_id"], {row["lane_id"]: {"lane_config": row["lane_config"]}})
+            self._reserve(row["provider_id"], {row["lane_id"]: {"lane_config": row["lane_config"]}})
         for provider_id in sorted({row["provider_id"] for row in rows}):
             task = self._tasks.get(provider_id)
             if task is not None and not task.done():
@@ -192,9 +191,7 @@ class LaneRestoreService:
                 "model_name": row["model_name"],
                 "gpu_devices": (row["lane_config"] or {}).get("gpu_devices") or "",
                 "reason": row["reason"],
-                "locked": self._locked(row),
                 "sleeping": bool(row["sleeping"]),
-                "status": row["status"],
                 "attempts": row["attempts"],
                 "last_error": row.get("last_error"),
                 "since": row["displaced_at"],
@@ -209,8 +206,7 @@ class LaneRestoreService:
             if not self._worker_ready(provider_id):
                 return
             # Sleepers first, each asleep before an awake lane takes its GPUs.
-            # Locked lanes go first within each: they hold the GPUs of others.
-            for row in sorted(rows, key=lambda item: (not item["sleeping"], not self._locked(item))):
+            for row in sorted(rows, key=lambda item: not item["sleeping"]):
                 # Fresh: an operator may have dismissed or retried it meanwhile.
                 current = await asyncio.to_thread(journal.get, provider_id, row["lane_id"])
                 if current is None:
@@ -246,7 +242,7 @@ class LaneRestoreService:
             if lane.get("runtime_state") in _SERVING:
                 await self._settle_present(provider_id, row, lane)
                 return
-        if not self._due(row) or benchmark_reservations.is_nightly_reserved(provider_id, str(config["model"])):
+        if not row["due"] or benchmark_reservations.is_nightly_reserved(provider_id, str(config["model"])):
             return
         restorer = self._restorer(provider_id, lane_id)
         try:
@@ -274,7 +270,7 @@ class LaneRestoreService:
         if not (row["restored"] and row["sleeping"]) or asleep:
             await self._complete(provider_id, row["lane_id"])  # never stopped, or back as recorded
             return
-        if not self._due(row):
+        if not row["due"]:
             return
         try:
             await self._restorer(provider_id, row["lane_id"]).sleep_lane(provider_id, row["lane_config"])
@@ -295,10 +291,6 @@ class LaneRestoreService:
 
         return LaneRestorer(self.registry, before_dispatch=guard)
 
-    def _due(self, row: dict) -> bool:
-        """Whether the next attempt may go: it is time."""
-        return bool(row["due"])
-
     async def _record_failure(self, provider_id: int, row: dict, exc: Exception) -> None:
         attempts = row["attempts"] + 1
         exponent = min(attempts - 1, _MAX_BACKOFF_EXPONENT)
@@ -307,8 +299,8 @@ class LaneRestoreService:
         logger.warning(
             "Restoring lane %s on provider=%s failed (attempt %d): %s", row["lane_id"], provider_id, attempts, error
         )
-        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], error, delay, gave_up=False)
-        row.update(attempts=attempts, last_error=error, status="pending")
+        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], error, delay)
+        row.update(attempts=attempts, last_error=error)
         await self._notify_if_due(row)
 
     # ------------------------------------------------------------------
@@ -322,11 +314,10 @@ class LaneRestoreService:
         worker = (
             row.get("provider_name") or self.planner._facade.get_provider_name(row["provider_id"]) or row["provider_id"]
         )
-        locked = self._locked(row)
         title = f"Lane {row['lane_id']} did not come back on {worker}"
         body = (
-            f"{row['model_name']} was stopped by a {row['reason']} run and could not be loaded again"
-            f"{'; it is locked, so Logos keeps trying' if locked else ''}. {(row.get('last_error') or '')[:200]}"
+            f"{row['model_name']} was stopped by a {row['reason']} run and could not be loaded again; "
+            f"it is locked, so Logos keeps trying. {(row.get('last_error') or '')[:200]}"
         ).strip()
         payload = {
             "provider_id": row["provider_id"],
@@ -335,7 +326,6 @@ class LaneRestoreService:
             "model_name": row["model_name"],
             "gpu_devices": (row["lane_config"] or {}).get("gpu_devices") or "",
             "reason": row["reason"],
-            "locked": locked,
             "attempts": row["attempts"],
             "last_error": row.get("last_error"),
         }

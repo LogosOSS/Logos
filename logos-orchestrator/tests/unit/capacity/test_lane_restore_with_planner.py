@@ -85,4 +85,4 @@ def test_a_dismissal_the_planner_cannot_record_does_not_hide_the_lane_from_the_s
 
     (entry,) = asyncio.run(env.service.status())
 
-    assert entry["lane_id"] == LANE and entry["locked"] is True
+    assert entry["lane_id"] == LANE

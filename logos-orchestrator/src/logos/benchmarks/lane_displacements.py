@@ -78,14 +78,13 @@ def forget(provider_id: int, lane_id: str | None = None) -> int:
         return result.rowcount
 
 
-def mark_failed(provider_id: int, lane_id: str, error: str, delay_s: float, *, gave_up: bool) -> None:
+def mark_failed(provider_id: int, lane_id: str, error: str, delay_s: float) -> None:
     """Count a failed attempt; the next is due after ``delay_s``."""
     with DBManager() as db:
         db.session.execute(
             text(
                 "UPDATE lane_displacements SET attempts = attempts + 1, last_error = :error, "
-                "status = CASE WHEN :gave_up THEN 'failed' ELSE 'pending' END, "
-                "next_attempt_at = CASE WHEN :gave_up THEN NULL ELSE now() + make_interval(secs => :delay) END "
+                "next_attempt_at = now() + make_interval(secs => :delay) "
                 "WHERE provider_id = :pid AND lane_id = :lane"
             ),
             {
@@ -93,7 +92,6 @@ def mark_failed(provider_id: int, lane_id: str, error: str, delay_s: float, *, g
                 "lane": lane_id,
                 "error": error[:1000],
                 "delay": float(delay_s),
-                "gave_up": gave_up,
             },
         )
         db.session.commit()
@@ -113,7 +111,7 @@ def retry(provider_id: int, lane_id: str) -> bool:
     with DBManager() as db:
         result = db.session.execute(
             text(
-                "UPDATE lane_displacements SET status = 'pending', attempts = 0, next_attempt_at = NULL, "
+                "UPDATE lane_displacements SET attempts = 0, next_attempt_at = NULL, "
                 "notified_at = NULL WHERE provider_id = :pid AND lane_id = :lane"
             ),
             {"pid": provider_id, "lane": lane_id},

@@ -95,10 +95,7 @@ export interface MaintenanceLaneRestore {
   model_name: string;
   gpu_devices: string;
   reason: string;
-  locked: boolean;
   sleeping: boolean;
-  /** `pending` is still tried; `failed` waits for a retry. */
-  status: 'pending' | 'failed';
   attempts: number;
   last_error: string | null;
   since: string | null;
