@@ -199,7 +199,7 @@ class Daemon:
             return
         if s.kind == "core":
             logger.info(
-                "A core host: no drain and no rollback; %s must answer after a deployment",
+                "A core host: no drain, rollback to the images that ran before; %s must answer after a deployment",
                 s.core_health_url or "no address",
             )
             return

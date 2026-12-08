@@ -1,4 +1,4 @@
-"""The core target: pull, replace the services, check them, and end as failed without a rollback."""
+"""The core target: pull, check the host, replace the services, check them, and roll back when they do not run."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from logos_node_manager.compose_source import ComposeSource
 from logos_node_manager.config import Settings
 from logos_node_manager.core_target import NO_ROLLBACK, CoreTarget
 from logos_node_manager.deployer import Deployer
-from logos_node_manager.docker_ops import ContainerInfo, ProjectContainer
-from logos_node_manager.errors import Interrupted
+from logos_node_manager.docker_ops import ROLLBACK_TAG, ContainerInfo, ProjectContainer
+from logos_node_manager.errors import DockerError, Interrupted
 from logos_node_manager.runner import CommandResult
 from logos_node_manager.state import FailureKind, Outcome, Phase, StateStore
 
@@ -60,6 +60,19 @@ class FakeProject:
         self.logs = "service log line"
         self.prune_error = False
         self.pull_image_error = False
+        # The containers that ran before the deployment. The rollback starts fresh copies of them.
+        self.before = list(self.containers)
+        self.ran_tag: str | None = "v1"
+        self.keep_error: str | None = None
+        self.missing_binds: list[str] = []
+        self.bind_check_error: str | None = None
+        self.rollback_up_error: str | None = None
+        self.on_rollback = self.restore_previous_services
+
+    def restore_previous_services(self) -> None:
+        self.containers = [
+            ProjectContainer(old.service, container(f"rb-{old.info.id}", health=old.info.health)) for old in self.before
+        ]
 
     def replace_logos_services(self) -> None:
         self.containers = [
@@ -78,9 +91,11 @@ class FakeProject:
 
     def up_project(self, tag: str, replicas: int) -> CommandResult:
         self.calls.append(("up_project", tag, replicas))
-        if self.up_error:
-            return CommandResult(("up",), 1, stderr=self.up_error)
-        self.on_up()
+        rollback = tag == ROLLBACK_TAG
+        error = self.rollback_up_error if rollback else self.up_error
+        if error:
+            return CommandResult(("up",), 1, stderr=error)
+        (self.on_rollback if rollback else self.on_up)()
         return CommandResult(("up",), 0)
 
     def replicas(self, service: str | None = None) -> int:
@@ -117,6 +132,23 @@ class FakeProject:
     def validate(self, tag: str) -> CommandResult:
         self.calls.append(("validate", tag))
         return CommandResult(("config",), 0)
+
+    def keep_for_rollback(self, containers: list[ProjectContainer]) -> str | None:
+        self.calls.append(("keep_for_rollback", tuple(c.info.id for c in containers)))
+        if self.keep_error:
+            raise DockerError(self.keep_error)
+        return self.ran_tag
+
+    def missing_bind_sources(self, tag: str) -> list[str]:
+        self.calls.append(("missing_bind_sources", tag))
+        if self.bind_check_error:
+            raise DockerError(self.bind_check_error)
+        return list(self.missing_binds)
+
+
+def names(project: FakeProject) -> list[str]:
+    """The calls that change or read the project, without the ones that only choose the compose file."""
+    return [call[0] for call in project.calls if call[0] not in ("use_compose", "validate")]
 
 
 @pytest.fixture
@@ -181,38 +213,106 @@ def test_a_good_deployment_replaces_checks_and_cleans_up(make_core, project):
     assert record.outcome is Outcome.SUCCEEDED
     assert record.phase is Phase.DONE
     assert record.message == "now running tag v2"
-    assert [call[0] for call in project.calls] == ["pull_project", "up_project", "prune_images"]
-    assert project.calls[1] == ("up_project", "v2", 1)
+    assert names(project) == [
+        "keep_for_rollback",
+        "pull_project",
+        "missing_bind_sources",
+        "up_project",
+        "prune_images",
+    ]
+    assert ("up_project", "v2", 1) in project.calls
+    assert record.rollback_images_kept and record.previous_tag == "v1"
 
 
-def test_a_core_host_takes_the_file_of_the_core_from_the_tag_and_keeps_nothing_for_a_rollback(
-    core_settings, project, clock
+@pytest.fixture
+def make_tagged_core(core_settings, project, clock):
+    """A core host that takes its compose file from the image of the tag."""
+
+    def build() -> tuple[Deployer, StateStore, ComposeSource]:
+        core_settings.env_file.parent.mkdir(parents=True, exist_ok=True)
+        core_settings.env_file.write_text(
+            "REGISTRY=registry.example/logos\nNODE_MANAGER_COMPOSE_FROM_TAG=true\n", encoding="utf-8"
+        )
+        store = StateStore(core_settings.state_dir)
+        source = ComposeSource(core_settings, FakeEngine(), store.compose_dir)
+        deployer = Deployer(
+            core_settings,
+            project,
+            store,
+            target_factory=lambda d: CoreTarget(d, project, probe=lambda url: True),
+            clock=clock,
+            sleep=clock.sleep,
+            now=lambda: "2026-01-01T00:00:00.000000+00:00",
+            compose=source,
+        )
+        return deployer, store, source
+
+    return build
+
+
+def test_a_core_host_takes_the_file_of_the_core_from_the_tag_and_notes_it_for_the_next_rollback(
+    make_tagged_core, project
 ):
-    core_settings.env_file.parent.mkdir(parents=True, exist_ok=True)
-    core_settings.env_file.write_text(
-        "REGISTRY=registry.example/logos\nNODE_MANAGER_COMPOSE_FROM_TAG=true\n", encoding="utf-8"
-    )
-    store = StateStore(core_settings.state_dir)
-    source = ComposeSource(core_settings, FakeEngine(), store.compose_dir)
-    deployer = Deployer(
-        core_settings,
-        project,
-        store,
-        target_factory=lambda d: CoreTarget(d, project, probe=lambda url: True),
-        clock=clock,
-        sleep=clock.sleep,
-        now=lambda: "2026-01-01T00:00:00.000000+00:00",
-        compose=source,
-    )
+    deployer, store, source = make_tagged_core()
+
+    first = deployer.process(queued(store, "v2"))
+
+    assert first.outcome is Outcome.SUCCEEDED
+    assert Path(first.compose_file).name == "core.yaml"
+    assert ("use_compose", Path(first.compose_file)) in project.calls and ("validate", "v2") in project.calls
+    assert source.current_path() is not None
+
+    second = deployer.process(queued(store, "v3", deployment_id="run-2"))
+
+    assert second.outcome is Outcome.SUCCEEDED
+    assert second.previous_compose_file == str(source.current_path())
+    assert second.rollback_images_kept
+
+
+def test_a_core_host_rolls_back_with_the_compose_file_that_ran_before(make_tagged_core, project):
+    deployer, store, source = make_tagged_core()
+    deployer.process(queued(store, "v2"))
+    ran_before = source.current_path()
+    project.before = list(project.containers)
+    project.up_error = "port is already allocated"
+
+    record = deployer.process(queued(store, "v3", deployment_id="run-2"))
+
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert project.calls[-2:] == [("use_compose", ran_before), ("up_project", ROLLBACK_TAG, 1)]
+
+
+def test_a_first_deployment_from_the_tag_cannot_roll_back(make_tagged_core, project):
+    # No deployment ended well before, so it is unknown which compose file the running services came from.
+    deployer, store, _ = make_tagged_core()
+    project.up_error = "port is already allocated"
 
     record = deployer.process(queued(store, "v2"))
 
-    assert record.outcome is Outcome.SUCCEEDED
-    assert Path(record.compose_file).name == "core.yaml"
-    assert ("use_compose", Path(record.compose_file)) in project.calls and ("validate", "v2") in project.calls
-    # A core deployment has no rollback, so there is no previous file to keep.
-    assert record.previous_compose_file == ""
-    assert source.current_path() is None
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.SWAP_FAILED
+    assert NO_ROLLBACK in record.message
+    assert any("the compose file that ran is unknown" in event["note"] for event in record.events)
+    assert ("up_project", ROLLBACK_TAG, 1) not in project.calls
+
+
+def test_a_good_deployment_on_record_names_the_compose_file_that_ran(make_tagged_core, project, tmp_path):
+    # A manager that did not note the file yet, such as one that did not roll back the core before, finds it in the
+    # last deployment that ended well.
+    deployer, store, source = make_tagged_core()
+    deployer.process(queued(store, "v2"))
+    ran_before = tmp_path / "ran-before.yaml"
+    ran_before.write_text("services: {}\n", encoding="utf-8")
+    good = store.load("run-1")
+    good.compose_file = str(ran_before)
+    store.save(good)
+    source.remember(replace(good, compose_file=""))
+    project.up_error = "boom"
+
+    record = deployer.process(queued(store, "v3", deployment_id="run-2"))
+
+    assert record.previous_compose_file == str(ran_before)
+    assert record.outcome is Outcome.ROLLED_BACK
 
 
 def test_the_record_notes_the_containers_that_ran_before(make_core):
@@ -225,10 +325,21 @@ def test_the_record_notes_the_containers_that_ran_before(make_core):
 def test_core_deployment_waits_for_every_inference_gateway(make_core, project):
     project.gateway_count = 2
     project.service_names.append("logos-gateway")
-    project.on_up = lambda: project.containers.append(ProjectContainer("logos-gateway", container("only-gateway")))
+    project.containers += [
+        ProjectContainer("logos-gateway", container("old-gateway-1")),
+        ProjectContainer("logos-gateway", container("old-gateway-2")),
+    ]
+    project.before = list(project.containers)
+
+    def one_gateway() -> None:
+        project.replace_logos_services()
+        project.containers = project.containers[:3] + [ProjectContainer("logos-gateway", container("only-gateway"))]
+
+    project.on_up = one_gateway
+
     record = run(make_core)
 
-    assert record.outcome is Outcome.FAILED
+    assert record.outcome is Outcome.ROLLED_BACK
     assert "logos-gateway runs 1 of 2 ready copies" in record.message
 
 
@@ -260,19 +371,93 @@ def test_a_failed_pull_leaves_the_services_alone(make_core, project):
     assert record.failure is FailureKind.PULL_FAILED
     assert "denied: unauthorized" in record.message
     assert "were not touched" in record.message
-    assert [call[0] for call in project.calls] == ["pull_project"]
+    assert names(project) == ["keep_for_rollback", "pull_project"]
 
 
-def test_a_failed_up_ends_as_failed_without_a_rollback(make_core, project):
+def test_a_missing_bind_source_stops_the_deployment_before_anything_changes(make_core, project):
+    project.missing_binds = ["logos-agent: /opt/logos/agent-worker-identities"]
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.PULL_FAILED
+    assert "tag v2 mounts paths that do not exist on this host: logos-agent: /opt/logos/agent-worker-identities" in (
+        record.message
+    )
+    assert "were not touched" in record.message
+    assert ("missing_bind_sources", "v2") in project.calls
+    assert not [call for call in project.calls if call[0] == "up_project"]
+
+
+def test_bind_sources_that_cannot_be_checked_stop_the_deployment(make_core, project):
+    project.bind_check_error = "docker compose config failed: variable is not set"
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.PULL_FAILED
+    assert "could not be checked: docker compose config failed" in record.message
+    assert not [call for call in project.calls if call[0] == "up_project"]
+
+
+def test_a_failed_up_rolls_back_to_the_version_that_ran_before(make_core, project):
+    project.up_error = "port is already allocated"
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert record.failure is FailureKind.SWAP_FAILED
+    assert record.message == "docker compose up failed: port is already allocated. Rolled back to tag v1."
+    assert ("use_compose", None) in project.calls
+    assert project.calls[-1] == ("up_project", ROLLBACK_TAG, 1)
+    assert ("prune_images",) not in project.calls
+
+
+def test_a_rollback_without_a_known_tag_names_the_version_that_ran_before(make_core, project):
+    project.ran_tag = None
+    project.up_error = "boom"
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert record.message.endswith("Rolled back to the version that ran before.")
+
+
+def test_images_that_cannot_be_kept_leave_no_rollback(make_core, project):
+    project.keep_error = "no space left on device"
     project.up_error = "port is already allocated"
 
     record = run(make_core)
 
     assert record.outcome is Outcome.FAILED
     assert record.failure is FailureKind.SWAP_FAILED
-    assert "port is already allocated" in record.message
     assert NO_ROLLBACK in record.message
-    assert ("prune_images",) not in project.calls
+    assert any("no space left on device" in event["note"] for event in record.events)
+    assert ("up_project", ROLLBACK_TAG, 1) not in project.calls
+
+
+def test_a_rollback_whose_up_fails_ends_as_a_failed_rollback(make_core, project):
+    project.up_error = "port is already allocated"
+    project.rollback_up_error = "no such image"
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.ROLLBACK_FAILED
+    assert record.message.startswith("docker compose up failed: port is already allocated. The rollback failed too:")
+    assert "no such image" in record.message
+    assert NO_ROLLBACK in record.message
+
+
+def test_a_rollback_whose_services_do_not_come_up_ends_as_a_failed_rollback(make_core, project):
+    project.up_error = "boom"
+    project.on_rollback = lambda: setattr(project, "containers", project.before[2:])
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.ROLLBACK_FAILED
+    assert "The rollback failed too: not ready after 60 s" in record.message
 
 
 def test_nothing_to_replace_ends_as_unchanged(make_core, project):
@@ -293,8 +478,9 @@ def test_nothing_to_replace_still_has_to_pass_the_checks(core_settings, make_cor
 
     record = run(make_core, settings=settings)
 
+    # The address does not answer for the version before either, so the rollback fails its check too.
     assert record.outcome is Outcome.FAILED
-    assert record.failure is FailureKind.VERIFY_FAILED
+    assert record.failure is FailureKind.ROLLBACK_FAILED
     assert "does not answer yet" in record.message
 
 
@@ -308,10 +494,10 @@ def test_a_new_container_that_restarted_fails_the_deployment_with_its_log(make_c
 
     record = run(make_core)
 
-    assert record.outcome is Outcome.FAILED
+    assert record.outcome is Outcome.ROLLED_BACK
     assert record.failure is FailureKind.VERIFY_FAILED
     assert record.message.startswith("logos-webservice restarted 2 time(s)")
-    assert NO_ROLLBACK in record.message
+    assert record.message.endswith("Rolled back to tag v1.")
     assert record.failure_logs == "service log line"
     assert ("service_logs", ("logos-webservice",)) in project.calls
     assert ("prune_images",) not in project.calls
@@ -333,6 +519,7 @@ def test_an_unhealthy_container_fails_the_deployment(make_core, project):
 
     record = run(make_core)
 
+    assert record.outcome is Outcome.ROLLED_BACK
     assert record.failure is FailureKind.VERIFY_FAILED
     assert record.message.startswith("the health check reports logos-db as unhealthy")
 
@@ -362,7 +549,7 @@ def test_services_that_never_come_up_fail_after_the_time_limit(make_core, projec
 
     record = run(make_core)
 
-    assert record.outcome is Outcome.FAILED
+    assert record.outcome is Outcome.ROLLED_BACK
     assert record.failure is FailureKind.VERIFY_FAILED
     assert "not ready after 60 s" in record.message
     assert "logos-webservice runs 0 of 1 ready copy" in record.message
@@ -375,6 +562,7 @@ def test_the_address_of_logos_must_answer(core_settings, make_core, probe_answer
     record = run(make_core, settings=settings)
 
     assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.ROLLBACK_FAILED
     assert "https://logos.example/api/info does not answer yet" in record.message
     assert set(probe_answers["urls"]) == {"https://logos.example/api/info"}
 
@@ -440,7 +628,24 @@ def test_the_deployment_stops_between_steps_when_asked(make_core):
         deployer.process(queued(store))
 
 
-def test_a_record_in_the_rollback_phase_ends_as_failed(make_core):
+def test_a_rollback_goes_on_after_a_restart(make_core, project):
+    deployer, store = make_core()
+    record = queued(store)
+    deployer.target.begin(record)
+    project.replace_logos_services()
+    record.phase = Phase.ROLLING_BACK
+    record.failure = FailureKind.VERIFY_FAILED
+    record.message = "the check failed"
+    store.save(record)
+
+    deployer.process(store.load(record.id))
+
+    record = store.load(record.id)
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert record.message == "the check failed. Rolled back to tag v1."
+
+
+def test_a_record_in_the_rollback_phase_without_kept_images_ends_as_failed(make_core):
     deployer, store = make_core()
     record = queued(store)
     record.phase = Phase.ROLLING_BACK
@@ -451,3 +656,18 @@ def test_a_record_in_the_rollback_phase_ends_as_failed(make_core):
     assert record.outcome is Outcome.FAILED
     assert record.failure is FailureKind.ROLLBACK_FAILED
     assert NO_ROLLBACK in record.message
+
+
+def test_a_rollback_whose_compose_file_is_gone_ends_as_failed(make_core, tmp_path):
+    deployer, store = make_core()
+    record = queued(store)
+    record.phase = Phase.ROLLING_BACK
+    record.message = "the check failed"
+    record.rollback_images_kept = True
+    record.previous_compose_file = str(tmp_path / "gone.yaml")
+
+    deployer.target.roll_back(record)
+
+    assert record.outcome is Outcome.FAILED
+    assert record.failure is FailureKind.ROLLBACK_FAILED
+    assert "The compose file that ran before is gone" in record.message

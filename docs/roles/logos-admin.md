@@ -882,8 +882,7 @@ shows the reason and the end of the container log of the new container.
 ![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
-started**. A core deployment has no automatic rollback. Fix the cause and deploy
-again.
+started**. Fix the cause and deploy again.
 
 ### Add a core or agent worker deployer
 

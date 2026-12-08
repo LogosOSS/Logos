@@ -233,6 +233,15 @@ services:
       nofile:
         soft: 262144
         hard: 262144
+    # Ready once uvicorn answers, which it does only after the startup has finished. Any HTTP answer counts: /health
+    # answers 503 while no worker is connected, and that is no reason to replace the orchestrator. The deployment of a
+    # core waits for this check, and rolls back when it does not pass.
+    healthcheck:
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 600s
     depends_on:
       logos-db:
         condition: service_healthy

@@ -154,6 +154,10 @@ class Deployment:
     # Core host only: the containers of the compose project when the deployment began. The check tells the containers
     # that the deployment started from the ones that were there already.
     previous_container_ids: list[str] = field(default_factory=list)
+    # Core host only: whether the images of those containers are kept under the rollback tag, and the tag most of them
+    # ran under (empty when a rollback started them). Without the kept images the core cannot roll back.
+    rollback_images_kept: bool = False
+    previous_tag: str = ""
 
     # An order from Logos. Its progress and its ending are reported to Logos, which notifies the admins itself. A
     # deployment from the command line is reported to the orchestrator.
@@ -168,7 +172,7 @@ class Deployment:
     compose_settled: bool = False
     # The registry and both immutable digests selected together before replacing an agent-worker project.
     agent_image_env: dict[str, str] = field(default_factory=dict)
-    # Worker only: the compose file that ran before, which the rollback needs. Empty means the compose file of the host.
+    # The compose file that ran before, which the rollback needs. Empty means the compose file of the host.
     previous_compose_file: str = ""
 
     @property
