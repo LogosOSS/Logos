@@ -80,7 +80,9 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # release implements the qwen4_moe architecture: a build of the upstream
 # change that adds it, published as a release asset of this repository.
 # requirements.lock carries its SHA-256, and the update workflow replaces it
-# with the first PyPI release that is at least as new.
+# only with a PyPI release whose tag contains the wheel's build commit and
+# every pull request it carries (the +g<commit> and .pr<number> parts of its
+# version). A release with a higher version number can still lack them.
 #
 # The wheel also carries vllm-project/vllm#72026, which runs Qwen4's NVFP4 KV
 # cache on SM 12.0 GPUs through FlashInfer's `cake` backend and so requires
