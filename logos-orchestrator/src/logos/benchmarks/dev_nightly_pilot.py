@@ -1,4 +1,4 @@
-"""Install the synthetic coding conversations on the Dev nightly schedule."""
+"""Set up realistic coding conversations for the Dev benchmark pilot."""
 
 import argparse
 import json
