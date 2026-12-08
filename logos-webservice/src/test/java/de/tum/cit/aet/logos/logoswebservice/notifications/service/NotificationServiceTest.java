@@ -179,6 +179,46 @@ class NotificationServiceTest {
     }
 
     @Test
+    void resolvedGatedRequestStopsCountingAsUnreadForEveryAdmin() {
+        long id = service.publish(new PublishNotificationRequestDTO(
+            "gated_model_requested", "Gated model requested",
+            "Gated model acme/gated has been requested.", Map.of("model", "acme/gated"),
+            "webservice", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        // The seeded unread items for 1003 (logos_admin) plus the new one.
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        assertThat(service.resolveGatedRequests("acme/gated")).isEqualTo(1);
+
+        // Resolved for the role without any per-user read row, so it also reads
+        // resolved for admins who were offline and for later ones.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, id)).isZero();
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
+        assertThat(service.listMine(1003, "logos_admin", TEAM, true, PageRequest.of(0, 50)).getContent())
+            .extracting(NotificationResponseDTO::id).doesNotContain(id);
+        // It stays in the inbox history, reported read.
+        assertThat(service.listMine(1003, "logos_admin", TEAM, false, PageRequest.of(0, 50)).getContent())
+            .filteredOn(item -> item.id() == id).singleElement().matches(item -> item.read());
+        // Resolving again is a no-op; a different model does not close it.
+        assertThat(service.resolveGatedRequests("acme/gated")).isZero();
+        assertThat(service.resolveGatedRequests("other/model")).isZero();
+    }
+
+    @Test
+    void markAllRead_skipsResolvedGatedRequests() {
+        service.publish(new PublishNotificationRequestDTO(
+            "gated_model_requested", "Gated model requested", null, Map.of("model", "acme/gated"),
+            "webservice", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        service.resolveGatedRequests("acme/gated");
+        // Mark-all-read must not insert a read marker for the resolved row.
+        service.markAllRead(1003, "logos_admin");
+        Integer resolvedMarkers = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_reads rd JOIN notifications n ON n.id = rd.notification_id"
+                + " WHERE rd.user_id = 1003 AND n.event_key LIKE 'webservice:gated-resolved:%'", Integer.class);
+        assertThat(resolvedMarkers).isZero();
+    }
+
+    @Test
     void markAllRead_marksEveryAddressedItemForThatUserOnly() {
         service.markAllRead(1003, "logos_admin");
         assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(0);

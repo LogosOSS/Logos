@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationRea
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationRecipient;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.RecipientKind;
+import de.tum.cit.aet.logos.logoswebservice.notifications.realtime.NotificationEvent;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationReadRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRecipientRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRepository;
@@ -52,6 +54,7 @@ public class NotificationService {
     private final NotificationChannelRegistry channelRegistry;
     private final ObjectMapper objectMapper;
     private final NotificationMapper mapper;
+    private final ApplicationEventPublisher events;
 
     public NotificationService(
         NotificationRepository notifications,
@@ -59,13 +62,15 @@ public class NotificationService {
         NotificationRecipientRepository recipients,
         NotificationChannelRegistry channelRegistry,
         ObjectMapper objectMapper,
-        NotificationMapper mapper) {
+        NotificationMapper mapper,
+        ApplicationEventPublisher events) {
         this.notifications = notifications;
         this.reads = reads;
         this.recipients = recipients;
         this.channelRegistry = channelRegistry;
         this.objectMapper = objectMapper;
         this.mapper = mapper;
+        this.events = events;
     }
 
     /**
@@ -192,6 +197,31 @@ public class NotificationService {
     @Transactional
     public void markAllRead(Integer userId, String role) {
         reads.insertAllAddressed(userId, role);
+    }
+
+    /**
+     * Close the still-open gated-model request notifications for a model once
+     * its repository is readable again. The task is role-bound: closing it
+     * resolves it for every admin — including ones who were offline — not only
+     * the one whose action cleared the gate, so the closed rows are pushed to
+     * the connected sockets as read.
+     *
+     * @return the number of notifications closed
+     */
+    @Transactional
+    public int resolveGatedRequests(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return 0;
+        }
+        List<Notification> open = notifications.findOpenGatedRequests(modelName);
+        for (Notification n : open) {
+            n.closeGatedRequest();
+            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+        if (!open.isEmpty()) {
+            notifications.flush();
+        }
+        return open.size();
     }
 
     /**

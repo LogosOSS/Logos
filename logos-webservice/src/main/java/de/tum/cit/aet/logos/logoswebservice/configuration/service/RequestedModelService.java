@@ -375,6 +375,10 @@ public class RequestedModelService {
                 // recheck's flagged set, so the recheck would never see this
                 // transition.
                 licenseApprovalRepository.recordGlobalApprovalIfAbsent(model.getId());
+                // The admins' "go request access" task is done: close the
+                // gated-model request notifications for this model for all of
+                // them, not only the voter who just cleared the gate.
+                notificationService.resolveGatedRequests(normalized);
             }
 
             if (gated && !Boolean.TRUE.equals(previousGated)) {
@@ -526,6 +530,10 @@ public class RequestedModelService {
                 // The token can read the repository now, so its license is
                 // readable for the first time — fetch it (best effort).
                 fetchAndStoreLicense(model);
+                // The admins' "go request access" task is done: close the
+                // gated-model request notifications for this model for all of
+                // them, not only the admin whose action cleared the gate.
+                notificationService.resolveGatedRequests(model.getName());
             }
         }
         return cleared;

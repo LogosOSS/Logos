@@ -252,6 +252,28 @@ class ModelRequestControllerTest {
     }
 
     @Test
+    void recheck_resolvesTheOpenGatedRequestNotificationForEveryAdmin() throws Exception {
+        jdbc.update("INSERT INTO requested_models (name, is_gated) VALUES ('acme/unflag-notify', true)");
+        jdbc.update("INSERT INTO notifications (type, title, body, source, payload, created_at) VALUES "
+            + "('gated_model_requested', 'Gated model requested', "
+            + "'Gated model acme/unflag-notify has been requested.', 'webservice', "
+            + "'{\"model\":\"acme/unflag-notify\"}'::jsonb, now())");
+        Long noticeId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'gated_model_requested' "
+                + "AND payload->>'model' = 'acme/unflag-notify'", Long.class);
+        Mockito.when(hfReachabilityClient.check("acme/unflag-notify"))
+            .thenReturn(new HfReachabilityResult(HfReachabilityResult.STATUS_REACHABLE, null, null));
+
+        mvc.perform(post("/logosdb/recheck_model_requests").with(TestJwt.testUser()))
+           .andExpect(status().isOk());
+
+        // The unflag closed the request notification, so it reads resolved for
+        // every Logos admin rather than staying actionable for the others.
+        assertThat(jdbc.queryForObject("SELECT event_key FROM notifications WHERE id = ?", String.class, noticeId))
+            .isEqualTo("webservice:gated-resolved:" + noticeId);
+    }
+
+    @Test
     void recheck_keepsTheFlagWhileTheHubStillReportsGated() throws Exception {
         jdbc.update("INSERT INTO requested_models (name, is_gated) VALUES ('acme/still-gated', true)");
         Mockito.when(hfReachabilityClient.check("acme/still-gated"))

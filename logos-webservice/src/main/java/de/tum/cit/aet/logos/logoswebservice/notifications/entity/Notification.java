@@ -25,6 +25,7 @@ import jakarta.persistence.Table;
 public class Notification {
 
     private static final String RESOLVED_BILLING_KEY = "webservice:billing-resolved:";
+    private static final String RESOLVED_GATED_KEY = "webservice:gated-resolved:";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -64,6 +65,26 @@ public class Notification {
     public boolean isResolvedBillingNotice() {
         return (type == NotificationType.cloud_billing_fallback || type == NotificationType.cloud_billing_unknown)
             && (RESOLVED_BILLING_KEY + id).equals(eventKey);
+    }
+
+    /**
+     * A gated-model request is resolved once the repository is readable again
+     * (the access was accepted): the task that produced the notification is
+     * done, so it stops counting as unread for every admin, not just the one
+     * who acted.
+     */
+    public void closeGatedRequest() {
+        eventKey = RESOLVED_GATED_KEY + id;
+    }
+
+    public boolean isResolvedGatedRequest() {
+        return type == NotificationType.gated_model_requested
+            && (RESOLVED_GATED_KEY + id).equals(eventKey);
+    }
+
+    /** Whether any condition that produced this notification has been resolved. */
+    public boolean isResolved() {
+        return isResolvedBillingNotice() || isResolvedGatedRequest();
     }
 
     public Long getId() { return id; }
