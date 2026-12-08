@@ -193,7 +193,8 @@ Benchmark requests cannot become source data.
 GuideLLM measures every configuration on the complete snapshot with 4 concurrent requests.
 Each request retains its temperature, tools and output limits.
 If the source omits an output limit, then Logos adds no output limit.
-Worker context limits still apply. A truncated or incomplete response fails the configuration.
+A response can end at its saved output limit if the stream completes and the output token count equals that limit.
+Worker context limits still apply. An incomplete stream or an unexpected cutoff fails the configuration.
 Failure details show successful, errored and incomplete request counts.
 Known response failures also show the source request ID and a fixed error description.
 HTTP failures show the status code. Provider error text, request content and credentials remain excluded.

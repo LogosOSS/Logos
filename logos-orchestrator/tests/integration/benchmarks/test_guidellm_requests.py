@@ -245,13 +245,17 @@ def test_unknown_finish_reasons_do_not_enter_safe_diagnostics():
         handler.post_validation(response)
 
 
-@pytest.mark.parametrize("operation,reason", [("chat/completions", "length"), ("messages", "max_tokens")])
+@pytest.mark.parametrize(
+    "operation,reason,field,options",
+    [
+        ("chat/completions", "length", "max_tokens", {}),
+        ("chat/completions", "length", "max_completion_tokens", {"ignore_eos": True}),
+        ("messages", "max_tokens", "max_tokens", {}),
+    ],
+)
 @pytest.mark.parametrize("limit", [None, True, 0, 11, 12, 13])
-def test_only_exact_explicit_output_budgets_count_as_completed(operation, reason, limit):
-    field = "max_tokens" if operation == "messages" else "max_completion_tokens"
-    source = {"source_log_id": 9, "operation": operation, "body": {field: limit}}
-    if operation == "chat/completions":
-        source["body"]["ignore_eos"] = True
+def test_only_exact_explicit_output_budgets_count_as_completed(operation, reason, field, options, limit):
+    source = {"source_log_id": 9, "operation": operation, "body": {field: limit, **options}}
     handler = engine.FrozenRequestHandler(source)
     events = messages_events(reason) if operation == "messages" else chat_events(reason)
     for event in events:
@@ -262,7 +266,7 @@ def test_only_exact_explicit_output_budgets_count_as_completed(operation, reason
     if type(limit) is int and limit == 12:
         handler.post_validation(response)
         assert response.response_metrics["finish_reason"] == "length"
-        assert response.response_metrics.get("fixed_output_budget") == (12 if operation == "chat/completions" else None)
+        assert response.response_metrics["fixed_output_budget"] == limit
     else:
         with pytest.raises(RuntimeError, match="source_log_id=9"):
             handler.post_validation(response)
