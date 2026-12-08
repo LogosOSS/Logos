@@ -125,4 +125,5 @@
     <include file="liquibase/changelog/130_fleet_notes.xml"/>
     <include file="liquibase/changelog/131_model_alias_permissions.xml"/>
     <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
+    <include file="liquibase/changelog/133_model_alias_history.xml"/>
 </databaseChangeLog>

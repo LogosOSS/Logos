@@ -288,6 +288,10 @@
   }
 }
 
+.stat-detail {
+  font-variant-numeric: tabular-nums;
+}
+
 // ── GPU placement line ───────────────────────────────────────────────────────
 .lane-gpu {
   display: inline-flex;

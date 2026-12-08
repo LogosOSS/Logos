@@ -98,7 +98,7 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[], local
     const concurrency = new Set(ordered.map(run => comparisonSettings(run)['max_concurrency']));
     const engines = new Set(ordered.map(measurementEngine));
     const fullDataset = benchmarkDatasetLabel(reference);
-    const frozen = /\s*·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
+    const frozen = /·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
     const name = frozen ? fullDataset.slice(0, frozen.index).trim() : fullDataset;
     const pilot = /^Qwen coding pilot\s*·[^·]+·\s*(v\d+)$/i.exec(name);
     const dataset = pilot ? `Qwen coding pilot ${pilot[1]}` : name;

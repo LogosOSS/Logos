@@ -2129,7 +2129,7 @@ export class ModelDetails implements OnInit, OnDestroy {
     }
 
     const probeBlocks = log
-      .split(/(?=\s*Calibration probe\s*[—-])/)
+      .split(/(?=Calibration probe\s*[—-])/)
       .filter(block =>
         /Calibration probe\s*[—-]/.test(block)
       );

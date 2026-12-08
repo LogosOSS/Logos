@@ -35,3 +35,12 @@ Traefik with a certificate). An upstream that needs no credentials is not
 affected: when the provider has no API key, Logos forwards over plain HTTP.
 Worker nodes (`logosnode` providers) connect over their own websocket and are
 not affected either.
+
+## Model alias audit
+
+Logos administrators can read global model alias changes in the settings audit log at `GET /api/admin/audit-log`.
+Each new entry records the time, the actor, the alias name and its ID.
+An assignment records the model name and ID in `after_state`.
+A move records the old model in `before_state` and the new model in `after_state`.
+A removal keeps the last binding in `before_state`, even after the model or alias is deleted.
+Earlier move entries keep the fields that Logos recorded at the time.

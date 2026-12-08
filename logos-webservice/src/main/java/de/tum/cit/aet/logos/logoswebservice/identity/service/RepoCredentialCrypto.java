@@ -21,6 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -62,6 +63,7 @@ public class RepoCredentialCrypto {
     private final SecretKey secretKey;
     private static final AtomicBoolean DEV_WARNED = new AtomicBoolean(false);
 
+    @Autowired
     public RepoCredentialCrypto() {
         this(resolveKey(DEFAULT_KEY_FILE));
         if (secretKey == null) {

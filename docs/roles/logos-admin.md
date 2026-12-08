@@ -910,8 +910,7 @@ shows the reason and the end of the container log of the new container.
 ![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
-started**. A core deployment has no automatic rollback. Fix the cause and deploy
-again.
+started**. Fix the cause and deploy again.
 
 ### Add a core or agent worker deployer
 
@@ -927,7 +926,7 @@ Choose **Agent worker** for the host that runs agent sessions. Use the resulting
 
 ![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
-Store the key as the secret `LOGOS_DEPLOYER_KEY` of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
+Store the key as `LOGOS_DEPLOYER_KEY` in the `.env` file of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
 key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
 orders.
 
@@ -1165,7 +1164,7 @@ branch `develop`. For a linked repository, the session works on that
 repository and its branch. The form disables **Screenshot paths** for linked
 repositories. A platform session can capture pages on the Dev instance that
 already runs. These screenshots do not deploy session changes. An operator
-[deploys changes separately](../deployment.md#deploy-from-github).
+[deploys changes separately](../deployment.md#start-a-deployment).
 
 In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
@@ -1426,12 +1425,11 @@ account.
 1. Create a team in Logos. Make an admin the owner of the team.
 2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
 3. Create one API key for the team. Give this key to the orchestrator.
-4. In the GitHub repository, open **Settings → Environments** and select the deployment environment.
-5. Add the variable `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` with the ID of the team. If it is not set, key intake is off.
-6. Deploy again. The deploy workflow writes the environment variables to the `.env` file on the VM.
+4. In the `.env` file next to `docker-compose.yaml`, set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team.
+   If it is not set, key intake is off.
+5. Deploy again. A new `.env` file takes effect at the next deployment.
 
-Set the other settings in the table below the same way. A deployment without the GitHub workflows sets them
-in the `.env` file next to `docker-compose.yaml`.
+Set the other settings in the table below in the same `.env` file.
 
 The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
 it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and

@@ -20,7 +20,7 @@
 
 services:
   traefik-discovery:
-    image: ghcr.io/codeswhat/sockguard:3.0.0@sha256:5c30287664fe38b127bf244bee21fe86dc70d8f4beb7c21690627daef3b5ed7a
+    image: ghcr.io/codeswhat/sockguard:3.3.0@sha256:e0c58816dc27f4a20ababcae72be7f0b4f401507512574243433b9ca7aea051f
     command: ["serve", "--config", "/etc/sockguard/traefik.yaml"]
     # The daemon socket belongs to root on the deployment hosts. The consumer
     # socket also belongs to root, so Traefik needs no extra capabilities.
@@ -527,7 +527,7 @@ services:
   # Shared cloud RPM/TPM window for logos-webservice replicas. Ephemeral:
   # a restart clears the sliding window (limits reset for up to 60 s).
   logos-redis:
-    image: valkey/valkey:9.2.1-alpine@sha256:3ad5a213cb1bc2fd4a113c89b6248a88655a6bf1dda69519d04e03cd3e3d2742
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     tmpfs:
       - /data
     container_name: logos-redis
@@ -542,7 +542,7 @@ services:
       - internal
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     container_name: logos-keycloak
     restart: unless-stopped
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
