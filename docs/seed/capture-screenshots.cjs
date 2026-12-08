@@ -528,6 +528,18 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-statistics-request-error.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/statistics?tab=requests");
+      await p.getByRole("combobox", { name: "Filter requests by state" }).selectOption("error");
+      const request = p.locator(".rr-card").filter({ hasText: "The worker closed the connection before returning a response." });
+      await request.getByRole("button", { name: "Error details", exact: true }).click();
+      await request.getByRole("region", { name: "Error details", exact: true }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-statistics-requesters.png",
     user: ADMIN,
     go: async (p) => {

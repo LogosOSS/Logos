@@ -10,6 +10,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { formatUsd } from '../../../../shared/utils/currency';
 import {
   LatestRequestsPage,
@@ -70,7 +71,10 @@ export function tokenLabel(
 @Component({
   selector: 'app-stats-recent-requests',
   standalone: true,
-  imports: [CommonModule, StatsSkeletonComponent, RequestRoutingComponent],
+  imports: [
+    CommonModule, StatsSkeletonComponent, RequestRoutingComponent,
+    TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent,
+  ],
   templateUrl: './recent-requests.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './recent-requests.scss',

@@ -601,6 +601,19 @@ JOIN models m ON m.name = 'gpt-4o-mini'
              AND m.description LIKE '%[docs-role-screenshots]'
 JOIN providers p ON p.name = 'Docs Local Worker';
 
+-- An older failed request for the Error filter and the expanded error message.
+INSERT INTO log_entry (
+    request_id, model_id, provider_id, result_status, error_message,
+    timestamp_request, timestamp_forwarding, timestamp_response, environment
+)
+SELECT 'docs-role-request-error', m.id, p.id, 'error',
+       E'The worker closed the connection before returning a response.\nThe request was forwarded successfully, but the inference stream ended before the first token.',
+       now() - interval '1 hour', now() - interval '1 hour' + interval '200 milliseconds',
+       now() - interval '1 hour' + interval '2 seconds', 'docs-role-screenshots'
+FROM models m
+JOIN providers p ON p.name = 'Docs Local Worker'
+WHERE m.name = 'llama-3.1-8b-instruct';
+
 -- The newest queued sample shows the source badge next to its usual state.
 -- It has no user, team, or API key.
 INSERT INTO log_entry (

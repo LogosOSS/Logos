@@ -56,35 +56,41 @@ describe('Recent request errors', () => {
     fixture.detectChanges();
   }
 
-  function errorDetails(): HTMLDetailsElement {
+  function errorDetails(): HTMLElement {
     return fixture.nativeElement.querySelector('.rr-card__error');
   }
 
+  function toggle(): HTMLButtonElement {
+    return errorDetails().querySelector('button')!;
+  }
+
   it('keeps the complete message in the preview and hover text instead of cutting it at 60 characters', () => {
-    const details = errorDetails();
-    expect(details.open).toBe(false);
-    expect(details.querySelector('.rr-card__error-snippet')?.textContent?.trim()).toBe(message);
-    expect(details.querySelector('summary')?.title).toBe(message);
+    const snippet = errorDetails().querySelector<HTMLElement>('.rr-card__error-snippet')!;
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(snippet.textContent.trim()).toBe(message);
+    expect(snippet.title).toBe(message);
   });
 
   it('expands and collapses the full multiline error as plain text without fetching request content', () => {
     const details = errorDetails();
-    const summary = details.querySelector('summary')!;
-    summary.click();
-    expect(details.open).toBe(true);
+    const button = toggle();
+    button.click();
+    fixture.detectChanges();
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(details.querySelector('[role="region"]')?.id).toBe(button.getAttribute('aria-controls'));
     expect(details.querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(message);
     expect(details.querySelector('script')).toBeNull();
     expect(getRequestPayloads).not.toHaveBeenCalled();
-    summary.click();
-    expect(details.open).toBe(false);
+    button.click();
+    fixture.detectChanges();
+    expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps an expanded error open when the live feed updates the same request', () => {
-    const details = errorDetails();
-    details.querySelector('summary')!.click();
+    toggle().click();
     const updatedMessage = `${message}\nAdditional provider diagnostics.`;
     setRequests([{ ...failedRequest, error_message: updatedMessage }]);
-    expect(errorDetails().open).toBe(true);
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
     expect(errorDetails().querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(
       updatedMessage,
     );

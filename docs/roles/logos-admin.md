@@ -46,6 +46,11 @@ The totals and charts exclude benchmark requests.
 
 ![The Statistics Requests tab with a queued request that has the Benchmark badge](/img/roles/logos-admin-statistics.png)
 
+For a failed request, **Recent requests** shows a preview of the error. Select
+**Error details** to read the full message.
+
+![An expanded error message in Recent requests](/img/roles/logos-admin-statistics-request-error.png)
+
 The **Local Providers** tab shows live worker state, memory and GPU metrics.
 The **Requests** filters do not change this view. Each worker node has its own section. Next to the name of the
 worker, the page shows `version: <commit>` and an info icon. `<commit>` is the
