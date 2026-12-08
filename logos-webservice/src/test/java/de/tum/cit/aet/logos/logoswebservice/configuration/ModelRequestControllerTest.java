@@ -60,6 +60,7 @@ import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfReachabil
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
     "DELETE FROM notifications WHERE type = 'gated_model_requested' AND payload->>'model' IN (SELECT name FROM requested_models)",
+    "DELETE FROM notifications WHERE type IN ('model_license_review', 'team_model_license_review')",
     "DELETE FROM requested_models"
 }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 @Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
@@ -1388,6 +1389,68 @@ class ModelRequestControllerTest {
             "SELECT COUNT(*) FROM model_license_approvals a WHERE a.team_id IS NOT NULL AND NOT EXISTS ("
                 + "SELECT 1 FROM model_license_approvals g WHERE g.requested_model_id = a.requested_model_id "
                 + "AND g.team_id IS NULL)", Integer.class)).isZero();
+    }
+
+    @Test
+    void vote_nonGatedAsksTheLogosAdminsToReviewTheLicense() throws Exception {
+        voteFor("openai/gpt-5", TestJwt.testUser());
+        Long reviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Long.class);
+        assertThat(reviewId).isNotNull();
+        Integer roleTargets = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_recipients WHERE notification_id = ? "
+                + "AND recipient_kind = 'role' AND recipient_role = 'logos_admin'", Integer.class, reviewId);
+        assertThat(roleTargets).isEqualTo(1);
+    }
+
+    @Test
+    void adminAcceptanceNotifiesTheTeamAndResolvesTheAdminReview() throws Exception {
+        int id = voteFor("openai/gpt-5", TestJwt.testUser());
+        Long reviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Long.class);
+
+        mvc.perform(post("/logosdb/approve_model_license")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+
+        // The team review went to the team's two owners (1001, 1002).
+        Integer ownerTargets = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id "
+                + "WHERE n.type = 'team_model_license_review' AND n.payload->>'model' = 'openai/gpt-5' "
+                + "AND r.recipient_kind = 'user'", Integer.class);
+        assertThat(ownerTargets).isEqualTo(2);
+        // The admins' review is read once one of them accepted.
+        Integer readAdmins = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, reviewId);
+        assertThat(readAdmins).isEqualTo(1);
+    }
+
+    @Test
+    void teamAcceptanceResolvesTheTeamReviewForTheOtherAdmins() throws Exception {
+        int id = voteFor("openai/gpt-5", TestJwt.testUser());
+        mvc.perform(post("/logosdb/approve_model_license")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+        Long teamReviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'team_model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Long.class);
+
+        mvc.perform(post("/logosdb/approve_team_model_license")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+
+        // Both owners are read now, so the other app admin is not asked twice.
+        Integer readOwners = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, teamReviewId);
+        assertThat(readOwners).isEqualTo(2);
     }
 
     private int seedModelWithLicense(String name, String licenseId) {

@@ -332,10 +332,12 @@ public class RequestedModelService {
                 throw new ModelAlreadyAvailableException("This model is already available in Logos.");
             }
             requestedModelRepository.lockRequestedModelsNamespace(REQUESTED_MODELS_NAMESPACE_LOCK_KEY);
+            final boolean[] created = { false };
             RequestedModel model = requestedModelRepository.findByNameIgnoreCase(normalized).orElseGet(() -> {
-                RequestedModel created = new RequestedModel();
-                created.setName(normalized);
-                return created;
+                created[0] = true;
+                RequestedModel fresh = new RequestedModel();
+                fresh.setName(normalized);
+                return fresh;
             });
             // The precheck just answered: record its gating verdict with the
             // row.
@@ -392,6 +394,21 @@ public class RequestedModelService {
                     "Gated model " + normalized + " has been requested.",
                     Map.of("model", normalized),
                     List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
+            }
+            if (!gated && created[0]) {
+                // A new non-gated request: its license is readable now. While the
+                // deployment requires the Logos admin's acceptance they review it
+                // first; otherwise the requesting team's app admins do directly.
+                if (requireAdminLicenseApproval) {
+                    notificationService.publish(
+                        NotificationType.model_license_review,
+                        "License review requested",
+                        "Review and accept the license of " + normalized + ".",
+                        Map.of("model", normalized),
+                        List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
+                } else {
+                    publishTeamLicenseReview(normalized, teamId);
+                }
             }
 
             if (!voteRepository.existsByRequestedModelIdAndUserId(model.getId(), userId)) {
@@ -681,6 +698,14 @@ public class RequestedModelService {
         approval.setUserId(userId);
         approval.setApprovedAt(OffsetDateTime.now());
         licenseApprovalRepository.save(approval);
+        if (!Boolean.TRUE.equals(model.getIsGated())) {
+            // The global acceptance is recorded: the admins' review is done, and
+            // the requesting team's app admins can now accept for the team.
+            notificationService.resolveModelLicenseReviews(model.getName());
+            if (model.getFirstRequestingTeam() != null) {
+                publishTeamLicenseReview(model.getName(), model.getFirstRequestingTeam());
+            }
+        }
         return license(modelId);
     }
 
@@ -833,7 +858,24 @@ public class RequestedModelService {
         approval.setUserId(userId);
         approval.setApprovedAt(OffsetDateTime.now());
         licenseApprovalRepository.save(approval);
+        // The team's acceptance is recorded: the rest of the team's app admins
+        // no longer need to act, offline included.
+        notificationService.resolveTeamLicenseReviews(model.getName(), teamId);
         return teamLicense(teamId, modelId, userId);
+    }
+
+    /** Notify the requesting team's app admins that a model's license awaits their acceptance. */
+    private void publishTeamLicenseReview(String modelName, Integer teamId) {
+        List<Integer> owners = teamMemberRepository.findActiveOwnerIds(teamId);
+        if (owners.isEmpty()) {
+            return;
+        }
+        notificationService.publish(
+            NotificationType.team_model_license_review,
+            "License review requested",
+            "Accept the license of " + modelName + " for your team.",
+            Map.of("model", modelName, "team_id", teamId),
+            owners.stream().map(NotificationTargetDTO::user).toList());
     }
 
     /**

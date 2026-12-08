@@ -208,6 +208,38 @@ public class NotificationService {
      *
      * @return the number of notifications closed
      */
+    /**
+     * Mark the Logos-admin license-review notices for a model read once the
+     * global acceptance is recorded: the task is done, so the other admins no
+     * longer need to act.
+     */
+    @Transactional
+    public void resolveModelLicenseReviews(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        for (Notification n : notifications.findModelLicenseReviews(modelName)) {
+            reads.insertForUserAndRoleRecipients(n.getId());
+            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+    }
+
+    /**
+     * Mark the team license-review notices for a model of one team read once an
+     * app admin recorded the team's acceptance: the task is done for the rest
+     * of the team's app admins, including those who were offline.
+     */
+    @Transactional
+    public void resolveTeamLicenseReviews(String modelName, Integer teamId) {
+        if (modelName == null || modelName.isBlank() || teamId == null) {
+            return;
+        }
+        for (Notification n : notifications.findTeamLicenseReviews(modelName, teamId)) {
+            reads.insertForUserAndRoleRecipients(n.getId());
+            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+    }
+
     @Transactional
     public int resolveGatedRequests(String modelName) {
         if (modelName == null || modelName.isBlank()) {

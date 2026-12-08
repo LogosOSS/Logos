@@ -85,6 +85,23 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         """, nativeQuery = true)
     List<Notification> findOpenGatedRequests(@Param("model") String model);
 
+    /** The license-review notices for a model awaiting the Logos admin. */
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.type = 'model_license_review'
+          AND n.payload->>'model' = :model
+        """, nativeQuery = true)
+    List<Notification> findModelLicenseReviews(@Param("model") String model);
+
+    /** The team license-review notices for a model of one team. */
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.type = 'team_model_license_review'
+          AND n.payload->>'model' = :model
+          AND (n.payload->>'team_id')::int = :teamId
+        """, nativeQuery = true)
+    List<Notification> findTeamLicenseReviews(@Param("model") String model, @Param("teamId") Integer teamId);
+
     @Query("SELECT DISTINCT n FROM Notification n WHERE " + RECIPIENT_MATCH
         + " AND " + UNREAD_FILTER
         + " ORDER BY n.createdAt DESC, n.id DESC")

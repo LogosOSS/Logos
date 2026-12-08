@@ -48,6 +48,7 @@ import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfReachabil
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
     "DELETE FROM notifications WHERE type = 'gated_model_requested' AND payload->>'model' IN (SELECT name FROM requested_models)",
+    "DELETE FROM notifications WHERE type IN ('model_license_review', 'team_model_license_review')",
     "DELETE FROM requested_models"
 }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 @Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
@@ -79,6 +80,32 @@ class ModelRequestLicenseSettingTest {
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.models").isArray())
            .andExpect(jsonPath("$.require_admin_license_approval").value(false));
+    }
+
+    @Test
+    void vote_nonGatedGoesStraightToTheTeamWithoutTheLogosAdmin() throws Exception {
+        Mockito.when(hfReachabilityClient.check("acme/flag-false"))
+            .thenReturn(new HfReachabilityResult(HfReachabilityResult.STATUS_REACHABLE, null, null));
+        Mockito.when(hfLicenseClient.fetch("acme/flag-false"))
+            .thenReturn(new OrchestratorHfLicenseClient.HfLicenseResult(
+                "apache-2.0", "LICENSE.md", "License text of acme/flag-false", null, null, null));
+
+        mvc.perform(post("/logosdb/add_model_request")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"name\": \"acme/flag-false\", \"team_id\": 2001}"))
+           .andExpect(status().isOk());
+
+        // The Logos admin is skipped entirely while the setting is off.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notifications WHERE type = 'model_license_review' "
+                + "AND payload->>'model' = 'acme/flag-false'", Integer.class)).isZero();
+        // The review notice goes straight to the team's two owners.
+        Integer ownerTargets = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id "
+                + "WHERE n.type = 'team_model_license_review' AND n.payload->>'model' = 'acme/flag-false' "
+                + "AND r.recipient_kind = 'user'", Integer.class);
+        assertThat(ownerTargets).isEqualTo(2);
     }
 
     @Test
