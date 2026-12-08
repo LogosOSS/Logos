@@ -66,6 +66,8 @@ Create a saved dataset under **Request workload** before selecting it here.
 
 In **Performance → Overview**, select a worker under **Workers** to change **Currently deployed** and **Timeline** together.
 Read **Currently deployed** for the selected worker's reported state and settings.
+Select **Edit configuration** to compare the saved and reported settings in the node model editor.
+Select **View performance** to return to the same worker.
 The open overview updates the worker report automatically.
 The chart shows the dataset, requests per run and concurrency. Select a trial to compare it with its baseline.
 Select **Benchmarks** to configure a manual run.

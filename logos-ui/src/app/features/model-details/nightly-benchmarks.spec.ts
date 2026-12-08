@@ -3,7 +3,8 @@ import { Component, viewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting, HttpTestingController } from '@angular/common/http/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
 import { ModelManagementService } from '../../core/services/model-management.service';
 import { Model } from '../../shared/models/model.model';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
@@ -337,9 +338,25 @@ describe('Nightly benchmark management', () => {
 });
 
 describe('Nightly worker selection', () => {
-  async function openOverview(runs: ModelProviderBenchmark[] = []) {
+  const measurement = (id: number, worker: number, baseline: number): ModelProviderBenchmark => ({
+    id, model_provider_id: worker, provider_id: 100 + worker, provider_name: `Worker ${worker}`,
+    model_id: 1, model_name: 'Test model', dataset: 'requests/demo', sample_size: 10,
+    configuration: {
+      workload: { id: 'demo', request_count: 10 },
+      nightly: { baseline_id: baseline },
+      benchmark: { strategy: { max_concurrency: 4 } },
+      measurement: { ended_at: `2026-10-21T04:0${id}:00Z` },
+    },
+    metrics: {
+      request_totals: { successful: 10, incomplete: 0, errored: 0, total: 10 },
+      aggregate_output_tokens_per_second: 100 + id,
+    },
+    recorded_at: '2026-10-21T04:00:00Z',
+  });
+
+  async function openOverview(runs: ModelProviderBenchmark[] = [], worker?: number) {
     TestBed.configureTestingModule({ providers: [
-      provideRouter([]),
+      provideRouter([{ path: 'models/:id/details', component: ModelDetails }]),
       provideHttpClient(),
       provideHttpClientTesting(),
       { provide: ModelManagementService, useValue: {
@@ -350,26 +367,28 @@ describe('Nightly worker selection', () => {
       } },
     ] });
     const http = TestBed.inject(HttpTestingController);
-    const init = vi.spyOn(ModelDetails.prototype, 'ngOnInit').mockResolvedValue();
-    const fixture = TestBed.createComponent(ModelDetails);
-    const component = fixture.componentInstance;
-    component.model.set({ id: 1, name: 'Test model' } as Model);
+    const fetch = vi.spyOn(ModelDetails.prototype, 'fetchModel').mockResolvedValue();
+    const harness = await RouterTestingHarness.create();
+    const url = '/models/1/details?tab=performance';
+    const component = await harness.navigateByUrl(worker ? `${url}&worker=${worker}` : url, ModelDetails);
+    fetch.mockRestore();
+    const fixture = harness.fixture;
+    component.model.set({ id: 1, name: 'example/shared' } as Model);
     component.loading.set(false);
     component.activeTab.set('performance');
     component.benchmarkPairs.set([31, 32, 33].map(id => ({
-      model_provider_id: id, provider_id: id, provider_name: `Worker ${id}`, provider_type: 'logosnode',
-      model_id: 1, model_name: 'Test model', endpoint_configured: true, authentication_configured: false,
+      model_provider_id: id, provider_id: 100 + id, provider_name: `Worker ${id}`, provider_type: 'logosnode',
+      model_id: 1, model_name: 'example/shared', endpoint_configured: true, authentication_configured: false,
     })));
     component.benchmarkAvailability.set(new Map([[31, 'online'], [32, 'online'], [33, 'offline']]));
     component.performance.set(runs);
     fixture.detectChanges();
-    init.mockRestore();
 
     const ready = { worker_ready: true, enabled: true, status: 'scheduled', report: [], recovery_required: false,
       window: { start: '05:00', end: '08:00', benchmark_start_cutoff: '08:00', timezone: 'Europe/Berlin' } };
     const incompleteTelemetry = { status: 'active', available: true, maintenance: false, configuration: { max_num_seqs: 5 } };
     const statuses = new Map<number, NightlyStatus>([
-      [31, ready],
+      [31, { ...ready, deployment: { status: 'configured' } }],
       [32, { ...ready, enabled: false, status: 'disabled', deployment: incompleteTelemetry }],
       [33, { ...ready, worker_ready: false, status: 'unavailable',
         deployment: { status: 'offline' } }],
@@ -382,6 +401,7 @@ describe('Nightly worker selection', () => {
       fixture.detectChanges();
     }
 
+    http.expectOne('/api/logosdb/request_latency_stats').flush({ range: { start: '', end: '' }, rows: [] });
     await flushWorkerStatuses();
     return { fixture, http, flushWorkerStatuses };
   }
@@ -402,11 +422,17 @@ describe('Nightly worker selection', () => {
     expect(schedule().querySelector('#nightly-workload-31')).not.toBeNull();
 
     tiles[1].click();
+    await fixture.whenStable();
     fixture.detectChanges();
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({ enabled: false, status: 'disabled' });
     await fixture.whenStable();
     expect(tiles[0].getAttribute('aria-pressed')).toBe('false');
     expect(tiles[1].getAttribute('aria-pressed')).toBe('true');
+    expect(TestBed.inject(Router).url).toBe('/models/1/details?tab=performance&worker=132');
+    const edit = fixture.nativeElement.querySelector('#performance-deployment a.btn-secondary') as HTMLAnchorElement;
+    expect(edit.pathname).toBe('/providers/132/models');
+    expect(new URLSearchParams(edit.search).get('model')).toBe('example/shared');
+    expect(new URLSearchParams(edit.search).get('edit')).toBe('true');
     expect(schedule().open).toBe(false);
     expect(overview.querySelector('#nightly-workload-31')).toBeNull();
     expect(schedule().querySelector('#nightly-workload-32')).not.toBeNull();
@@ -414,21 +440,6 @@ describe('Nightly worker selection', () => {
   });
 
   it('defaults to an online measured worker and switches the deployment and timeline together', async () => {
-    const measurement = (id: number, worker: number, baseline: number): ModelProviderBenchmark => ({
-      id, model_provider_id: worker, provider_id: worker, provider_name: `Worker ${worker}`,
-      model_id: 1, model_name: 'Test model', dataset: 'requests/demo', sample_size: 10,
-      configuration: {
-        workload: { id: 'demo', request_count: 10 },
-        nightly: { baseline_id: baseline },
-        benchmark: { strategy: { max_concurrency: 4 } },
-        measurement: { ended_at: `2026-10-21T04:0${id}:00Z` },
-      },
-      metrics: {
-        request_totals: { successful: 10, incomplete: 0, errored: 0, total: 10 },
-        aggregate_output_tokens_per_second: 100 + id,
-      },
-      recorded_at: '2026-10-21T04:00:00Z',
-    });
     const { fixture, http, flushWorkerStatuses } = await openOverview([
       measurement(1, 32, 1), measurement(2, 32, 1),
       measurement(3, 33, 3), measurement(4, 33, 3),
@@ -448,12 +459,44 @@ describe('Nightly worker selection', () => {
     expect(root.querySelector('#performance-timeline .timeline-run--deployed')).toBeNull();
 
     workers[2].click();
+    await fixture.whenStable();
     fixture.detectChanges();
     await flushWorkerStatuses();
     expect(workers[2].getAttribute('aria-pressed')).toBe('true');
     expect(deployed()?.textContent).toContain('Worker 33');
     expect(timelineRunIds()).toEqual(['3', '4']);
     expect(deploymentNote()).toBeUndefined();
+    http.verify();
+  });
+
+  it('restores the linked worker and keeps the editor accessible for a model with no active replica', async () => {
+    const { fixture, http, flushWorkerStatuses } = await openOverview([], 132);
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('.nightly-tile[aria-pressed="true"]')?.textContent).toContain('Worker 32');
+    root.querySelector<HTMLButtonElement>('.nightly-tile')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    await flushWorkerStatuses();
+    const deployed = root.querySelector('#performance-deployment')!;
+    expect(deployed.textContent).toContain('Configured · no active replica');
+    const edit = deployed.querySelector<HTMLAnchorElement>('a.btn-secondary')!;
+    expect(edit.textContent).toContain('Edit configuration');
+    expect(edit.pathname).toBe('/providers/131/models');
+    expect(new URLSearchParams(edit.search).get('model')).toBe('example/shared');
+    http.verify();
+  });
+
+  it('keeps a configured worker without a benchmark pair separate from measured workers', async () => {
+    const { fixture, http } = await openOverview([measurement(1, 32, 1)], 134);
+    const root: HTMLElement = fixture.nativeElement;
+    expect(root.querySelector('.nightly-tile[aria-pressed="true"]')).toBeNull();
+    const overview = root.querySelector('#performance-results')!;
+    expect(overview.textContent).toContain('Performance tracking is unavailable for this model on the selected worker.');
+    expect(overview.querySelector('.run-history')).toBeNull();
+    expect(overview.querySelector('#performance-timeline')).toBeNull();
+    const edit = overview.querySelector<HTMLAnchorElement>('#performance-deployment a.btn-secondary')!;
+    expect(edit.pathname).toBe('/providers/134/models');
+    expect(new URLSearchParams(edit.search).get('model')).toBe('example/shared');
     http.verify();
   });
 });
