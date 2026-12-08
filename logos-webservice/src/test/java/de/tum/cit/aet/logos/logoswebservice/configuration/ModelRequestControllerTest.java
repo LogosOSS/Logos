@@ -1478,6 +1478,50 @@ class ModelRequestControllerTest {
            .andExpect(status().isForbidden());
     }
 
+    @Test
+    void deletingTheApprovingUserPreservesGlobalAndTeamAcceptance() throws Exception {
+        int id = seedTeamModelWithLicense("acme/user-gone", "mit", 2001);
+        jdbc.update("INSERT INTO users (id, username, prename, name, role, email) "
+            + "VALUES (1999, 'approver', '', '', 'logos_admin', 'approver@test.com')");
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1999, now()), (?, 2001, 1999, now())", id, id);
+
+        jdbc.update("DELETE FROM users WHERE id = 1999");
+
+        // Both acceptances survive the user's deletion; only the user is anonymised.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?",
+            Integer.class, id)).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ? AND user_id IS NULL",
+            Integer.class, id)).isEqualTo(2);
+    }
+
+    @Test
+    void gatedRequestNotificationResolvesAcrossDifferentCasing() throws Exception {
+        Mockito.when(hfReachabilityClient.check("Acme/Gated-Model"))
+            .thenReturn(new HfReachabilityResult(
+                HfReachabilityResult.STATUS_REJECTED, HfReachabilityResult.REASON_MODEL_GATED, null));
+        voteFor("Acme/Gated-Model", TestJwt.testUser());
+        Long noticeId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'gated_model_requested' "
+                + "AND payload->>'model' = 'Acme/Gated-Model'", Long.class);
+
+        // A later vote with different spelling clears the gate on the same row
+        // (the row is matched case-insensitively, so no new row is created).
+        Mockito.when(hfReachabilityClient.check("acme/gated-model"))
+            .thenReturn(new HfReachabilityResult(HfReachabilityResult.STATUS_REACHABLE, null, null));
+        mvc.perform(post("/logosdb/add_model_request")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"name\": \"acme/gated-model\", \"team_id\": 2001}"))
+           .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT event_key FROM notifications WHERE id = ?", String.class, noticeId))
+            .isEqualTo("webservice:gated-resolved:" + noticeId);
+    }
+
     private int seedModelWithLicense(String name, String licenseId) {
         jdbc.update("INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date) "
             + "VALUES (?, false, ?, ?, now())",

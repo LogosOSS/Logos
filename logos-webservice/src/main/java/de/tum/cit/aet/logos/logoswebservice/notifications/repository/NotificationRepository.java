@@ -80,7 +80,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     @Query(value = """
         SELECT n.* FROM notifications n
         WHERE n.type = 'gated_model_requested'
-          AND n.payload->>'model' = :model
+          AND lower(n.payload->>'model') = lower(:model)
           AND (n.event_key IS NULL OR n.event_key NOT LIKE 'webservice:gated-resolved:%')
         """, nativeQuery = true)
     List<Notification> findOpenGatedRequests(@Param("model") String model);
@@ -89,7 +89,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     @Query(value = """
         SELECT n.* FROM notifications n
         WHERE n.type = 'model_license_review'
-          AND n.payload->>'model' = :model
+          AND lower(n.payload->>'model') = lower(:model)
         """, nativeQuery = true)
     List<Notification> findModelLicenseReviews(@Param("model") String model);
 
@@ -97,7 +97,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     @Query(value = """
         SELECT n.* FROM notifications n
         WHERE n.type = 'team_model_license_review'
-          AND n.payload->>'model' = :model
+          AND lower(n.payload->>'model') = lower(:model)
           AND (n.payload->>'team_id')::int = :teamId
         """, nativeQuery = true)
     List<Notification> findTeamLicenseReviews(@Param("model") String model, @Param("teamId") Integer teamId);
