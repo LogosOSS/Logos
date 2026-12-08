@@ -1130,6 +1130,10 @@ vllm:kv_cache_usage_perc{model_name="m"} 0.5
 vllm:spec_decode_num_drafts_total{model_name="m"} 300
 vllm:spec_decode_num_draft_tokens_total{model_name="m"} 1000
 vllm:spec_decode_num_accepted_tokens_total{model_name="m"} 620
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="0"} 240
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="1"} 180
+vllm:spec_decode_num_accepted_tokens_per_pos_total{model_name="m",position="2"} 200
+vllm:spec_decode_num_accepted_tokens_per_pos_created{model_name="m",position="0"} 1796661400.8
 """
 
     class DummyClient:
@@ -1144,8 +1148,39 @@ vllm:spec_decode_num_accepted_tokens_total{model_name="m"} 620
     # Cumulative counters are exposed for token-weighted aggregation upstream.
     assert metrics["mtp_draft_tokens_total"] == pytest.approx(1000)
     assert metrics["mtp_accepted_tokens_total"] == pytest.approx(620)
+    # Per draft position: accepted at that position / number of drafts.
+    assert metrics["mtp_acceptance_rate_per_position"] == pytest.approx([0.8, 0.6, 2 / 3])
     # No prefix-cache counters in this scrape.
     assert metrics["prefix_cache_hit_rate"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_backend_metrics_sums_per_position_counters_across_engines() -> None:
+    """Data-parallel engines each report their own counters; a missing position counts as zero."""
+
+    class DummyResponse:
+        status_code = 200
+        text = """
+vllm:spec_decode_num_drafts_total{engine="0",model_name="m"} 100
+vllm:spec_decode_num_drafts_total{engine="1",model_name="m"} 100
+vllm:spec_decode_num_draft_tokens_total{engine="0",model_name="m"} 300
+vllm:spec_decode_num_draft_tokens_total{engine="1",model_name="m"} 300
+vllm:spec_decode_num_accepted_tokens_total{engine="0",model_name="m"} 90
+vllm:spec_decode_num_accepted_tokens_total{engine="1",model_name="m"} 70
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="0",model_name="m",position="0"} 90
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="1",model_name="m",position="0"} 60
+vllm:spec_decode_num_accepted_tokens_per_pos_total{engine="1",model_name="m",position="2"} 10
+"""
+
+    class DummyClient:
+        async def get(self, _url: str, timeout: float = 5.0):  # noqa: ARG002
+            return DummyResponse()
+
+    handle = VllmProcessHandle("lane-test", 19000, WorkerConfig())
+    handle._http = DummyClient()  # type: ignore[assignment]
+
+    metrics = await handle.get_backend_metrics()
+    assert metrics["mtp_acceptance_rate_per_position"] == pytest.approx([0.75, 0.0, 0.05])
 
 
 @pytest.mark.asyncio
@@ -1171,6 +1206,8 @@ vllm:spec_decode_num_accepted_tokens{model_name="m"} 90
     assert metrics["mtp_acceptance_rate"] == pytest.approx(0.45)
     assert metrics["mtp_draft_tokens_total"] == pytest.approx(200)
     assert metrics["mtp_accepted_tokens_total"] == pytest.approx(90)
+    # Without the drafts counter there is nothing to divide by.
+    assert metrics["mtp_acceptance_rate_per_position"] is None
 
 
 @pytest.mark.asyncio
@@ -1197,6 +1234,7 @@ vllm:gpu_prefix_cache_hits{model_name="m"} 10
     assert metrics["mtp_acceptance_rate"] is None
     assert metrics["mtp_draft_tokens_total"] is None
     assert metrics["mtp_accepted_tokens_total"] is None
+    assert metrics["mtp_acceptance_rate_per_position"] is None
     assert metrics["prefix_cache_hit_rate"] == pytest.approx(0.1)
 
 

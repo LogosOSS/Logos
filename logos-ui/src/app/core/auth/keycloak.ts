@@ -1,5 +1,6 @@
 import Keycloak from 'keycloak-js';
 import { InjectionToken } from '@angular/core';
+import { trimEndChar } from '../../shared/utils/text';
 
 export const KEYCLOAK = new InjectionToken<Keycloak>('KEYCLOAK');
 
@@ -26,14 +27,14 @@ export function splitIssuer(issuer: string): [string, string] {
   const i = issuer.indexOf(marker);
   if (i < 0) throw new Error(`Issuer is not in {url}/realms/{realm} form: ${issuer}`);
   const url = issuer.slice(0, i);
-  const realm = issuer.slice(i + marker.length).replace(/\/+$/, '');
+  const realm = trimEndChar(issuer.slice(i + marker.length), '/');
   if (!realm) throw new Error(`Issuer has no realm: ${issuer}`);
   return [url, realm];
 }
 
 /** Reconstructs the issuer URL from a configured keycloak-js instance. */
 export function keycloakIssuer(kc: Keycloak): string {
-  const url = (kc.authServerUrl ?? '').replace(/\/+$/, '');
+  const url = trimEndChar(kc.authServerUrl ?? '', '/');
   return `${url}/realms/${kc.realm}`;
 }
 

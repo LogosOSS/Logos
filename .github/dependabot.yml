@@ -70,10 +70,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "github-actions"
-    # The second entry is for the actions that the workflows share: they pin the actions that they use as well.
-    directories:
-      - "/"
-      - "/.github/actions/*"
+    directory: "/"
     patterns: ["*"]
     multi-ecosystem-group: weekly-dependencies
 
@@ -97,8 +94,9 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # These inputs share custom hash locks. The test workflow exports a lock
-  # patch when they change; commit it with the dependency versions before merging.
+  # These inputs share custom hash locks, which Dependabot does not update. The
+  # test workflow exports a lock patch when they change, and
+  # logos_dependabot-locks.yml commits it to the Dependabot branch.
   - package-ecosystem: "pip"
     directories:
       - "/logos-workernode"

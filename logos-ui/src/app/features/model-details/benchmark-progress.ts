@@ -84,7 +84,7 @@ export function benchmarkProgress(runs: readonly ModelProviderBenchmark[]) {
     const ticks = Array.from({ length: intervals + 1 }, (_, i) => i * step);
     const settings = comparisonSettings(reference);
     const fullDataset = benchmarkDatasetLabel(reference);
-    const frozen = /\s*·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
+    const frozen = /·\s*frozen (\d{4}-\d{2}-\d{2})$/i.exec(fullDataset);
     const name = frozen ? fullDataset.slice(0, frozen.index).trim() : fullDataset;
     const pilot = /^Qwen coding pilot\s*·\s*\d+ realistic coding conversations\s*·\s*(v\d+)$/i.exec(name);
     const dataset = pilot ? `Qwen coding pilot ${pilot[1]}` : name;

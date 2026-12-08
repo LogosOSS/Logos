@@ -33,23 +33,33 @@ type MessageBlock =
   | { kind: 'paragraph' | 'code'; text: string }
   | { kind: 'ul' | 'ol'; items: string[]; start: number };
 
+/** A code fence line: up to three spaces, then a run of three or more backticks or tildes. */
+function codeFence(line: string): { run: string; info: string } | null {
+  let start = 0;
+  while (start < 3 && line[start] === ' ') start++;
+  const marker = line[start];
+  if (marker !== '`' && marker !== '~') return null;
+  let end = start;
+  while (line[end] === marker) end++;
+  return end - start < 3 ? null : { run: line.slice(start, end), info: line.slice(end) };
+}
+
 /** Interpret block boundaries only. Templates interpolate all content as plain text. */
 function messageBlocks(text: string): MessageBlock[] {
   const blocks: MessageBlock[] = [];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-  const bullet = /^(?:([-+*])|(\d{1,9})[.)])\s+(.*)$/;
+  const bullet = /^(?:([-+*])|(\d{1,9})[.)])\s(.*)$/;
   let i = 0;
   while (i < lines.length) {
     const line = lines[i++];
     if (!line.trim()) continue;
-    const opening = fence.exec(line);
+    const opening = codeFence(line);
     if (opening) {
       const code: string[] = [];
       while (i < lines.length) {
         const content = lines[i++];
-        const end = fence.exec(content);
-        if (end && end[1][0] === opening[1][0] && end[1].length >= opening[1].length && !end[2].trim()) break;
+        const end = codeFence(content);
+        if (end && end.run[0] === opening.run[0] && end.run.length >= opening.run.length && !end.info.trim()) break;
         code.push(content);
       }
       blocks.push({ kind: 'code', text: code.join('\n') });
@@ -58,12 +68,12 @@ function messageBlocks(text: string): MessageBlock[] {
     const item = bullet.exec(line);
     if (item) {
       const kind = item[1] ? 'ul' : 'ol';
-      const items = [item[3]];
+      const items = [item[3].trimStart()];
       while (i < lines.length) {
         const next = bullet.exec(lines[i]);
         if (next && (next[1] ? 'ul' : 'ol') === kind) {
-          items.push(next[3]);
-        } else if (/^\s+\S/.test(lines[i]) && !fence.test(lines[i])) {
+          items.push(next[3].trimStart());
+        } else if (/^\s+\S/.test(lines[i]) && !codeFence(lines[i])) {
           items[items.length - 1] += '\n' + lines[i];
         } else break;
         i++;
@@ -72,7 +82,7 @@ function messageBlocks(text: string): MessageBlock[] {
       continue;
     }
     const paragraph = [line];
-    while (i < lines.length && lines[i].trim() && !fence.test(lines[i]) && !bullet.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !codeFence(lines[i]) && !bullet.test(lines[i])) {
       paragraph.push(lines[i++]);
     }
     blocks.push({ kind: 'paragraph', text: paragraph.join('\n') });

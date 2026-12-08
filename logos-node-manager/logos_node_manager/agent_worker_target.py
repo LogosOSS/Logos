@@ -11,6 +11,9 @@ WORKER_SERVICES = {"agent-worker", "logos-agent-gateway", "logos-agent-remote-ga
 
 
 class AgentWorkerTarget(CoreTarget):
+    # The worker pins its images by the digests of the ordered build, not by the tag, so the images kept under the
+    # rollback tag would not be the ones that start. A failed worker ends as failed and is deployed again from Logos.
+    can_roll_back = False
     no_rollback = "Fix the cause and redeploy the agent worker from Logos."
 
     def swap(self, deployment: Deployment) -> None:

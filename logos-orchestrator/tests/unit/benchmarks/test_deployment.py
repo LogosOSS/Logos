@@ -95,6 +95,19 @@ def test_multi_replica_worker_uses_ready_settings_only():
     ]
 
 
+def test_replica_reports_occupied_gpus_beside_its_configuration():
+    active = snapshot()["runtime"]["lanes"][0]
+    result = deployment_snapshot(
+        snapshot(
+            [{**active, "occupied_gpu_devices": " 1,2 "}, {**active, "lane_id": "lane-b", "occupied_gpu_devices": ""}]
+        ),
+        "test-model",
+        online=True,
+    )
+    assert [replica.get("occupied_gpu_devices") for replica in result["replicas"]] == ["1,2", None]
+    assert all("gpu_devices" not in replica["configuration"] for replica in result["replicas"])
+
+
 def test_sleeping_lane_reports_configured_settings_but_no_live_measurement():
     live = snapshot()
     live["runtime"]["lanes"][0].update(runtime_state="sleeping", sleep_state="sleeping")

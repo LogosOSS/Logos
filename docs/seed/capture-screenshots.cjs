@@ -697,6 +697,27 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-node-model-lane-report.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "llama-3.1-8b-instruct");
+      await p.getByRole("region", { name: "Running lanes" }).locator("details > summary").first().click();
+    },
+  },
+  {
+    file: "roles/logos-admin-node-model-field-help.png",
+    user: ADMIN,
+    full: true,
+    go: async (p, ids) => {
+      await nodeModel(p, ids, "llama-3.1-8b-instruct");
+      await button(p, "Edit configuration").click();
+      await p.getByRole("searchbox", { name: "Filter settings" }).fill("Speculative decoding");
+      await p.getByLabel(/Speculative decoding/).waitFor();
+      await p.addStyleTag({ content: ".savebar { position: static !important; }" });
+    },
+  },
+  {
     file: "roles/logos-admin-node-model-calibrate.png",
     user: ADMIN,
     full: true,
