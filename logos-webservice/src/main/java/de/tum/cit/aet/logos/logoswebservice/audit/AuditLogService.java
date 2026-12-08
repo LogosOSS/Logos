@@ -21,7 +21,7 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.User;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.UserRepository;
 
 /**
- * Append-only record of who changed which budget or logging/privacy setting.
+ * Append-only record of administrative changes and their actors.
  *
  * <p>The actor is the caller of the current HTTP request ({@code authContext}
  * request attribute), so a service does not have to be handed it and a new
@@ -70,10 +70,18 @@ public class AuditLogService {
                 changedTo.put(key, is);
             }
         }
-        if (changedTo.isEmpty()) {
-            return;
+        if (!changedTo.isEmpty()) {
+            insert(action, targetType, targetId, teamId, changedFrom, changedTo);
         }
+    }
 
+    /** Keep the alias name on both sides so a move remains readable after the alias is removed. */
+    public void recordAliasMove(int aliasId, Map<String, Object> before, Map<String, Object> after) {
+        insert("model.alias_moved", "model_alias", aliasId, null, before, after);
+    }
+
+    private void insert(String action, String targetType, Object targetId, Integer teamId,
+                        Map<String, Object> before, Map<String, Object> after) {
         Integer actorId = null;
         String actorRole = null;
         String actorName = null;
@@ -101,8 +109,8 @@ public class AuditLogService {
                 .addValue("targetType", targetType)
                 .addValue("targetId", targetId == null ? null : String.valueOf(targetId))
                 .addValue("teamId", teamId)
-                .addValue("before", json(changedFrom))
-                .addValue("after", json(changedTo)));
+                .addValue("before", json(before))
+                .addValue("after", json(after)));
         log.info("audit: {} {} {} by {}", action, targetType, targetId, actorName != null ? actorName : actorId);
     }
 
