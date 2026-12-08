@@ -98,7 +98,9 @@ def test_multi_replica_worker_uses_ready_settings_only():
 def test_replica_reports_occupied_gpus_beside_its_configuration():
     active = snapshot()["runtime"]["lanes"][0]
     result = deployment_snapshot(
-        snapshot([{**active, "occupied_gpu_devices": " 1,2 "}, {**active, "lane_id": "lane-b", "occupied_gpu_devices": ""}]),
+        snapshot(
+            [{**active, "occupied_gpu_devices": " 1,2 "}, {**active, "lane_id": "lane-b", "occupied_gpu_devices": ""}]
+        ),
         "test-model",
         online=True,
     )
