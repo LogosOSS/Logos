@@ -5,6 +5,8 @@ import hashlib
 import math
 from importlib.metadata import PackageNotFoundError, version
 
+from logos.benchmarks.coding_quality import comparison_issues as coding_quality_issues
+from logos.benchmarks.coding_quality import workload_checks
 from logos.benchmarks.configuration import ServingOverrides, canonical_kv_cache_dtype
 from logos.benchmarks.workloads import canonical
 
@@ -30,6 +32,8 @@ def context(current, snapshot, workload, previous):
         "worker_version": runtime.get("version_checksum") or runtime.get("service_version"),
         "profile": {"concurrency": 4, "transport": "streaming", "output_limits": "source_requests"},
     }
+    if checks := workload_checks(workload):
+        identity["coding_checks"] = checks
     # Device telemetry changes each heartbeat. Only identity/capacity belongs in a series.
     devices = identity["devices"]
     if isinstance(devices, (dict, list)):
@@ -68,6 +72,7 @@ def context(current, snapshot, workload, previous):
         "reference_id": state.get("reference_id"),
         "workload_id": workload["id"],
         "source_selection": source_selection,
+        **({"coding_checks": checks} if checks else {}),
         "workload": {key: workload[key] for key in ("id", "name", "request_count", "provenance")},
     }
 
@@ -146,6 +151,7 @@ def reusable_baseline(run, search, settings, current):
         and _positive(nightly.get("measurement_seconds"))
         and nightly.get("series_key") == search["series_key"]
         and config.get("workload", {}).get("id") == settings.workload_id
+        and config.get("workload", {}).get("coding_checks") == search.get("coding_checks")
         and run["sample_size"] == settings.samples
         and config.get("serving") == current
         and eligible(run, run)
@@ -218,7 +224,7 @@ def latency_issues(candidate, baseline):
     elif (before is not None and before > base_tail) or (after is not None and after > trial_tail):
         issues.append("Request latency percentiles are inconsistent")
     elif trial_tail > base_tail:
-        issues.append(f"p95 request latency increased from {base_tail:g} to {trial_tail:g} ms")
+        issues.append(_p95_increase(base_tail, trial_tail))
     return issues
 
 
@@ -263,6 +269,8 @@ def comparison_diagnostics(candidate, baseline, *, include_length_changes=False,
     ):
         issues.append("Per-request comparison data is missing or the request sets differ")
     else:
+        if not legacy:
+            issues.extend(coding_quality_issues(candidate, baseline, by_source, base_ids))
         finishes, native, empty_text = 0, 0, 0
         terminal_reasons = {"stop", "tool_calls"} if legacy else {"stop", "tool_calls", "function_call"}
         for request_number, original in enumerate(base_rows, start=1):
@@ -314,6 +322,18 @@ def comparison_diagnostics(candidate, baseline, *, include_length_changes=False,
     else:
         issues.extend(latency_issues(candidate, baseline))
     return issues, lengths if same_workload else 0, length_changes
+
+
+def borderline_p95(candidate, baseline):
+    """The 5% band admits diagnostic repeats only. Ordinary eligibility still rejects every p95 increase."""
+    before, after = p95_latency(baseline), p95_latency(candidate)
+    if before is None or after is None or not before < after <= 1.05 * before:
+        return False
+    return eligibility_issues(candidate, baseline) == [_p95_increase(before, after)]
+
+
+def _p95_increase(before, after):
+    return f"p95 request latency increased from {before:g} to {after:g} ms"
 
 
 def trial_eligible(candidate, baseline, *, frozen_workload):
@@ -380,6 +400,11 @@ def select_state(search, runs, report):
                 params = outcome["parameters"]
                 attempted[canonical(params)] = params
         state["attempted_parameters"] = list(attempted.values())[-128:]
+        state["refinements"] = {
+            key: value
+            for key, value in search.get("refinements", {}).items()
+            if canonical({key: value}) not in attempted
+        }
     state["iterations"] = state.get("iterations", 0) + 1
     state["guardrails"] = {"output_token_warning_ratio": [0.8, 1.2], "max_p95_latency_ratio": 1.0}
     return state

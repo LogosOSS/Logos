@@ -103,7 +103,8 @@ def measurement(identifier, median, baseline_id, parameters):
 
 
 @pytest.mark.parametrize(
-    "change", ["baseline_id", "series_key", "policy", "serving", "latency", "workload", "samples", "kind", "key"]
+    "change",
+    ["baseline_id", "series_key", "policy", "serving", "latency", "workload", "checks", "samples", "kind", "key"],
 )
 def test_reference_requires_the_actual_complete_matching_measurement(change):
     settings = baseline_settings({}, WORKLOAD)
@@ -124,6 +125,8 @@ def test_reference_requires_the_actual_complete_matching_measurement(change):
         run["metrics"].pop("request_latency_ms")
     elif change == "workload":
         config["workload"]["id"] = "b" * 64
+    elif change == "checks":
+        search["coding_checks"] = {"1": "cursor-page-v1"}
     elif change == "samples":
         run["sample_size"] = 2
     elif change == "kind":

@@ -44,7 +44,7 @@
 .performance-detail-section { @include panel.expandable; &[open] { @include panel.expanded; } }
 .performance-workspace { --performance-panel-padding: 24px; display: grid; gap: 24px; }
 .performance-nav {
-  display: flex; flex-wrap: wrap; gap: 8px;
+  display: flex; flex-wrap: wrap; gap: 12px;
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 8px 16px;
     border: 1px solid rgb(var(--color-typography-100) / .16); border-radius: 8px;
@@ -52,11 +52,12 @@
     font: inherit; font-weight: 500; cursor: pointer;
     transition: border-color 150ms, color 150ms, background-color 150ms;
     &:hover { border-color: rgb(var(--color-text-accent)); background: rgb(var(--color-surface-100)); }
-    &:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 2px; }
+    &:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: -2px; }
     &[aria-pressed="true"] {
       border-color: rgb(var(--color-primary-600));
       background: rgb(var(--color-primary-600));
       color: rgb(var(--color-background-0));
+      &:focus-visible { outline-color: currentColor; }
     }
   }
 }
@@ -68,9 +69,9 @@
 .deployment-overview__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .nightly-overview__workers {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
-  gap: 8px;
-  max-width: 37rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  gap: 12px;
+  max-width: 47rem;
 }
 .worker-disclosure {
   margin-top: 8px;
@@ -107,7 +108,7 @@
 .benchmark-recipe span { font-size: .875rem; color: rgb(var(--color-typography-500)); }
 .benchmark-recipe p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .benchmark-customize-button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; border: 1px solid rgb(var(--color-outline-300)); border-radius: 8px; background: transparent; color: rgb(var(--color-typography-100)); font: inherit; cursor: pointer; }
-.benchmark-customize-button:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px; }
+.benchmark-customize-button:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: -2px; }
 .performance-editor { --model-detail-font-size: 1rem; --model-detail-heading-size: 1.25rem; font-size: 1rem; line-height: 1.5; }
 .performance-editor h3 { font-size: 1.25rem; font-weight: 500; margin: 0; }
 .performance-editor .benchmark-settings-panel { margin-top: 24px; }

@@ -46,6 +46,7 @@ describe('Nightly benchmark management', () => {
     const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
     expect(details.querySelector('a')?.getAttribute('href')).toBe('/statistics?tab=maintenance');
     const disable = details.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    expect(disable.textContent.trim()).toBe('Disable automatic benchmarks');
     disable.click();
     await fixture.whenStable();
     const confirmation = document.querySelector('[role="dialog"][aria-label="Disable automatic benchmarks?"]')!;
@@ -65,19 +66,19 @@ describe('Nightly benchmark management', () => {
     fixture.detectChanges();
 
     const status: HTMLElement = fixture.nativeElement.querySelector('.nightly__status');
-    expect(status.textContent.trim()).toBe('Nightly disabled');
+    expect(status.textContent.trim()).toBe('Auto benchmarks disabled');
     expect(status.querySelector('.status-dot--gray')).not.toBeNull();
 
     worker.state.set({ ...ready, enabled: true, status: 'scheduled' });
     fixture.detectChanges();
-    expect(status.textContent.trim()).toBe('Nightly enabled');
+    expect(status.textContent.trim()).toBe('Auto benchmarks enabled');
     expect(status.querySelector('.status-dot--gray, .status-dot--warn')).toBeNull();
 
     const details: HTMLElement = fixture.nativeElement.querySelector('section.nightly');
     for (const [phase, label] of [['preparing', 'Preparing benchmark lane'], ['running', 'Benchmark in progress']]) {
       worker.state.set({ ...ready, enabled: true, status: phase, recovery_required: true });
       fixture.detectChanges();
-      expect(status.textContent.trim()).toBe('Nightly enabled');
+      expect(status.textContent.trim()).toBe('Auto benchmarks enabled');
       expect(status.querySelector('.status-dot--warn')).toBeNull();
       expect(details.querySelector('[role="alert"]')).toBeNull();
       expect(details.querySelector('[role="status"]')?.textContent).toContain(label);
@@ -85,7 +86,7 @@ describe('Nightly benchmark management', () => {
 
     worker.state.set({ ...ready, enabled: true, status: 'recovery_required', recovery_required: true });
     fixture.detectChanges();
-    expect(status.textContent).toMatch(/Nightly enabled\s*· Recovery pending/);
+    expect(status.textContent).toMatch(/Auto benchmarks enabled\s*· Recovery pending/);
     expect(status.querySelector('.status-dot--warn')).not.toBeNull();
     expect(details.querySelector('[role="alert"]')?.textContent).toContain('Worker recovery is pending');
   });
@@ -411,8 +412,8 @@ describe('Nightly worker selection', () => {
     const overview: HTMLElement = fixture.nativeElement.querySelector('.nightly-overview');
     const tiles = Array.from(overview.querySelectorAll<HTMLButtonElement>('app-nightly-benchmarks button'));
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).toContain('Nightly enabled');
-    expect(tiles[1].textContent).toContain('Nightly disabled');
+    expect(tiles[0].textContent).toContain('Auto benchmarks enabled');
+    expect(tiles[1].textContent).toContain('Auto benchmarks disabled');
     expect(tiles[2].textContent).toContain('Offline');
     expect(tiles[0].getAttribute('aria-pressed')).toBe('true');
     const schedule = () => overview.querySelector<HTMLDetailsElement>('details.worker-disclosure')!;

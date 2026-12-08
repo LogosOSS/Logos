@@ -5,7 +5,7 @@ title: Nightly Benchmarks
 # Nightly Benchmarks
 
 Logos admins manage each model/worker pair under **Model Details → Performance → Overview → Workers**.
-Each worker shows its connection and nightly rotation status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
+Each worker shows its connection and automatic benchmark status. Select a worker, then open **Edit schedule** to see its workload and maintenance window.
 The scheduler measures the worker's current settings first and uses each result to select a trial.
 
 Schedules are off by default and persist in PostgreSQL. The nightly plan is independent
@@ -17,7 +17,7 @@ restores the worker before it returns to production.
 See the [illustrated admin walkthrough](../roles/logos-admin.md#nightly-benchmarks)
 for screenshots of the schedule controls.
 
-![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
+![Automatic benchmarks enabled in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
 1. Sign in as a Logos Admin and open **Models**.
 2. Open the model's **Model Details → Performance** tab.
@@ -31,7 +31,7 @@ Open **Statistics → Maintenance** to change the daily window for all automatic
 Use **Typical hourly request load** to choose a time of low demand. Select the start and end in the displayed time zone, then **Save window**.
 The end must be on the same day and more than 10 minutes after the start.
 The new times apply at the next scheduler check, including the end-of-window rule for an active benchmark. Changing the window can admit a previously tested pair again that day within its existing daily quota slot.
-To remove one pair from rotation, select **Disable nightly runs** under **Edit schedule**, then confirm **Disable**.
+To remove one pair from rotation, select **Disable automatic benchmarks** under **Edit schedule**, then confirm **Disable**.
 Activation requires
 an updated, connected worker. Run admission also checks the lane and the other
 available workers.
@@ -148,6 +148,8 @@ Logos automatically makes these variants available to the scheduler based on the
 
 The scheduler calculates numerical options around the best measured configuration.
 It tests in an untried direction or reduces the step within a measured interval.
+If a faster trial changes one numeric batching limit and narrowly misses the p95 check, Logos records the midpoint.
+If the worker supports that midpoint and has no eligible candidate, Logos can test it in a later trial.
 If the scheduler has multiple options, then it asks `Qwen/Qwen2.5-Coder-14B-Instruct-AWQ` to return one candidate ID through the Logos gateway.
 The scheduler sends the candidate settings, aggregate measurements, GPU limits, and time left.
 The model must be ready on a separate worker and available to the managed Logos agent key.
@@ -205,9 +207,7 @@ They do not contain response text.
 
 ## Deployment-Specific Request Sources
 
-Dev can retain its manually selected, fixed 10-request pilot workload.
-Leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty on Dev.
-To select the pilot workload after a change of the corpus, run `docker exec logos-orchestrator python -m logos.benchmarks.dev_nightly_pilot` on the Dev core host.
+To use a saved pilot dataset on Dev, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty and select the dataset in **Edit schedule**.
 
 For Prod, set `LOGOS_NIGHTLY_REQUEST_USERNAME` to the exact username of the intended source user.
 Use the username from the Prod user record. Do not use a display name or a user ID from Dev.
@@ -261,13 +261,19 @@ The search state and reference persist across application restarts.
 For a saved workload, Logos matches each trial request to its baseline request. Every request must succeed with the expected finish reason.
 A text response with zero output tokens fails the completion check if its baseline produced text.
 A difference in output length of more than 20% raises a warning for that request. The warning alone does not exclude the trial.
-These checks do not score answer correctness.
+Workloads with functional coding checks also compare the results of each test case.
+A trial must preserve every case that the baseline passes. Both runs must record all expected cases.
 
 Logos measures end-to-end response time from the start of each request to its completion.
 The median must decrease. The p95 must stay at or below the p95 of the trial’s baseline.
 Equal medians, a higher p95, or missing latency measurements do not qualify. Output tokens per second describe throughput separately.
 Among eligible trials, Logos prefers the lowest median response time. A new search starts when the selection policy changes.
 Existing runs keep their original decision.
+
+If only the p95 check fails by up to 5%, Logos can repeat the baseline and the candidate on the same frozen workload.
+The pair uses 2 available trial slots. The scheduler reserves time to restore the worker.
+Open the original trial and read **Latency recheck** to compare both repeats and the difference between the baseline measurements.
+The diagnostic result belongs to that trial. Only an eligible trial and its separate confirmation can change live settings.
 
 With a saved request dataset and 1 existing serving replica, Logos repeats the selected trial before automatic adoption.
 Both the trial and its confirmation must pass the completion and latency checks against the same baseline.
@@ -295,7 +301,8 @@ The collapsed timeline shows the six most recent runs when available.
 A blue ring marks a benchmark with the same settings as the active worker.
 Select **Show all** to open the full timeline at the newest run. Scroll left to see earlier runs.
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
-The timeline separates workloads and test settings. Measurements can span worker releases.
+Each saved workload has one timeline. Measurements can span worker releases.
+Select the info icon at a dashed line to see which settings changed since the previous run.
 Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
 **Currently deployed** shows the worker's latest runtime report for the selected model.
 Check the worker state and the time of its report.
@@ -314,13 +321,12 @@ Open **Warnings and exclusions** to see a length warning or the reason Logos exc
 A completed eligible winner is saved before the next trial starts.
 Recovery can apply this saved winner if a later trial is interrupted. Disabling the schedule cancels pending adoption.
 These measurements do not establish statistical significance.
-The Dev coding pilot uses 50 stored synthetic coding conversations with natural output lengths.
+Version 3 of the Dev coding pilot uses 50 stored synthetic coding conversations with natural output lengths.
 Ten scenarios contain code, schemas, incident logs and specific change requests.
 They cover leases, permissions, caching, pagination, streaming, billing, webhooks, uploads, recovery and dependency scheduling.
 Forty requests contain an earlier analysis and a follow-up question. Ten requests start a conversation.
 The inputs contain approximately 1,070–1,296 Qwen tokens per request, including the chat template.
 These counts use the model tokenizer. Deployed counts can differ with another template.
-The corpus is `logos-orchestrator/src/logos/benchmarks/dev_coding_workload.json`.
 Each replay uses the same inputs, seeds and concurrent request count.
 Requests use temperature `0.2` and repetition penalty `1.05`. They contain no `ignore_eos` or explicit output limit.
 The model can end each answer naturally. Logos does not force a fixed output length.
@@ -328,19 +334,28 @@ The corpus contains no copied production requests.
 This pilot does not reproduce the full production request distribution or guarantee a standard deviation below 2%.
 Use repeated measurements and a separate evaluation dataset before drawing performance conclusions.
 
+Version 4 adds 2 SQLite tasks and checks the answers against 6 test cases after the timed replay.
+The cases check cursor pagination and the order of resumed upload parts on isolated test data.
+If the version 4 snapshot is saved, select it in **Edit schedule** and choose **Apply dataset** to start its comparison series.
+
 ## Completion Notifications
 
 Logos records the measurements during each model block. A reused baseline keeps its original measurement ID.
 The timeline and the completion count include each successful measurement once.
 It emits no completion event while another round can start.
 After the final configuration check, Logos stores the final state and completion event in one transaction.
-The event includes the outcome, completed round count, total successful configuration count, reference and winner IDs.
+The event records the session outcome, completed round count and total successful measurements.
 Logos retries failed notification delivery, including outside the maintenance window.
 A stable event key prevents duplicate notifications after a retry or application restart.
 When a changed window runs again on the same day, that run has its own completion notification and round counts.
 Logos Admins receive a notification with the nightly outcome.
 The inbox summarizes the outcome in up to three lines. Select the notification to open the full report and mark it as read.
+The session count includes baselines, trials and confirmation runs.
+The report identifies the selected measurement and separately states whether the worker adopted new settings.
+If the report selects the round baseline, it shows the median and p95 of that baseline once.
+For latency-based selection, the report includes the number of measured trials in that round when available.
 Select **View benchmark** with its number to open the measurement in **Model Details → Performance**.
+From a baseline, select a trial under **Variants compared with this baseline** to see its settings and eligibility.
 The page selects its dataset and shows the result, baseline, percentage change and changed parameters.
 This link remains available after the notification is read.
 If the measurement is deleted, then the page identifies the unavailable benchmark.

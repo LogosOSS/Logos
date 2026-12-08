@@ -178,7 +178,7 @@ describe('NotificationBell', () => {
     const reason = 'A request was still running when the maintenance window ended.';
     service.list.mockResolvedValue({ content: [{
       ...item(9, true), type: 'benchmark_result_ready', title: originalTitle,
-      body: 'Status: interrupted_recovered.\n' + reason,
+      body: 'Status: interrupted_recovered.\n' + reason + '\nBenchmark #115. Median 52916 → 64876 ms, p95 1000 → 1001 ms (baseline → result).',
       payload: { status: 'interrupted_recovered', provider_name: 'Worker A', model_id: 1, benchmark_id: 115 },
     }], last: true });
     await bell.toggle();
@@ -193,7 +193,8 @@ describe('NotificationBell', () => {
     const heading = dialog.querySelector('h2')!;
     expect(heading.textContent).toBe(originalTitle);
     expect(dialog.getAttribute('aria-label')).toBe(originalTitle);
-    expect(dialog.querySelector('.detail__body')?.textContent).toBe('Benchmark interrupted; worker configuration recovered.\n' + reason);
+    expect(dialog.querySelector('.detail__body')?.textContent).toBe('Benchmark interrupted; worker configuration recovered.\n' + reason
+      + '\nBenchmark #115. Median 52.9 s → 64.9 s, p95 1 s → 1.001 s (baseline → result).');
     expect(dialog.querySelector('a')?.getAttribute('href')).toBe('/models/1/details?tab=performance&benchmark=115');
     // The overlay lives outside the bell. Reading its body must leave the inbox open.
     heading.click();
@@ -207,6 +208,25 @@ describe('NotificationBell', () => {
     await fixture.whenStable();
     expect(bell.open()).toBe(false);
     expect(document.activeElement).toBe(fixture.nativeElement.querySelector('.bell'));
+  });
+
+  it('shows the linked round baseline and session counts in a stored benchmark notification', async () => {
+    service.list.mockResolvedValue({ content: [{ ...item(9, true), type: 'benchmark_result_ready',
+      body: 'Test worker · 9 successful configurations\nBenchmark completed.\nProduction settings restored.\n'
+        + 'Benchmark #62. Median 38647.7 → 38647.7 ms, p95 56482.6 → 56482.6 ms (baseline → result). No parameter changes.',
+      payload: { model_id: 1, benchmark_id: 62, baseline_id: 62, selection_policy: 'end_to_end_latency_v1', rounds: 2,
+        successful_configurations: 9, status: 'completed', production_adoption: null },
+    }], last: true });
+    await bell.toggle();
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('.item__read').click();
+    await fixture.whenStable();
+    const dialog = document.querySelector<HTMLElement>('[role=dialog][aria-modal=true]')!;
+    const report = dialog.querySelector('.detail__body')?.textContent;
+    expect(report).toContain('9 successful measurements across 2 rounds');
+    expect(report).toContain('No new settings adopted.');
+    expect(report).toContain('Round baseline #62. Median 38.6 s, p95 56.5 s. No qualifying trial was recorded in this round.');
+    expect(dialog.querySelector('a')?.getAttribute('href')).toBe('/models/1/details?tab=performance&benchmark=62');
   });
 
   it('keeps the complete message after the card leaves Unread and restores focus to that filter', async () => {

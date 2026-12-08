@@ -335,11 +335,12 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-Under **Workers**, select the worker for this model. Each option shows the connection and nightly rotation status.
+Under **Workers**, select the worker for this model. Each option shows the connection and automatic benchmark status.
 This selection changes **Currently deployed** and **Timeline** together.
 Logos gives priority to an online worker with saved measurements.
 The **Timeline** initially shows the six most recent completed runs for the selected worker and workload.
-Read the runs from left to right in completion order.
+Read the runs from left to right in completion order. Each saved dataset has one timeline.
+A dashed line marks a change in the recorded measurement conditions.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
 A blue ring marks a benchmark with the same settings as the active worker.
 Select **Matches active settings** to find it in a long timeline.
@@ -351,12 +352,25 @@ Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
+For a workload with coding checks, the trial must pass each test case that the baseline passed.
+Open a faster trial that narrowly missed the p95 limit. If Logos repeated it, read **Latency recheck**.
+Compare the two baseline measurements and the repeated candidate. The original adoption decision remains visible above the recheck.
+
+![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
+
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
 
-![Worker selection, nightly rotation status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+![Worker selection, automatic benchmark status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+
+Select the info icon above a dashed line to compare the two adjacent runs.
+The table shows which settings caused the marker and the value from each run.
+**Other run settings** lists additional differences between the same two runs.
+If a run did not record a setting, its value is unknown.
+
+![Timeline settings for two adjacent runs, including a newly recorded KV cache data type](../static/img/roles/logos-admin-timeline-settings.png)
 
 Read **Currently deployed** below **Workers** in **Performance → Overview**.
 Check which worker reported the state and when it sent its runtime report.
@@ -379,6 +393,8 @@ Open a row under **Running lanes** to compare the live values with the saved con
 Select **View performance** to return to the same worker's overview and timeline.
 
 Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+**Best measured result** and **Best passing result** show median response time and output tokens per second.
+The first value is the one Logos used to select the run.
 Select a run in **Timeline** to compare its parameters with the round baseline.
 Expand **Warnings and exclusions** to see warnings and failed checks for each run.
 Open **Answer length changes** to see the token counts for each answer with a length warning.
@@ -407,7 +423,7 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ### Nightly Benchmarks
 
-The **Performance** tab provides nightly benchmarks for each model/worker pair.
+The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
@@ -420,23 +436,24 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 4. Check the time window and **Request workload**. Apply any dataset change.
 5. Select **Enable automatic benchmarks**. If the button is unavailable, then read the message.
 
-![Nightly schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
+![Automatic benchmark schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
 
-The worker then shows **Nightly enabled**.
+The worker then shows **Auto benchmarks enabled**.
 The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
-Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
+In each maintenance window, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 
 **Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
 If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+
+![Changed dataset source ready to apply](../static/img/roles/logos-admin-nightly-workload.png)
+
 To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
 This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
 
-![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
-
 The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
-Each night measures production settings and searches around the previous winner.
+In each window, Logos measures the production settings and tests changes to the previous winner.
 Eligible improvements over the current baseline apply automatically after the worker confirms its configuration and model readiness.
 The scheduler tests each worker’s selected models in sequence.
 Rounds for the same model can share the measured baseline within the window.
@@ -450,18 +467,29 @@ Each sortable column cycles through the initial order, ascending order and desce
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
 
-Open the notification to see the recorded measurements and any recovery details.
+Open the notification to read the session outcome and any recovery details.
 
 ![Full text of a nightly benchmark notification](../static/img/roles/logos-admin-benchmark-notification-details.png)
 
+A completed session can contain several rounds. The notification counts successful measurements across all these rounds.
+If the report selects a round baseline, it shows its median and p95 once.
+Check the adoption message to see whether the worker applied any new settings.
+
+![Completed session with a round baseline and its median and p95 response times](../static/img/roles/logos-admin-benchmark-baseline-notification.png)
+
 A direct benchmark link opens the measurement dialog. It shows the selected benchmark when new results arrive.
 If the measurement is deleted, then the dialog shows that the benchmark is unavailable.
+From a baseline, select a trial under **Variants compared with this baseline** to see which parameters changed.
+
+![Baseline settings and links to the measured variants](../static/img/roles/logos-admin-benchmark-baseline-variants.png)
+
+The trial shows its measured response times and any recorded reasons for exclusion.
 Close the dialog to return to the same worker and timeline position.
 
 ![Benchmark dialog with its result and changed parameters](../static/img/roles/logos-admin-benchmark-linked-result.png)
 
 
-![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
+![Automatic benchmarks enabled in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
 Open **Edit schedule** for the selected worker to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
@@ -476,19 +504,19 @@ The dataset controls are unavailable because the deployment setting controls thi
 The worker shows a selection error if too few requests qualify.
 See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
-![Nightly selection of recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
+![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
 To remove the pair from the nightly rotation:
 
 1. Under **Workers**, select a worker and open **Edit schedule**.
-2. Select **Disable nightly runs**.
+2. Select **Disable automatic benchmarks**.
 3. Read the dialog and select **Disable**.
-4. Check that the selected worker shows **Nightly disabled**.
+4. Check that the selected worker shows **Auto benchmarks disabled**.
 
 Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.
 
-![Confirmation dialog to disable nightly benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
+![Confirmation dialog to disable automatic benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
 
 ## Providers
 

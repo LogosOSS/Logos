@@ -667,7 +667,7 @@ describe('NodeModel', () => {
         benchmark: { best_eligible: best, best_observed: best, current: { kv_cache_memory_bytes: '4G' }, eligible_for_comparison: true },
       })]));
       const root = await create();
-      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('0.9 → 0.8 s median, benchmark #8');
+      expect(root.querySelector('.banner--rec-view')!.textContent).toContain('900 ms → 800 ms median, benchmark #8');
     });
 
     it('names the throughput when no run was compared, and leaves out the link for a model outside the catalog', async () => {
