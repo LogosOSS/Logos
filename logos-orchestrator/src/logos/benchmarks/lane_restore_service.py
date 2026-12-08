@@ -1,21 +1,19 @@
 """Puts locked lanes back that a calibration stopped, beside normal operation.
 
 Only a lane an operator locked, or a lane of a locked worker, is journaled and
-loaded again; every other lane stays off. It is retried without limit. A lane
-that does not return is reported to the admins once and stays listed.
+loaded again once the worker is free; every other lane stays off. A lane that
+does not come back is retried without limit, until an operator unloads it.
 """
 
 import asyncio
 import logging
-from datetime import UTC, datetime
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from logos.benchmarks import lane_displacements as journal
 from logos.benchmarks import nightly_store
 from logos.benchmarks.lane_restorer import LaneRestorer
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.capacity.lane_restore import observed_lanes
-from logos.notifications import emit_notification, resolve_notification
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +21,6 @@ RETRY_DELAY_S = 120.0
 MAX_LOCKED_DELAY_S = 900.0
 # Doubling past this changes nothing: the delay is capped long before.
 _MAX_BACKOFF_EXPONENT = 16
-NOTIFICATION_TYPE = "lane_restore_failed"
 _SERVING = {"loaded", "running", "sleeping"}
 # A lane in these states is on its way or waiting for the planner.
 _WAITING = {"starting", "cold"}
@@ -31,32 +28,23 @@ _WAITING = {"starting", "cold"}
 
 # Lanes the worker is waking or putting to sleep are journaled with the state
 # the transition ends in: calibration waits for it and then removes the lane.
-_SETTLING_SLEEP = {"waking": False, "falling_asleep": True}
+_SETTLING_SLEEP = {"waking": False, "draining": True, "falling_asleep": True}
 
 
-class _Dismissed(Exception):
-    """An operator dismissed the lane: no later command may go out for it."""
+class _Unloaded(Exception):
+    """An operator unloaded the lane: no later command may go out for it."""
 
 
 class LaneRestoreService:
-    def __init__(
-        self,
-        registry,
-        planner,
-        *,
-        notify: Callable[..., Awaitable[bool]] = emit_notification,
-        resolve: Callable[[str], Awaitable[bool]] = resolve_notification,
-    ):
+    def __init__(self, registry, planner):
         self.registry = registry
         self.planner = planner
-        self.notify = notify
-        self.resolve = resolve
         self._tasks: dict[int, asyncio.Task] = {}
         # GPUs of the locked lanes still to come back, by worker and lane.
         self._reserved: dict[int, dict[str, set[int]]] = {}
-        # Lanes an operator dismissed. A restore step that already holds the
+        # Lanes an operator unloaded. A restore step that already holds the
         # lane's row stops at its next dispatch; a new journal entry clears it.
-        self._dismissed: set[tuple[int, str]] = set()
+        self._unloaded: set[tuple[int, str]] = set()
 
     # ------------------------------------------------------------------
     # Journal
@@ -72,7 +60,7 @@ class LaneRestoreService:
             if entry["lane_config"].get("vllm", True) and self._locked_lane(provider_id, lane_id)
         }
         journal.record(provider_id, entries, reason)
-        self._dismissed.difference_update((provider_id, lane_id) for lane_id in entries)
+        self._unloaded.difference_update((provider_id, lane_id) for lane_id in entries)
         self._reserve(provider_id, entries)
         return len(entries)
 
@@ -89,19 +77,17 @@ class LaneRestoreService:
             "sleep_state": "sleeping" if asleep else "awake",
         }
 
-    async def forget(self, provider_id: int, lane_id: str | None = None) -> None:
+    def forget(self, provider_id: int, lane_id: str | None = None) -> None:
         """An operator unloads the lane on purpose: it is not put back.
 
         A restore step that already holds the lane's row stops at its next dispatch.
-        The unload is not held up by an inbox that cannot be reached.
         """
-        rows = await asyncio.to_thread(journal.rows, provider_id)
-        rows = [row for row in rows if lane_id is None or row["lane_id"] == lane_id]
-        self._dismissed.update((provider_id, row["lane_id"]) for row in rows)
-        if lane_id is not None:
-            self._dismissed.add((provider_id, lane_id))
-        await self._resolve_notifications(rows)
-        await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        if lane_id is None:
+            fenced = [row["lane_id"] for row in journal.rows() if row["provider_id"] == provider_id]
+        else:
+            fenced = [lane_id]
+        self._unloaded.update((provider_id, lane) for lane in fenced)
+        journal.forget(provider_id, lane_id)
         self._release(provider_id, lane_id)
 
     def reserved_gpus(self) -> dict[int, set[int]]:
@@ -127,78 +113,10 @@ class LaneRestoreService:
                 self._restore_worker(provider_id), name=f"lane-restore-{provider_id}"
             )
 
-    async def retry(self, provider_id: int, lane_id: str) -> bool:
-        return await asyncio.to_thread(journal.retry, provider_id, lane_id)
-
-    async def dismiss(self, provider_id: int, lane_id: str) -> int:
-        """An operator does not want the lane back; returns the entries gone.
-
-        A lane the worker lacks also leaves its locks' restore records.
-        """
-        # Before any await: every command dispatched from now on is stopped.
-        self._dismissed.add((provider_id, lane_id))
-        try:
-            row = await asyncio.to_thread(journal.get, provider_id, lane_id)
-            if row is None:
-                self._dismissed.discard((provider_id, lane_id))
-                return 0
-            if lane_id not in self._present(provider_id):
-                # The journal entry goes below, once, after this write.
-                await self.planner.forget_restored_lane(provider_id, lane_id, drop_journal=False)
-            if not await self._resolve_notifications([row]):
-                raise RuntimeError("The failure notification could not be resolved; try again")
-            removed = await asyncio.to_thread(journal.forget, provider_id, lane_id)
-        except BaseException:
-            self._dismissed.discard((provider_id, lane_id))
-            raise
-        self._release(provider_id, lane_id)
-        return removed
-
     async def _complete(self, provider_id: int, lane_id: str) -> None:
-        """The lane is back as recorded: its alert is resolved, then the journal entry goes.
-
-        When the alert cannot be resolved the entry stays, and the next pass completes it again.
-        """
-        row = await asyncio.to_thread(journal.get, provider_id, lane_id)
-        if row is not None:
-            if not await self._resolve_notifications([row]):
-                return
-            await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        """The lane is back as recorded: only the journal entry goes."""
+        await asyncio.to_thread(journal.forget, provider_id, lane_id)
         self._release(provider_id, lane_id)
-
-    async def _resolve_notifications(self, rows: list[dict]) -> bool:
-        """Mark the failure alerts of these entries read for every admin; False if one could not be."""
-        done = True
-        for row in rows:
-            if row["attempts"] < 1:
-                continue  # never reported
-            if not await self.resolve(self._event_key(row)):
-                done = False
-        return done
-
-    @staticmethod
-    def _event_key(row: dict) -> str:
-        return f"lane-restore-failed:{row['provider_id']}:{row['lane_id']}:{row['displaced_at'].isoformat()}"
-
-    async def status(self) -> list[dict[str, Any]]:
-        """The lanes still to come back, for the maintenance panel."""
-        rows = await asyncio.to_thread(journal.rows)
-        return [
-            {
-                "provider_id": row["provider_id"],
-                "provider_name": row.get("provider_name"),
-                "lane_id": row["lane_id"],
-                "model_name": row["model_name"],
-                "gpu_devices": (row["lane_config"] or {}).get("gpu_devices") or "",
-                "reason": row["reason"],
-                "sleeping": bool(row["sleeping"]),
-                "attempts": row["attempts"],
-                "last_error": row.get("last_error"),
-                "since": row["displaced_at"],
-                "age_s": int(float(row.get("age_s") or 0)),
-            }
-            for row in rows
-        ]
 
     async def _restore_worker(self, provider_id: int) -> None:
         try:
@@ -206,8 +124,10 @@ class LaneRestoreService:
             if not self._worker_ready(provider_id):
                 return
             # Sleepers first, each asleep before an awake lane takes its GPUs.
+            # An awake lane waits while a sleeper on its GPUs is still to come back.
+            blocked: set[int] = set()
             for row in sorted(rows, key=lambda item: not item["sleeping"]):
-                # Fresh: an operator may have dismissed or retried it meanwhile.
+                # Fresh: an operator may have unloaded it meanwhile.
                 current = await asyncio.to_thread(journal.get, provider_id, row["lane_id"])
                 if current is None:
                     continue
@@ -215,8 +135,12 @@ class LaneRestoreService:
                     # The lock was released meanwhile: nobody wants it back automatically.
                     await self._complete(provider_id, current["lane_id"])
                     continue
-                await self._notify_if_due(current)
+                gpus = self._gpus(provider_id, current["lane_config"])
+                if not current["sleeping"] and blocked & gpus:
+                    continue
                 await self._restore_lane(provider_id, current, self._present(provider_id).get(current["lane_id"]))
+                if current["sleeping"] and await asyncio.to_thread(journal.get, provider_id, current["lane_id"]):
+                    blocked |= gpus
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -234,7 +158,7 @@ class LaneRestoreService:
 
     async def _restore_lane(self, provider_id: int, row: dict, lane: dict | None) -> None:
         lane_id, config = row["lane_id"], row["lane_config"]
-        if (provider_id, lane_id) in self._dismissed:
+        if (provider_id, lane_id) in self._unloaded:
             return
         if lane is not None:
             if lane.get("transition") is not None or lane.get("runtime_state") in _WAITING:
@@ -258,7 +182,7 @@ class LaneRestoreService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - every failure is journaled and retried or reported
-            if (provider_id, lane_id) not in self._dismissed:
+            if (provider_id, lane_id) not in self._unloaded:
                 await self._record_failure(provider_id, row, exc)
             return
         await self._complete(provider_id, lane_id)
@@ -277,17 +201,17 @@ class LaneRestoreService:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - journaled and retried or reported
-            if (provider_id, row["lane_id"]) not in self._dismissed:
+            if (provider_id, row["lane_id"]) not in self._unloaded:
                 await self._record_failure(provider_id, row, exc)
             return
         await self._complete(provider_id, row["lane_id"])
 
     def _restorer(self, provider_id: int, lane_id: str) -> LaneRestorer:
-        """A restorer whose commands stop once the lane is dismissed."""
+        """A restorer whose commands stop once the lane is unloaded."""
 
         def guard() -> None:
-            if (provider_id, lane_id) in self._dismissed:
-                raise _Dismissed(f"lane {lane_id} was dismissed")
+            if (provider_id, lane_id) in self._unloaded:
+                raise _Unloaded(f"lane {lane_id} was unloaded")
 
         return LaneRestorer(self.registry, before_dispatch=guard)
 
@@ -299,43 +223,8 @@ class LaneRestoreService:
         logger.warning(
             "Restoring lane %s on provider=%s failed (attempt %d): %s", row["lane_id"], provider_id, attempts, error
         )
-        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], error, delay)
-        row.update(attempts=attempts, last_error=error)
-        await self._notify_if_due(row)
-
-    # ------------------------------------------------------------------
-    # Notification
-    # ------------------------------------------------------------------
-
-    async def _notify_if_due(self, row: dict) -> None:
-        """Tell the admins once; tried again until the inbox takes it."""
-        if row.get("notified_at") is not None or row["attempts"] < 1:
-            return
-        worker = (
-            row.get("provider_name") or self.planner._facade.get_provider_name(row["provider_id"]) or row["provider_id"]
-        )
-        title = f"Lane {row['lane_id']} did not come back on {worker}"
-        body = (
-            f"{row['model_name']} was stopped by a {row['reason']} run and could not be loaded again; "
-            f"it is locked, so Logos keeps trying. {(row.get('last_error') or '')[:200]}"
-        ).strip()
-        payload = {
-            "provider_id": row["provider_id"],
-            "provider_name": worker,
-            "lane_id": row["lane_id"],
-            "model_name": row["model_name"],
-            "gpu_devices": (row["lane_config"] or {}).get("gpu_devices") or "",
-            "reason": row["reason"],
-            "attempts": row["attempts"],
-            "last_error": row.get("last_error"),
-        }
-        key = self._event_key(row)
-        delivered = await self.notify(
-            NOTIFICATION_TYPE, title, body, payload, [{"kind": "role", "role": "logos_admin"}], event_key=key
-        )
-        if delivered:
-            await asyncio.to_thread(journal.mark_notified, row["provider_id"], row["lane_id"])
-            row["notified_at"] = datetime.now(UTC)
+        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], delay)
+        row.update(attempts=attempts)
 
     # ------------------------------------------------------------------
     # Helpers

@@ -32,14 +32,13 @@ def record(provider_id: int, lanes: dict[str, dict], reason: str) -> None:
 
 
 def rows(provider_id: int | None = None) -> list[dict]:
-    """Journaled lanes with their age by the database clock."""
+    """Journaled lanes, with whether their next attempt is due by the database clock."""
     with DBManager() as db:
         result = db.session.execute(
             text(
-                "SELECT d.*, p.name AS provider_name, "
-                "EXTRACT(EPOCH FROM now() - d.displaced_at) AS age_s, "
+                "SELECT d.*, "
                 "COALESCE(d.next_attempt_at <= now(), true) AS due "
-                "FROM lane_displacements d LEFT JOIN providers p ON p.id = d.provider_id "
+                "FROM lane_displacements d "
                 "WHERE (CAST(:pid AS integer) IS NULL OR d.provider_id = :pid) "
                 "ORDER BY d.provider_id, d.displaced_at, d.lane_id"
             ),
@@ -78,43 +77,19 @@ def forget(provider_id: int, lane_id: str | None = None) -> int:
         return result.rowcount
 
 
-def mark_failed(provider_id: int, lane_id: str, error: str, delay_s: float) -> None:
+def mark_failed(provider_id: int, lane_id: str, delay_s: float) -> None:
     """Count a failed attempt; the next is due after ``delay_s``."""
     with DBManager() as db:
         db.session.execute(
             text(
-                "UPDATE lane_displacements SET attempts = attempts + 1, last_error = :error, "
+                "UPDATE lane_displacements SET attempts = attempts + 1, "
                 "next_attempt_at = now() + make_interval(secs => :delay) "
                 "WHERE provider_id = :pid AND lane_id = :lane"
             ),
             {
                 "pid": provider_id,
                 "lane": lane_id,
-                "error": error[:1000],
                 "delay": float(delay_s),
             },
         )
         db.session.commit()
-
-
-def mark_notified(provider_id: int, lane_id: str) -> None:
-    with DBManager() as db:
-        db.session.execute(
-            text("UPDATE lane_displacements SET notified_at = now() WHERE provider_id = :pid AND lane_id = :lane"),
-            {"pid": provider_id, "lane": lane_id},
-        )
-        db.session.commit()
-
-
-def retry(provider_id: int, lane_id: str) -> bool:
-    """Make a lane due again with a fresh count; False when it is gone."""
-    with DBManager() as db:
-        result = db.session.execute(
-            text(
-                "UPDATE lane_displacements SET attempts = 0, next_attempt_at = NULL, "
-                "notified_at = NULL WHERE provider_id = :pid AND lane_id = :lane"
-            ),
-            {"pid": provider_id, "lane": lane_id},
-        )
-        db.session.commit()
-        return result.rowcount == 1

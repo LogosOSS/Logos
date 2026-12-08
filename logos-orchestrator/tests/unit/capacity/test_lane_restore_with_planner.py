@@ -43,30 +43,12 @@ def env(monkeypatch):
     return _Env(monkeypatch)
 
 
-def test_dismissing_a_missing_locked_lane_blocks_the_planner_and_deletes_the_journal_once(env):
-    assert asyncio.run(env.service.dismiss(PROVIDER, LANE)) == 1
-
-    assert UNLOADING in env.record()[LANE]
-    assert env.journal.rows == {}
-    assert env.service.reserved_gpus() == {}
-
-
-def test_a_record_write_that_fails_leaves_journal_and_reservation_alone(env):
-    env.planner._lane_restore_writer = lambda changes: False
-
-    with pytest.raises(RestoreRecordError):
-        asyncio.run(env.service.dismiss(PROVIDER, LANE))
-
-    assert (PROVIDER, LANE) in env.journal.rows
-    assert env.service.reserved_gpus() == {PROVIDER: {0, 1}}
-    assert (PROVIDER, LANE) not in env.service._dismissed
-
-
 def test_an_operator_unload_drops_the_journal_entry_after_the_record_is_written(env):
     asyncio.run(env.planner.forget_restored_lane(PROVIDER, LANE))
 
     assert UNLOADING in env.record()[LANE]
     assert env.journal.rows == {}
+    assert env.service.reserved_gpus() == {}
 
 
 def test_an_unload_whose_record_write_fails_keeps_the_journal_entry(env):
@@ -76,13 +58,3 @@ def test_an_unload_whose_record_write_fails_keeps_the_journal_entry(env):
         asyncio.run(env.planner.forget_restored_lane(PROVIDER, LANE))
 
     assert (PROVIDER, LANE) in env.journal.rows
-
-
-def test_a_dismissal_the_planner_cannot_record_does_not_hide_the_lane_from_the_status(env):
-    env.planner._lane_restore_writer = lambda changes: False
-    with pytest.raises(RestoreRecordError):
-        asyncio.run(env.service.dismiss(PROVIDER, LANE))
-
-    (entry,) = asyncio.run(env.service.status())
-
-    assert entry["lane_id"] == LANE
