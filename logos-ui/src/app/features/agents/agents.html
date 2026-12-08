@@ -645,7 +645,20 @@
                 <i class="pi pi-github" aria-hidden="true"></i> {{ target }}
               </span>
             } @else {
-              <span class="session__tag" title="The working copy this session runs in">
+              <!-- What started the session comes first and the workspace
+                   comes second: a triggered session runs in whichever
+                   workspace was free, so the workspace name is where the
+                   previous request that got it left its label. -->
+              @if (triggerOf(session); as trigger) {
+                <span class="session__tag session__trigger" [attr.title]="trigger.label">
+                  <i class="pi pi-bolt" aria-hidden="true"></i>
+                  <span class="session__trigger-text">{{ trigger.label }}</span>
+                </span>
+              }
+              <span
+                class="session__tag session__tag--quiet"
+                title="The working copy this session runs in"
+              >
                 <i class="pi pi-folder" aria-hidden="true"></i> {{ session.workspace_name }}
               </span>
               @if (session.repo_slug) {
@@ -786,10 +799,24 @@
               <dt>Started by</dt>
               <dd>
                 {{ session.created_by }}
-                @if (session.trigger_ref; as ref) {
-                  <span class="field__hint">{{ originOf(session) }} ({{ ref }})</span>
+                @if (session.trigger_kind === 'analysis') {
+                  <span class="field__hint">{{ originOf(session) }}</span>
                 }
               </dd>
+            @if (triggerOf(session); as trigger) {
+              <div>
+                <dt>Triggered by</dt>
+                <dd>
+                  <!-- The workspace a session runs in says nothing here: it
+                       took whichever copy was free. -->
+                  @if (trigger.url; as url) {
+                    <a [href]="url" target="_blank" rel="noopener noreferrer">{{ trigger.label }}</a>
+                  } @else {
+                    {{ trigger.label }}
+                  }
+                </dd>
+              </div>
+            }
             </div>
             @if (session.trigger_kind === 'analysis' && session.repo_slug) {
               <div>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- The title of the request a triggered session answers — the issue,
+         the pull request, the conversation it was queued for. The trigger
+         reference identifies the event by id; this is what a person reads
+         on the Agents page, so that a session is recognisable whatever
+         workspace it happens to run in. -->
+    <changeSet id="134-agent-session-trigger-title" author="LogosOSS">
+        <sql>ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS trigger_title TEXT;</sql>
+        <rollback>
+            <sql>ALTER TABLE agent_sessions DROP COLUMN IF EXISTS trigger_title;</sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

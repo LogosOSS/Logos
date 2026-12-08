@@ -125,6 +125,36 @@ def workspace_name(kind: str, number: int, title: str) -> str:
     return f"{prefix}-{number}-{tail}" if tail else f"{prefix}-{number}"
 
 
+_TRIGGER_NUMBER = re.compile(r"^(?:issue|pr|thread)-(\d+)")
+
+
+def trigger_url(kind: str | None, reference: str | None, repo_slug: str | None) -> str | None:
+    """Where on GitHub the request a session answers can be read.
+
+    The Agents page links a triggered session to what started it rather than
+    to the workspace it happens to run in. Null for a session nobody
+    triggered, and for a reference that names no issue or pull request — a
+    link that leads nowhere is worse than no link.
+
+    ``repo_slug`` is the session's own repository; the runner's configured
+    one stands in for the platform repository, which is why this lives here
+    and not in the web application, which is told neither.
+    """
+    if kind is None or kind == "analysis":
+        return None
+    match = _TRIGGER_NUMBER.match(repository_context.local_ref(str(reference or "")))
+    if match is None:
+        return None
+    slug = str(repo_slug or "").strip() or settings.repo_slug
+    if "/" not in slug:
+        return None
+    # A review is read on the pull request it was submitted to. Everything
+    # else is a conversation, and GitHub serves a pull request's under
+    # /issues/<n> as well, so a thread whose number is a pull request still
+    # lands on it.
+    return f"https://github.com/{slug}/{'pull' if kind == 'review' else 'issues'}/{match.group(1)}"
+
+
 def _next_auto_name(existing: set[str]) -> str:
     """The lowest ``auto-N`` no workspace carries.
 
@@ -786,6 +816,7 @@ class TriggerPoller:
                         conversation_block(*await self._issue_conversation(number, issue)),
                     ),
                     "workspace": workspace_name("issue", number, title),
+                    "title": title,
                     "reaction": f"/repos/{repository_context.slug(settings.repo_slug)}/issues/{number}",
                     # Every session says something back on the thread it came
                     # from — including an issue session that concluded there
@@ -855,6 +886,7 @@ class TriggerPoller:
                         "task": await review_task(number, pull["title"], review, comments),
                         "branch": branch,
                         "workspace": workspace_name("pr", number, pull["title"]),
+                        "title": pull["title"],
                         # A submitted review is not a review *comment*: the
                         # two have independent id sequences, so the
                         # acknowledgement goes on the pull request itself.
@@ -877,6 +909,7 @@ class TriggerPoller:
                         ),
                         "branch": branch,
                         "workspace": workspace_name("pr", number, pull["title"]),
+                        "title": pull["title"],
                         "reaction": f"/repos/{repository_context.slug(settings.repo_slug)}/issues/{number}",
                         "urgency": priority.of("takeover", pull["labels"]),
                     }
@@ -976,6 +1009,7 @@ class TriggerPoller:
                     # so the review is about the right diff.
                     "read_ref": f"refs/pull/{number}/head",
                     "workspace": workspace_name("pr", number, title),
+                    "title": title,
                     "reaction": f"/repos/{repository_context.slug(settings.repo_slug)}/issues/{number}",
                     "reply_target": f"issue:{number}",
                     "urgency": priority.of("review", pull.get("labels")),
@@ -1375,6 +1409,7 @@ class TriggerPoller:
                     # No branch to push to, but a pull request to read.
                     "read_ref": f"refs/pull/{number}/head" if about_pull and not branch else None,
                     "workspace": workspace_name("pr", number, title) if branch or about_pull else None,
+                    "title": title,
                     "urgency": priority.of("comment", pull["labels"] if pull else ()),
                     "reaction": (
                         f"/repos/{repository_context.slug(settings.repo_slug)}/pulls/comments/{newest}"
@@ -1448,6 +1483,11 @@ class TriggerPoller:
                 no_push=bool(candidate.get("no_push")),
                 trigger_kind=candidate["kind"],
                 trigger_ref=candidate["ref"],
+                # The request in the words it was written in. The reference
+                # says which event this is; this says what it was about, so
+                # the session is recognisable on the Agents page whatever
+                # workspace it happens to run in.
+                trigger_title=candidate.get("title"),
                 reply_target=candidate.get("reply_target"),
                 # Kept on the row because the stages that follow — started,
                 # and possibly failed — are reacted to by the launcher,
@@ -1503,6 +1543,12 @@ class TriggerPoller:
         occupied. Re-pointing is safe: the base branch is what the
         preparation phase resets the checkout to, and a workspace with no
         active session holds nothing worth keeping.
+
+        A reused workspace is renamed to ``preferred_name`` for the same
+        reason it is re-pointed: the name is what the workspace list shows
+        and what the session's branch is derived from, so keeping the name
+        of the request that last used it would label this session with
+        somebody else's work.
         """
         workspaces = await db.list_workspaces()
         prefix = self._repository_workspace_prefix()
@@ -1518,6 +1564,7 @@ class TriggerPoller:
         free = [w for w in eligible if int(w.get("active_sessions") or 0) == 0]
         for workspace in free:
             if str(workspace.get("base_branch") or "") == base_branch:
+                await self._name_workspace(workspace, preferred_name)
                 return int(workspace["id"])
         if len(workspaces) < settings.max_parallel_sessions:
             return await self._create_queue_workspace(
@@ -1527,6 +1574,7 @@ class TriggerPoller:
             workspace = free[0]
             await db.set_workspace_base_branch(int(workspace["id"]), base_branch)
             logger.info("repointed workspace '%s' at '%s'", workspace.get("name"), base_branch)
+            await self._name_workspace(workspace, preferred_name)
             return int(workspace["id"])
         if len(workspaces) < queue_workspace_limit():
             # Every existing workspace holds a waiting or running session;
@@ -1535,6 +1583,24 @@ class TriggerPoller:
                 workspaces, base_branch=base_branch, preferred_name=preferred_name
             )
         return None
+
+    async def _name_workspace(self, workspace: dict[str, Any], name: str | None) -> None:
+        """Give a reused workspace the name of the work now starting in it."""
+        if not name or str(workspace.get("name") or "") == name:
+            return
+        if workspace.get("created_by") != CREATED_BY:
+            # Only a workspace the poller created for triggered work is
+            # renamed. Another runner's pool (a security assessment), and an
+            # operator's own working copy, keep the name they were given.
+            return
+        if not await db.rename_workspace(int(workspace["id"]), name):
+            # Another workspace holds the name — usually the one already
+            # working on this very issue. The session runs either way; only
+            # the label stays the older one's.
+            logger.info("workspace '%s' keeps its name: '%s' is taken", workspace.get("name"), name)
+            return
+        logger.info("renamed workspace '%s' to '%s'", workspace.get("name"), name)
+        workspace["name"] = name
 
     async def _create_queue_workspace(
         self,
@@ -1603,4 +1669,5 @@ __all__ = [
     "review_task",
     "takeover_task",
     "thread_task",
+    "trigger_url",
 ]
