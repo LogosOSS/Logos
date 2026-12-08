@@ -148,6 +148,79 @@ class RequestLogStatsControllerTest {
     }
 
     @Test
+    void providerTypeScope_narrowsAggregatesFeedAndOptionListsButNotTheProviderPicker() throws Exception {
+        // 6001 is the seed's cloud provider; 6003 is the local counterpart.
+        jdbc.update("INSERT INTO providers (id, name, base_url, provider_type, privacy_level, auth_name, auth_format) "
+            + "VALUES (6003, 'stats-local-provider', 'https://example.org', 'logosnode', 'LOCAL', "
+            + "'Authorization', 'Bearer {}')");
+        try {
+            jdbc.update("""
+                INSERT INTO log_entry (
+                    id, request_id, api_key_id, model_id, provider_id, user_id, team_id,
+                    result_status, timestamp_request, timestamp_forwarding, timestamp_response
+                )
+                VALUES
+                    (9951, 'ptype-cloud', 3001, 5001, 6001, 1001, 2001, 'error',
+                        '2025-01-16T08:05:00Z', '2025-01-16T08:05:01Z', '2025-01-16T08:05:02Z'),
+                    (9952, 'ptype-local', 3001, 5001, 6003, 1002, 2002, 'error',
+                        '2025-01-16T08:10:00Z', '2025-01-16T08:10:01Z', '2025-01-16T08:10:02Z')
+                """);
+            var scope = new LinkedHashMap<String, Object>();
+            scope.put("start_date", "2025-01-16T08:00:00Z");
+            scope.put("end_date", "2025-01-16T09:00:00Z");
+            scope.put("start", scope.get("start_date"));
+            scope.put("end", scope.get("end_date"));
+
+            scope.put("provider_type", "cloud");
+            assertThat(postStatistics("/logosdb/request_log_stats", scope).at("/stats/totals/requests").asInt())
+                .isEqualTo(1);
+            var cloudFeed = postStatistics("/logosdb/latest_requests", scope);
+            assertThat(cloudFeed.path("total").asInt()).isEqualTo(1);
+            assertThat(cloudFeed.path("requests").get(0).path("request_id").asText()).isEqualTo("ptype-cloud");
+            var cloudLatency = postStatistics("/logosdb/request_latency_stats", scope);
+            assertThat(cloudLatency.path("rows")).hasSize(1);
+            assertThat(cloudLatency.at("/rows/0/providerId").asInt()).isEqualTo(6001);
+
+            scope.put("provider_type", "logosnode");
+            assertThat(postStatistics("/logosdb/request_log_stats", scope).at("/stats/totals/requests").asInt())
+                .isEqualTo(1);
+            assertThat(postStatistics("/logosdb/latest_requests", scope).path("requests").get(0)
+                .path("request_id").asText()).isEqualTo("ptype-local");
+            assertThat(postStatistics("/logosdb/request_latency_stats", scope).at("/rows/0/providerId").asInt())
+                .isEqualTo(6003);
+
+            // Type and provider id intersect: 6001 is cloud, so the local id matches nothing.
+            scope.put("provider_type", "logosnode");
+            scope.put("provider_id", 6001);
+            assertThat(postStatistics("/logosdb/request_log_stats", scope).at("/stats/totals/requests").asInt())
+                .isZero();
+            scope.remove("provider_id");
+
+            // The option lists narrow by type — the teams and requesters of the
+            // other type drop out — while the provider picker itself keeps every
+            // provider, so the selection can still switch to one directly.
+            scope.put("provider_type", "cloud");
+            var cloudOptions = postStatistics("/logosdb/request_log_scope_options", scope);
+            assertThat(cloudOptions.at("/teams").toString()).contains("\"id\":2001").doesNotContain("\"id\":2002");
+            assertThat(cloudOptions.at("/requesters").toString()).contains("\"id\":1001").doesNotContain("\"id\":1002");
+            assertThat(cloudOptions.at("/providers").toString()).contains("\"id\":6001").contains("\"id\":6003");
+
+            scope.put("provider_type", "logosnode");
+            var localOptions = postStatistics("/logosdb/request_log_scope_options", scope);
+            assertThat(localOptions.at("/teams").toString()).contains("\"id\":2002").doesNotContain("\"id\":2001");
+            assertThat(localOptions.at("/providers").toString()).contains("\"id\":6001").contains("\"id\":6003");
+
+            // An unknown type fails closed instead of widening to every provider.
+            scope.put("provider_type", "not-a-type");
+            assertThat(postStatistics("/logosdb/request_log_stats", scope).at("/stats/totals/requests").asInt())
+                .isZero();
+        } finally {
+            jdbc.update("DELETE FROM log_entry WHERE id IN (9951, 9952)");
+            jdbc.update("DELETE FROM providers WHERE id = 6003");
+        }
+    }
+
+    @Test
     void latestRequests_showTheAliasTheCallerSent() throws Exception {
         try {
             jdbc.update("""

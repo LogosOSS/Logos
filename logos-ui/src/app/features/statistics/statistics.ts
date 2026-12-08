@@ -225,6 +225,8 @@ export class Statistics implements OnInit, OnDestroy {
   readonly filterUserId = signal<number | null>(null);
   readonly filterTeamId = signal<number | null>(null);
   readonly filterProviderId = signal<number | null>(null);
+  /** 'logosnode' or 'cloud': every provider of one kind. Mutually exclusive with a single provider. */
+  readonly filterProviderType = signal<'logosnode' | 'cloud' | null>(null);
   readonly filterApiKeyId = signal<number | null>(null);
 
   // Every loadScopeOptions bumps this; a response that resolves for an older
@@ -238,6 +240,7 @@ export class Statistics implements OnInit, OnDestroy {
       this.filterUserId() !== null ||
       this.filterTeamId() !== null ||
       this.filterProviderId() !== null ||
+      this.filterProviderType() !== null ||
       this.filterApiKeyId() !== null,
   );
 
@@ -279,8 +282,13 @@ export class Statistics implements OnInit, OnDestroy {
     })),
   ]);
 
+  // The two provider kinds come first as whole groups; the individual entries
+  // stay the full list even under a group selection, so the picker can always
+  // switch to any provider directly instead of only back out of the group.
   readonly providerFilterOptions = computed<AppSelectOption[]>(() => [
     { value: '', label: 'All providers' },
+    { value: 'type:logosnode', label: 'All local providers' },
+    { value: 'type:cloud', label: 'All cloud providers' },
     ...this.feedProviders().map((p) => ({
       value: String(p.id),
       label: `${p.label} (${p.requestCount.toLocaleString()})`,
@@ -310,6 +318,8 @@ export class Statistics implements OnInit, OnDestroy {
   });
 
   readonly selectedProviderValue = computed(() => {
+    const type = this.filterProviderType();
+    if (type !== null) return `type:${type}`;
     const id = this.filterProviderId();
     return id === null ? '' : String(id);
   });
@@ -335,6 +345,10 @@ export class Statistics implements OnInit, OnDestroy {
         this.feedProviders().find((p) => p.id === providerId)?.label ?? `provider ${providerId}`,
       );
     }
+    const providerType = this.filterProviderType();
+    if (providerType !== null) {
+      parts.push(providerType === 'cloud' ? 'cloud providers' : 'local providers');
+    }
     return parts.join(' · ');
   });
 
@@ -343,6 +357,7 @@ export class Statistics implements OnInit, OnDestroy {
       userId: this.filterUserId(),
       teamId: this.filterTeamId(),
       providerId: this.filterProviderId(),
+      providerType: this.filterProviderType(),
       apiKeyId: this.filterApiKeyId(),
       // The lifecycle selection travels with the model IDs through
       // set_feed_filters. Keep this older wire field for compatibility.
@@ -1065,10 +1080,15 @@ export class Statistics implements OnInit, OnDestroy {
   }
 
   setProviderFilter(value: string | null): void {
-    const id = value ? Number(value) : null;
-    const next = Number.isFinite(id as number) ? id : null;
-    if (next === this.filterProviderId()) return;
-    this.filterProviderId.set(next);
+    // The picker also offers the two provider kinds as whole groups ('type:…');
+    // a group and a single provider exclude each other.
+    const grouped = value?.startsWith('type:') ? value.slice('type:'.length) : null;
+    const nextType = grouped === 'logosnode' || grouped === 'cloud' ? grouped : null;
+    const id = value && !value.startsWith('type:') ? Number(value) : null;
+    const nextId = Number.isFinite(id as number) ? id : null;
+    if (nextType === this.filterProviderType() && nextId === this.filterProviderId()) return;
+    this.filterProviderType.set(nextType);
+    this.filterProviderId.set(nextId);
     this.applyScope();
     void this.loadScopeOptions();
   }
@@ -1087,6 +1107,7 @@ export class Statistics implements OnInit, OnDestroy {
       this.filterUserId.set(null);
       this.filterTeamId.set(null);
       this.filterProviderId.set(null);
+      this.filterProviderType.set(null);
       this.filterApiKeyId.set(null);
       this.applyScope();
       void this.loadScopeOptions();
@@ -1133,6 +1154,7 @@ export class Statistics implements OnInit, OnDestroy {
         teamId: scope.teamId,
         userId: scope.userId,
         providerId: scope.providerId,
+        providerType: scope.providerType,
         apiKeyId: scope.apiKeyId,
         errorsOnly: scope.errorsOnly,
       });

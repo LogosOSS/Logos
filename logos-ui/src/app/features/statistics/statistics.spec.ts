@@ -521,6 +521,74 @@ describe('requester picker: users and application keys', () => {
   });
 });
 
+describe('provider kind filter', () => {
+  let fixture: ComponentFixture<Statistics>;
+  afterEach(() => {
+    fixture?.destroy();
+  });
+
+  const options = () => ({
+    teams: [],
+    requesters: [],
+    providers: [
+      { id: 6001, label: 'Cloud Provider', requestCount: 300 },
+      { id: 6003, label: 'Local Worker', requestCount: 120 },
+    ],
+    models: [],
+    apiKeys: [],
+  });
+
+  it('offers the two provider kinds ahead of the individual providers', async () => {
+    const page = await pageAt(vi.fn().mockResolvedValue(options()));
+    fixture = page.fx;
+    await Promise.resolve();
+    expect(page.component.providerFilterOptions()).toEqual([
+      { value: '', label: 'All providers' },
+      { value: 'type:logosnode', label: 'All local providers' },
+      { value: 'type:cloud', label: 'All cloud providers' },
+      { value: '6001', label: 'Cloud Provider (300)' },
+      { value: '6003', label: 'Local Worker (120)' },
+    ]);
+  });
+
+  it('narrows the page to one provider kind and swaps against a single provider', async () => {
+    const page = await pageAt(vi.fn().mockResolvedValue(options()));
+    fixture = page.fx;
+    await Promise.resolve();
+
+    page.component.setProviderFilter('type:cloud');
+    expect(page.ws.setScope).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: null, providerType: 'cloud' }),
+    );
+    expect(page.component.selectedProviderValue()).toBe('type:cloud');
+    expect(page.component.filterLabel()).toBe('cloud providers');
+    expect(page.component.filterActive()).toBe(true);
+    expect(page.getScopeOptions).toHaveBeenLastCalledWith(
+      expect.any(String), expect.any(String), expect.objectContaining({ providerType: 'cloud' }),
+    );
+
+    // A single provider replaces the kind selection.
+    page.component.setProviderFilter('6003');
+    expect(page.ws.setScope).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: 6003, providerType: null }),
+    );
+    expect(page.component.selectedProviderValue()).toBe('6003');
+    expect(page.component.filterLabel()).toBe('Local Worker');
+
+    page.component.setProviderFilter('type:logosnode');
+    expect(page.ws.setScope).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: null, providerType: 'logosnode' }),
+    );
+    expect(page.component.filterLabel()).toBe('local providers');
+
+    page.component.clearFilters();
+    expect(page.ws.setScope).toHaveBeenLastCalledWith(
+      expect.objectContaining({ providerId: null, providerType: null }),
+    );
+    expect(page.component.filterActive()).toBe(false);
+  });
+});
+
 describe('selector placement on the requests tab', () => {
   let fixture: ComponentFixture<Statistics>;
   afterEach(() => {

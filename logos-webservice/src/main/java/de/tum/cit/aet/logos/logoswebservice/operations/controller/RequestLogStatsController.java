@@ -52,13 +52,15 @@ public class RequestLogStatsController {
         Integer userId = body.get("user_id") instanceof Number n ? n.intValue() : null;
         Integer teamId = body.get("team_id") instanceof Number n ? n.intValue() : null;
         Integer providerId = body.get("provider_id") instanceof Number n ? n.intValue() : null;
+        String providerType = RequestLogService.readProviderType(body);
         Integer apiKeyId = body.get("api_key_id") instanceof Number n ? n.intValue() : null;
         boolean errorsOnly = Boolean.TRUE.equals(body.get("errors_only"));
         try {
             return ResponseEntity.ok(
                     requestLogStatsService.getRequestLogStats(
-                        startDate, endDate, targetBuckets, userId, teamId, providerId, apiKeyId, errorsOnly,
-                        RequestLogService.readFeedIds(body, "model_ids"), RequestLogService.readRequestStatus(body),
+                        startDate, endDate, targetBuckets, userId, teamId, providerId, providerType, apiKeyId,
+                        errorsOnly, RequestLogService.readFeedIds(body, "model_ids"),
+                        RequestLogService.readRequestStatus(body),
                         RequestLogService.readFeedIds(body, "provider_ids")));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
@@ -83,11 +85,12 @@ public class RequestLogStatsController {
         Integer userId = body.get("user_id") instanceof Number n ? n.intValue() : null;
         Integer teamId = body.get("team_id") instanceof Number n ? n.intValue() : null;
         Integer providerId = body.get("provider_id") instanceof Number n ? n.intValue() : null;
+        String providerType = RequestLogService.readProviderType(body);
         Integer apiKeyId = body.get("api_key_id") instanceof Number n ? n.intValue() : null;
         boolean errorsOnly = Boolean.TRUE.equals(body.get("errors_only"));
         try {
             return ResponseEntity.ok(requestLogStatsService.getRequestLatencyStats(
-                startDate, endDate, userId, teamId, providerId, apiKeyId, errorsOnly,
+                startDate, endDate, userId, teamId, providerId, providerType, apiKeyId, errorsOnly,
                 RequestLogService.readFeedIds(body, "model_ids"), RequestLogService.readRequestStatus(body),
                         RequestLogService.readFeedIds(body, "provider_ids")));
         } catch (IllegalArgumentException | java.time.format.DateTimeParseException e) {
@@ -115,11 +118,12 @@ public class RequestLogStatsController {
         Integer teamId = body.get("team_id") instanceof Number n ? n.intValue() : null;
         Integer userId = body.get("user_id") instanceof Number n ? n.intValue() : null;
         Integer providerId = body.get("provider_id") instanceof Number n ? n.intValue() : null;
+        String providerType = RequestLogService.readProviderType(body);
         Integer apiKeyId = body.get("api_key_id") instanceof Number n ? n.intValue() : null;
         boolean errorsOnly = Boolean.TRUE.equals(body.get("errors_only"));
         try {
             return ResponseEntity.ok(requestLogStatsService.getScopeOptions(
-                startDate, endDate, teamId, userId, providerId, apiKeyId, errorsOnly));
+                startDate, endDate, teamId, userId, providerId, providerType, apiKeyId, errorsOnly));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
