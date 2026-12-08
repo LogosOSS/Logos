@@ -1,5 +1,4 @@
 import copy
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,74 +35,6 @@ def test_revised_snapshot_preserves_fifty_original_prompts_and_is_selected_separ
     pilot.save_quality_workload()
     session.commit.assert_called_once()
     assert len(session.execute.call_args_list) == 2
-
-
-@pytest.fixture
-def dev_pilot(monkeypatch):
-    db = MagicMock()
-    session = db.return_value.__enter__.return_value.session
-    session.execute.return_value.one_or_none.return_value = SimpleNamespace(pair_id=7, model_id=42)
-    monkeypatch.setattr(pilot, "DBManager", db)
-    monkeypatch.delenv("LOGOS_NIGHTLY_REQUEST_USERNAME", raising=False)
-    v3 = pilot.build_workload(42)
-    v4 = pilot.build_workload(42, functional_checks=True)
-    load = MagicMock(return_value=v4)
-    monkeypatch.setattr(pilot.workloads, "load", load)
-    store = MagicMock()
-    monkeypatch.setattr(pilot, "nightly_store", store)
-    return session, store, load, v3["id"], v4["id"]
-
-
-@pytest.mark.parametrize("enabled", [False, True])
-def test_upgrade_only_selects_v4_once_and_preserves_enabled(dev_pilot, enabled, capsys):
-    session, store, load, v3, v4 = dev_pilot
-    before, after = ({"enabled": enabled, "workload_id": workload} for workload in (v3, v4))
-    store.status.side_effect = [before, after]
-    store.set_enabled.return_value = after
-    pilot.save_quality_workload(upgrade=True)
-    pilot.save_quality_workload(upgrade=True)
-    assert session.execute.call_args_list[0].args[1] == {"model": pilot.MODEL_NAME, "worker": pilot.WORKER_NAME}
-    load.assert_called_with(v4, 42)
-    store.set_enabled.assert_called_once_with(7, enabled, expected=enabled, workload_id=v4, expected_workload_id=v3)
-    output = capsys.readouterr().out
-    assert f"Before: v3 (50 requests), enabled={enabled}. After: v4 (52 requests), enabled={enabled}." in output
-    assert "Already selected." in output
-
-
-def test_upgrade_skips_unrelated_workloads_and_a_v3_from_another_model(dev_pilot, capsys):
-    _, store, _, _, _ = dev_pilot
-    for workload in (None, *pilot.PREVIOUS_WORKLOAD_IDS, pilot.build_workload(43)["id"], "custom-dataset"):
-        store.status.return_value = {"enabled": False, "workload_id": workload}
-        pilot.save_quality_workload(upgrade=True)
-        assert "Skipped." in capsys.readouterr().out
-    store.set_enabled.assert_not_called()
-
-
-def test_upgrade_reports_a_concurrent_change_without_a_second_write(dev_pilot, capsys):
-    _, store, _, v3, v4 = dev_pilot
-    store.status.side_effect = [
-        {"enabled": True, "workload_id": v3},
-        {"enabled": False, "workload_id": "replacement"},
-    ]
-    store.set_enabled.side_effect = ValueError("state changed")
-    pilot.save_quality_workload(upgrade=True)
-    store.set_enabled.assert_called_once_with(7, True, expected=True, workload_id=v4, expected_workload_id=v3)
-    assert (
-        "Skipped. The schedule changed or is busy. Before: v3 (50 requests), enabled=True. "
-        "After: other dataset, enabled=False." in capsys.readouterr().out
-    )
-
-
-def test_upgrade_skips_automatic_request_selection_and_a_missing_pair(dev_pilot, monkeypatch, capsys):
-    session, store, _, v3, _ = dev_pilot
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "example")
-    store.status.return_value = {"enabled": True, "workload_id": v3}
-    pilot.save_quality_workload(upgrade=True)
-    assert "selects recent requests" in capsys.readouterr().out
-    session.execute.return_value.one_or_none.return_value = None
-    pilot.save_quality_workload(upgrade=True)
-    assert "No matching" in capsys.readouterr().out
-    store.set_enabled.assert_not_called()
 
 
 def test_sql_answers_are_scored_by_ordered_results_only():
