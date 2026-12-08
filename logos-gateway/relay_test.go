@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"syscall"
@@ -20,8 +22,9 @@ import (
 )
 
 type priceStub struct {
-	calls []driver.NamedValue
-	err   error
+	calls      []driver.NamedValue
+	err        error
+	reserveErr error
 }
 
 func (s *priceStub) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -34,7 +37,7 @@ func (s *priceStub) Close() error              { return nil }
 func (s *priceStub) Begin() (driver.Tx, error) { return nil, errors.New("unexpected transaction") }
 func (s *priceStub) QueryContext(_ context.Context, sql string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.HasPrefix(sql, "INSERT INTO log_entry") {
-		return &stubResult{value: int64(1)}, nil
+		return &stubResult{value: int64(1)}, s.reserveErr
 	}
 	if strings.Contains(sql, "SELECT known FROM complete") {
 		return &stubResult{value: true}, nil
@@ -320,6 +323,12 @@ func TestClientDisconnectBeforeProviderResponse(t *testing.T) {
 	if !errors.As(err, &logged) {
 		t.Fatalf("expected the diagnosed failure marker, got %v", err)
 	}
+	if logged.Error() != "relay failure logged" {
+		t.Errorf("marker message exposes the endpoint: %q", logged.Error())
+	}
+	if !errors.Is(errors.Unwrap(err), context.Canceled) {
+		t.Errorf("marker lost the cancellation chain: %v", err)
+	}
 	if !strings.Contains(w.Body.String(), "client disconnected before provider response") {
 		t.Errorf("recorded failure %q", w.Body.String())
 	}
@@ -340,12 +349,57 @@ func TestProviderTransportFailureRecordsHealth(t *testing.T) {
 	if !errors.As(err, &logged) {
 		t.Fatalf("expected the diagnosed failure marker, got %v", err)
 	}
+	if logged.Error() != "relay failure logged" {
+		t.Errorf("marker message exposes the endpoint: %q", logged.Error())
+	}
+	if !errors.Is(errors.Unwrap(err), syscall.ECONNREFUSED) {
+		t.Errorf("marker lost the transport chain: %v", err)
+	}
 	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "upstream unavailable") {
 		t.Errorf("status %d body %q", w.Code, w.Body)
 	}
 	report, _ := g.cloudHealth.report()
 	if len(report.Providers) != 1 || report.Providers[0].ConsecutiveFailures != 1 || report.Providers[0].LastError != "connection_refused" {
 		t.Errorf("provider health not recorded: %+v", report.Providers)
+	}
+}
+
+func TestForwardNamedLogsProviderFailureOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		stub      *priceStub
+		transport relayRoundTripper
+		wantBody  string
+		wantLog   string
+	}{
+		{"pre-response transport failure", &priceStub{}, relayRoundTripper(func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("dial synthetic.test: %w", syscall.ECONNREFUSED)
+		}), "upstream unavailable", "connection_refused"},
+		{"reserve failure", &priceStub{reserveErr: errors.New("reservation store unavailable")}, nil, "reservation failed", "cloud forward failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sql.OpenDB(tc.stub)
+			t.Cleanup(func() { db.Close() })
+			g := &Gateway{db: db, admission: newAdmission(db, "")}
+			if tc.transport != nil {
+				g.client.Transport = tc.transport
+			}
+			g.admission.caps.blocked.Store(&providerLease{expires: time.Now().Add(time.Minute)})
+			g.admission.snapshots.entries[budgetKey{scope: "limit-key", id: 7}] = &budgetEntry{value: budgetValue{}, loaded: time.Now()}
+			body := []byte(`{"model":"synthetic-model","messages":[{"role":"user","content":"hi"}]}`)
+			r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			var logs bytes.Buffer
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			g.forwardNamed(w, r, gatewayKey{id: 7}, admissionPolicy{kind: "application"}, deployment{provider: 5, base: "http://synthetic.test/v1/"}, parseObject(body), body, time.Now(), "chat/completions")
+			if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), tc.wantBody) {
+				t.Fatalf("status %d body %q", w.Code, w.Body)
+			}
+			if n := strings.Count(logs.String(), "cloud forward failed"); n != 1 || !strings.Contains(logs.String(), tc.wantLog) {
+				t.Errorf("failure logged %d times, want once containing %q: %s", n, tc.wantLog, logs.String())
+			}
+		})
 	}
 }
 
