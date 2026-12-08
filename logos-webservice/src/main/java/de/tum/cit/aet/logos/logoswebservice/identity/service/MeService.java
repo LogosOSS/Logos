@@ -8,7 +8,6 @@ import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
-import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentAccess;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.LogosKeyResponseDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.MeResponseDTO;
 import de.tum.cit.aet.logos.logoswebservice.identity.dto.TeamResponseDTO;
@@ -24,16 +23,10 @@ public class MeService {
     private final UserRepository userRepository;
     private final TeamRepository teamRepository;
     private final ApiKeyRepository apiKeyRepository;
-    private final DeploymentAccess deploymentAccess;
-    public MeService(
-            UserRepository userRepository,
-            TeamRepository teamRepository,
-            ApiKeyRepository apiKeyRepository,
-            DeploymentAccess deploymentAccess) {
+    public MeService(UserRepository userRepository, TeamRepository teamRepository, ApiKeyRepository apiKeyRepository) {
         this.userRepository = userRepository;
         this.teamRepository = teamRepository;
         this.apiKeyRepository = apiKeyRepository;
-        this.deploymentAccess = deploymentAccess;
     }
 
     public Optional<MeResponseDTO> getMe(Integer userId) {
@@ -42,7 +35,7 @@ public class MeService {
                 .map(t -> new TeamResponseDTO(t.getId(), t.getName()))
                 .toList();
             return new MeResponseDTO(user.getId(), user.getUsername(), user.getPrename(), user.getName(),
-                user.getEmail(), user.getRole(), teams, deploymentAccess.roleMayDeploy(user.getRole()));
+                user.getEmail(), user.getRole(), teams);
         });
     }
 

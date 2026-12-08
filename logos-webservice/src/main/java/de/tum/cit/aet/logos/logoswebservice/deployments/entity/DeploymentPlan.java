@@ -36,9 +36,6 @@ public class DeploymentPlan {
 
     private Integer initiatorUserId;
 
-    /** The host name of the Logos that started the plan. A plan from before it was recorded has none. */
-    private String environment;
-
     private String reason;
 
     private String abandonedBy;
@@ -57,7 +54,6 @@ public class DeploymentPlan {
     public PlanStatus getStatus() { return status; }
     public String getInitiator() { return initiator; }
     public Integer getInitiatorUserId() { return initiatorUserId; }
-    public String getEnvironment() { return environment; }
     public String getReason() { return reason; }
     public String getAbandonedBy() { return abandonedBy; }
     public Instant getCreatedAt() { return createdAt; }
@@ -70,7 +66,6 @@ public class DeploymentPlan {
     public void setStatus(PlanStatus status) { this.status = status; }
     public void setInitiator(String initiator) { this.initiator = initiator; }
     public void setInitiatorUserId(Integer initiatorUserId) { this.initiatorUserId = initiatorUserId; }
-    public void setEnvironment(String environment) { this.environment = environment; }
     public void setReason(String reason) { this.reason = reason; }
     public void setAbandonedBy(String abandonedBy) { this.abandonedBy = abandonedBy; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

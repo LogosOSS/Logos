@@ -203,18 +203,6 @@ describe('Shell', () => {
     });
   });
 
-  describe('the Deployments entry', () => {
-    it.each(['app_developer', 'app_admin'] as const)('appears for an %s when this Logos lets them deploy', (role) => {
-      auth.currentUser.set({ ...makeUser(role), can_deploy: true });
-      expect(menuLabels()).toContain('Deployments');
-    });
-
-    it.each(['app_developer', 'app_admin'] as const)('stays out for an %s on a protected Logos', (role) => {
-      auth.currentUser.set({ ...makeUser(role), can_deploy: false });
-      expect(menuLabels()).not.toContain('Deployments');
-    });
-  });
-
   describe('isNavActive', () => {
     it('highlights Teams for both the list and team-detail routes', () => {
       const teams = { path: '/team-management' } as const;

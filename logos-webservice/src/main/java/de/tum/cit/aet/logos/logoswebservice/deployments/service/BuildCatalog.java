@@ -24,7 +24,7 @@ import de.tum.cit.aet.logos.logoswebservice.deployments.dto.BuildsDTO;
 /**
  * The builds that this Logos can deploy: builds of main, and on an unprotected Logos also builds of open pull requests.
  * A build is offered when its run of the build workflow succeeded and the registry has its image, so a run that was
- * cancelled or published nothing does not show up. The runs are read at most once a minute unless the user asks for a
+ * cancelled or published nothing does not show up. The runs are read at most once a minute unless the admin asks for a
  * new list.
  */
 @Component

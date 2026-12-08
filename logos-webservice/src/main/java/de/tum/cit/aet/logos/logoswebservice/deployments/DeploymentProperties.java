@@ -6,8 +6,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * Settings for deployments from Logos. A Logos deploys only itself: its deployers obey it, and no setting chooses
- * where it deploys. A Logos without deployers has nothing to deploy, and its page says so.
+ * Settings for deployments from Logos. A Logos deploys only itself: its deployers obey it, and no setting names an
+ * environment. A Logos without deployers has nothing to deploy, and its page says so.
  *
  * @param protect              whether this Logos is protected: it lists only builds of main, its page asks the admin to
  *                             confirm in a dialog, it accepts only the tags of {@code restrictedTagPattern}, and it
@@ -21,9 +21,6 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param pollHoldMax          the longest time a request for orders waits for one to appear
  * @param githubToken          a GitHub token for the list of builds and the database check, or empty. GitHub allows 60
  *                             requests per hour without a token and 5,000 with one. The token needs no permissions.
- * @param environment          the host name of this Logos, taken from LOGOS_DOMAIN. Each deployment records it, so
- *                             that the Audit Log says where a deployment ran. It is a label and changes nothing else.
- *                             Empty: no label.
  */
 @ConfigurationProperties(prefix = "logos.deployments")
 public record DeploymentProperties(
@@ -33,8 +30,7 @@ public record DeploymentProperties(
     Duration onlineAfter,
     Duration pollHoldMax,
     String githubToken,
-    @DefaultValue("false") boolean agentWorkerRequired,
-    String environment
+    @DefaultValue("false") boolean agentWorkerRequired
 ) {
 
     /**
@@ -53,7 +49,6 @@ public record DeploymentProperties(
         onlineAfter = onlineAfter == null ? Duration.ofSeconds(90) : onlineAfter;
         pollHoldMax = pollHoldMax == null ? Duration.ofSeconds(30) : pollHoldMax;
         githubToken = githubToken == null ? "" : githubToken.strip();
-        environment = environment == null ? "" : environment.strip();
     }
 
     @Override
@@ -61,6 +56,6 @@ public record DeploymentProperties(
         // The token must not reach a log.
         return "DeploymentProperties[protect=" + protect + ", restrictedTagPattern=" + restrictedTagPattern
             + ", silenceLimit=" + silenceLimit + ", onlineAfter=" + onlineAfter + ", pollHoldMax=" + pollHoldMax
-            + ", githubToken=" + (githubToken.isEmpty() ? "none" : "set") + ", environment=" + environment + "]";
+            + ", githubToken=" + (githubToken.isEmpty() ? "none" : "set") + "]";
     }
 }

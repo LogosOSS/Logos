@@ -152,7 +152,7 @@ describe('failureLabel', () => {
   });
 
   it('does not take the name of an object member for a label', () => {
-    // Another environment sends the kind, and "constructor" is a word of lower-case letters like any other.
+    // A deployer reports the kind as free text, and "constructor" is a word like any other.
     expect(failureLabel('constructor')).toBe('Constructor');
     expect(failureLabel('valueof')).toBe('Valueof');
     expect(failureLabel('__proto__')).toBe('Proto');

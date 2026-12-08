@@ -6,18 +6,17 @@ import java.util.regex.Pattern;
 
 /**
  * The place after which the next page of the Audit Log goes on. The log is ordered by time, newest first; entries of the
- * same time go permission changes first, then deployments of this environment, then copies of the deployments of other
- * environments, and the higher id first. The cursor is the position of the last entry of a page:
- * {@code <microseconds since the epoch>-<rank of the kind>-<id>}. A client hands it back as it got it.
+ * same time go permission changes first, then deployments, and the higher id first. The cursor is the position of the
+ * last entry of a page: {@code <microseconds since the epoch>-<rank of the kind>-<id>}. A client hands it back as it got
+ * it.
  *
  * @param at   when the entry happened, to the microsecond, which is what the database keeps
- * @param rank 0 for a permission change, 1 for a deployment of this environment, 2 for a copy of the deployment of
- *             another environment: the order of the kinds among entries of the same time
- * @param id   the id of a permission change or of a copy, or the number of a deployment of this environment
+ * @param rank 0 for a permission change, 1 for a deployment: the order of the kinds among entries of the same time
+ * @param id   the id of a permission change, or the number of a deployment
  */
 public record AuditCursor(Instant at, int rank, long id) {
 
-    private static final Pattern FORMAT = Pattern.compile("([0-9]{1,18})-([012])-([0-9]{1,18})");
+    private static final Pattern FORMAT = Pattern.compile("([0-9]{1,18})-([01])-([0-9]{1,18})");
     private static final long MICROS = 1_000_000L;
 
     /** Reads a cursor that {@link #encode()} made, or fails with {@link IllegalArgumentException}. */

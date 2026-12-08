@@ -5,11 +5,11 @@ const ALL_ROLES: UserRole[]       = ['logos_admin', 'app_admin', 'app_developer'
 const ADMIN_AND_ABOVE: UserRole[] = ['logos_admin', 'app_admin'];
 
 export const MENU_ITEMS: MenuItem[] = [
-  // System (logos_admin only, except Models and, on a Logos without protection, Deployments)
+  // System (logos_admin only)
   { label: 'Statistics', path: '/statistics',      piIcon: 'chart-bar',      group: 'system',     roles: ['logos_admin'] },
   { label: 'Models',     path: '/models',          piIcon: 'microchip-ai',   group: 'system',     roles: ALL_ROLES, requiresTeam: true },
   { label: 'Providers',  path: '/providers',       piIcon: 'cloud',          group: 'system',     roles: ['logos_admin'] },
-  { label: 'Deployments', path: '/deployments',    piIcon: 'box',            group: 'system',     roles: ALL_ROLES, requiresDeploy: true },
+  { label: 'Deployments', path: '/deployments',    piIcon: 'box',            group: 'system',     roles: ['logos_admin'] },
   { label: 'Billing',    path: '/billing',         piIcon: 'credit-card',    group: 'system',     roles: ['logos_admin'] },
   { label: 'Agents',     path: '/agents',          piIcon: 'sparkles',       group: 'system',     roles: ['logos_admin'], requiresAgent: true },
   { label: 'Audit Log',  path: '/audit-log',       piIcon: 'history',        group: 'system',     roles: ['logos_admin'] },

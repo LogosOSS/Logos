@@ -6,36 +6,26 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import de.tum.cit.aet.logos.logoswebservice.audit.peer.AuditPeers;
-import de.tum.cit.aet.logos.logoswebservice.audit.peer.PeerDeploymentStore;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.ImageTags;
 
 /**
- * Reads the Audit Log: the permission changes, the deployments of this environment and the copies of the deployments of
- * other environments in one list, newest first.
+ * Reads the Audit Log: the permission changes and the deployments in one list, newest first.
  *
- * <p>The three kinds live in tables of their own. Each is read to one entry more than a page, in the order of the log,
- * and the three are merged, so a page costs three short queries. The extra entry tells whether another page follows.
+ * <p>The two kinds live in tables of their own. Each is read to one entry more than a page, in the order of the log,
+ * and the two are merged, so a page costs two short queries. The extra entry tells whether another page follows.
  */
 @Service
 public class AuditEventService {
 
     private static final int PERMISSION_RANK = 0;
     private static final int DEPLOYMENT_RANK = 1;
-    private static final int PEER_DEPLOYMENT_RANK = 2;
 
     /** The order of the log: the newest first, and at the same time the kinds in the order of their rank, the higher id first. */
     private static final Comparator<Row> NEWEST_FIRST = Comparator.comparing(Row::at).reversed()
@@ -63,7 +53,7 @@ public class AuditEventService {
         """;
 
     private static final String DEPLOYMENT_SQL = """
-        SELECT p.id, p.number, p.tag, p.status, p.environment, p.initiator, p.initiator_user_id, p.abandoned_by,
+        SELECT p.id, p.number, p.tag, p.status, p.initiator, p.initiator_user_id, p.abandoned_by,
                p.created_at, p.finished_at, %s
         FROM deployment_plans p
         %s
@@ -75,27 +65,10 @@ public class AuditEventService {
         LIMIT :limit
         """.formatted(DeploymentOutcomes.COLUMNS, DeploymentOutcomes.JOIN);
 
-    private static final String PEER_DEPLOYMENT_SQL = """
-        SELECT d.id, d.peer, d.remote_id, d.number, d.tag, d.status, d.initiator, d.abandoned_by, d.failure,
-               d.failed_deployer, d.failure_message, d.created_at, d.finished_at
-        FROM peer_deployments d
-        WHERE (CAST(:source AS varchar) IS NULL OR d.peer = :source)
-          AND (CAST(:fromTime AS timestamptz) IS NULL OR d.created_at >= :fromTime)
-          AND (CAST(:toTime AS timestamptz) IS NULL OR d.created_at < :toTime)
-          AND (CAST(:cursorTime AS timestamptz) IS NULL OR d.created_at < :cursorTime
-               OR (d.created_at = :cursorTime AND d.id < :tieBound))
-        ORDER BY d.created_at DESC, d.id DESC
-        LIMIT :limit
-        """;
-
     private final NamedParameterJdbcTemplate jdbc;
-    private final AuditPeers peers;
-    private final PeerDeploymentStore peerStore;
 
-    public AuditEventService(NamedParameterJdbcTemplate jdbc, AuditPeers peers, PeerDeploymentStore peerStore) {
+    public AuditEventService(NamedParameterJdbcTemplate jdbc) {
         this.jdbc = jdbc;
-        this.peers = peers;
-        this.peerStore = peerStore;
     }
 
     /**
@@ -103,9 +76,6 @@ public class AuditEventService {
      * which have none of them.
      *
      * @param type   {@link AuditEvents#PERMISSION} or {@link AuditEvents#DEPLOYMENT} for one kind, or null for both
-     * @param source {@link AuditEvents#LOCAL} for what happened in this environment, the host name of another
-     *               environment for the copy of its deployments, or null for all. Another environment has no
-     *               permission changes in the log.
      * @param cursor where the previous page ended, or null for the first page
      */
     public record Query(
@@ -114,7 +84,6 @@ public class AuditEventService {
         Integer apiKeyId,
         Integer modelId,
         Integer providerId,
-        String source,
         Instant from,
         Instant to,
         AuditCursor cursor,
@@ -122,24 +91,12 @@ public class AuditEventService {
     ) {
 
         boolean includesPermissions() {
-            return (type == null || AuditEvents.PERMISSION.equals(type)) && fromThisEnvironment();
+            return type == null || AuditEvents.PERMISSION.equals(type);
         }
 
         boolean includesDeployments() {
-            return deploymentsWanted() && fromThisEnvironment();
-        }
-
-        boolean includesPeerDeployments() {
-            return deploymentsWanted() && !AuditEvents.LOCAL.equals(source);
-        }
-
-        private boolean deploymentsWanted() {
             boolean permissionFilter = teamId != null || apiKeyId != null || modelId != null || providerId != null;
             return (type == null || AuditEvents.DEPLOYMENT.equals(type)) && !permissionFilter;
-        }
-
-        private boolean fromThisEnvironment() {
-            return source == null || AuditEvents.LOCAL.equals(source);
         }
     }
 
@@ -155,45 +112,12 @@ public class AuditEventService {
         if (query.includesDeployments()) {
             rows.addAll(deployments(query));
         }
-        if (query.includesPeerDeployments()) {
-            rows.addAll(peerDeployments(query));
-        }
         rows.sort(NEWEST_FIRST);
 
         boolean more = rows.size() > query.limit();
         List<Row> page = more ? rows.subList(0, query.limit()) : rows;
         String next = more ? cursorOf(page.getLast()).encode() : null;
         return new AuditEvents.Page(page.stream().map(Row::event).toList(), next);
-    }
-
-    /**
-     * The name of this environment and the other environments of the log, with how the last read of each went. It lists
-     * the ones that are set and the ones that were set once and have copies in the log.
-     */
-    public AuditEvents.Sources sources() {
-        Map<String, PeerDeploymentStore.SyncState> states = peerStore.states().stream()
-            .collect(Collectors.toMap(PeerDeploymentStore.SyncState::peer, Function.identity()));
-        Set<String> configured = new HashSet<>();
-        List<AuditEvents.PeerSource> sources = new ArrayList<>();
-        for (AuditPeers.Peer peer : peers.peers()) {
-            configured.add(peer.label());
-            sources.add(source(peer.label(), peer.name(), true, states.get(peer.label())));
-        }
-        states.forEach((label, state) -> {
-            if (!configured.contains(label)) {
-                sources.add(source(label, null, false, state));
-            }
-        });
-        sources.sort(Comparator.comparing(AuditEvents.PeerSource::id));
-        return new AuditEvents.Sources(peers.name(), sources);
-    }
-
-    private static AuditEvents.PeerSource source(String id, String name, boolean configured,
-            PeerDeploymentStore.SyncState state) {
-        return state == null
-            ? new AuditEvents.PeerSource(id, name, configured, null, null, null)
-            : new AuditEvents.PeerSource(id, name, configured, state.lastAttemptAt(), state.lastSuccessAt(),
-                state.lastError());
     }
 
     private List<Row> permissionChanges(Query query) {
@@ -204,13 +128,7 @@ public class AuditEventService {
     }
 
     private List<Row> deployments(Query query) {
-        String name = peers.name();
-        return jdbc.query(DEPLOYMENT_SQL, parameters(query, DEPLOYMENT_RANK), (rs, row) -> deploymentRow(rs, name));
-    }
-
-    private List<Row> peerDeployments(Query query) {
-        return jdbc.query(PEER_DEPLOYMENT_SQL, parameters(query, PEER_DEPLOYMENT_RANK).addValue("source", query.source()),
-            (rs, row) -> peerDeploymentRow(rs));
+        return jdbc.query(DEPLOYMENT_SQL, parameters(query, DEPLOYMENT_RANK), (rs, row) -> deploymentRow(rs));
     }
 
     /** The parameters that every kind has: the time range, the cursor and the size of the read. */
@@ -257,12 +175,10 @@ public class AuditEventService {
             rs.getString("target_name"),
             rs.getString("action"),
             rs.getString("cause"));
-        return new Row(at, PERMISSION_RANK, id,
-            new AuditEvents.Event(AuditEvents.PERMISSION, at, AuditEvents.LOCAL, actor, change, null));
+        return new Row(at, PERMISSION_RANK, id, new AuditEvents.Event(AuditEvents.PERMISSION, at, actor, change, null));
     }
 
-    /** A deployment of this environment shows the host it recorded and the name that this environment has now. */
-    private static Row deploymentRow(ResultSet rs, String environmentName) throws SQLException {
+    private static Row deploymentRow(ResultSet rs) throws SQLException {
         Instant at = rs.getTimestamp("created_at").toInstant();
         long number = rs.getLong("number");
         String tag = rs.getString("tag");
@@ -277,48 +193,13 @@ public class AuditEventService {
             ImageTags.commitHash(tag).orElse(null),
             build(tag),
             rs.getString("status"),
-            rs.getString("environment"),
-            environmentName,
             outcome.failure(),
             outcome.failedDeployer(),
             outcome.message(),
             rs.getString("abandoned_by"),
-            finished == null ? null : finished.toInstant(),
-            null);
+            finished == null ? null : finished.toInstant());
         return new Row(at, DEPLOYMENT_RANK, number,
-            new AuditEvents.Event(AuditEvents.DEPLOYMENT, at, AuditEvents.LOCAL, actor, null, deployment));
-    }
-
-    /**
-     * A copy shows the host name of the other environment and the name that the settings of this one give it, and links
-     * to the page of the deployment there. An environment that the settings no longer name has no name and no link.
-     */
-    private Row peerDeploymentRow(ResultSet rs) throws SQLException {
-        Instant at = rs.getTimestamp("created_at").toInstant();
-        long id = rs.getLong("id");
-        String peer = rs.getString("peer");
-        String tag = rs.getString("tag");
-        UUID remoteId = rs.getObject("remote_id", UUID.class);
-        Timestamp finished = rs.getTimestamp("finished_at");
-        Optional<AuditPeers.Peer> configured = peers.find(peer);
-        AuditEvents.Actor actor = new AuditEvents.Actor(null, rs.getString("initiator"), null);
-        AuditEvents.Deployment deployment = new AuditEvents.Deployment(
-            remoteId,
-            rs.getLong("number"),
-            tag,
-            ImageTags.commitHash(tag).orElse(null),
-            build(tag),
-            rs.getString("status"),
-            peer,
-            configured.map(AuditPeers.Peer::name).orElse(null),
-            rs.getString("failure"),
-            rs.getString("failed_deployer"),
-            rs.getString("failure_message"),
-            rs.getString("abandoned_by"),
-            finished == null ? null : finished.toInstant(),
-            configured.map(found -> found.origin() + "/deployments/" + remoteId).orElse(null));
-        return new Row(at, PEER_DEPLOYMENT_RANK, id,
-            new AuditEvents.Event(AuditEvents.DEPLOYMENT, at, peer, actor, null, deployment));
+            new AuditEvents.Event(AuditEvents.DEPLOYMENT, at, actor, null, deployment));
     }
 
     private static AuditEvents.Build build(String tag) {

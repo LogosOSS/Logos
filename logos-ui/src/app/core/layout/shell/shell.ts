@@ -5,7 +5,7 @@ import { AuthService } from '../../auth/services/auth.service';
 import { MENU_ITEMS, NAV_GROUP_LABELS } from '../../../shared/constants/nav-items';
 import { ROLE_LABELS } from '../../../shared/constants/roles';
 import { MenuItem } from '../../../shared/models/nav.model';
-import { UserRole, canDeploy } from '../../auth/models/user.model';
+import { UserRole } from '../../auth/models/user.model';
 import { Logo } from '../../../shared/components/logo/logo';
 import { ThemeToggle } from '../../../shared/components/theme-toggle/theme-toggle';
 import { NotificationBell } from '../../../shared/components/notification-bell/notification-bell';
@@ -134,7 +134,6 @@ export class Shell implements OnInit {
       (item) =>
         item.roles.includes(role as UserRole) &&
         (!item.requiresAgent || this.agentAvailable()) &&
-        (!item.requiresDeploy || canDeploy(this.auth.currentUser())) &&
         (!keyGatedPaths.includes(item.path) || showKeyGated) &&
         // Teamless callers have no models to request or vote on;
         // logos_admin and app_admin keep the entry.

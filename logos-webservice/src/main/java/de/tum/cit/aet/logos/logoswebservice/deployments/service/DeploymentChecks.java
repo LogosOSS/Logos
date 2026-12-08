@@ -62,7 +62,7 @@ public class DeploymentChecks {
         this.steps = steps;
     }
 
-    /** @throws IllegalArgumentException with a message for the user if the tag rules do not allow the tag */
+    /** @throws IllegalArgumentException with a message for the admin if the tag rules do not allow the tag */
     public TagCheckDTO check(String requested) {
         tagPolicy.check(requested);
         List<String> warnings = new ArrayList<>();

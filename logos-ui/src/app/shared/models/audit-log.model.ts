@@ -3,15 +3,8 @@ import { PLAN_STATUS_LABEL, PlanStatus, StatusTone, failureLabel, planTone } fro
 export type AuditEventType = 'permission' | 'deployment';
 
 /**
- * The `source` of an entry that this environment recorded itself. Any other source is the host name of another
- * environment, whose deployments this one keeps a copy of.
- */
-export const LOCAL_SOURCE = 'local';
-
-/**
  * Who did it. A change that Logos made itself (a cascade, a migration) has no user and the role `system`. A deployment
- * records no role. The user can be gone: then only the id is left, and the name if one was known. The copy of a
- * deployment of another environment has a name and no id: the id belongs to the database of that environment.
+ * records no role. The user can be gone: then only the id is left, and the name if one was known.
  */
 export interface AuditActor {
   user_id: number | null;
@@ -57,27 +50,19 @@ export interface DeploymentRecord {
   commit: string | null;
   build: DeploymentBuild;
   status: PlanStatus;
-  /** The host name of the environment that ran it, as it was recorded, or null if none was recorded. */
-  environment: string | null;
-  /** The name that the settings of this environment give that environment, such as Dev, or null if they give none. */
-  environment_name: string | null;
   /** The kind of failure that the deployer reported, if a step failed. */
   failure: string | null;
   /** The deployer that reported it. */
   failed_deployer: string | null;
   /** The first line of what that deployer said. */
   failure_message: string | null;
-  /** The person who abandoned the plan, if one did. */
+  /** The admin who abandoned the plan, if one did. */
   abandoned_by: string | null;
   finished_at: string | null;
-  /** The page of the deployment in the other environment, for a copy. A deployment of this environment has none. */
-  link: string | null;
 }
 
 interface AuditEventBase {
   occurred_at: string;
-  /** `local`, or the host name of the other environment that the entry was copied from. */
-  source: string;
   actor: AuditActor;
 }
 
@@ -106,31 +91,8 @@ export interface AuditFilters {
   api_key_id?: number;
   model_id?: number;
   provider_id?: number;
-  /** `local` for what happened in this environment, or the host name of another one for the copy of its deployments. */
-  source?: string;
   from?: string;
   to?: string;
-}
-
-/** Another environment that this one keeps a copy of, and how the last read of it went. */
-export interface PeerSource {
-  /** The host name of the other environment. It is also the `source` of its entries. */
-  id: string;
-  /** The name that the settings give it, such as Dev, or null if they give none or no longer name it. */
-  name: string | null;
-  /** False if the settings no longer name it: its copies stay in the log. */
-  configured: boolean;
-  last_attempt_at: string | null;
-  /** When a read last ended without an error. */
-  last_success_at: string | null;
-  /** Why the last read failed, or null if it did not. */
-  last_error: string | null;
-}
-
-export interface AuditSources {
-  /** The name of this environment, such as Prod, or null if the settings give none. */
-  name: string | null;
-  peers: PeerSource[];
 }
 
 /**

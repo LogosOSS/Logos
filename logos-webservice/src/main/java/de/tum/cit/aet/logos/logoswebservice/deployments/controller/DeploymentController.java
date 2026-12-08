@@ -25,7 +25,6 @@ import de.tum.cit.aet.logos.logoswebservice.deployments.dto.PlanDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.dto.TagCheckDTO;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.BuildCatalog;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeployerService;
-import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentAccess;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentChecks;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentService;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentViews;
@@ -33,17 +32,12 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 
 /**
  * The deployments page: the overview, the builds to deploy, the history, starting and abandoning a deployment, and the
- * deployers. A Logos admin may use all of it. On a Logos without protection, app admins and app developers may use the
- * page too, but not the deployers and their keys (see {@link DeploymentAccess}). An endpoint without a rule of its own
- * is for Logos admins only.
+ * deployers. Only Logos admins may use it.
  */
 @RestController
 @RequestMapping("/deployments")
 @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
 public class DeploymentController {
-
-    /** The parts of the page that {@link DeploymentAccess} opens to more people than the Logos admins. */
-    private static final String MAY_DEPLOY = "@deploymentAccess.mayDeploy(authentication)";
 
     private final DeploymentService deployments;
     private final DeployerService deployers;
@@ -65,41 +59,33 @@ public class DeploymentController {
     }
 
     @GetMapping("/overview")
-    @PreAuthorize(MAY_DEPLOY)
     public OverviewDTO overview() {
         return deployments.overview();
     }
 
     /** The published builds that can be deployed. {@code refresh} reads them again instead of using the last list. */
     @GetMapping("/builds")
-    @PreAuthorize(MAY_DEPLOY)
     public BuildsDTO builds(@RequestParam(defaultValue = "false") boolean refresh) {
         return builds.list(refresh);
     }
 
-    /** What a deployment of a tag would do, without starting one: the page asks before the user confirms. */
+    /** What a deployment of a tag would do, without starting one: the page asks before the admin confirms. */
     @GetMapping("/check")
-    @PreAuthorize(MAY_DEPLOY)
     public TagCheckDTO check(@RequestParam String tag) {
         return checks.check(tag);
     }
 
     @GetMapping("/plans")
-    @PreAuthorize(MAY_DEPLOY)
-    public List<PlanDTO> plans(
-            @RequestParam(defaultValue = "50") int limit,
-            @RequestAttribute("authContext") AuthContext auth) {
-        return deployments.plans(limit, auth);
+    public List<PlanDTO> plans(@RequestParam(defaultValue = "50") int limit) {
+        return deployments.plans(limit);
     }
 
     @GetMapping("/plans/{id}")
-    @PreAuthorize(MAY_DEPLOY)
-    public PlanDTO plan(@PathVariable UUID id, @RequestAttribute("authContext") AuthContext auth) {
-        return deployments.plan(id, auth);
+    public PlanDTO plan(@PathVariable UUID id) {
+        return deployments.plan(id);
     }
 
     @PostMapping("/plans")
-    @PreAuthorize(MAY_DEPLOY)
     public ResponseEntity<PlanDTO> start(
             @RequestBody DeploymentRequests.StartPlan body,
             @RequestAttribute("authContext") AuthContext auth) {
@@ -107,9 +93,7 @@ public class DeploymentController {
         return ResponseEntity.status(HttpStatus.CREATED).body(plan);
     }
 
-    /** Only the person who started the plan, or a Logos admin, may abandon it. The service checks that. */
     @PostMapping("/plans/{id}/abandon")
-    @PreAuthorize(MAY_DEPLOY)
     public PlanDTO abandon(@PathVariable UUID id, @RequestAttribute("authContext") AuthContext auth) {
         return deployments.abandon(id, auth);
     }

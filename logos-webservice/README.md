@@ -129,14 +129,6 @@ Every request must include a valid `X-API-Key` header. `AuthInterceptor` looks u
 
 Roles (lowest to highest): `app_developer` → `app_admin` → `logos_admin`.
 
-The deployments API (`/deployments`) is for `logos_admin`. On a Logos with
-`logos.deployments.protect=false` (`LOGOS_DEPLOYMENTS_PROTECTED`, Dev and Test),
-`app_admin` and `app_developer` may also use the endpoints of the page: overview,
-builds, check, plans, start and abandon. The deployer endpoints and their keys
-stay `logos_admin`. `DeploymentAccess` holds the rule, and `GET /me` returns it as
-`can_deploy`. Each plan has `can_abandon`: it runs, and the caller started it or
-is a `logos_admin`.
-
 WebSocket connections authenticate via the same `X-API-Key` query parameter or header, handled by `WebSocketAuthInterceptor`.
 
 ## Schema changes (Liquibase)
@@ -219,29 +211,26 @@ on `timestamp_request`, so they all count the same requests:
 Logos admins can open **Audit Log** in the navigation or use a team’s
 **View permission history** action on the Teams page. Both open the same page;
 the team action selects its team filter. The page lists the permission changes
-and the deployments of this environment in one history, newest first. The old
-address `/permission-audit-log` redirects to `/audit-log` and keeps the filters.
+and the deployments of this environment in one history, newest first. Each
+environment lists only its own deployments. The old address
+`/permission-audit-log` redirects to `/audit-log` and keeps the filters.
 The log records outcomes, so the page shows a deployment that has not ended as
 **No outcome yet**, not as **Running**.
 
 `GET /api/admin/audit-events` returns this history. Only Logos admins can query
 it. It is read-only: no endpoint can edit or delete entries. A permission change
-comes from `permission_audit_log`, a deployment of this environment from
-`deployment_plans`, and a copy of a deployment of another environment from
-`peer_deployments` (see
-[Deployments of other environments](#deployments-of-other-environments)). Each
-source is read to one entry more than a page and the three are merged, so a page
-costs three short queries. The order is time (newest first), then permission
-changes, then deployments of this environment, then copies, then the higher ID
-first. A deployment is listed at the time that it started. The `next_cursor` is
+comes from `permission_audit_log` and a deployment from `deployment_plans`. Each
+kind is read to one entry more than a page and the two are merged, so a page
+costs two short queries. The order is time (newest first), then permission
+changes before deployments, then the higher ID first. A deployment is listed at
+the time that it started. The `next_cursor` is
 `<microseconds since the epoch>-<rank>-<id>` of the last entry of the page, with
-the rank 0 for a permission change, 1 for a deployment of this environment (its
-number) and 2 for a copy. A client hands it back as it got it.
+the rank 0 for a permission change and 1 for a deployment (its number). A client
+hands it back as it got it.
 
 | Query parameter | Meaning |
 | --- | --- |
 | `type` | `permission` or `deployment`; omit it for both kinds |
-| `source` | `local` for this environment (its permission changes and its deployments), or the host name of another environment for the copies of its deployments; omit it for all. The host names come from `GET /api/admin/audit-events/sources` |
 | `team_id` | Team whose grants and key grants to include |
 | `api_key_id` | Only this key's explicit grants |
 | `model_id` / `provider_id` | Only changes to that target type and ID |
@@ -251,34 +240,21 @@ number) and 2 for a copy. A client hands it back as it got it.
 
 A team, key, model or provider filter names permissions. A deployment has none of
 them, so such a filter leaves the deployments out, also with `type=deployment`.
-Another environment has no permission changes in this log, so these filters also
-leave out every `source` except `local`. A `type`, `source` (blank or longer than
-255 characters), time range, cursor or limit that is not valid returns 400. A
-`source` that names no environment returns an empty page.
+A `type`, time range, cursor or limit that is not valid returns 400.
 Authenticate with the same Keycloak bearer token as other management APIs.
 
-`GET /api/admin/audit-events/sources` returns `name` and `peers`. `name` is the
-name of this environment (`LOGOS_ENVIRONMENT_NAME`, such as Prod) or `null`.
-`peers` lists the other environments that this one keeps a copy of, each with `id`
-(the host name that is also the `source` of its entries), `name` (from
-`LOGOS_AUDIT_PEER_<n>_NAME`, such as Dev, or `null`), `configured` (false if the
-settings no longer name it: its copies stay, and it has no name), `last_attempt_at`,
-`last_success_at` and `last_error`. An environment that reads none returns an
-empty list, and the page then has no source filter.
-
 The response holds `events` and `next_cursor` (`null` on the last page). Each
-event has `type`, `occurred_at`, `source` (`local` or the host name of another
-environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
+event has `type`, `occurred_at` and `actor` (`user_id`, `name`, `role`), plus the
+part of its type:
 
 * `permission`: `id`, team ID/name, scope (`team` or `api_key`) ID/name, target
   (`model` or `provider`) ID/name, `action` (`grant` or `revoke`), and `cause`
   (`direct`, `cascade`, `migration`, or `repair`). The actor name is the current
   name of the user. A change that Logos made itself has the role `system`.
 * `deployment`: `id`, `number`, `tag`, `commit`, `build`, `status` (`running`,
-  `succeeded`, `failed` or `rolled_back`), `environment`, `environment_name`,
-  `failure`, `failed_deployer`, `failure_message`, `abandoned_by`, `finished_at`
-  and `link`.
-  The actor is the person who started it, with the name that they had at the start;
+  `succeeded`, `failed` or `rolled_back`), `failure`, `failed_deployer`,
+  `failure_message`, `abandoned_by` and `finished_at`.
+  The actor is the admin who started it, with the name that they had at the start;
   it has no role. `commit` is the full hash that the tag names (`<hash>` and
   `pr-<number>-<hash>` tags) and `null` for a release or a moving tag. `build` has
   a `kind` and a `pull_request`: `main` for a commit hash, `pull_request` for
@@ -288,23 +264,13 @@ environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
   position that failed or was rolled back: the kind of failure that its deployer
   reported (or `timed_out`, which Logos sets for a deployer that went silent), the
   name of the deployer, and the first line of its message, cut to 200 characters.
-  They are `null` if no step failed. `abandoned_by` is the person who abandoned the
-  plan. `link` is the page of the deployment in the other environment, for a copy
-  only. The `id` of a copy is the plan ID in the other environment, and
-  `environment` is its host name. `environment_name` is the name that the
-  settings of this environment give the environment of the deployment
-  (`LOGOS_ENVIRONMENT_NAME` for this one, `LOGOS_AUDIT_PEER_<n>_NAME` for another),
-  or `null`: the page then shows the host name. A name only changes the display.
-  It never comes from the answer of another environment, and the copies are kept
-  under the host name, so a new name changes no history.
+  They are `null` if no step failed. `abandoned_by` is the admin who abandoned the
+  plan.
 
 ### Deployments in the log
 
 `POST /api/deployments/plans` writes the plan that the log lists. The plan keeps
-the name and the ID of the person who started it. `environment` is the host name of
-this environment, read from `logos.deployments.environment` (`LOGOS_DOMAIN` in
-the compose files). An environment deploys only itself, so one log holds one
-value. Plans from before changelog 134 have none, and the page says so.
+the name and the ID of the admin who started it.
 
 Only the Deployments page and its API create a plan. A deployment that the
 GitHub workflows or the command `node-manager deploy` start leaves no plan and
@@ -318,71 +284,7 @@ deployer that the import removes leaves its steps with an ID that matches no row
 The import still removes the deployer rows themselves, as it did before changelog 134.
 The import also sets `initiator_user_id` to `NULL` in every plan: the export brings
 the users with their IDs, so after the import an ID can belong to another person.
-`initiator` keeps the name. Thus only a `logos_admin` can abandon a plan that
-started before the import, and its starter gets no more notifications about it.
-
-### Deployments of other environments
-
-Each environment has its own database, so Prod cannot read the plans of Dev and
-Test. Prod asks them instead and keeps a copy (changelog 135). Everything is off
-until a token is set.
-
-**Serving.** `GET /api/admin/audit-feed/deployments` (`since`, `cursor`, `limit` up
-to 500) lists the plans of this environment, oldest activity first, with `id`,
-`number`, `tag`, `status`, `initiator`, `abandoned_by`, `failure`,
-`failed_deployer`, `failure_message`, `created_at`, `finished_at` and
-`last_activity_at`. The caller is another environment, not a user: it shows
-`Authorization: Bearer
-<LOGOS_AUDIT_PEER_TOKEN>`, which is not a JWT. So the path has three entries, as
-every token endpoint has: `permitAll()` in `SecurityConfig`, an exclusion in
-`LogosBearerTokenResolver`, and `excludePathPatterns` in `WebConfig`. The
-controller answers 404 to everyone if no token is set (or it is shorter than 24
-characters or not a bearer token), and 401 for another token. The comparison of
-the tokens takes the same time for any input. The path is under `/admin`, which
-Traefik already routes here.
-
-**Reading.** `PeerDeploymentSync` runs every minute (`logos.audit.sync-interval`,
-first run after `logos.audit.sync-initial-delay`, both ISO-8601 durations) on its
-own single-thread scheduler. For each environment of `LOGOS_AUDIT_PEER_<n>_URL`
-and `_TOKEN` it reads up to 50 pages of 200 from the watermark of
-`peer_sync_state`, less 5 minutes, and saves each page in a transaction together
-with the new watermark. There are two slots (`logos.audit.peers[0]` and `[1]` in
-`application.properties`); a third one needs three more lines there and in both
-compose files, and a new build. A failure ends the read of that environment,
-records a short
-message in `last_error` and leaves the others alone. `AuditPeers` checks the values
-once at start and leaves a wrong one out with a warning that names only the host.
-A token must be a bearer token as RFC 6750 defines it (`A`–`Z`, `a`–`z`, `0`–`9`,
-`-._~+/`, and `=` only at the end): the HTTP client of the JDK refuses a line break
-or a character outside Latin-1 in a header, and its error quotes the header with
-the token. `PeerDeploymentClient` also turns that error into a fixed message
-without the token.
-A copy holds only what `PeerDeployment.parse` accepts from the answer: other types,
-lengths, characters or states are cut or the entry is dropped, and a time in the
-future becomes the time of the read.
-
-**What the peer cannot decide.** The `peer` of a copy is the host (with the port)
-of the address that this environment reads. It is never a value from the answer,
-and neither is the name that the page shows (`LOGOS_AUDIT_PEER_<n>_NAME`, checked
-by `AuditPeers`: at most 40 characters, no control characters, and a name that
-another environment already has is dropped, so that one environment cannot show up
-under the name of another). The client sends the token only over `https` (or
-`http` to the same host), follows no redirect and reads at most 2 MB.
-
-**Rewrites.** A copy is unique by `(peer, remote_id)`. What a deployment records at
-its start (number, tag, initiator, times) is written once. The outcome (status,
-failure, who abandoned it, `finished_at`) follows the other environment at every
-read, because a plan that was closed there can change: a deployer that reports
-late turns a timeout into a success (`PlanSequencer.refreshAfterLateReport`). An
-answer whose `last_activity_at` is older than that of the copy changes nothing:
-two replicas of the web service can read one environment at the same time and
-save their answers in the wrong order. If
-the other environment loses its database, a copy that was running there stays
-`running` here.
-
-The copy tables have no foreign keys and no link to `deployment_plans`: nothing
-acts on a copy, and the check for a running deployment does not see it. They keep
-their rows when a configuration import replaces the data.
+`initiator` keeps the name, so the log still names the admin, without an ID.
 
 ### Permission changes
 

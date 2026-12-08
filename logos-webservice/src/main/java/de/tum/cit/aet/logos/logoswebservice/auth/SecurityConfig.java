@@ -101,9 +101,6 @@ public class SecurityConfig {
                 // checked in the controller. The key is not a JWT.
                 .requestMatchers(HttpMethod.POST, "/deployments/deployer/poll", "/deployments/deployer/report")
                     .permitAll()
-                // Another environment reads the deployments of this one with a token that is not a JWT.
-                // The controller checks the token and answers 404 if this environment has none.
-                .requestMatchers(HttpMethod.GET, "/admin/audit-feed/deployments").permitAll()
                 // Inference gateway authenticates Logos API keys in-controller;
                 // Bearer values on these paths are API keys, not JWTs.
                 .requestMatchers("/v1", "/v1/**", "/openai", "/openai/**", "/jobs", "/jobs/**").permitAll()
@@ -272,8 +269,7 @@ public class SecurityConfig {
                     || "/internal/provider-spend/status".equals(path)
                     || path.equals("/internal/gateway_relay_stats")
                     || path.startsWith("/internal/gateway_relay_stats/")
-                    || path.startsWith("/deployments/deployer/")
-                    || "/admin/audit-feed/deployments".equals(path)) {
+                    || path.startsWith("/deployments/deployer/")) {
                 return null;
             }
             // Logos API keys often arrive as Authorization: Bearer <key>. Do not

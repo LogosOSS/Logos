@@ -157,18 +157,6 @@ services:
       LOGOS_CORS_ALLOWED_ORIGINS: "http://localhost:4200,http://localhost:4300"
       # One instance and no Valkey here: push notifications to its own sockets.
       LOGOS_NOTIFICATIONS_FANOUT: "local"
-      # The Audit Log of the guide lists copies of the deployments of two other environments, by the names that these
-      # settings give them. The addresses do not resolve and the tokens are made up. The reads never run, so the copies
-      # and the state of the reads stay as docs/seed/deployments.sql sets them.
-      LOGOS_ENVIRONMENT_NAME: "Prod"
-      LOGOS_AUDIT_PEER_1_NAME: "Dev"
-      LOGOS_AUDIT_PEER_1_URL: "https://logos-dev.example.org/api"
-      LOGOS_AUDIT_PEER_1_TOKEN: "docs-stack-token-for-dev-0001"
-      LOGOS_AUDIT_PEER_2_NAME: "Test"
-      LOGOS_AUDIT_PEER_2_URL: "https://logos-test.example.org/api"
-      LOGOS_AUDIT_PEER_2_TOKEN: "docs-stack-token-for-test-0002"
-      LOGOS_AUDIT_SYNC_INITIAL_DELAY: "PT24H"
-      LOGOS_AUDIT_SYNC_INTERVAL: "PT24H"
     ports:
       - "127.0.0.1:19082:8081"
     networks:

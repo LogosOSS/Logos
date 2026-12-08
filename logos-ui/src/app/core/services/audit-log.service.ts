@@ -1,12 +1,9 @@
 import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
-import { AuditFilters, AuditPage, AuditSources } from '../../shared/models/audit-log.model';
+import { AuditFilters, AuditPage } from '../../shared/models/audit-log.model';
 
-/**
- * The Audit Log: the permission changes and the deployments in one history, newest first. The deployments are the ones
- * of this environment and a copy of the ones of other environments, if any are set.
- */
+/** The Audit Log: the permission changes and the deployments in one history, newest first. */
 @Injectable({ providedIn: 'root' })
 export class AuditLogService {
   private readonly http = inject(HttpClient);
@@ -19,10 +16,5 @@ export class AuditLogService {
     }
     if (cursor !== undefined) params = params.set('cursor', cursor);
     return firstValueFrom(this.http.get<AuditPage>('/api/admin/audit-events', { params }));
-  }
-
-  /** The name of this environment, the other environments that it keeps a copy of, and how the last read of each went. */
-  sources(): Promise<AuditSources> {
-    return firstValueFrom(this.http.get<AuditSources>('/api/admin/audit-events/sources'));
   }
 }

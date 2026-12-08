@@ -454,9 +454,8 @@ For all limits, see the README of the node manager.
 
 ## Deployments from Logos
 
-The page **Deployments** deploys Logos from Logos itself (see
-[Who can deploy](#who-can-deploy)). A program on each host, the *deployer*,
-takes the orders. The deployer is the node
+The page **Deployments** lets a Logos admin deploy Logos from Logos itself. A
+program on each host, the *deployer*, takes the orders. The deployer is the node
 manager. Logos never calls a host. The deployer asks Logos for orders and tells
 Logos how they go.
 
@@ -490,37 +489,13 @@ does nothing until you set up a deployer.
 Each environment has its own Logos, and a Logos deploys only itself. The hosts of
 an environment obey the Logos of that environment and no other.
 
-* The Logos on Prod deploys Prod only.
-* The Logos on Dev deploys Dev only.
-* The Logos on Test deploys Test only.
+* An admin on Prod can deploy Prod only.
+* An admin on Dev can deploy Dev only.
+* An admin on Test can deploy Test only.
 
-Dev and Test cannot deploy Prod, because no Prod host obeys them. Thus a person
-who can deploy on Dev cannot deploy Prod. The Logos on Prod cannot deploy Dev or
-Test. To deploy Dev, use the page **Deployments** of the Logos on Dev.
-
-### Who can deploy
-
-A Logos Admin can deploy on each Logos. On a Logos that is not protected, App
-Admins and App Developers can also deploy. Dev and Test are not protected. Prod
-is protected. Thus, only Logos Admins can deploy on Prod. The variable
-`LOGOS_DEPLOYMENTS_PROTECTED` sets the protection.
-
-| Action on the page **Deployments** | Logos Admin | App Admin or App Developer on Dev or Test |
-|---|---|---|
-| See the current deployment, the history and the deployers | Yes | Yes |
-| Start a deployment | Yes | Yes |
-| Abandon a deployment | Yes, each deployment | Only a deployment that this person started |
-| Add or remove a deployer, or give it a new key | Yes | No |
-
-A deployment records the name of the person who started it. The
-[Audit Log](roles/logos-admin.md#audit-log) shows this name. When a step of a
-deployment ends, Logos sends a notification to the Logos Admins and to the person
-who started the deployment.
-
-CAUTION: Logos gives each new user the role App Developer. Thus each person who
-can sign in to Dev or Test can deploy there. A deployment of a bad build can
-stop the environment. Before you remove the protection, look at the users on the
-page **Users** of the environment.
+Dev and Test cannot deploy Prod, because no Prod host obeys them. An admin on
+Prod cannot deploy Dev or Test. To deploy Dev, use the page **Deployments** of
+the Logos on Dev.
 
 ### Install the deployers
 
@@ -531,8 +506,7 @@ and a worker host need different steps, because a worker needs no key of its own
    the GitHub environment of the core host. Do not set it on Prod. A protected
    Logos asks for a confirmation in a dialog. It accepts only builds of `main`
    and release versions such as `1.0.2`. Every Logos is protected unless you set
-   the variable. On a Logos that is not protected, App Admins and App Developers
-   can also deploy (see [Who can deploy](#who-can-deploy)).
+   the variable.
 2. Make sure that the core of the environment runs a version of Logos that has the
    page **Deployments**. If it does not, deploy it with the deploy workflow of the
    environment, for example **Logos - Deploy to Dev**. The page shows no deployer
@@ -560,7 +534,7 @@ made for the core host. Do not give a host a key of another environment.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Only Logos Admins can deploy on it. Set it to `false` on Dev and Test. Then App Admins and App Developers can also deploy. |
+| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
 | `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
 | `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
 | `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
@@ -683,8 +657,7 @@ host can be off. A report can be lost. Two rules end such a deployment:
   ends this way, the workers do not start. After a long stop of Logos, Logos
   closes an old plan before it looks at the first report. Then an old plan cannot
   release the workers.
-* **Abandon.** The person who started the deployment, or a Logos Admin, clicks
-  **Abandon deployment**. Steps that did not start never will.
+* **Abandon.** An admin clicks **Abandon**. Steps that did not start never will.
   Logos cannot take back an order that a deployer already fetched. That deployer
   finishes its deployment. A host that was replaced stays replaced.
 
@@ -699,114 +672,13 @@ its real result later. The page then shows the real result.
   old key stops working at once.
 * A worker deployer has no key of its own. It uses the worker key of its
   provider, `LOGOS_API_KEY`: the key that the worker also uses with the
-  orchestrator. Logos stores this key as plain text, and each Logos Admin can read
+  orchestrator. Logos stores this key as plain text, and each Logos admin can read
   it on the page **Providers**. To change it, change the key of the provider and
   `LOGOS_API_KEY` in the `.env` file of the worker.
 * A key lets a host fetch its own orders and report for itself. It cannot place
   an order or read anything else.
 * If you remove a provider, Logos removes its worker from the page
   **Deployments**. The history of its deployments stays.
-
-### Audit Log of other environments
-
-The [Audit Log](roles/logos-admin.md#audit-log) of an environment lists the
-deployments of that environment. It can also list the deployments of other
-environments. On Prod, the Audit Log then shows who started each deployment on
-Prod, Dev and Test. It shows when each deployment started and which version it
-used.
-
-Prod only reads the other environments. It does not start a deployment on them
-and does not change them. Prod asks each other environment for new deployments
-every minute. It keeps a copy of each deployment in its own database. A copy
-stays in the Audit Log after the other environment loses its data. A copy does
-not stop a deployment of Prod.
-
-The function is off until you set a token. A token has at least 24 characters.
-In a token, use only the characters `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_`, `~`,
-`+` and `/`. A token can end with one or more `=`. Use a different token for each
-environment.
-
-1. Make a token for each environment that Prod reads, for example with
-   `openssl rand -hex 32`.
-2. On Dev and Test, add `LOGOS_AUDIT_PEER_TOKEN` to the `.env` file of the core
-   host. Use the token of that environment.
-3. Deploy Dev and Test again. A new `.env` file takes effect at the next
-   deployment (see [Change the settings of a host](#change-the-settings-of-a-host)).
-4. On Prod, add `LOGOS_AUDIT_PEER_1_NAME=Dev`, `LOGOS_AUDIT_PEER_1_URL` and
-   `LOGOS_AUDIT_PEER_1_TOKEN` to the `.env` file of the core host. Use the
-   address and the token of Dev.
-5. Add `LOGOS_AUDIT_PEER_2_NAME=Test`, `LOGOS_AUDIT_PEER_2_URL` and
-   `LOGOS_AUDIT_PEER_2_TOKEN` in the same way for Test.
-6. On Prod, add `LOGOS_ENVIRONMENT_NAME=Prod`.
-7. Deploy Prod again.
-8. Open the Audit Log of Prod. After 1 minute, the log lists the deployments of
-   Dev and Test.
-
-| Variable | Where | Meaning |
-|---|---|---|
-| `LOGOS_ENVIRONMENT_NAME` | Core of each environment | The name of this environment in its own Audit Log, for example `Prod`. If it is empty (default), the Audit Log shows the host name. |
-| `LOGOS_AUDIT_PEER_TOKEN` | Core of the environments that others read (Dev, Test) | The token that another environment must show to read the deployments of this environment. If it is empty (default), this environment serves nobody. |
-| `LOGOS_AUDIT_PEER_<n>_NAME` | Core of the environment that reads (Prod) | The name of the other environment in the Audit Log, for example `Dev`. If it is empty (default), the Audit Log shows the host name of its address. |
-| `LOGOS_AUDIT_PEER_<n>_URL` | Core of the environment that reads (Prod) | The address of the management API of another environment, with `/api`, for example `https://logos-dev.example.org/api`. The number `<n>` is 1 or 2. If it is empty (default), the slot is not in use. |
-| `LOGOS_AUDIT_PEER_<n>_TOKEN` | Core of the environment that reads (Prod) | The `LOGOS_AUDIT_PEER_TOKEN` of that other environment. |
-
-These rules apply to the values:
-
-* The address must start with `https://`. Only an address on the same host
-  (`localhost`, `127.0.0.1` or `[::1]`) can start with `http://`. Logos never sends
-  a token in clear text to another host.
-* A name only changes what the Audit Log shows. The name comes from the settings
-  of the environment that reads, so another environment cannot show itself as
-  Prod. The host name stays in the Audit Log next to the name.
-* The Audit Log keeps the copies under the host name of the address, in lower
-  case and with the port if the address has one. Thus a new name does not change
-  the history.
-* A name has 40 characters or less. Two environments cannot have the same name.
-  If two names are the same, the Audit Log shows the second environment by its
-  host name.
-* Logos follows no redirect and refuses an answer that is larger than 2 MB.
-* If a value is wrong, Logos still starts. It leaves the setting out and writes a
-  warning in the log of the web service. The warning names the host and the
-  reason. It never contains a token.
-
-There are two slots. To read a third environment, copy the three lines of slot 2
-in `logos-webservice/src/main/resources/application.properties` and in the
-service `logos-webservice` of `docker-compose.yaml` and `docker-compose.dev.yaml`.
-Change the numbers to slot 3 (`peers[2]`, `LOGOS_AUDIT_PEER_3_...`). Then deploy
-a new build. A slot that is only in the `.env` file has no effect.
-
-A token lets an environment read the list of deployments and nothing else. The
-list has these data for each deployment: the number, the image tag, the status,
-the times, the name of the person who started it, and the first line of the
-message of a failed step. A token gives no access to a user, a team, an API key
-or a model.
-
-The end of the Audit Log has the list **Other environments**. It shows when Prod
-read each environment for the last time. If the last read failed, the list shows
-the reason. Prod tries again every minute and loses no data. The next read starts
-a few minutes before the newest deployment that Prod already has.
-
-| Message | Cause and action |
-|---|---|
-| The other environment refused the token (401/403). | The token on Prod is not the `LOGOS_AUDIT_PEER_TOKEN` of that environment. Set the same value on both. |
-| The other environment has no audit feed (404). | That environment has no token, or it runs a version without the function. Set `LOGOS_AUDIT_PEER_TOKEN` there and deploy it. |
-| No answer from the other environment. | The address is wrong, the host is off or the network blocks the request. |
-| The other environment failed (5xx). | The web service of that environment has an error. Read its log. |
-| The other environment answered with a status code that is not 2xx. | Read the log of that environment. A proxy in front of it can refuse the request. |
-| The answer was too large. The answer was not valid. | That environment runs an incompatible version. Deploy the same version on both. |
-
-The copies have these limits:
-
-* A copy has the status that the other environment reported at the last read. If
-  the other environment loses its database, a deployment that ran at that time
-  stays at **No outcome yet** on Prod.
-* The clocks of the hosts must differ by no more than a few minutes. If another
-  environment reports a time in the future, Prod uses its own time.
-* If you remove an environment from the settings, its copies stay in the Audit
-  Log under its host name. The list **Other environments** then shows
-  **No longer set** for it.
-* The Audit Log lists the deployments that a person started on the page
-  **Deployments**. It does not list other changes of a host.
 
 ## Nightly Benchmarks
 
@@ -820,7 +692,7 @@ Deploy the webservice before the orchestrator so the database schema is ready fo
 Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
 These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
-Automatic calibration and all enabled pairs share one window. Logos Admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
+Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
 Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
@@ -1256,7 +1128,7 @@ variables:
 
 | Variable | Core node | Worker node |
 |---|---|---|
-| `LOGOS_DOMAIN` | the core node's fully qualified domain. The web service also records it as the host of each deployment in the [Audit Log](roles/logos-admin.md#audit-log) | — |
+| `LOGOS_DOMAIN` | the core node's fully qualified domain | — |
 | `ACME_EMAIL` | the Let's Encrypt contact address | — |
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
 | `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |

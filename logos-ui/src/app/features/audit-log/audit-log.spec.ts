@@ -5,7 +5,7 @@ import { BehaviorSubject } from 'rxjs';
 import { AuditLog } from './audit-log';
 import { AuditLogService } from '../../core/services/audit-log.service';
 import {
-  AuditEvent, AuditPage, DeploymentAuditEvent, DeploymentRecord, LOCAL_SOURCE, PeerSource, PermissionAuditEvent,
+  AuditEvent, AuditPage, DeploymentAuditEvent, DeploymentRecord, PermissionAuditEvent,
 } from '../../shared/models/audit-log.model';
 import { PlanStatus } from '../../shared/models/deployment.model';
 import { routes } from '../../app.routes';
@@ -14,31 +14,22 @@ import { roleGuard } from '../../core/auth/guards/role.guard';
 import { AuthService } from '../../core/auth/services/auth.service';
 
 const SHA = 'b15c83c4bfde4bc9188e32afdb1b706e56f526e0';
-const THIS_HOST = 'logos-docs.example.org';
-const DEV = 'logos-dev.example.org';
-const TEST = 'logos-test.example.org';
 
 function change(id: number): PermissionAuditEvent {
-  return { type: 'permission', occurred_at: '2026-11-12T10:00:00Z', source: LOCAL_SOURCE,
+  return { type: 'permission', occurred_at: '2026-11-12T10:00:00Z',
     actor: { user_id: 8, name: 'Tobias Wasner', role: 'logos_admin' },
     permission: { id, team_id: 42, team_name: 'Retired team', api_key_id: 9, scope_type: 'api_key', scope_id: 9,
       scope_name: 'Retired key', target_type: 'model', target_id: 3, target_name: 'example-model',
       action: 'revoke', cause: 'cascade' } };
 }
 
-function deployment(number: number, status: PlanStatus = 'succeeded', overrides: Partial<DeploymentRecord> = {},
-  source = LOCAL_SOURCE): DeploymentAuditEvent {
-  return { type: 'deployment', occurred_at: '2026-12-03T09:00:00Z', source,
+function deployment(number: number, status: PlanStatus = 'succeeded', overrides: Partial<DeploymentRecord> = {}):
+  DeploymentAuditEvent {
+  return { type: 'deployment', occurred_at: '2026-12-03T09:00:00Z',
     actor: { user_id: 8, name: 'Tobias Wasner', role: null },
     deployment: { id: `plan-${number}`, number, tag: SHA, commit: SHA, build: { kind: 'main', pull_request: null },
-      status, environment: THIS_HOST, environment_name: null, failure: null, failed_deployer: null, failure_message: null,
-      abandoned_by: null, finished_at: status === 'running' ? null : '2026-12-03T09:05:00Z', link: null,
-      ...overrides } };
-}
-
-function peer(id: string, overrides: Partial<PeerSource> = {}): PeerSource {
-  return { id, name: null, configured: true, last_attempt_at: '2026-12-03T09:10:00Z',
-    last_success_at: '2026-12-03T09:10:00Z', last_error: null, ...overrides };
+      status, failure: null, failed_deployer: null, failure_message: null, abandoned_by: null,
+      finished_at: status === 'running' ? null : '2026-12-03T09:05:00Z', ...overrides } };
 }
 
 function page(events: AuditEvent[], next: string | null = null): AuditPage {
@@ -47,17 +38,15 @@ function page(events: AuditEvent[], next: string | null = null): AuditPage {
 
 describe('AuditLog', () => {
   let list: ReturnType<typeof vi.fn>;
-  let sources: ReturnType<typeof vi.fn>;
   let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
   let navigate: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     list = vi.fn().mockResolvedValue(page([]));
-    sources = vi.fn().mockResolvedValue({ name: null, peers: [] });
     params = new BehaviorSubject(convertToParamMap({}));
     TestBed.configureTestingModule({ imports: [AuditLog], providers: [
       provideRouter([]),
-      { provide: AuditLogService, useValue: { list, sources } },
+      { provide: AuditLogService, useValue: { list } },
       { provide: ActivatedRoute, useValue: { queryParamMap: params } },
     ] });
     navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(false);
@@ -107,23 +96,23 @@ describe('AuditLog', () => {
   });
 
   describe('a deployment', () => {
-    it('shows who started it, where, which commit and how it ended, and links to it', async () => {
+    it('shows who started it, which commit and how it ended, and links to it', async () => {
       list.mockResolvedValue(page([deployment(12, 'failed', {
         failure: 'pull_failed', failed_deployer: 'worker-a', failure_message: 'no space left on device' })]));
       const fixture = await create();
       const text = fixture.nativeElement.textContent;
       expect(text).toContain('Deployment #12');
-      expect(text).toContain(THIS_HOST);
       expect(text).toContain('b15c83c');
       expect(text).not.toContain(SHA);
       expect(text).toContain('Tobias Wasner');
       expect(text).toContain('Failed');
       expect(text).toContain('Image pull failed · worker-a');
       expect(text).toContain('no space left on device');
-      // The actor of a deployment started it, and the host is a column: neither needs a line of its own.
+      // The actor of a deployment started it: that needs no line of its own.
       expect(text).not.toContain('Started it');
-      expect(text).not.toContain('Environment');
       expect(fixture.nativeElement.querySelector('a[href="/deployments/plan-12"]')).not.toBeNull();
+      // A deployment has no team or key, so its Where cell holds a dash.
+      expect((fixture.nativeElement.querySelector('[data-label="Where"]') as HTMLElement).textContent?.trim()).toBe('—');
       expect(fixture.nativeElement.querySelector('.tag-chip').getAttribute('title')).toBe(SHA);
     });
 
@@ -148,12 +137,6 @@ describe('AuditLog', () => {
       expect(fixture.nativeElement.textContent).not.toContain('Running');
     });
 
-    it('shows the name that the settings give this environment, with the host that the deployment recorded', async () => {
-      list.mockResolvedValue(page([deployment(13, 'succeeded', { environment_name: 'Prod' })]));
-      const where = (await create()).nativeElement.querySelector('[data-label="Where"]') as HTMLElement;
-      expect(Array.from(where.children).map(child => child.textContent?.trim())).toEqual(['Prod', THIS_HOST]);
-    });
-
     it('names the kind of failure alone when no deployer is known, and shows no line for a success', async () => {
       list.mockResolvedValue(page([
         deployment(2, 'failed', { failure: 'timed_out' }),
@@ -172,15 +155,12 @@ describe('AuditLog', () => {
         .toEqual(['Failed', 'Abandoned by Casey Example']);
     });
 
-    it('says so when no host was recorded, and shows a release by its version', async () => {
-      const old = deployment(3, 'succeeded', {
-        environment: null, tag: '1.0.2', commit: null, build: { kind: 'release', pull_request: null } });
-      list.mockResolvedValue(page([old]));
+    it('shows a release by its version', async () => {
+      const release = deployment(3, 'succeeded', { tag: '1.0.2', commit: null, build: { kind: 'release', pull_request: null } });
+      list.mockResolvedValue(page([release]));
       const text = (await create()).nativeElement.textContent;
-      expect(text).toContain('Not recorded');
       expect(text).toContain('1.0.2');
       expect(text).toContain('Release');
-      expect(text).not.toContain('Environment not recorded');
       expect(text).not.toContain('Image tag');
     });
 
@@ -199,42 +179,6 @@ describe('AuditLog', () => {
         expect(cell.querySelector('.meta')?.textContent?.trim() ?? null).toBe(label);
       });
     }
-  });
-
-  describe('a deployment of another environment', () => {
-    const link = `https://${DEV}/deployments/remote-7`;
-
-    it('opens its page in that environment in a new tab, and shows its name with its host', async () => {
-      list.mockResolvedValue(page([deployment(7, 'succeeded',
-        { id: 'remote-7', environment: DEV, environment_name: 'Dev', link }, DEV)]));
-      const fixture = await create();
-      const anchor = fixture.nativeElement.querySelector('a.action-badge') as HTMLAnchorElement;
-      expect(anchor.getAttribute('href')).toBe(link);
-      expect(anchor.getAttribute('target')).toBe('_blank');
-      expect(anchor.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(anchor.getAttribute('aria-label')).toBe('Open deployment #7 of Dev in a new tab');
-      expect(anchor.textContent).toContain('Deployment #7');
-      const where = fixture.nativeElement.querySelector('[data-label="Where"]') as HTMLElement;
-      expect(Array.from(where.children).map(child => child.textContent?.trim())).toEqual(['Dev', DEV]);
-    });
-
-    it('is not a link when the other environment has no page for it, and shows its host when it has no name', async () => {
-      list.mockResolvedValue(page([deployment(8, 'succeeded', { environment: DEV, link: null }, DEV)]));
-      const fixture = await create();
-      expect(fixture.nativeElement.querySelector('a.action-badge')).toBeNull();
-      expect(fixture.nativeElement.querySelector('span.action-badge.deployment')?.textContent).toContain('Deployment #8');
-      const where = fixture.nativeElement.querySelector('[data-label="Where"]') as HTMLElement;
-      expect(Array.from(where.children).map(child => child.textContent?.trim())).toEqual([DEV]);
-    });
-
-    it('is kept apart from a deployment of this environment with the same ID', async () => {
-      const here = deployment(1, 'succeeded', { id: 'same' });
-      const there = deployment(1, 'succeeded', { id: 'same', environment: DEV }, DEV);
-      list.mockResolvedValue(page([here, there]));
-      const fixture = await create();
-      expect(fixture.componentInstance.eventKey(here)).not.toBe(fixture.componentInstance.eventKey(there));
-      expect(fixture.nativeElement.querySelectorAll('.table-row')).toHaveLength(2);
-    });
   });
 
   it('lists permission changes and deployments in the order that the server gave', async () => {
@@ -399,117 +343,6 @@ describe('AuditLog', () => {
       log.setType('permission');
       await fixture.whenStable();
       expect(list).toHaveBeenLastCalledWith({ type: 'permission', team_id: 42 }, undefined, 25);
-    });
-  });
-
-  describe('the source', () => {
-    const chips = (fixture: { nativeElement: HTMLElement }) =>
-      Array.from(fixture.nativeElement.querySelectorAll('[aria-label="Source"] .type-chip')) as HTMLButtonElement[];
-
-    it('has no filter and no list of other environments when this environment reads none', async () => {
-      const fixture = await create();
-      const text = fixture.nativeElement.textContent;
-      expect(sources).toHaveBeenCalledTimes(1);
-      expect(fixture.nativeElement.querySelector('[aria-label="Source"]')).toBeNull();
-      expect(text).not.toContain('Other environments');
-      expect(text).not.toContain('Deployments of other environments');
-    });
-
-    it('offers all environments, this one and each other one by its name, and says how the last read of each went', async () => {
-      sources.mockResolvedValue({ name: 'Prod', peers: [
-        peer(DEV, { name: 'Dev' }),
-        peer(TEST, { last_success_at: null, last_error: 'The other environment refused the token (401/403).' }),
-        peer('logos-old.example.org', { configured: false }),
-      ] });
-      const fixture = await create();
-      // Without a name in the settings, an environment is shown by its host name.
-      expect(chips(fixture).map(chip => chip.textContent?.trim()))
-        .toEqual(['All environments', 'Prod', 'Dev', TEST, 'logos-old.example.org']);
-      expect(chips(fixture).map(chip => chip.getAttribute('aria-pressed')))
-        .toEqual(['true', 'false', 'false', 'false', 'false']);
-      const status = fixture.nativeElement.querySelector('.peer-status') as HTMLElement;
-      const rows = Array.from(status.querySelectorAll('li')) as HTMLElement[];
-      expect(rows).toHaveLength(3);
-      expect(rows.map(row => row.querySelector('.environment')?.textContent?.trim()))
-        .toEqual(['Dev', TEST, 'logos-old.example.org']);
-      // A name comes with its host: the host is what a failed read is about.
-      expect(rows[0].textContent).toContain(DEV);
-      expect(rows[0].textContent).toContain('Last read');
-      expect(rows[1].textContent).toContain('Not read yet');
-      expect(rows[1].querySelector('.peer-error')?.textContent).toContain('The other environment refused the token (401/403).');
-      expect(rows[2].textContent).toContain('No longer set');
-      expect(rows[0].textContent).not.toContain('No longer set');
-      expect(fixture.nativeElement.textContent).toContain('Deployments of other environments are copies');
-    });
-
-    it('is applied at once when a chip is pressed, and is kept in the address', async () => {
-      sources.mockResolvedValue({ name: null, peers: [peer(DEV)] });
-      const fixture = await create();
-      const log = fixture.componentInstance;
-      expect(chips(fixture)[1].textContent?.trim()).toBe('This environment');
-      chips(fixture)[2].click();
-      await fixture.whenStable();
-      fixture.detectChanges();
-      expect(navigate).toHaveBeenLastCalledWith([], expect.objectContaining({ queryParams: { source: DEV } }));
-      expect(list).toHaveBeenLastCalledWith({ source: DEV }, undefined, 25);
-      expect(log.draft.source).toBe(DEV);
-      expect(chips(fixture).map(chip => chip.getAttribute('aria-pressed')))
-        .toEqual(['false', 'false', 'true']);
-      // The state of the reads goes stale while the page is open: a new first page asks for it again.
-      expect(sources).toHaveBeenCalledTimes(2);
-    });
-
-    it('turns the ID filters off for another environment, which has no permission changes here, and not for this one', async () => {
-      sources.mockResolvedValue({ name: null, peers: [peer(DEV)] });
-      const fixture = await create();
-      const log = fixture.componentInstance;
-      const inputs = () => Array.from(fixture.nativeElement.querySelectorAll('input[inputmode="numeric"]')) as HTMLInputElement[];
-      // The form applies `disabled` to an input a moment after the page was drawn.
-      const settle = async () => { await fixture.whenStable(); fixture.detectChanges(); await fixture.whenStable(); };
-      log.draft.team_id = '42';
-      log.setSource(DEV);
-      await settle();
-      expect(list).toHaveBeenLastCalledWith({ source: DEV }, undefined, 25);
-      expect(inputs()).toHaveLength(4);
-      expect(inputs().every(input => input.disabled)).toBe(true);
-      expect(fixture.nativeElement.querySelector('.filter-hint').textContent).toContain('Another environment has no permission changes');
-      log.setSource(LOCAL_SOURCE);
-      await settle();
-      expect(list).toHaveBeenLastCalledWith({ source: LOCAL_SOURCE, team_id: 42 }, undefined, 25);
-      expect(inputs().some(input => input.disabled)).toBe(false);
-    });
-
-    it('reads it from the address, and ignores a blank one or one that is too long', async () => {
-      params.next(convertToParamMap({ source: DEV }));
-      const log = (await create()).componentInstance;
-      expect(list).toHaveBeenLastCalledWith({ source: DEV }, undefined, 25);
-      expect(log.draft.source).toBe(DEV);
-      for (const bad of ['   ', 'x'.repeat(256)]) {
-        params.next(convertToParamMap({ source: bad }));
-        await Promise.resolve();
-        expect(list).toHaveBeenLastCalledWith({}, undefined, 25);
-        expect(log.draft.source).toBe('');
-      }
-    });
-
-    it('is cleared with the other filters', async () => {
-      const fixture = await create();
-      const log = fixture.componentInstance;
-      log.setSource(DEV);
-      await fixture.whenStable();
-      log.reset();
-      await fixture.whenStable();
-      expect(log.draft.source).toBe('');
-      expect(list).toHaveBeenLastCalledWith({}, undefined, 25);
-    });
-
-    it('leaves the log as it is when the list of other environments cannot be read', async () => {
-      sources.mockRejectedValue(new Error('offline'));
-      list.mockResolvedValue(page([deployment(1)]));
-      const fixture = await create();
-      expect(fixture.componentInstance.events()).toHaveLength(1);
-      expect(fixture.componentInstance.error()).toBe('');
-      expect(fixture.nativeElement.querySelector('[aria-label="Source"]')).toBeNull();
     });
   });
 });

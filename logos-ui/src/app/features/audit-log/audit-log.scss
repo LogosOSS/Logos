@@ -65,8 +65,7 @@ time { display: block; margin-top: 8px; line-height: 1.5; }
 .action-badge.deployment:hover { text-decoration: underline; }
 .action-badge.deployment:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: 2px; }
 :host-context([data-theme='dark']) .action-badge.deployment { color: rgb(var(--color-info)); }
-.actor, .environment { overflow-wrap: anywhere; }
-.environment { display: block; font-weight: var(--font-weight-medium); }
+.actor { overflow-wrap: anywhere; }
 /* The image tag, as on the Deployments page. */
 .tag-chip {
   display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 8px;
@@ -76,8 +75,8 @@ time { display: block; margin-top: 8px; line-height: 1.5; }
   font-family: var(--font-family-mono, ui-monospace, monospace);
   font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
 }
-.not-recorded { margin-top: 0; }
-.source-tabs { margin-top: 10px; }
+/* A deployment has no team or key: its Where cell holds a dash. */
+.empty-cell { margin-top: 0; }
 /* The outcome of a deployment: the status, what failed and where, and what the deployer said, one under the other. */
 .outcome { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .outcome-line { overflow-wrap: anywhere; }
@@ -88,14 +87,6 @@ time { display: block; margin-top: 8px; line-height: 1.5; }
 }
 .cause { font-size: var(--font-size-sm); }
 .pagination { margin-top: 18px; }
-.peer-status { margin-top: 28px; }
-.peer-status ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
-.peer-status li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: var(--font-size-sm); }
-.peer-status .meta { margin-top: 0; }
-.peer-error {
-  display: inline-flex; align-items: baseline; gap: 6px; font-size: var(--font-size-sm);
-  color: rgb(var(--color-error)); overflow-wrap: anywhere;
-}
 .history-note { margin-top: 20px; }
 /* The first line of each cell sits on one line, whatever else a cell holds under it. */
 @media (min-width: 769px) {

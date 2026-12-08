@@ -771,13 +771,11 @@ You can save the settings if the worker is offline. The worker applies them when
 
 ## Deployments
 
-The page **Deployments** deploys Logos from Logos. On Prod, only Logos Admins can
-use it. On Dev and Test, App Admins and App Developers can also deploy (see
-[Who can deploy](../deployment.md#who-can-deploy)). A deployer on each host takes
-the orders. A Logos deploys only itself: use the page of Prod to deploy Prod, the
-page of Dev to deploy Dev, and the page of Test to deploy Test. See
-[Deployments from Logos](../deployment.md#deployments-from-logos) to install the
-deployers.
+The page **Deployments** deploys Logos from Logos. It is for Logos admins only. A
+deployer on each host takes the orders. A Logos deploys only itself: use the page
+of Prod to deploy Prod, the page of Dev to deploy Dev, and the page of Test to
+deploy Test. See [Deployments from Logos](../deployment.md#deployments-from-logos)
+to install the deployers.
 
 If no deployer is set up, the page says so, and the button **Deploy** is off.
 
@@ -790,9 +788,8 @@ The page has these parts:
   is *Waiting for the core*, *Waiting for the deployer*, *Running*,
   *Succeeded*, *Unchanged*, *Rolled back*, *Failed* or *Not started*. Click
   **View details** to open the page of the deployment. Click **Abandon deployment**
-  to stop the next steps of a deployment that this Logos started. A Logos Admin
-  can abandon each deployment. Another person can abandon only a deployment that
-  this person started. Without a running deployment, the part shows the last one.
+  to stop the next steps of a deployment that this Logos started. Without a
+  running deployment, the part shows the last one.
 * **New deployment.** Choose a build, or enter an image tag, and click
   **Deploy**. Prod shows a red banner. When you click **Deploy** on Prod, a
   dialog asks you to confirm: click **Deploy** in the dialog to start, or
@@ -801,15 +798,13 @@ The page has these parts:
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
   The [Audit Log](#audit-log) lists each deployment together with the permission
-  changes, and shows the host that started it.
+  changes.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
 * **Deployers.** The deployers of this Logos, when each was seen, and its
   version. A GPU worker appears in this list when its node manager asks Logos for
   orders for the first time. It uses its worker key. Click **Add a deployer** and choose **Core node** or **Agent worker**. Logos shows its key once.
-  Only Logos Admins can add or remove a deployer, or give it a new key. The other
-  roles see the list only.
 
 ### Start a deployment
 
@@ -991,42 +986,37 @@ The newest event is first.
 
 * **Permission changes.** A grant or a removal of a model, provider or alias for a team or an API key.
   Each entry shows the action, time, recorded names, IDs, actor and cause.
-* **Deployments.** A deployment that a person started on the page [Deployments](#deployments).
-  Each entry shows the number, start time, environment, image tag, actor and result.
-
-If this environment reads other environments, the log also lists their deployments.
-See [Deployments of other environments](#deployments-of-other-environments).
+* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments).
+  Each entry shows the number, start time, image tag, admin and result.
 
 ![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
 
 1. Open **Audit Log** to see all events.
 2. Select **Permission changes** or **Deployments** to see one kind of event.
-3. If the page shows the button **All environments**, select it or the button of one environment.
-4. To limit permission changes, enter a team, API key, model or provider ID.
-5. If necessary, enter a local time range.
-6. Select **Apply filters**.
-7. Select **Older** or **Newer** to move through the results.
+3. To limit permission changes, enter a team, API key, model or provider ID.
+4. If necessary, enter a local time range.
+5. Select **Apply filters**.
+6. Select **Older** or **Newer** to move through the results.
 
 Select **All events** to see both kinds again.
 Select a name in a permission change to filter by its ID.
 Select **Clear filters** to remove all filters.
-The ID fields are off when you select **Deployments** or another environment.
+The ID fields are off when you select **Deployments**.
 A deployment has no team, API key, model or provider.
-Another environment has no permission changes in this log.
 The end of a time range excludes events at that time.
 The URL keeps the filters when you share or bookmark the page.
 
 ### Deployments in the log
 
-Logos adds a deployment to the log when a person clicks **Deploy**.
+Logos adds a deployment to the log when an admin clicks **Deploy**.
 A deployment entry has these parts:
 
 | Column | Content |
 |---|---|
 | **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
-| **WHERE** | The name of the environment that ran the deployment, for example **Prod**, and under it its host name, for example `logos-docs.example.org`. If the settings give the environment no name, the column shows only the host name. |
+| **WHERE** | A dash (—). A deployment has no team, API key, model or provider. |
 | **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
-| **ACTOR** | The name of the person who started the deployment. On Dev and Test, this can also be an App Admin or an App Developer. |
+| **ACTOR** | The name of the Logos Admin who started the deployment. |
 | **CAUSE / OUTCOME** | The outcome: **Succeeded**, **Failed** or **Rolled back**. A deployment that has not ended shows **No outcome yet**. A deployment that did not succeed has more lines. |
 
 The line under the image tag has one of these values:
@@ -1042,7 +1032,7 @@ A tag of any other form has no line.
 
 If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
 
-1. **Abandoned by** and the name of the person, if a person abandoned the deployment.
+1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
 2. What failed and where, for example **Image pull failed · Docs core host**.
    The second part is the name of the deployer that reported the failure.
 3. The first line of what that deployer said.
@@ -1069,54 +1059,12 @@ The first part of line 2 has one of these values:
 
 The log has these limits:
 
-* The log lists only deployments that a person started on the page **Deployments**.
+* The log lists only deployments that an admin started on the page **Deployments**.
   A GitHub workflow or the command `node-manager deploy` does not add an entry.
-* The host name comes from the setting `LOGOS_DOMAIN` of the environment that started the deployment.
-  A deployment from an older version has no host name.
-  If the environment has no name either, the column shows **Not recorded**.
-* The name of this environment comes from its setting `LOGOS_ENVIRONMENT_NAME`.
+* Each environment lists only its own deployments.
+  The Audit Log of Prod does not show the deployments of Dev or Test.
 * The page does not update itself.
   Reload the page to see the outcome of a deployment that has no outcome yet.
-
-### Deployments of other environments
-
-An administrator of the hosts sets up this function once.
-See [Audit Log of other environments](../deployment.md#audit-log-of-other-environments).
-Then the log lists the deployments of the other environments next to the deployments of this environment.
-For example, the Audit Log of Prod lists the deployments of Dev and Test.
-Prod reads each other environment every minute and keeps a copy of each deployment.
-
-A copy has the same columns as a deployment of this environment:
-
-* **WHERE** shows the name that the settings of this environment give the other environment, for example **Dev**, and its host name.
-* **ACTOR** shows the name of the person who started the deployment in that environment.
-* The number of a copy has an arrow icon.
-  Select the number to open the page of the deployment in the other environment in a new tab.
-  The other environment can ask you to sign in.
-
-The page then shows the button **All environments**, one button for this environment and one button for each other environment.
-A button shows the name of its environment.
-If the settings give no name, the button of this environment shows **This environment**, and the button of another environment shows its host name.
-Select a button to see the events of that environment only.
-The button of this environment shows the permission changes and the deployments of this environment.
-The button of another environment shows the copies of its deployments.
-
-The end of the page has the list **Other environments**.
-It shows the name and the host name of each other environment, and when this environment read it for the last time.
-If the last read failed, the list shows the reason and the time of the try.
-In the screenshot, the last read of Test failed.
-A copy that was read before the failure stays in the log.
-The list shows **No longer set** for an environment that is not in the settings any more.
-Its copies stay in the log under its host name.
-
-A copy has these limits:
-
-* A copy has the status that the other environment reported at the last read.
-  If that environment loses its database, a deployment that was running stays at **No outcome yet** in the copy.
-* The clocks of the hosts must differ by no more than a few minutes.
-  If another environment reports a time in the future, this environment uses its own time.
-* A copy shows who started a deployment and the result.
-  The page of the deployment in the other environment shows the steps.
 
 ### Deleted teams and API keys
 

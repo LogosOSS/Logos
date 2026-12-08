@@ -14,15 +14,12 @@ import org.springframework.web.server.ResponseStatusException;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 
 /**
- * The Audit Log: the permission changes and the deployments in one history. The deployments are the ones of this
- * environment and a copy of the ones of other environments, if any are set. It is read-only, and only for Logos
- * admins. A deleted key or team stays visible through the names that were recorded with the change.
+ * The Audit Log: the permission changes and the deployments in one history. It is read-only, and only for Logos admins.
+ * A deleted key or team stays visible through the names that were recorded with the change.
  */
 @RestController
 @RequestMapping("/admin/audit-events")
 public class AuditEventController {
-
-    private static final int MAX_SOURCE_LENGTH = 255;
 
     private final AuditEventService service;
 
@@ -38,13 +35,11 @@ public class AuditEventController {
             @RequestParam(name = "api_key_id", required = false) Integer keyId,
             @RequestParam(name = "model_id", required = false) Integer modelId,
             @RequestParam(name = "provider_id", required = false) Integer providerId,
-            @RequestParam(name = "source", required = false) String source,
             @RequestParam(name = "from", required = false) Instant from,
             @RequestParam(name = "to", required = false) Instant to,
             @RequestParam(name = "cursor", required = false) String cursor,
             @RequestParam(name = "limit", defaultValue = "50") int limit) {
         if (limit < 1 || limit > 200 || (type != null && !AuditEvents.isType(type))
-                || (source != null && (source.isBlank() || source.length() > MAX_SOURCE_LENGTH))
                 || (from != null && to != null && !from.isBefore(to))) {
             throw invalid();
         }
@@ -57,18 +52,10 @@ public class AuditEventController {
             }
         }
         return ResponseEntity.ok(service.list(new AuditEventService.Query(
-            type, teamId, keyId, modelId, providerId, source, from, to, position, limit)));
-    }
-
-    /** The name of this environment, the other environments of the log and how the last read of each went. */
-    @GetMapping("/sources")
-    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
-    public ResponseEntity<AuditEvents.Sources> sources() {
-        return ResponseEntity.ok(service.sources());
+            type, teamId, keyId, modelId, providerId, from, to, position, limit)));
     }
 
     private static ResponseStatusException invalid() {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST,
-            "Invalid type, source, time range, cursor or limit (1–200)");
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid type, time range, cursor or limit (1–200)");
     }
 }

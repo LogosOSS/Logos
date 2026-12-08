@@ -9,10 +9,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,7 +24,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -37,8 +34,8 @@ import de.tum.cit.aet.logos.logoswebservice.deployments.service.GitHubBuildSourc
 /**
  * A Logos that nobody configured is protected (Prod): its page asks for a confirmation, it accepts only builds of main
  * and release versions, and it refuses a build that lacks a database change. The test does not set
- * {@code logos.deployments.protect}, so it also pins that default. Only Logos admins deploy here. Dev and Test switch
- * the protection off. GitHub and the registry are stand-ins.
+ * {@code logos.deployments.protect}, so it also pins that default. Dev and Test switch the protection off. GitHub and
+ * the registry are stand-ins.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -88,25 +85,6 @@ class DeploymentProtectionTest {
                 .contentType("application/json")
                 .content("{\"wait_s\":0,\"kind\":\"core\",\"version\":\"0.1.0\"}"))
             .andExpect(status().isOk());
-    }
-
-    @Test
-    void onlyLogosAdminsDeployOnAProtectedLogos() throws Exception {
-        for (RequestPostProcessor user : List.of(TestJwt.testUser(), TestJwt.adminUser())) {
-            mvc.perform(get("/deployments/overview").with(user)).andExpect(status().isForbidden());
-            mvc.perform(get("/deployments/plans").with(user)).andExpect(status().isForbidden());
-            mvc.perform(get("/deployments/builds").with(user)).andExpect(status().isForbidden());
-            mvc.perform(get("/deployments/check").param("tag", "1.0.2").with(user)).andExpect(status().isForbidden());
-            mvc.perform(post("/deployments/plans")
-                    .with(user)
-                    .contentType("application/json")
-                    .content("{\"tag\":\"1.0.2\"}"))
-                .andExpect(status().isForbidden());
-            mvc.perform(post("/deployments/plans/" + UUID.randomUUID() + "/abandon").with(user))
-                .andExpect(status().isForbidden());
-            mvc.perform(get("/me").with(user)).andExpect(jsonPath("$.can_deploy").value(false));
-        }
-        mvc.perform(get("/me").with(TestJwt.logosAdmin())).andExpect(jsonPath("$.can_deploy").value(true));
     }
 
     @Test

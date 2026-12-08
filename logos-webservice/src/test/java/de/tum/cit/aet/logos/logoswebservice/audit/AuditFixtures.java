@@ -7,8 +7,8 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * Rows of the deployment tables, with fixed times, for the tests of the Audit Log and of its feed. They go straight
- * into the tables, so that the order, the pages and the filters are exact.
+ * Rows of the deployment tables, with fixed times, for the tests of the Audit Log. They go straight into the tables, so
+ * that the order, the pages and the filters are exact.
  */
 public final class AuditFixtures {
 
@@ -19,19 +19,14 @@ public final class AuditFixtures {
 
     /** A deployment that started at {@code at} and last changed then. At most one may be running. */
     public static UUID plan(JdbcTemplate jdbc, long number, String tag, String status, String initiator, Integer initiatorId,
-                     String environment, Instant at, Instant finishedAt) {
-        return plan(jdbc, number, tag, status, initiator, initiatorId, environment, at, finishedAt, at);
-    }
-
-    public static UUID plan(JdbcTemplate jdbc, long number, String tag, String status, String initiator, Integer initiatorId,
-                     String environment, Instant at, Instant finishedAt, Instant lastActivityAt) {
+                     Instant at, Instant finishedAt) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
-            INSERT INTO deployment_plans (id, number, tag, status, initiator, initiator_user_id, environment,
-                created_at, finished_at, last_activity_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            id, number, tag, status, initiator, initiatorId, environment, Timestamp.from(at),
-            finishedAt == null ? null : Timestamp.from(finishedAt), Timestamp.from(lastActivityAt));
+            INSERT INTO deployment_plans (id, number, tag, status, initiator, initiator_user_id, created_at, finished_at,
+                last_activity_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            id, number, tag, status, initiator, initiatorId, Timestamp.from(at),
+            finishedAt == null ? null : Timestamp.from(finishedAt), Timestamp.from(at));
         return id;
     }
 
@@ -49,28 +44,8 @@ public final class AuditFixtures {
         jdbc.update("UPDATE deployment_plans SET abandoned_by = ? WHERE id = ?", who, plan);
     }
 
-    /** The copy of a deployment of another environment, with the outcome of a plan that succeeded or is running. */
-    public static long peerDeployment(JdbcTemplate jdbc, String peer, long number, String tag, String status, String initiator,
-                               Instant at, Instant finishedAt) {
-        return jdbc.queryForObject("""
-            INSERT INTO peer_deployments (peer, remote_id, number, tag, status, initiator, created_at, finished_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING id""", Long.class,
-            peer, UUID.randomUUID(), number, tag, status, initiator, Timestamp.from(at),
-            finishedAt == null ? null : Timestamp.from(finishedAt));
-    }
-
-    /** What was read from an environment the last time. */
-    public static void syncState(JdbcTemplate jdbc, String peer, Instant attempt, Instant success, String error) {
-        jdbc.update("""
-            INSERT INTO peer_sync_state (peer, last_attempt_at, last_success_at, last_error)
-            VALUES (?, ?, ?, ?)""", peer, Timestamp.from(attempt), success == null ? null : Timestamp.from(success), error);
-    }
-
     public static void clearDeployments(JdbcTemplate jdbc) {
         jdbc.update("DELETE FROM deployment_steps");
         jdbc.update("DELETE FROM deployment_plans");
-        jdbc.update("DELETE FROM peer_deployments");
-        jdbc.update("DELETE FROM peer_sync_state");
     }
 }

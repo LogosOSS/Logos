@@ -11,7 +11,6 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { DeploymentService } from '../../core/services/deployment.service';
-import { AuthService } from '../../core/auth/services/auth.service';
 import {
   Build,
   Deployer,
@@ -60,7 +59,6 @@ const POLL_MS = 5000;
 })
 export class Deployments implements OnInit {
   private service = inject(DeploymentService);
-  private auth = inject(AuthService);
   private router = inject(Router);
   private destroyRef = inject(DestroyRef);
 
@@ -105,9 +103,9 @@ export class Deployments implements OnInit {
 
   // ── starting a deployment ────────────────────────────────────────────────
   tag = signal('');
-  /** Until the user chooses or types a tag, the field follows the newest build of main. */
+  /** Until the admin chooses or types a tag, the field follows the newest build of main. */
   private tagChosen = false;
-  /** What the check said about the tag that the user wants to deploy. The dialog shows it. */
+  /** What the check said about the tag that the admin wants to deploy. The dialog shows it. */
   pending = signal<TagCheck | null>(null);
   /**
    * The dialog before a deployment: on a protected Logos always, on the others only if the check has warnings.
@@ -149,10 +147,7 @@ export class Deployments implements OnInit {
   confirmMessage = computed(() =>
     this.overview()?.requires_confirmation ? this.liveWarning : 'Check the warnings before you deploy.',
   );
-  /** The web service decides it: the plan runs, and this user started it or is a Logos admin. */
-  canAbandon = (plan: DeploymentPlan | null) => !!plan?.can_abandon;
-  /** Adding, removing and new keys of deployers stay with the Logos admins. The others see the list only. */
-  managesDeployers = computed(() => this.auth.role() === 'logos_admin');
+  canAbandon = (plan: DeploymentPlan | null) => !!plan && plan.status === 'running';
   /** What the removal dialog says. A worker comes back by itself as long as its node manager runs. */
   removeMessage = computed(() =>
     this.removeTarget()?.kind === 'worker'
@@ -162,7 +157,7 @@ export class Deployments implements OnInit {
 
   ngOnInit(): void {
     void this.load(true);
-    // The builds are read once, and again when the user asks: Logos asks GitHub for them.
+    // The builds are read once, and again when the admin asks: Logos asks GitHub for them.
     void this.loadBuilds(false);
     const timer = setInterval(() => void this.load(false), POLL_MS);
     this.destroyRef.onDestroy(() => clearInterval(timer));
@@ -250,7 +245,7 @@ export class Deployments implements OnInit {
     this.confirmOpen.set(false);
   }
 
-  /** Start the deployment of the checked tag. The dialog calls this when the user confirms. */
+  /** Start the deployment of the checked tag. The dialog calls this when the admin confirms. */
   async start(): Promise<void> {
     const check = this.pending();
     if (!check) return;

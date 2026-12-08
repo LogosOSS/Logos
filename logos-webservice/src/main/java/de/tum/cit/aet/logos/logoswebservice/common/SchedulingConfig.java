@@ -25,19 +25,6 @@ public class SchedulingConfig {
         return scheduler;
     }
 
-    /**
-     * Dedicated single-thread scheduler for the copy of the deployments of other environments into the Audit Log. A
-     * read waits on the network, up to its time limit for each page, so it must not hold the shared scheduling thread.
-     * One thread also guarantees that at most one read is in flight.
-     */
-    @Bean(defaultCandidate = false, destroyMethod = "shutdown")
-    public ThreadPoolTaskScheduler auditPeerScheduler() {
-        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(1);
-        scheduler.setThreadNamePrefix("audit-peers-");
-        return scheduler;
-    }
-
     /** Amortize billing notices outside the inference path and its accounting sweeps. */
     @Bean(defaultCandidate = false, destroyMethod = "shutdown")
     public ThreadPoolTaskScheduler billingNoticeScheduler() {

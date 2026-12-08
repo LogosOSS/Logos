@@ -150,7 +150,7 @@ public class ExportImportService {
             Object name = model.get("name");
             ModelNames.rejectControlCharacters(name == null ? null : String.valueOf(name));
         }
-        // A deployment refers to the person who started it by user id, for the abandon right and the notifications.
+        // A deployment keeps the user id of the person who started it next to the name, and the Audit Log returns both.
         // The import writes the users of the export with their ids, so an id can belong to another person after it.
         // The deployments forget the id and keep the name. This runs before the users are replaced: like the abandon
         // and the deployer reports, it locks the plan rows before `users`.

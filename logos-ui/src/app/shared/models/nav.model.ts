@@ -13,6 +13,4 @@ export interface MenuItem {
   requiresAgent?: boolean;
   /** Only shown to the caller's own team members; logos_admin is exempt. */
   requiresTeam?: boolean;
-  /** Only shown when this Logos lets the caller deploy (`can_deploy` on /api/me). Mirrors canDeployGuard. */
-  requiresDeploy?: boolean;
 }

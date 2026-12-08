@@ -53,7 +53,7 @@ public final class PlanSequencer {
         }
     }
 
-    /** A step that ended after its plan was closed changes what the plan shows, unless someone abandoned the plan. */
+    /** A step that ended after its plan was closed changes what the plan shows, unless an admin abandoned the plan. */
     public static void refreshAfterLateReport(DeploymentPlan plan, List<DeploymentStep> steps, Instant now) {
         if (plan.getStatus() != PlanStatus.running && plan.getAbandonedBy() == null && allTerminal(steps)) {
             finish(plan, steps, now);

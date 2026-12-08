@@ -261,19 +261,14 @@
           <div class="lg-panel__title">Deployers</div>
           <div class="lg-panel__sub">
             The core node and the dedicated agent worker each have their own deployer key. GPU workers register automatically with their provider key.
-            @if (!managesDeployers()) {
-              A Logos admin adds and removes deployers.
-            }
           </div>
         </div>
-        @if (managesDeployers()) {
-          <button type="button" class="btn-secondary" (click)="toggleAdd()">
-            <i class="pi pi-plus" aria-hidden="true"></i> Add a deployer
-          </button>
-        }
+        <button type="button" class="btn-secondary" (click)="toggleAdd()">
+          <i class="pi pi-plus" aria-hidden="true"></i> Add a deployer
+        </button>
       </div>
       <div class="lg-panel__body">
-        @if (addOpen() && managesDeployers()) {
+        @if (addOpen()) {
           <form class="add" (ngSubmit)="createDeployer()">
             <div class="add__name">
               <label class="lg-label" for="deployer-kind">Node type</label>
@@ -311,12 +306,8 @@
         }
         @if (ov.deployers.length === 0) {
           <p class="muted">
-            No deployer is set up yet. A deployer on each host takes the orders of this page.
-            @if (managesDeployers()) {
-              To set them up, follow the section “Deployments from Logos” in the deployment guide.
-            } @else {
-              A Logos admin sets them up.
-            }
+            No deployer is set up yet. A deployer on each host takes the orders of this page. To set
+            them up, follow the section “Deployments from Logos” in the deployment guide.
           </p>
         } @else {
           <table class="deployers" aria-label="Deployers">
@@ -326,9 +317,7 @@
                 <th scope="col">Kind</th>
                 <th scope="col">Last seen</th>
                 <th scope="col">Version</th>
-                @if (managesDeployers()) {
-                  <th scope="col"><span class="sr-only">Actions</span></th>
-                }
+                <th scope="col"><span class="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -351,14 +340,12 @@
                     <span class="sr-only">{{ d.online ? '(online)' : '(offline)' }}</span>
                   </td>
                   <td data-label="Version">{{ d.version ?? '—' }}</td>
-                  @if (managesDeployers()) {
-                    <td class="deployers__actions">
-                      @if (d.kind !== 'worker') {
-                        <button type="button" class="btn-secondary" (click)="replaceTarget.set(d)">New key</button>
-                      }
-                      <button type="button" class="btn-secondary" (click)="removeTarget.set(d)">Remove</button>
-                    </td>
-                  }
+                  <td class="deployers__actions">
+                    @if (d.kind !== 'worker') {
+                      <button type="button" class="btn-secondary" (click)="replaceTarget.set(d)">New key</button>
+                    }
+                    <button type="button" class="btn-secondary" (click)="removeTarget.set(d)">Remove</button>
+                  </td>
                 </tr>
               }
             </tbody>

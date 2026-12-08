@@ -72,8 +72,6 @@ export interface DeploymentPlan {
   created_at: string;
   finished_at: string | null;
   last_activity_at: string;
-  /** The plan runs, and the signed-in user started it or is a Logos admin. The web service decides it. */
-  can_abandon: boolean;
   /** One dot per deployer, for the history. */
   steps: StepBrief[];
   /** The full steps. Only the detail view of a plan has them. */
@@ -267,7 +265,7 @@ const FAILURE_LABEL: Record<string, string> = {
 
 /** A kind of failure as a short phrase. A kind that this page does not know reads as its code in words. */
 export function failureLabel(failure: string): string {
-  // Another Logos sends the kind, and any word of lower-case letters may arrive: only a label of our own counts.
+  // A deployer reports the kind as free text, so any word may arrive: only a label of our own counts.
   if (Object.hasOwn(FAILURE_LABEL, failure)) return FAILURE_LABEL[failure];
   const words = failure.replace(/_/g, ' ').trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : failure;

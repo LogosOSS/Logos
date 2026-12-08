@@ -28,16 +28,9 @@ class AuditCursorTest {
         assertThat(AuditCursor.parse(new AuditCursor(at, 0, 1).encode()).at()).isEqualTo(at);
     }
 
-    @Test
-    void aCopyOfTheDeploymentOfAnotherLogosIsTheThirdKind() {
-        AuditCursor cursor = new AuditCursor(Instant.parse("2026-12-04T12:34:56.000001Z"), 2, 7);
-
-        assertThat(AuditCursor.parse(cursor.encode())).isEqualTo(cursor);
-    }
-
     @ParameterizedTest
-    @ValueSource(strings = {"", " ", "x", "1-3-3", "-1-0-1", "12-0", "12-0-1-1", "12-0--1", "99999999999999999999-0-1",
-        "1-0-1 ", "٣-0-1", "1.5-0-1"})
+    @ValueSource(strings = {"", " ", "x", "1-2-3", "1-3-3", "-1-0-1", "12-0", "12-0-1-1", "12-0--1",
+        "99999999999999999999-0-1", "1-0-1 ", "٣-0-1", "1.5-0-1"})
     void somethingElseIsNotACursor(String text) {
         assertThatThrownBy(() -> AuditCursor.parse(text)).isInstanceOf(IllegalArgumentException.class);
     }

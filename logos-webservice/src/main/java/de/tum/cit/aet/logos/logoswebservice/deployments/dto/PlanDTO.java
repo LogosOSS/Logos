@@ -9,8 +9,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * A deployment plan as the page shows it. The history lists plans with {@link StepBrief} dots; the detail view has the
- * full {@link StepDTO} of every deployer. {@code canAbandon} is for the user who asks: the plan runs, and they started
- * it or are a Logos admin.
+ * full {@link StepDTO} of every deployer.
  */
 public record PlanDTO(
     UUID id,
@@ -23,7 +22,6 @@ public record PlanDTO(
     @JsonProperty("created_at") Instant createdAt,
     @JsonProperty("finished_at") Instant finishedAt,
     @JsonProperty("last_activity_at") Instant lastActivityAt,
-    @JsonProperty("can_abandon") boolean canAbandon,
     List<StepBrief> steps,
     @JsonProperty("step_details") List<StepDTO> stepDetails
 ) {

@@ -1,10 +1,7 @@
-import { WritableSignal, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { UserRole } from '../../core/auth/models/user.model';
-import { AuthService } from '../../core/auth/services/auth.service';
 import { DeploymentService } from '../../core/services/deployment.service';
 import {
   Build,
@@ -92,7 +89,6 @@ const makePlan = (overrides: Partial<DeploymentPlan> = {}): DeploymentPlan => ({
   created_at: '2026-11-07T09:00:00.000Z',
   finished_at: '2026-11-07T09:05:00.000Z',
   last_activity_at: NOW,
-  can_abandon: false,
   steps: [{ name: 'dev-core', kind: 'core', status: 'succeeded' }],
   step_details: null,
   ...overrides,
@@ -105,7 +101,6 @@ describe('Deployments', () => {
   let overview: DeploymentOverview;
   let plans: DeploymentPlan[];
   let builds: Build[];
-  let role: WritableSignal<UserRole | null>;
 
   const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
@@ -121,7 +116,6 @@ describe('Deployments', () => {
   beforeEach(async () => {
     overview = makeOverview();
     plans = [makePlan()];
-    role = signal<UserRole | null>('logos_admin');
     // A pull request build is the newest, so that the field shows that it prefers main.
     builds = [
       makeBuild({ tag: `pr-263-${PR_SHA}`, sha: PR_SHA, title: 'Download images early', pull_request: 263 }),
@@ -144,11 +138,7 @@ describe('Deployments', () => {
     };
     await TestBed.configureTestingModule({
       imports: [Deployments],
-      providers: [
-        provideRouter([]),
-        { provide: DeploymentService, useValue: service },
-        { provide: AuthService, useValue: { role } },
-      ],
+      providers: [provideRouter([]), { provide: DeploymentService, useValue: service }],
     }).compileComponents();
   });
 
@@ -195,20 +185,13 @@ describe('Deployments', () => {
   });
 
   it('shows the running deployment with its nodes and offers to abandon it', async () => {
-    plans = [makePlan({ id: 'run', number: 12, status: 'running', finished_at: null, can_abandon: true })];
+    plans = [makePlan({ id: 'run', number: 12, status: 'running', finished_at: null })];
     await create();
     expect(text()).toContain('Deployment #12');
     expect(text()).toContain('View details');
     expect(text()).not.toContain('Only logos admins');
     expect(text()).toContain('Abandon deployment');
     expect(fixture.nativeElement.querySelectorAll('app-phase-bar').length).toBe(1);
-  });
-
-  it('offers no abandon button for a running deployment that the web service does not let this user abandon', async () => {
-    plans = [makePlan({ id: 'run', number: 12, status: 'running', finished_at: null, can_abandon: false })];
-    await create();
-    expect(text()).toContain('Deployment #12');
-    expect(text()).not.toContain('Abandon deployment');
   });
 
   it('shows on a waiting node why its early download failed', async () => {
@@ -401,7 +384,7 @@ describe('Deployments', () => {
 
   describe('abandoning', () => {
     beforeEach(() => {
-      plans = [makePlan({ id: 'run', number: 12, status: 'running', finished_at: null, can_abandon: true })];
+      plans = [makePlan({ id: 'run', number: 12, status: 'running', finished_at: null })];
     });
 
     it('asks first and abandons the running deployment', async () => {
@@ -466,23 +449,6 @@ describe('Deployments', () => {
 
       expect(labels.filter((label) => label === 'New key')).toHaveLength(2);
       expect(labels.filter((label) => label === 'Remove')).toHaveLength(3);
-    });
-
-    it('shows the deployers without their actions to a user who is not a Logos admin', async () => {
-      role.set('app_developer');
-      overview = makeOverview({
-        deployers: [makeDeployer(), makeDeployer({ id: 'd-agent', name: 'Agent', kind: 'agent_worker' }), makeDeployer({ id: 'd-worker', name: 'GPU', kind: 'worker' })],
-      });
-      await create();
-
-      const buttons = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).map((button) =>
-        button.textContent?.trim(),
-      );
-      expect(buttons).not.toContain('Add a deployer');
-      expect(buttons).not.toContain('New key');
-      expect(buttons).not.toContain('Remove');
-      expect(fixture.nativeElement.querySelectorAll('table.deployers tbody tr')).toHaveLength(3);
-      expect(text()).toContain('A Logos admin adds and removes deployers.');
     });
 
     it('asks for a name', async () => {
@@ -622,7 +588,7 @@ describe('DeploymentDetail', () => {
   });
 
   it('abandons a running deployment after asking', async () => {
-    await create(makePlan({ id: 'run', status: 'running', finished_at: null, can_abandon: true, step_details: [makeStep()] }));
+    await create(makePlan({ id: 'run', status: 'running', finished_at: null, step_details: [makeStep()] }));
     const component = fixture.componentInstance;
     component.askAbandon();
     expect(component.abandonOpen()).toBe(true);
@@ -635,7 +601,7 @@ describe('DeploymentDetail', () => {
   });
 
   it('says why a deployment could not be abandoned', async () => {
-    await create(makePlan({ id: 'run', status: 'running', finished_at: null, can_abandon: true, step_details: [makeStep()] }));
+    await create(makePlan({ id: 'run', status: 'running', finished_at: null, step_details: [makeStep()] }));
     const component = fixture.componentInstance;
     service['abandonPlan'].mockRejectedValue(new Error('no'));
     component.askAbandon();

@@ -1,7 +1,6 @@
 package de.tum.cit.aet.logos.logoswebservice.deployments;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -31,12 +30,10 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import de.tum.cit.aet.logos.logoswebservice.ExportImport;
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.DeploymentReportService;
@@ -51,8 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * The whole way through the webservice: an admin makes the core deployer, the worker asks for orders with the key of its
  * provider, the admin starts a plan, the deployers ask for orders and report, and the plan moves on. The database is a
  * real PostgreSQL, so the changelog and the mapping of the entities are checked as well. This Logos is not protected
- * (like Dev and Test), so app admins and app developers deploy too; {@link DeploymentProtectionTest} covers the
- * protected one.
+ * (like Dev and Test); {@link DeploymentProtectionTest} covers the protected one.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -64,7 +60,6 @@ import org.springframework.transaction.support.TransactionTemplate;
     "logos.auth.roles.app-admin=chair-member",
     "logos.auth.sync-debounce-minutes=5",
     "logos.deployments.protect=false",
-    "logos.deployments.environment=logos-dev.example.org",
 })
 @Sql(scripts = "/sql/seed-identity.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 @Sql(statements = {
@@ -140,21 +135,10 @@ class DeploymentFlowTest {
     }
 
     private ResultActions rawStart(String tag) throws Exception {
-        return startAs(TestJwt.logosAdmin(), tag);
-    }
-
-    private ResultActions startAs(RequestPostProcessor user, String tag) throws Exception {
         return mvc.perform(post("/deployments/plans")
-            .with(user)
+            .with(TestJwt.logosAdmin())
             .contentType("application/json")
             .content(json.writeValueAsString(Map.of("tag", tag))));
-    }
-
-    /** The items about ended steps in the bell of this user. */
-    private void expectFailedStepItems(RequestPostProcessor user, int count) throws Exception {
-        mvc.perform(get("/me/notifications").with(user))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.content[?(@.type == 'deployment_failed')]", hasSize(count)));
     }
 
     private JsonNode plan(String id) throws Exception {
@@ -203,30 +187,12 @@ class DeploymentFlowTest {
     }
 
     @Test
-    void appAdminsAndAppDevelopersUseThePageButNotTheDeployers() throws Exception {
-        String coreKey = createDeployer("dev-core", "core").get("key").asText();
-        String coreId = jdbc.queryForObject("SELECT id::text FROM deployers WHERE name = 'dev-core'", String.class);
-
-        for (RequestPostProcessor user : List.of(TestJwt.testUser(), TestJwt.adminUser())) {
-            mvc.perform(get("/deployments/overview").with(user)).andExpect(status().isOk());
-            mvc.perform(get("/deployments/plans").with(user)).andExpect(status().isOk());
-            mvc.perform(get("/deployments/builds").with(user)).andExpect(status().isOk());
-            mvc.perform(get("/deployments/check").param("tag", "latest").with(user)).andExpect(status().isOk());
-            mvc.perform(get("/me").with(user)).andExpect(jsonPath("$.can_deploy").value(true));
-
-            // The deployers and their keys stay with the Logos admins.
-            mvc.perform(get("/deployments/deployers").with(user)).andExpect(status().isForbidden());
-            mvc.perform(post("/deployments/deployers")
-                    .with(user)
-                    .contentType("application/json")
-                    .content(json.writeValueAsString(Map.of("name", "other-core", "kind", "core"))))
-                .andExpect(status().isForbidden());
-            mvc.perform(post("/deployments/deployers/" + coreId + "/key").with(user)).andExpect(status().isForbidden());
-            mvc.perform(delete("/deployments/deployers/" + coreId).with(user)).andExpect(status().isForbidden());
-        }
-        // The refused calls changed nothing: the deployer and its key are still there.
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM deployers", Integer.class)).isEqualTo(1);
-        poll(coreKey);
+    void onlyLogosAdminsUseThePage() throws Exception {
+        mvc.perform(get("/deployments/overview").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/plans").with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/builds").with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/deployments/check").param("tag", "latest").with(TestJwt.adminUser()))
+            .andExpect(status().isForbidden());
     }
 
     @Test
@@ -511,7 +477,7 @@ class DeploymentFlowTest {
     }
 
     @Test
-    void aStartedDeploymentIsInTheAuditLogWithItsAdminAndTheHostThatStartedIt() throws Exception {
+    void aStartedDeploymentIsInTheAuditLogWithItsAdmin() throws Exception {
         coreAndWorker();
         JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
 
@@ -521,9 +487,7 @@ class DeploymentFlowTest {
             .andExpect(jsonPath("$.events[0].deployment.id").value(plan.get("id").asText()))
             .andExpect(jsonPath("$.events[0].deployment.tag").value("pr-93"))
             .andExpect(jsonPath("$.events[0].deployment.status").value("running"))
-            .andExpect(jsonPath("$.events[0].deployment.environment").value("logos-dev.example.org"))
             .andExpect(jsonPath("$.events[0].deployment.build.kind").value("moving"))
-            .andExpect(jsonPath("$.events[0].source").value("local"))
             .andExpect(jsonPath("$.events[0].actor.user_id").value(1003))
             .andExpect(jsonPath("$.events[0].actor.name").value(plan.get("initiator").asText()));
     }
@@ -617,95 +581,6 @@ class DeploymentFlowTest {
         mvc.perform(post("/deployments/plans/" + planId + "/abandon").with(TestJwt.logosAdmin()))
             .andExpect(status().isConflict());
         rawStart("pr-94").andExpect(status().isCreated());
-    }
-
-    @Test
-    void anAppDeveloperDeploysUnderTheirOwnNameAndAbandonsOnlyTheirOwnDeployment() throws Exception {
-        coreAndWorker();
-        JsonNode plan = body(startAs(TestJwt.testUser(), "pr-93").andExpect(status().isCreated()));
-        String path = "/deployments/plans/" + plan.get("id").asText();
-        assertThat(plan.get("can_abandon").asBoolean()).isTrue();
-        assertThat(jdbc.queryForObject("SELECT initiator_user_id FROM deployment_plans", Integer.class)).isEqualTo(1001);
-
-        // Another person who is not a Logos admin sees the deployment but may not end it.
-        mvc.perform(get(path).with(TestJwt.adminUser()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.can_abandon").value(false));
-        mvc.perform(get("/deployments/plans").with(TestJwt.adminUser()))
-            .andExpect(jsonPath("$[0].can_abandon").value(false));
-        mvc.perform(post(path + "/abandon").with(TestJwt.adminUser())).andExpect(status().isForbidden());
-        mvc.perform(get(path).with(TestJwt.logosAdmin())).andExpect(jsonPath("$.can_abandon").value(true));
-
-        JsonNode abandoned = body(mvc.perform(post(path + "/abandon").with(TestJwt.testUser())).andExpect(status().isOk()));
-        assertThat(abandoned.get("status").asText()).isEqualTo("failed");
-        assertThat(abandoned.get("abandoned_by").asText()).isEqualTo(plan.get("initiator").asText());
-        assertThat(abandoned.get("can_abandon").asBoolean()).isFalse();
-        mvc.perform(post(path + "/abandon").with(TestJwt.testUser())).andExpect(status().isConflict());
-        mvc.perform(post(path + "/abandon").with(TestJwt.adminUser())).andExpect(status().isForbidden());
-    }
-
-    @Test
-    void aLogosAdminAbandonsTheDeploymentOfSomebodyElse() throws Exception {
-        coreAndWorker();
-        JsonNode plan = body(startAs(TestJwt.testUser(), "pr-93").andExpect(status().isCreated()));
-
-        mvc.perform(post("/deployments/plans/" + plan.get("id").asText() + "/abandon").with(TestJwt.logosAdmin()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.status").value("failed"));
-    }
-
-    @Test
-    void afterAConfigurationImportOnlyALogosAdminAbandonsARunningDeployment() throws Exception {
-        coreAndWorker();
-        JsonNode plan = body(startAs(TestJwt.testUser(), "pr-93").andExpect(status().isCreated()));
-        String path = "/deployments/plans/" + plan.get("id").asText();
-
-        // In the export, the number of the starter belongs to another person: the two rows change all but their ids.
-        Map<String, Object> data = ExportImport.export(mvc, json);
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> users = (List<Map<String, Object>>) data.get("users");
-        Map<String, Object> starter = users.stream().filter(user -> ((Number) user.get("id")).intValue() == 1001)
-            .findFirst().orElseThrow();
-        Map<String, Object> other = users.stream().filter(user -> ((Number) user.get("id")).intValue() == 1002)
-            .findFirst().orElseThrow();
-        for (String column : List.copyOf(starter.keySet())) {
-            if (!column.equals("id")) {
-                Object value = starter.get(column);
-                starter.put(column, other.get(column));
-                other.put(column, value);
-            }
-        }
-        ExportImport.importData(mvc, json, data);
-
-        mvc.perform(get("/me").with(TestJwt.adminUser())).andExpect(jsonPath("$.user_id").value(1001));
-        mvc.perform(get(path).with(TestJwt.adminUser()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.status").value("running"))
-            .andExpect(jsonPath("$.can_abandon").value(false));
-        mvc.perform(post(path + "/abandon").with(TestJwt.adminUser())).andExpect(status().isForbidden());
-        // The starter has another number now, so the plan no longer knows them. Their name stays in the history.
-        mvc.perform(post(path + "/abandon").with(TestJwt.testUser())).andExpect(status().isForbidden());
-        assertThat(jdbc.queryForMap("SELECT initiator, initiator_user_id FROM deployment_plans"))
-            .containsEntry("initiator", plan.get("initiator").asText()).containsEntry("initiator_user_id", null);
-        mvc.perform(post(path + "/abandon").with(TestJwt.logosAdmin())).andExpect(status().isOk());
-    }
-
-    @Test
-    void theStarterLearnsHowEachStepEndedAndALogosAdminWhoStartedGetsOneItem() throws Exception {
-        String[] keys = coreAndWorker();
-        JsonNode first = body(startAs(TestJwt.testUser(), "pr-93").andExpect(status().isCreated()));
-        report(keys[0], snapshot(step(first, "dev-core").get("id").asText(), "done", "failed", "the health check failed"));
-
-        expectFailedStepItems(TestJwt.testUser(), 1);
-        expectFailedStepItems(TestJwt.logosAdmin(), 1);
-        expectFailedStepItems(TestJwt.adminUser(), 0);
-
-        // A Logos admin who starts a deployment is a starter and a Logos admin, and gets one item for each step.
-        JsonNode second = body(rawStart("pr-94").andExpect(status().isCreated()));
-        report(keys[0], snapshot(step(second, "dev-core").get("id").asText(), "done", "failed", "the health check failed"));
-
-        expectFailedStepItems(TestJwt.logosAdmin(), 2);
-        expectFailedStepItems(TestJwt.testUser(), 1);
     }
 
     @Test

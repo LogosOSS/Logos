@@ -2,12 +2,9 @@ package de.tum.cit.aet.logos.logoswebservice.audit;
 
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.SHA;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.abandon;
-import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.peerDeployment;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.plan;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.step;
-import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.syncState;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.tuple;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -33,7 +30,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -46,15 +42,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import de.tum.cit.aet.logos.logoswebservice.ExportImport;
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
-import de.tum.cit.aet.logos.logoswebservice.audit.peer.AuditPeerProperties;
-import de.tum.cit.aet.logos.logoswebservice.audit.peer.AuditPeers;
-import de.tum.cit.aet.logos.logoswebservice.audit.peer.PeerDeploymentStore;
 
 /**
- * The Audit Log: one history of the permission changes, the deployments of this environment and the copy of the
- * deployments of other environments. The rows are written straight into the tables with fixed times, so that the order,
- * the pages and the filters are exact; the triggers that record permission changes are covered by
- * {@link PermissionAuditLogTest}.
+ * The Audit Log: one history of the permission changes and the deployments. The rows are written straight into the
+ * tables with fixed times, so that the order, the pages and the filters are exact; the triggers that record permission
+ * changes are covered by {@link PermissionAuditLogTest}.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -72,18 +64,12 @@ import de.tum.cit.aet.logos.logoswebservice.audit.peer.PeerDeploymentStore;
     "DELETE FROM deployment_steps",
     "DELETE FROM deployment_plans",
     "DELETE FROM deployers",
-    "DELETE FROM peer_deployments",
-    "DELETE FROM peer_sync_state",
     "DELETE FROM users WHERE id = 1099",
 }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 @Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
      executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class AuditEventsTest {
 
-    private static final String ENVIRONMENT = "logos-dev.example.org";
-    /** Another environment, by the host name of the address that this one reads. */
-    private static final String PEER = "logos-test.example.org";
-    private static final String PEER_URL = "https://" + PEER + "/api";
     private static final Instant T0 = Instant.parse("2026-11-30T09:00:00Z");
     private static final Instant T1 = Instant.parse("2026-12-01T10:00:00Z");
     private static final Instant T2 = Instant.parse("2026-12-02T09:00:00Z");
@@ -93,8 +79,6 @@ class AuditEventsTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
-    @Autowired NamedParameterJdbcTemplate namedJdbc;
-    @Autowired PeerDeploymentStore peerStore;
     @Autowired ObjectMapper json;
     @MockitoBean JwtDecoder jwtDecoder;
 
@@ -108,11 +92,11 @@ class AuditEventsTest {
 
     @Test
     void permissionChangesAndDeploymentsShareOneHistoryNewestFirst() throws Exception {
-        UUID failed = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, null, T0, T0.plusSeconds(60));
+        UUID failed = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T0, T0.plusSeconds(60));
         step(jdbc, failed, 1, "dev-worker", "failed", "pull_failed", "no space left on device\nthe log follows");
         permission(FIRST_PERMISSION_ID, T1, 1002, "app_admin", "grant", "direct");
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2.plusSeconds(300));
-        plan(jdbc, 3, "pr-93-" + SHA, "running", "Tobias Wasner", 1003, ENVIRONMENT, T3, null);
+        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2.plusSeconds(300));
+        plan(jdbc, 3, "pr-93-" + SHA, "running", "Tobias Wasner", 1003, T3, null);
 
         mvc.perform(get("/admin/audit-events").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())
@@ -120,7 +104,6 @@ class AuditEventsTest {
             .andExpect(jsonPath("$.next_cursor").value(nullValue()))
             // The newest is the running deployment of a pull request.
             .andExpect(jsonPath("$.events[0].type").value("deployment"))
-            .andExpect(jsonPath("$.events[0].source").value("local"))
             .andExpect(jsonPath("$.events[0].occurred_at").value("2026-12-03T09:00:00Z"))
             .andExpect(jsonPath("$.events[0].actor.user_id").value(1003))
             .andExpect(jsonPath("$.events[0].actor.name").value("Tobias Wasner"))
@@ -130,16 +113,13 @@ class AuditEventsTest {
             .andExpect(jsonPath("$.events[0].deployment.build.kind").value("pull_request"))
             .andExpect(jsonPath("$.events[0].deployment.build.pull_request").value(93))
             .andExpect(jsonPath("$.events[0].deployment.status").value("running"))
-            .andExpect(jsonPath("$.events[0].deployment.environment").value(ENVIRONMENT))
             .andExpect(jsonPath("$.events[0].deployment.finished_at").value(nullValue()))
-            .andExpect(jsonPath("$.events[0].deployment.link").value(nullValue()))
             .andExpect(jsonPath("$.events[0].permission").doesNotExist())
             .andExpect(jsonPath("$.events[1].deployment.status").value("succeeded"))
             .andExpect(jsonPath("$.events[1].deployment.finished_at").value("2026-12-02T09:05:00Z"))
             .andExpect(jsonPath("$.events[1].deployment.failure").value(nullValue()))
             // A permission change sits among them by its time, with the name that Logos holds of its user.
             .andExpect(jsonPath("$.events[2].type").value("permission"))
-            .andExpect(jsonPath("$.events[2].source").value("local"))
             .andExpect(jsonPath("$.events[2].actor.user_id").value(1002))
             .andExpect(jsonPath("$.events[2].actor.name").value("Admin User"))
             .andExpect(jsonPath("$.events[2].actor.role").value("app_admin"))
@@ -147,9 +127,8 @@ class AuditEventsTest {
             .andExpect(jsonPath("$.events[2].permission.action").value("grant"))
             .andExpect(jsonPath("$.events[2].permission.team_name").value("test-team"))
             .andExpect(jsonPath("$.events[2].deployment").doesNotExist())
-            // A deployment from before the host name was recorded has none. It names the step that failed.
+            // The oldest failed and names the step that failed.
             .andExpect(jsonPath("$.events[3].deployment.status").value("failed"))
-            .andExpect(jsonPath("$.events[3].deployment.environment").value(nullValue()))
             .andExpect(jsonPath("$.events[3].deployment.failure").value("pull_failed"))
             .andExpect(jsonPath("$.events[3].deployment.failed_deployer").value("dev-worker"))
             .andExpect(jsonPath("$.events[3].deployment.failure_message").value("no space left on device"))
@@ -158,11 +137,11 @@ class AuditEventsTest {
 
     @Test
     void aDeploymentTellsWhereItsBuildComesFrom() throws Exception {
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T0, T0);
-        plan(jdbc, 2, "pr-93-" + SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1);
-        plan(jdbc, 3, "1.0.2", "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        plan(jdbc, 4, "latest", "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T3, T3);
-        plan(jdbc, 5, "pr-93", "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T3.plusSeconds(1), T3.plusSeconds(1));
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
+        plan(jdbc, 2, "pr-93-" + SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        plan(jdbc, 3, "1.0.2", "succeeded", "Tobias Wasner", 1003, T2, T2);
+        plan(jdbc, 4, "latest", "succeeded", "Tobias Wasner", 1003, T3, T3);
+        plan(jdbc, 5, "pr-93", "succeeded", "Tobias Wasner", 1003, T3.plusSeconds(1), T3.plusSeconds(1));
 
         // The kind of the build, its pull request, and the commit, which only a build of a commit names.
         Map<String, String> builds = new LinkedHashMap<>();
@@ -183,7 +162,7 @@ class AuditEventsTest {
 
     @Test
     void aFailedDeploymentNamesTheFirstStepThatFailed() throws Exception {
-        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1.plusSeconds(60));
+        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1.plusSeconds(60));
         step(jdbc, plan, 0, "dev-core", "succeeded", null, "now running");
         step(jdbc, plan, 3, "worker-c", "failed", "swap_failed", "swap failed");
         step(jdbc, plan, 2, "worker-b", "rolled_back", "verify_failed", "the new lane did not answer\nrolled back");
@@ -199,9 +178,9 @@ class AuditEventsTest {
 
     @Test
     void aLongMessageIsCutToItsFirstLineAndTwoHundredCharacters() throws Exception {
-        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1);
+        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1);
         step(jdbc, plan, 1, "worker-a", "failed", "internal_error", "x".repeat(500) + "\nsecond line");
-        UUID blank = plan(jdbc, 2, SHA, "failed", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
+        UUID blank = plan(jdbc, 2, SHA, "failed", "Tobias Wasner", 1003, T2, T2);
         step(jdbc, blank, 1, "worker-a", "failed", "internal_error", "  ");
 
         JsonNode events = read("").get("events");
@@ -214,7 +193,7 @@ class AuditEventsTest {
 
     @Test
     void anAbandonedPlanNamesTheAdminAndNeedsNoFailedStep() throws Exception {
-        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1.plusSeconds(60));
+        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1.plusSeconds(60));
         step(jdbc, plan, 0, "dev-core", "cancelled", null, "Not started: the plan was abandoned by Casey Test.");
         abandon(jdbc, plan, "Casey Test");
 
@@ -273,149 +252,16 @@ class AuditEventsTest {
             .andExpect(jsonPath("$.events[0].actor.role").value("logos_admin"));
     }
 
-    // ------------------------------------------------------------------ the copy of other environments
-
-    @Test
-    void aCopyOfAnotherEnvironmentShowsItsHostItsInitiatorAndNoUserId() throws Exception {
-        UUID failed = UUID.randomUUID();
-        jdbc.update("""
-            INSERT INTO peer_deployments (peer, remote_id, number, tag, status, initiator, abandoned_by, failure,
-                failed_deployer, failure_message, created_at, finished_at)
-            VALUES (?, ?, 7, ?, 'failed', 'Casey Test', NULL, 'pull_failed', 'worker-a', 'the pull failed', ?, ?)""",
-            PEER, failed, "pr-93-" + SHA, Timestamp.from(T2), Timestamp.from(T2.plusSeconds(90)));
-
-        mvc.perform(get("/admin/audit-events").with(TestJwt.logosAdmin()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.events.length()").value(1))
-            .andExpect(jsonPath("$.events[0].type").value("deployment"))
-            .andExpect(jsonPath("$.events[0].source").value(PEER))
-            .andExpect(jsonPath("$.events[0].occurred_at").value("2026-12-02T09:00:00Z"))
-            .andExpect(jsonPath("$.events[0].actor.user_id").value(nullValue()))
-            .andExpect(jsonPath("$.events[0].actor.name").value("Casey Test"))
-            .andExpect(jsonPath("$.events[0].deployment.id").value(failed.toString()))
-            .andExpect(jsonPath("$.events[0].deployment.number").value(7))
-            .andExpect(jsonPath("$.events[0].deployment.environment").value(PEER))
-            // The settings of the application give it no name, so the page shows the host.
-            .andExpect(jsonPath("$.events[0].deployment.environment_name").value(nullValue()))
-            .andExpect(jsonPath("$.events[0].deployment.build.kind").value("pull_request"))
-            .andExpect(jsonPath("$.events[0].deployment.build.pull_request").value(93))
-            .andExpect(jsonPath("$.events[0].deployment.commit").value(SHA))
-            .andExpect(jsonPath("$.events[0].deployment.failure").value("pull_failed"))
-            .andExpect(jsonPath("$.events[0].deployment.failed_deployer").value("worker-a"))
-            .andExpect(jsonPath("$.events[0].deployment.failure_message").value("the pull failed"))
-            .andExpect(jsonPath("$.events[0].deployment.finished_at").value("2026-12-02T09:01:30Z"))
-            // No address is set for it in this environment, so the page has nowhere to link to.
-            .andExpect(jsonPath("$.events[0].deployment.link").value(nullValue()));
-    }
-
-    @Test
-    void aCopyLinksToItsDeploymentOnlyWhileItsAddressIsSet() {
-        long copy = peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T2, T2);
-        UUID remote = jdbc.queryForObject("SELECT remote_id FROM peer_deployments WHERE id = ?", UUID.class, copy);
-        AuditEventService configured = new AuditEventService(namedJdbc, peers(PEER_URL), peerStore);
-        AuditEventService removed = new AuditEventService(namedJdbc, peers(), peerStore);
-
-        // The address comes from the settings of this environment and not from what the other one sent.
-        assertThat(configured.list(everything()).events().get(0).deployment().link())
-            .isEqualTo("https://" + PEER + "/deployments/" + remote);
-        assertThat(removed.list(everything()).events().get(0).deployment().link()).isNull();
-    }
-
-    @Test
-    void theNamesComeFromTheSettingsOfThisEnvironmentAndTheHostsFromTheRows() {
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T3, T3);
-        syncState(jdbc, "logos-gone.example.org", T1, T0, null);
-        AuditPeers named = new AuditPeers(new AuditPeerProperties("",
-            List.of(new AuditPeerProperties.Peer(PEER_URL, "t".repeat(32), "Test")), "Prod"));
-        AuditEventService service = new AuditEventService(namedJdbc, named, peerStore);
-
-        // A deployment keeps the host that it recorded. The name is the one that the settings give now.
-        assertThat(service.list(everything()).events()).extracting(AuditEvents.Event::deployment)
-            .extracting(AuditEvents.Deployment::environment, AuditEvents.Deployment::environmentName)
-            .containsExactly(tuple(PEER, "Test"), tuple(ENVIRONMENT, "Prod"));
-        AuditEvents.Sources sources = service.sources();
-        assertThat(sources.name()).isEqualTo("Prod");
-        // An environment that the settings no longer name has no name either.
-        assertThat(sources.peers()).extracting(AuditEvents.PeerSource::id, AuditEvents.PeerSource::name)
-            .containsExactly(tuple("logos-gone.example.org", null), tuple(PEER, "Test"));
-    }
-
-    @Test
-    void theSourceKeepsThisEnvironmentOrOneOtherEnvironment() throws Exception {
-        permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T3, T3);
-        peerDeployment(jdbc, "logos-other.example.org", 4, SHA, "succeeded", "Robin Test", T3, T3);
-
-        // Another environment has no permission changes in this log, so its filter leaves them out.
-        assertThat(keys(read("?source=local"))).containsExactly("d1", "p" + FIRST_PERMISSION_ID);
-        assertThat(keys(read("?source=" + PEER))).hasSize(1);
-        assertThat(sources(read("?source=" + PEER))).containsExactly(PEER);
-        assertThat(sources(read("?source=logos-other.example.org"))).containsExactly("logos-other.example.org");
-        assertThat(sources(read("?source=unknown.example.org"))).isEmpty();
-        assertThat(sources(read(""))).containsExactlyInAnyOrder(PEER, "logos-other.example.org", "local", "local");
-        assertThat(keys(read("?source=" + PEER + "&type=permission"))).isEmpty();
-        assertThat(keys(read("?source=local&type=deployment"))).containsExactly("d1");
-        // A filter on a team, key, model or provider names permissions, which another environment has none of.
-        assertThat(keys(read("?team_id=2001&source=" + PEER))).isEmpty();
-    }
-
-    @Test
-    void theSourcesAreTheOtherEnvironmentsThatAreSetAndTheOnesThatHaveCopies() throws Exception {
-        syncState(jdbc, "logos-gone.example.org", T1, T0, "The other environment refused the token (401).");
-        syncState(jdbc, PEER, T3, T3, null);
-        AuditEventService service = new AuditEventService(namedJdbc, peers(PEER_URL, "https://logos-new.example.org/api"),
-            peerStore);
-
-        AuditEvents.Sources sources = service.sources();
-
-        // One that was set once keeps its copies and its last error. One that is new has not been read yet.
-        assertThat(sources.peers()).extracting(AuditEvents.PeerSource::id)
-            .containsExactly("logos-gone.example.org", "logos-new.example.org", PEER);
-        AuditEvents.PeerSource gone = sources.peers().get(0);
-        assertThat(gone.configured()).isFalse();
-        assertThat(gone.lastAttemptAt()).isEqualTo(T1);
-        assertThat(gone.lastSuccessAt()).isEqualTo(T0);
-        assertThat(gone.lastError()).isEqualTo("The other environment refused the token (401).");
-        AuditEvents.PeerSource fresh = sources.peers().get(1);
-        assertThat(fresh.configured()).isTrue();
-        assertThat(fresh.lastAttemptAt()).isNull();
-        assertThat(fresh.lastError()).isNull();
-        AuditEvents.PeerSource known = sources.peers().get(2);
-        assertThat(known.configured()).isTrue();
-        assertThat(known.lastSuccessAt()).isEqualTo(T3);
-        assertThat(known.lastError()).isNull();
-    }
-
-    @Test
-    void theSourcesAreForLogosAdminsOnly() throws Exception {
-        syncState(jdbc, PEER, T3, T3, null);
-
-        mvc.perform(get("/admin/audit-events/sources").with(TestJwt.logosAdmin()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.name").value(nullValue()))
-            .andExpect(jsonPath("$.peers.length()").value(1))
-            .andExpect(jsonPath("$.peers[0].id").value(PEER))
-            .andExpect(jsonPath("$.peers[0].name").value(nullValue()))
-            .andExpect(jsonPath("$.peers[0].configured").value(false))
-            .andExpect(jsonPath("$.peers[0].last_success_at").value("2026-12-03T09:00:00Z"))
-            .andExpect(jsonPath("$.peers[0].last_error").value(nullValue()));
-        mvc.perform(get("/admin/audit-events/sources").with(TestJwt.adminUser())).andExpect(status().isForbidden());
-        mvc.perform(get("/admin/audit-events/sources")).andExpect(status().isUnauthorized());
-    }
-
     // ------------------------------------------------------------------ filters
 
     @Test
     void theTypeKeepsOneKind() throws Exception {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T3, T3);
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
-        assertThat(types(read("?type=deployment"))).containsExactly("deployment", "deployment");
+        assertThat(types(read("?type=deployment"))).containsExactly("deployment");
         assertThat(types(read("?type=permission"))).containsExactly("permission");
-        assertThat(types(read(""))).containsExactly("deployment", "deployment", "permission");
+        assertThat(types(read(""))).containsExactly("deployment", "permission");
     }
 
     @Test
@@ -423,8 +269,7 @@ class AuditEventsTest {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T1.plusSeconds(1), 1003, "logos_admin", "grant", "direct", 3001, "provider",
             6001);
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T2, T2);
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
         // A deployment has no team, key, model or provider, so it matches none of them.
         assertThat(types(read("?team_id=2001"))).containsExactly("permission", "permission");
@@ -439,14 +284,12 @@ class AuditEventsTest {
     void theTimeRangeAppliesToAllKinds() throws Exception {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T3, 1003, "logos_admin", "revoke", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T0, T0);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T3, T3);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T1, T1);
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
+        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
 
         // From is included, to is not.
-        assertThat(keys(read("?from=" + T1 + "&to=" + T3))).containsExactly("d2", "p" + FIRST_PERMISSION_ID,
-            "x7");
+        assertThat(keys(read("?from=" + T1 + "&to=" + T3))).containsExactly("d2", "p" + FIRST_PERMISSION_ID);
         assertThat(keys(read("?from=" + T3))).containsExactly("p" + (FIRST_PERMISSION_ID + 1), "d3");
         assertThat(keys(read("?to=" + T1))).containsExactly("d1");
         assertThat(keys(read("?to=2000-01-01T00:00:00Z"))).isEmpty();
@@ -457,20 +300,17 @@ class AuditEventsTest {
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 3, 10})
     void pagesFollowEachOtherWithoutGapOrRepeatEvenWhenEntriesShareATime(int limit) throws Exception {
-        // Entries of the same time go permission changes first, then deployments of this environment, then copies of
-        // the deployments of other environments. The higher id goes first within a kind.
+        // Entries of the same time go permission changes first, then deployments. The higher id goes first within a
+        // kind.
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T1, 1003, "logos_admin", "revoke", "direct");
         permission(FIRST_PERMISSION_ID + 2, T3, 1003, "logos_admin", "grant", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
-        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T3, T3);
-        plan(jdbc, 4, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T3, T3);
-        peerDeployment(jdbc, PEER, 10, SHA, "succeeded", "Casey Test", T1, T1);
-        peerDeployment(jdbc, PEER, 11, SHA, "succeeded", "Casey Test", T3, T3);
-        peerDeployment(jdbc, PEER, 12, SHA, "succeeded", "Casey Test", T3, T3);
-        List<String> expected = List.of("p" + (FIRST_PERMISSION_ID + 2), "d4", "d3", "x12", "x11", "d2",
-            "p" + (FIRST_PERMISSION_ID + 1), "p" + FIRST_PERMISSION_ID, "d1", "x10");
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        plan(jdbc, 4, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        List<String> expected = List.of("p" + (FIRST_PERMISSION_ID + 2), "d4", "d3", "d2",
+            "p" + (FIRST_PERMISSION_ID + 1), "p" + FIRST_PERMISSION_ID, "d1");
 
         assertThat(keys(read("?limit=200"))).containsExactlyElementsOf(expected);
 
@@ -492,8 +332,8 @@ class AuditEventsTest {
 
     @Test
     void aPageThatEndsTheHistoryExactlyHasNoCursor() throws Exception {
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T1, T1);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
+        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
         mvc.perform(get("/admin/audit-events?limit=2").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())
@@ -515,14 +355,10 @@ class AuditEventsTest {
     @Test
     void theLogRefusesInvalidQueriesAndAllWrites() throws Exception {
         for (String query : new String[] {"limit=0", "limit=201", "type=setting", "type=", "from=" + T2 + "&to=" + T1,
-            "from=" + T2 + "&to=" + T2, "cursor=", "cursor=x", "cursor=1-3-3", "cursor=-1-0-1", "source=",
-            "source=" + "a".repeat(256)}) {
+            "from=" + T2 + "&to=" + T2, "cursor=", "cursor=x", "cursor=1-3-3", "cursor=-1-0-1"}) {
             mvc.perform(get("/admin/audit-events?" + query).with(TestJwt.logosAdmin()))
                 .andExpect(status().isBadRequest());
         }
-        // MockMvc encodes a percent sign in an address again, so a name of blanks goes as a parameter.
-        mvc.perform(get("/admin/audit-events").param("source", "   ").with(TestJwt.logosAdmin()))
-            .andExpect(status().isBadRequest());
         mvc.perform(post("/admin/audit-events").with(TestJwt.logosAdmin())).andExpect(status().isMethodNotAllowed());
         mvc.perform(put("/admin/audit-events").with(TestJwt.logosAdmin())).andExpect(status().isMethodNotAllowed());
         mvc.perform(delete("/admin/audit-events").with(TestJwt.logosAdmin())).andExpect(status().isMethodNotAllowed());
@@ -531,16 +367,14 @@ class AuditEventsTest {
     // ------------------------------------------------------------------ history that must survive
 
     @Test
-    void aConfigurationImportKeepsTheDeploymentHistoryAndTheCopies() throws Exception {
+    void aConfigurationImportKeepsTheDeploymentHistory() throws Exception {
         UUID deployer = UUID.randomUUID();
         jdbc.update("INSERT INTO deployers (id, name, kind, key_hash) VALUES (?, 'dev-core', 'core', ?)",
             deployer, "a".repeat(64));
-        UUID plan = plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, ENVIRONMENT, T2, T2);
+        UUID plan = plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
         jdbc.update("""
             INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_id, deployer_name, status)
             VALUES (?, ?, 0, 'core', ?, 'dev-core', 'succeeded')""", UUID.randomUUID(), plan, deployer);
-        peerDeployment(jdbc, PEER, 7, SHA, "succeeded", "Casey Test", T3, T3);
-        syncState(jdbc, PEER, T3, T3, null);
 
         // The import empties the tables of the configuration, the users and the providers, and everything that points at
         // them. The history of the deployments points at a user and at a deployer, but must not go with them.
@@ -557,14 +391,7 @@ class AuditEventsTest {
               AND ((conrelid = 'deployment_plans'::regclass AND confrelid = 'users'::regclass)
                 OR (conrelid = 'deployment_steps'::regclass AND confrelid = 'deployers'::regclass))
             """, Integer.class)).isZero();
-        // A copy has no foreign key at all, so no truncate of another table reaches it.
-        assertThat(jdbc.queryForObject("""
-            SELECT count(*) FROM pg_constraint
-            WHERE contype = 'f' AND conrelid IN ('peer_deployments'::regclass, 'peer_sync_state'::regclass)
-            """, Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM peer_deployments", Integer.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM peer_sync_state", Integer.class)).isEqualTo(1);
-        assertThat(keys(read("?type=deployment"))).containsExactly("x7", "d1");
+        assertThat(keys(read("?type=deployment"))).containsExactly("d1");
     }
 
     // ------------------------------------------------------------------ helpers
@@ -575,39 +402,20 @@ class AuditEventsTest {
         return json.readTree(body);
     }
 
-    private static AuditEventService.Query everything() {
-        return new AuditEventService.Query(null, null, null, null, null, null, null, null, null, 50);
-    }
-
-    private static AuditPeers peers(String... urls) {
-        List<AuditPeerProperties.Peer> peers = new ArrayList<>();
-        for (String url : urls) {
-            peers.add(new AuditPeerProperties.Peer(url, "t".repeat(32), null));
-        }
-        return new AuditPeers(new AuditPeerProperties("", peers, null));
-    }
-
     private static List<String> types(JsonNode page) {
         List<String> types = new ArrayList<>();
         page.get("events").forEach(event -> types.add(event.get("type").asText()));
         return types;
     }
 
-    private static List<String> sources(JsonNode page) {
-        List<String> sources = new ArrayList<>();
-        page.get("events").forEach(event -> sources.add(event.get("source").asText()));
-        return sources;
-    }
-
-    /** {@code p<id>} for a permission change, {@code d<number>} for a deployment and {@code x<number>} for a copy. */
+    /** {@code p<id>} for a permission change and {@code d<number>} for a deployment. */
     private static List<String> keys(JsonNode page) {
         List<String> keys = new ArrayList<>();
         for (JsonNode event : page.get("events")) {
             if ("permission".equals(event.get("type").asText())) {
                 keys.add("p" + event.get("permission").get("id").asLong());
             } else {
-                boolean local = "local".equals(event.get("source").asText());
-                keys.add((local ? "d" : "x") + event.get("deployment").get("number").asLong());
+                keys.add("d" + event.get("deployment").get("number").asLong());
             }
         }
         return keys;

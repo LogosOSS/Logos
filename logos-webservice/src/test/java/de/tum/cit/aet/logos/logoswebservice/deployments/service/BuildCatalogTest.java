@@ -25,7 +25,7 @@ class BuildCatalogTest {
     private final GitHubBuildSource source = mock(GitHubBuildSource.class);
 
     private BuildCatalog catalog(boolean protect) {
-        return new BuildCatalog(source, new DeploymentProperties(protect, null, null, null, null, null, false, null));
+        return new BuildCatalog(source, new DeploymentProperties(protect, null, null, null, null, null, false));
     }
 
     private static GitHubBuildSource.Run run(String sha, String committed, String started, Integer... pullRequests) {
