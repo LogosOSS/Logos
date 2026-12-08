@@ -41,11 +41,12 @@ describe('License review notification destinations', () => {
     expect(target?.queryParams.tab).toBe('requests');
     expect(target?.label).toBe('Review license');
   });
-  it('sends a team app admin to the requesting team', () => {
+  it('sends a team app admin to the team, on its Models tab', () => {
     const target = notificationTarget(
       { type: 'team_model_license_review', payload: { model: 'a/b', team_id: 7 } } as AppNotification);
     expect(target?.commands).toEqual(['/teams', 7]);
-    expect(target?.label).toBe('Accept license');
+    expect(target?.queryParams).toEqual({ tab: 'models' });
+    expect(target?.label).toBe('Review license');
   });
   it('falls back to the team list when no team was captured', () => {
     const target = notificationTarget(

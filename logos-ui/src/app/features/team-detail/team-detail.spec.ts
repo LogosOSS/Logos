@@ -13,14 +13,19 @@ describe('TeamDetail', () => {
   let component: TeamDetail;
   let getTeamWithMembers: ReturnType<typeof vi.fn>;
   let currentUserSignal: ReturnType<typeof signal<User | null>>;
+  let queryParamMap: ReturnType<typeof convertToParamMap>;
 
   beforeEach(async () => {
     getTeamWithMembers = vi.fn().mockRejectedValue(new Error('offline'));
     currentUserSignal = signal(null);
+    queryParamMap = convertToParamMap({});
     await TestBed.configureTestingModule({
       imports: [TeamDetail],
       providers: [
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: '5' }) } } },
+        // A getter so a test can change the query params before ngOnInit runs.
+        { provide: ActivatedRoute, useValue: {
+          get snapshot() { return { paramMap: convertToParamMap({ id: '5' }), queryParamMap }; },
+        } },
         { provide: Router, useValue: {} },
         { provide: AuthService, useValue: { currentUser: currentUserSignal } },
         { provide: TeamManagementService, useValue: { getTeamWithMembers } },
@@ -34,6 +39,18 @@ describe('TeamDetail', () => {
   it('loads the team named in the route on start', async () => {
     component.ngOnInit();
     await vi.waitFor(() => expect(getTeamWithMembers).toHaveBeenCalledWith(5));
+  });
+
+  it('opens the tab named by the tab query parameter', () => {
+    queryParamMap = convertToParamMap({ tab: 'models' });
+    component.ngOnInit();
+    expect(component.activeTab()).toBe('models');
+  });
+
+  it('ignores an unknown tab query parameter and stays on the overview', () => {
+    queryParamMap = convertToParamMap({ tab: 'not-a-tab' });
+    component.ngOnInit();
+    expect(component.activeTab()).toBe('overview');
   });
 
   it('keeps saved public stats choices in the team model for later tab visits', () => {

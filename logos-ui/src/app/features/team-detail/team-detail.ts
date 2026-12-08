@@ -136,6 +136,11 @@ export class TeamDetail implements OnInit {
   ngOnInit(): void {
     const id = Number(this.route.snapshot.paramMap.get('id'));
     this.teamId.set(id);
+    // A deep link (e.g. a license-review notification) can name the tab to open.
+    const requested = this.route.snapshot.queryParamMap.get('tab');
+    if (requested && (Object.keys(this.tabLabel) as Tab[]).includes(requested as Tab)) {
+      this.activeTab.set(requested as Tab);
+    }
     void this.loadAll(id);
   }
 

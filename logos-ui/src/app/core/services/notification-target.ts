@@ -26,8 +26,9 @@ export function notificationTarget(item: AppNotification) {
     const team = identifier(payload['team_id']);
     return {
       commands: team === null ? ['/teams'] : ['/teams', team],
-      queryParams: {},
-      label: 'Accept license',
+      // Land on the Models tab, where the team accepts the license.
+      queryParams: { tab: 'models' },
+      label: 'Review license',
     };
   }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
