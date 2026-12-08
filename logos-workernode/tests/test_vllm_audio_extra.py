@@ -153,6 +153,38 @@ def test_update_workflow_keeps_a_direct_wheel_pin_until_pypi_catches_up() -> Non
     assert "sort -V | tail -n1" in _read(WORKFLOW), "the wheel pin is no longer compared against the PyPI release"
 
 
+def test_update_workflow_reads_the_full_version_of_a_direct_wheel() -> None:
+    """The build commit and carried pull requests come from the wheel's full version.
+
+    A release with a higher version number can lack both: vLLM releases from a
+    branch cut at the first release candidate, so a wheel built from main
+    later holds commits the release does not.
+    """
+    match = re.search(
+        r"WHEEL_VERSION=\$\(sed -nE 's\|(?P<ere>[^|]+)\|\\(?P<group>\d+)\|p'",
+        _read(WORKFLOW),
+    )
+    assert match, "the update workflow no longer reads the full version of a direct wheel pin"
+    pattern, group = re.compile(match.group("ere")), int(match.group("group"))
+    cases = {
+        'ARG VLLM_PIP_SPEC="vllm[audio] @ https://example.org/vllm-0.35.0rc1.dev9%2Bgabc1234.pr42-cp38-linux.whl"': (
+            "0.35.0rc1.dev9%2Bgabc1234.pr42"
+        ),
+        'ARG VLLM_PIP_SPEC="vllm @ https://example.org/vllm-0.36.1-cp38-abi3-linux.whl"': "0.36.1",
+    }
+    for line, expected in cases.items():
+        found = pattern.search(line)
+        assert found, f"wheel version not recognised in {line!r}"
+        assert found.group(group) == expected, f"read {found.group(group)!r} instead of {expected!r} from {line!r}"
+    assert pattern.search('ARG VLLM_PIP_SPEC="vllm[audio]==v0.29.0"') is None
+
+    workflow = _read(WORKFLOW)
+    assert "sed -E 's/%2[Bb]/+/'" in workflow, "the URL-encoded '+' of the local version is no longer decoded"
+    assert r"sed -nE 's/^g([0-9a-f]{7,40})$/\1/p'" in workflow, "the build commit is no longer read"
+    assert r"sed -nE 's/^pr([0-9]+)$/\1/p'" in workflow, "the carried pull requests are no longer read"
+    assert "compare/$1...v$VERSION" in workflow, "the release tag is no longer checked for the wheel's commits"
+
+
 def test_update_workflow_preserves_extras_when_bumping_the_pin() -> None:
     """The rewrite must re-attach the extras it found, not hardcode a bare pin."""
     workflow = _read(WORKFLOW)
