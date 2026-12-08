@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
-import { BenchmarkSelectionMetrics, RESPONSE_TIME_POLICY, selectionMetric } from '../../shared/models/node-config.model';
+import { BenchmarkSelectionMetrics, NodeDeploymentReplica, RESPONSE_TIME_POLICY, selectionMetric } from '../../shared/models/node-config.model';
 import { formatBenchmarkDuration, formatBenchmarkIssue } from '../../shared/utils/benchmark-duration';
 import { NightlyStatus } from './nightly-benchmarks';
 import { benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
@@ -42,7 +42,7 @@ export interface DeploymentSnapshot {
   active_replicas?: number;
   mixed_configuration?: boolean;
   configured_settings?: Record<string, unknown>;
-  replicas?: { lane_id: string | null; configuration: Record<string, unknown>; resolved_kv_cache_dtype?: string }[];
+  replicas?: NodeDeploymentReplica[];
   resolved_kv_cache_dtype?: string;
   observed_at?: string | null;
   lane_state?: string;

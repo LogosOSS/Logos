@@ -64,7 +64,9 @@
 .performance-view { display: grid; gap: 20px; min-width: 0; }
 .performance-overview { display: grid; gap: 20px; min-width: 0; }
 .nightly-overview, .deployment-overview { @include panel.surface; }
-.nightly-overview > h3, .deployment-overview > h3 { margin: 0 0 20px; font-size: var(--model-detail-heading-size); font-weight: 500; }
+.nightly-overview > h3, .deployment-overview__header h3 { margin: 0; font-size: var(--model-detail-heading-size); font-weight: 500; }
+.nightly-overview > h3, .deployment-overview__header { margin-bottom: 20px; }
+.deployment-overview__header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .nightly-overview__workers {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));

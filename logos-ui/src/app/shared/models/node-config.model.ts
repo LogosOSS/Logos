@@ -92,6 +92,14 @@ export interface BenchmarkInsight {
   eligible_for_comparison: boolean;
 }
 
+export interface NodeDeploymentReplica {
+  lane_id: string | null;
+  configuration: Record<string, unknown>;
+  resolved_kv_cache_dtype?: string;
+  /** The GPU indexes the lane occupies, e.g. "0,1". Older orchestrators omit it. */
+  occupied_gpu_devices?: string;
+}
+
 export interface NodeModelInsight {
   model_name: string;
   /** Id of the model in the Logos catalog, when it has one. */
@@ -116,6 +124,8 @@ export interface NodeModelInsight {
   expected?: (Record<string, unknown> & { kv_min_mb?: number }) | null;
   /** The settings besides the placement that a lane of the model runs with now. */
   running_settings?: Record<string, unknown> | null;
+  /** Current serving lanes. Older orchestrators omit this report. */
+  deployment?: { status: string; replicas: NodeDeploymentReplica[] };
   calibration: CalibrationInsight;
   benchmark: BenchmarkInsight | null;
   /** The worker calibrates (for the whole node, not this model alone). */
