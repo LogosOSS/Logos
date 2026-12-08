@@ -91,44 +91,6 @@ class InternalNotificationControllerTest {
     }
 
     @Test
-    void resolvingARestoreAlertKeepsItInTheHistoryAndCountsItReadForEveryAdmin() throws Exception {
-        mvc.perform(post("/internal/notifications")
-                .header("Authorization", "Bearer test-internal-secret")
-                .header("Idempotency-Key", "lane-restore-failed:7:lane-a:t0")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"type\":\"lane_restore_failed\",\"title\":\"Lane did not come back\","
-                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"logos_admin\"}]}"))
-           .andExpect(status().isOk());
-
-        mvc.perform(post("/internal/notifications/resolve")
-                .header("Authorization", "Bearer test-internal-secret")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"event_key\":\"lane-restore-failed:7:lane-a:t0\"}"))
-           .andExpect(status().isOk())
-           .andExpect(jsonPath("$.status").value("resolved"));
-
-        var alert = notifications.findAll().stream()
-            .filter(n -> n.getType() == NotificationType.lane_restore_failed).findFirst().orElseThrow();
-        assertThat(alert.isResolvedRestoreNotice()).isTrue();
-
-        // A second resolve, or one for an alert never sent, finds nothing open.
-        mvc.perform(post("/internal/notifications/resolve")
-                .header("Authorization", "Bearer test-internal-secret")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"event_key\":\"lane-restore-failed:7:lane-a:t0\"}"))
-           .andExpect(jsonPath("$.status").value("none"));
-    }
-
-    @Test
-    void resolvingNeedsTheInternalSecret() throws Exception {
-        mvc.perform(post("/internal/notifications/resolve")
-                .header("Authorization", "Bearer wrong-secret")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"event_key\":\"x\"}"))
-           .andExpect(status().isUnauthorized());
-    }
-
-    @Test
     void wrongSecretIsRejected() throws Exception {
         mvc.perform(post("/internal/notifications")
                 .header("Authorization", "Bearer wrong-secret")

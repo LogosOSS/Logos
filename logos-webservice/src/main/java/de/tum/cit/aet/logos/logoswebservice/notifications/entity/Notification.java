@@ -25,7 +25,6 @@ import jakarta.persistence.Table;
 public class Notification {
 
     private static final String RESOLVED_BILLING_KEY = "webservice:billing-resolved:";
-    private static final String RESOLVED_RESTORE_KEY = "orchestrator:lane-restore-resolved:";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -60,15 +59,6 @@ public class Notification {
     /** Closing an incident frees the group key so a later settlement can start a new delivery. */
     public void closeBillingIncident() {
         eventKey = RESOLVED_BILLING_KEY + id;
-    }
-
-    /** The lane is back or dismissed: the alert stays in the history but counts as read for everyone. */
-    public void closeRestoreIncident() {
-        eventKey = RESOLVED_RESTORE_KEY + id;
-    }
-
-    public boolean isResolvedRestoreNotice() {
-        return type == NotificationType.lane_restore_failed && (RESOLVED_RESTORE_KEY + id).equals(eventKey);
     }
 
     public boolean isResolvedBillingNotice() {

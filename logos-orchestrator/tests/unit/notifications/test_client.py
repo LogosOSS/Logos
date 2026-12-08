@@ -115,29 +115,3 @@ async def test_omitted_targets_and_payload_default_safely(monkeypatch):
     assert url == "http://webservice:8081/internal/notifications"
     assert kwargs["json"]["targets"] == []
     assert kwargs["json"]["payload"] is None
-
-
-@pytest.mark.asyncio
-async def test_resolving_posts_the_event_key_and_reports_failure(monkeypatch):
-    from logos.notifications.client import resolve_notification
-
-    factory = FakeClientFactory([FakeResponse(), RuntimeError("down")])
-    monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
-    monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://web:8080/")
-    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "s3cret")
-
-    assert await resolve_notification("lane-restore-failed:1:a:t") is True
-    url, kwargs = factory.posts[0]
-    assert url == "http://web:8080/internal/notifications/resolve"
-    assert kwargs["json"] == {"event_key": "lane-restore-failed:1:a:t"}
-    assert kwargs["headers"]["Authorization"] == "Bearer s3cret"
-    assert await resolve_notification("x") is False
-
-
-@pytest.mark.asyncio
-async def test_resolving_without_an_application_server_has_nothing_to_do(monkeypatch):
-    from logos.notifications.client import resolve_notification
-
-    monkeypatch.delenv("LOGOS_WEBSERVICE_URL", raising=False)
-    monkeypatch.delenv("LOGOS_INTERNAL_SECRET", raising=False)
-    assert await resolve_notification("x") is True

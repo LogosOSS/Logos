@@ -37,9 +37,7 @@ public enum NotificationType {
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */
-    cloud_billing_unknown,
-    /** A lane a calibration stopped did not return (audience: Logos admin). */
-    lane_restore_failed;
+    cloud_billing_unknown;
 
     /** @return the type whose value equals {@code value}, if any. */
     public static Optional<NotificationType> fromValue(String value) {

@@ -63,9 +63,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         (
             :unreadOnly = false
             OR ((n.eventKey IS NULL OR n.eventKey <> concat('webservice:billing-resolved:', cast(n.id as string))
-                 OR n.type NOT IN (cloud_billing_fallback, cloud_billing_unknown))
-                AND (n.eventKey IS NULL OR n.eventKey <> concat('orchestrator:lane-restore-resolved:', cast(n.id as string))
-                 OR n.type <> lane_restore_failed) AND NOT EXISTS (
+                 OR n.type NOT IN (cloud_billing_fallback, cloud_billing_unknown)) AND NOT EXISTS (
                 SELECT 1 FROM NotificationRead rd
                 WHERE rd.notificationId = n.id AND rd.userId = :userId))
         )

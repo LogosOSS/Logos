@@ -16,8 +16,7 @@ export type NotificationType =
   | 'model_access_requested'
   | 'gated_model_requested'
   | 'benchmark_result_ready'
-  | 'calibration_failed'
-  | 'lane_restore_failed';
+  | 'calibration_failed';
 
 /** One inbox item, as `GET /me/notifications` and the socket push render it. */
 export interface AppNotification {
@@ -64,7 +63,6 @@ export const NOTIFICATION_TYPE_META: Record<string, NotificationTypeMeta> = {
   gated_model_requested: { label: 'Gated model', icon: 'pi-exclamation-triangle', tone: 'warning' },
   benchmark_result_ready: { label: 'Benchmark', icon: 'pi-chart-bar', tone: 'primary' },
   calibration_failed: { label: 'Calibration failed', icon: 'pi-exclamation-triangle', tone: 'error' },
-  lane_restore_failed: { label: 'Lane not restored', icon: 'pi-exclamation-triangle', tone: 'error' },
 };
 
 const FALLBACK_META: NotificationTypeMeta = { label: 'Notification', icon: 'pi-bell', tone: 'primary' };

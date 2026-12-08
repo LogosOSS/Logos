@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.PublishNotificationRequestDTO;
-import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationResolver;
 import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
 
 /**
@@ -28,15 +27,12 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationSe
 public class InternalNotificationController {
 
     private final NotificationService service;
-    private final NotificationResolver resolver;
     private final String internalSecret;
 
     public InternalNotificationController(
             NotificationService service,
-            NotificationResolver resolver,
             @Value("${logos.orchestrator.internal-secret:}") String internalSecret) {
         this.service = service;
-        this.resolver = resolver;
         this.internalSecret = internalSecret;
     }
 
@@ -59,22 +55,6 @@ public class InternalNotificationController {
         try {
             long id = eventKey == null ? service.publish(fromOrchestrator) : service.publishOnce(fromOrchestrator, eventKey);
             return ResponseEntity.ok(Map.of("status", "accepted", "id", id));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
-        }
-    }
-
-    /** The restore it announced is finished or dismissed: the alert counts as read for every recipient. */
-    @PostMapping("/notifications/resolve")
-    public ResponseEntity<?> resolve(
-            @RequestHeader(value = "Authorization", required = false) String authorization,
-            @RequestBody Map<String, String> request) {
-        if (!authorized(authorization)) {
-            return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
-        }
-        try {
-            boolean closed = resolver.resolveLaneRestore(request.get("event_key"));
-            return ResponseEntity.ok(Map.of("status", closed ? "resolved" : "none"));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }

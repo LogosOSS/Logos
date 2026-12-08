@@ -73,33 +73,3 @@ async def emit_notification(
         logger.warning("Notification emission failed", exc_info=True)
         return False
     return True
-
-
-async def resolve_notification(event_key: str) -> bool:
-    """Tell the application server that the task behind *event_key* is finished.
-
-    The notification stays in the inbox history and counts as read for every
-    recipient, including users who were offline.
-
-    Returns:
-        True when the application server took the request, or when none is
-        configured (there is nothing to resolve). False when the call failed:
-        the caller keeps its own record and tries again.
-    """
-    url = os.getenv("LOGOS_WEBSERVICE_URL", "").rstrip("/")
-    secret = os.getenv("LOGOS_INTERNAL_SECRET", "")
-    if not url or not secret:
-        return True
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.post(
-                f"{url}/internal/notifications/resolve",
-                json={"event_key": event_key},
-                headers={"Authorization": "Bearer " + secret},
-                timeout=10,
-            )
-            response.raise_for_status()
-    except Exception:  # noqa: BLE001 - resolution must never raise into the caller
-        logger.warning("Notification resolution failed", exc_info=True)
-        return False
-    return True
