@@ -39,13 +39,13 @@ function mcToDollars(mc: number | null | undefined): string {
 }
 
 function dollarsToMc(s: string): number | null {
-  const v = parseFloat(s.trim().replace(',', '.'));
-  return isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
+  const v = Number.parseFloat(s.trim().replace(',', '.'));
+  return Number.isNaN(v) || v < 0 ? null : Math.round(v * MICRO);
 }
 
 function intOrMinus1(s: string): number {
-  const v = parseInt(s.trim(), 10);
-  return isNaN(v) || v <= 0 ? -1 : v;
+  const v = Number.parseInt(s.trim(), 10);
+  return Number.isNaN(v) || v <= 0 ? -1 : v;
 }
 
 @Component({

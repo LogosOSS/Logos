@@ -248,8 +248,8 @@
             }
           </div>
           <div class="form-field">
-            <label class="field-label">Log Level</label>
-            <div class="log-toggle">
+            <span class="field-label" id="api-key-log-level-label">Log Level</span>
+            <div class="log-toggle" role="group" aria-labelledby="api-key-log-level-label">
               <button
                 class="log-btn"
                 [class.log-btn--active]="fLog() === 'BILLING'"

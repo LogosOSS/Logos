@@ -304,19 +304,18 @@ environment) and `actor` (`user_id`, `name`, `role`), plus the part of its type:
 the name and the ID of the person who started it. `environment` is the host name of
 this environment, read from `logos.deployments.environment` (`LOGOS_DOMAIN` in
 the compose files). An environment deploys only itself, so one log holds one
-value. Plans
-from before changelog 133 have none, and the page says so.
+value. Plans from before changelog 134 have none, and the page says so.
 
 Only the Deployments page and its API create a plan. A deployment that the
 GitHub workflows or the command `node-manager deploy` start leaves no plan and
 no entry in the log.
 
 The plans and their steps keep their rows when a configuration import replaces
-the data. Changelog 133 drops the foreign keys from `deployment_plans` to `users`
+the data. Changelog 134 drops the foreign keys from `deployment_plans` to `users`
 and from `deployment_steps` to `deployers`, because `TRUNCATE ... CASCADE` empties
 every table that references a truncated table, even through a nullable column. A
 deployer that the import removes leaves its steps with an ID that matches no row.
-The import still removes the deployer rows themselves, as it did before changelog 133.
+The import still removes the deployer rows themselves, as it did before changelog 134.
 The import also sets `initiator_user_id` to `NULL` in every plan: the export brings
 the users with their IDs, so after the import an ID can belong to another person.
 `initiator` keeps the name. Thus only a `logos_admin` can abandon a plan that
@@ -325,7 +324,7 @@ started before the import, and its starter gets no more notifications about it.
 ### Deployments of other environments
 
 Each environment has its own database, so Prod cannot read the plans of Dev and
-Test. Prod asks them instead and keeps a copy (changelog 134). Everything is off
+Test. Prod asks them instead and keeps a copy (changelog 135). Everything is off
 until a token is set.
 
 **Serving.** `GET /api/admin/audit-feed/deployments` (`since`, `cursor`, `limit` up

@@ -18,6 +18,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch }}
@@ -29,7 +30,7 @@ jobs:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      toJSON(github.event.workflow_run.pull_requests) != '[]' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'dependabot/pip/')
     runs-on: ubuntu-latest
@@ -46,8 +47,28 @@ jobs:
         benchmarks/requirements.lock
         benchmarks/requirements-guidellm.lock
     steps:
+      # The run's actor is whoever triggered it (a push, a re-run), not who
+      # opened the pull request. Only the pull request's author, read from the
+      # API, shows that Dependabot owns the branch.
+      - name: Verify that Dependabot opened the pull request
+        id: author
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            --jq '[.user.login, .head.ref, .head.sha] | @tsv')
+          IFS=$'\t' read -r author ref sha <<< "$pr"
+          if [[ "$author" == "dependabot[bot]" && "$ref" == "$HEAD_BRANCH" && "$sha" == "$HEAD_SHA" ]]; then
+            echo "dependabot=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Pull request #$PR_NUMBER is not Dependabot's tested branch head; nothing to commit."
+          fi
+
       - name: Download the lock patch
         id: patch
+        if: steps.author.outputs.dependabot == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -78,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           patch="$RUNNER_TEMP/locks/requirements-locks.patch"
-          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+          if [[ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]]; then
             echo "The branch moved past the tested commit; its own Test run handles it."
             exit 0
           fi
