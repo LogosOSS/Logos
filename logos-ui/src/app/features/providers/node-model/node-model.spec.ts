@@ -145,6 +145,8 @@ describe('NodeModel', () => {
     expect(Array.from(lanes, lane => lane.querySelector('.lane-state')!.textContent)).toEqual(['Differs from config', 'Differs from config']);
     expect(Array.from(lanes[0].querySelectorAll('.lane-value'), value => value.textContent)).toEqual(['TP 2', '2 GB', '4 req']);
     expect(lanes[0].querySelector('.lane-value--diff')?.textContent).toBe('4 req');
+    expect(lanes[0].querySelector('.lane-more[data-visible="3"]')).toBeNull();
+    expect(lanes[0].querySelector('.lane-more--diff[data-visible="2"]')?.textContent).toBe('+1');
     expect(Array.from(lanes[0].querySelectorAll('.lane-diff small'), note => note.textContent)).toEqual(['Config: 8']);
     expect(Array.from(lanes[1].querySelectorAll('.lane-diff small'), note => note.textContent)).toEqual(['Config: 4,096 tokens']);
     expect(root.querySelector('#lanes-title + .count')?.textContent).toContain('2 active lanes · 2 differ from config');
@@ -184,7 +186,21 @@ describe('NodeModel', () => {
     })]));
     const root = await create();
     const states = Array.from(root.querySelectorAll('.lane-state'), state => state.textContent);
-    expect(states).toEqual(['Matches config', 'Differs from config']);
+    expect(states).toEqual(['No differences reported', 'Differs from config']);
+  });
+
+  it('treats a redacted speculative configuration as unknown', async () => {
+    service['getNodeConfig'].mockResolvedValue({
+      ...config, entries: [{ model_name: 'org/a', capability: {}, overrides: {
+        speculative_config: '{"method":"mtp","num_speculative_tokens":2}',
+      } }],
+    });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      deployment: { status: 'active', replicas: [{ lane_id: 'a', configuration: { speculative_config: 'custom' } }] },
+    })]));
+    const root = await create();
+    expect(reports(root, 'Speculative decoding')).toEqual(['Not reported']);
+    expect(root.querySelector('.lane-diff')).toBeNull();
   });
 
   it('says why no lane is shown', async () => {
@@ -638,7 +654,10 @@ describe('NodeModel', () => {
 
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('Recommendation not in use');
       expect(root.querySelector('.banner--rec-view')!.textContent).toContain('48.4 → 52.3 tok/s, benchmark #7.');
-      expect(root.querySelector('.bm-link')!.getAttribute('href')).toBe('/models/9/details?tab=performance');
+      expect(Array.from(root.querySelectorAll('.bm-link'), link => link.getAttribute('href'))).toEqual([
+        '/models/9/details?tab=performance&worker=4&benchmark=7',
+        '/models/9/details?tab=performance&worker=4',
+      ]);
     });
 
     it('shows response-time recommendations when throughput is unavailable', async () => {

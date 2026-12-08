@@ -771,19 +771,19 @@
 @container (max-width: 739px) {
   .lane-summary { grid-template-columns: 60px 70px 80px auto; }
   .lane-value[data-position='3'] { display: none; }
-  .lane-more[data-hidden='1'] { display: inline-block; }
+  .lane-more[data-visible='3'] { display: inline-block; }
 }
 @container (max-width: 699px) {
   .lane-summary { grid-template-columns: 60px 70px auto; }
   .lane-value[data-position='2'] { display: none; }
-  .lane-more[data-hidden='1'] { display: none; }
-  .lane-more[data-hidden='2'] { display: inline-block; }
+  .lane-more[data-visible='3'] { display: none; }
+  .lane-more[data-visible='2'] { display: inline-block; }
 }
 @container (max-width: 609px) {
   .lane-summary { grid-template-columns: 60px auto; }
   .lane-value[data-position='1'] { display: none; }
-  .lane-more[data-hidden='2'] { display: none; }
-  .lane-more[data-hidden='3'] { display: inline-block; }
+  .lane-more[data-visible='2'] { display: none; }
+  .lane-more[data-visible='1'] { display: inline-block; }
 }
 // Narrower: no values in the row, they are in the details.
 @container (max-width: 519px) {

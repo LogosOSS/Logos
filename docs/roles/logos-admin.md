@@ -340,7 +340,7 @@ If the model has no active lane, then only configured values can appear.
 The card identifies temporary benchmark settings and differences between replicas.
 
 Select **Edit configuration** to open the model editor for the selected worker.
-Expand **Reported by lane** to compare the live values with the saved configuration.
+Open a row under **Running lanes** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
 Expand **Benchmark history** to inspect measurements and previous adoption decisions.
@@ -609,22 +609,21 @@ The page has these parts:
 - **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
 - **Configuration** shows tensor parallel size, KV cache per GPU and maximum context length.
   **Automatic** delegates the choice to the worker.
-- **Advanced settings** shows the other saved options. Select the information icon beside a setting
-  for an explanation and example.
-- Expand **Reported by lane** to see where each active lane differs from an explicit saved value.
-  Read each pair from configured to reported. **Automatic resolution** shows the effective KV cache
-  type, such as **Automatic → bfloat16**. **Not reported** lists fields with no reported value.
-  Select **Show all values** on a lane to include matching settings and other automatic choices.
+- **Advanced settings** shows the other saved options. In the editor, each field has a short explanation.
+- **Running lanes** shows a row for each active lane. Values that differ from the saved configuration
+  are highlighted. Open the lane to see all its reported values and the saved value for each difference.
+  When the saved KV cache type is **Automatic**, the details show both the resolved type and the
+  automatic setting. **Not reported** lists the fields the lane did not report.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
   Select **Open all benchmarks** to see them all. The part is not shown if the model has no benchmark.
 
 ![Lane differences and automatic cache precision](/img/roles/logos-admin-node-model-lane-report.png)
 
 If a comparable benchmark found better values, then the page shows the purple banner
-**Recommendation not in use**. Each affected parameter shows its current and proposed values.
-The benchmark number opens that exact run for this model and worker.
-Select **Edit configuration** to compare the proposal against your draft. Select **Use recommendation**
-to apply the previewed changes to the draft, then **Save** to store them.
+**Recommendation not in use**. The benchmark number under **Best benchmark** opens
+that run for this model and worker.
+Select **Edit configuration**, then **Use recommendation** to apply the suggested values
+to the draft. Select **Save** to store them.
 The nightly benchmark changes only the running lane. The recommendation can set the placement
 and **Max. parallel requests**.
 It also writes `--max-num-seqs` and `--max-num-batched-tokens` as the last lines of **Extra arguments**.
@@ -648,7 +647,7 @@ You can edit a model that has a calibration. The worker must be online.
 
 Edit TP, KV cache per GPU and maximum context length under **Configuration**.
 The sliders mark the calibrated range. Changing a value shows its previous value under **Saved**.
-Expand **Reported by lane** to check the running values while editing.
+Open a row under **Running lanes** to check the running values while editing.
 A choice of the size, the KV cache memory or the context length does not make the calibration
 outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
 The **Figures** above **Configuration** update as you edit.
@@ -659,10 +658,10 @@ KV cache memory and the context length. You can change them afterwards.
 
 **Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
 **Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
-Use the information button next to a field to see an example and, where applicable, what **Off** and
-**On** do. Close the dialog with **Close** or Escape to continue editing.
+Read the explanation below each field. For example, **Speculative decoding** accepts a vLLM
+configuration as JSON. With no specification, decoding is off.
 
-![Help for speculative decoding](/img/roles/logos-admin-node-model-field-help.png)
+![Speculative decoding setting with its JSON example](/img/roles/logos-admin-node-model-field-help.png)
 
 In **Memory and precision**, the field **Base residency** replaces the memory that the calibration
 measured for the weights. Use it only if the calibration cannot measure the model.

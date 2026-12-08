@@ -53,6 +53,10 @@ function servingValues(settings: Record<string, unknown>, lane?: NodeDeploymentR
       case 'kv_cache_dtype':
         if (lane?.resolved_kv_cache_dtype) value = lane.resolved_kv_cache_dtype;
         break;
+      case 'speculative_config':
+        // Custom telemetry only signals that speculation is enabled, without the settings used.
+        if (lane && settings['speculative_config'] === 'custom') value = null;
+        break;
     }
     if (value === 'auto' || (value === '0' && ['max_model_len', 'max_num_seqs'].includes(item.key))) value = 'Automatic';
     values.set(item.key, { label, value: lane && value === 'Automatic' ? null : value });

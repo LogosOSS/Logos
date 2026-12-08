@@ -20,7 +20,7 @@ import { combineLatest } from 'rxjs';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
-import { laneReport, laneView, liveLaneMessage, servingComparison } from './node-model-serving';
+import { laneView, liveLaneMessage, servingComparison } from './node-model-serving';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -261,7 +261,6 @@ export class NodeModel implements OnInit {
   readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
   readonly laneReports = computed(() => this.reportedLanes().map((lane, index) => ({
     name: lane.lane_id ?? `Replica ${index + 1}`,
-    ...laneReport(this.comparison(), index),
     view: laneView(this.comparison(), index, lane),
   })));
   readonly differingLanes = computed(() => this.laneReports().filter(lane => lane.view.differs).length);
@@ -463,12 +462,14 @@ export class NodeModel implements OnInit {
         }
         this.providerId.set(id);
         this.modelName.set(model);
+        this.editRequested = query.get('edit') === 'true';
         void this.load();
       });
   }
 
   /** The latest request for the page data; an answer to an older one is dropped. */
   private loadToken = 0;
+  private editRequested = false;
 
   /** The model this page shows; an action that finishes for another one leaves the page alone. */
   private pageKey(): string {
@@ -511,10 +512,15 @@ export class NodeModel implements OnInit {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
       }
+      return;
     } finally {
       if (token === this.loadToken) {
         this.loading.set(false);
       }
+    }
+    if (this.editRequested) {
+      this.editRequested = false;
+      this.startEdit();
     }
   }
 

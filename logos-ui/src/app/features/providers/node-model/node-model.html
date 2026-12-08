@@ -288,7 +288,7 @@
           <div class="card-head">
             <h2 id="lanes-title">Running lanes</h2>
             @if (laneReports().length) {
-              <span class="count">{{ laneReports().length }} {{ laneReports().length === 1 ? 'active lane' : 'active lanes' }} · {{ differingLanes() ? differingLanes() + ' differ from config' : 'all match config' }}</span>
+              <span class="count">{{ laneReports().length }} {{ laneReports().length === 1 ? 'active lane' : 'active lanes' }} · {{ differingLanes() ? differingLanes() + ' differ from config' : 'no differences reported' }}</span>
             }
           </div>
           @if (laneReports().length) {
@@ -300,14 +300,15 @@
                     <b>{{ lane.view.title }}</b>
                     @if (lane.view.id; as id) { <span class="lane-id" [attr.title]="'Lane ID: ' + id">{{ id }}</span> }
                   </span>
-                  <span class="lane-state" [class.lane-state--diff]="lane.view.differs">{{ lane.view.differs ? 'Differs from config' : 'Matches config' }}</span>
+                  <span class="lane-state" [class.lane-state--diff]="lane.view.differs">{{ lane.view.differs ? 'Differs from config' : 'No differences reported' }}</span>
                   <span class="lane-summary">
                     @for (value of lane.view.summary; track value.key; let i = $index) {
                       <span class="lane-value" [class.lane-value--diff]="value.differs" [attr.data-position]="i">{{ value.text }}</span>
                     }
-                    @for (hidden of [1, 2, 3]; track hidden) {
-                      @if (hidden < lane.view.summary.length) {
-                        <span class="lane-more" [class.lane-more--diff]="hiddenDiffers(lane.view.summary, hidden)" [attr.data-hidden]="hidden" [attr.title]="hidden + ' more in the details'">+{{ hidden }}</span>
+                    @for (visible of [3, 2, 1]; track visible) {
+                      @if (lane.view.summary.length > visible) {
+                        @let hidden = lane.view.summary.length - visible;
+                        <span class="lane-more" [class.lane-more--diff]="hiddenDiffers(lane.view.summary, hidden)" [attr.data-visible]="visible" [attr.title]="hidden + ' more in the details'">+{{ hidden }}</span>
                       }
                     }
                   </span>
@@ -319,7 +320,9 @@
                       <dt>{{ row.label }}</dt>
                       <dd [class.lane-diff]="row.differs">
                         <strong>{{ row.reported }}</strong>
-                        @if (row.differs) { <small>Config: {{ row.configured }}</small> }
+                        @if (row.differs || (row.key === 'kv_cache_dtype' && row.configured === 'Automatic')) {
+                          <small>Config: {{ row.configured }}</small>
+                        }
                       </dd>
                     </div>
                   }
@@ -702,11 +705,16 @@
                       <span class="best-tag">Best</span>
                     }
                   </div>
-                  <span>{{ describeRecommendation(best.settings) }} · #{{ best.benchmark_id }}</span>
+                  <span>
+                    {{ describeRecommendation(best.settings) }}
+                    @if (insight()?.model_id; as modelId) {
+                      · <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId(), benchmark: best.benchmark_id }">benchmark #{{ best.benchmark_id }}</a>
+                    }
+                  </span>
                 </div>
               }
               @if (insight()?.model_id; as modelId) {
-                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance' }">
+                <a class="bm-link" [routerLink]="['/models', modelId, 'details']" [queryParams]="{ tab: 'performance', worker: providerId() }">
                   Open all benchmarks <i class="pi pi-arrow-up-right" aria-hidden="true"></i>
                 </a>
               }

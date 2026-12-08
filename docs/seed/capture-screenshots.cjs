@@ -677,8 +677,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
-      await p.locator(".reports > summary").click();
-      await p.locator(".lane-report").first().waitFor();
+      await p.getByRole("region", { name: "Running lanes" }).locator("details > summary").first().click();
     },
   },
   {
@@ -688,8 +687,9 @@ const SHOTS = [
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit configuration").click();
       await button(p, "All engine settings").click();
-      await button(p, "About Speculative decoding").click();
-      await p.getByRole("dialog", { name: "Speculative decoding" }).waitFor();
+      await p.getByRole("searchbox", { name: "Filter settings" }).fill("Speculative decoding");
+      await p.getByLabel(/Speculative decoding/).waitFor();
+      await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },
   {
