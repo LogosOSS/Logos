@@ -241,6 +241,95 @@ def test_actual_failed_process_propagates(tmp_path):
         verify_checkout._run([sys.executable, "-c", "raise SystemExit(2)"], tmp_path, dict(os.environ))
 
 
+def _cgroup(tmp_path, monkeypatch, *, oom_kill=0, pids_max=0):
+    root = tmp_path / "cgroup"
+    root.mkdir(exist_ok=True)
+    (root / "memory.events").write_text(f"low 0\nhigh 0\nmax 9\noom 3\noom_kill {oom_kill}\n")
+    (root / "pids.events").write_text(f"max {pids_max}\n")
+    (root / "memory.peak").write_text(f"{4095 * 1024 * 1024}\n")
+    (root / "memory.max").write_text(f"{4096 * 1024 * 1024}\n")
+    (root / "pids.max").write_text("512\n")
+    monkeypatch.setattr(verify_checkout, "CGROUP", root)
+    return root
+
+
+def test_killed_process_is_reported_as_interrupted_with_the_container_limits(tmp_path, monkeypatch):
+    _cgroup(tmp_path, monkeypatch)
+    script = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+    with pytest.raises(verify_checkout.Interrupted) as raised:
+        verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
+    message = str(raised.value)
+    assert "stopped by SIGKILL" in message
+    assert "no memory or process limit event (memory peak 4095 MiB of 4096 MiB)" in message
+    assert "not a compile or test result" in message
+
+
+def test_memory_limit_kill_of_a_child_is_interrupted_even_with_an_ordinary_exit_status(tmp_path, monkeypatch):
+    root = _cgroup(tmp_path, monkeypatch)
+    # A shell reports its killed child as exit status 137, not as a signal.
+    script = f"open({str(root / 'memory.events')!r}, 'w').write('oom_kill 2\\n'); raise SystemExit(137)"
+    with pytest.raises(
+        verify_checkout.Interrupted, match=r"exit status 137 .* killed 2 process\(es\) at the container"
+    ):
+        verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
+
+
+def test_refused_process_is_named_when_a_command_is_killed(tmp_path, monkeypatch):
+    root = _cgroup(tmp_path, monkeypatch)
+    script = (
+        f"open({str(root / 'pids.events')!r}, 'w').write('max 4\\n');"
+        "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+    )
+    with pytest.raises(verify_checkout.Interrupted, match="container process limit of 512 was reached"):
+        verify_checkout._run([sys.executable, "-c", script], tmp_path, dict(os.environ))
+
+
+def test_ordinary_failure_stays_a_result_where_limit_counters_predate_the_command(tmp_path, monkeypatch):
+    _cgroup(tmp_path, monkeypatch, oom_kill=5, pids_max=7)
+    with pytest.raises(subprocess.CalledProcessError):
+        verify_checkout._run([sys.executable, "-c", "raise SystemExit(2)"], tmp_path, dict(os.environ))
+
+
+def _main_with(monkeypatch, outcomes):
+    def verify(service, *args):
+        if outcomes[service]:
+            raise outcomes[service]
+
+    monkeypatch.setenv("LOGOS_VERIFICATION_PATHS", json.dumps(["logos-webservice/pom.xml", "logos-ui/src/main.ts"]))
+    monkeypatch.setattr(verify_checkout, "verify_service", verify)
+    monkeypatch.setattr(verify_checkout, "candidate_tree", lambda _: "a" * 40)
+    return verify_checkout.main([])
+
+
+def test_interrupted_check_has_its_own_exit_status(monkeypatch, capsys):
+    outcomes = {"logos-webservice": None, "logos-ui": verify_checkout.Interrupted("node stopped by SIGKILL")}
+    assert _main_with(monkeypatch, outcomes) == verify_checkout.INTERRUPTED == 75
+    captured = capsys.readouterr()
+    assert "[verify] INTERRUPTED logos-ui: node stopped by SIGKILL" in captured.err
+    assert "FAILED" not in captured.err
+
+
+def test_ordinary_failure_outranks_an_interrupted_check(monkeypatch):
+    outcomes = {
+        "logos-webservice": subprocess.CalledProcessError(1, ["mvn", "test-compile"]),
+        "logos-ui": verify_checkout.Interrupted("node stopped by SIGKILL"),
+    }
+    assert _main_with(monkeypatch, outcomes) == 1
+
+
+def test_interrupted_repository_command_has_the_interrupted_exit_status(monkeypatch, capsys):
+    def interrupted(*_args):
+        raise verify_checkout.Interrupted("/bin/sh failed with exit status 137")
+
+    monkeypatch.setenv("LOGOS_VERIFICATION_PATHS", "[]")
+    monkeypatch.setenv("LOGOS_VERIFICATION_MODE", "repository")
+    monkeypatch.setenv("LOGOS_VERIFICATION_COMMAND", "make test")
+    monkeypatch.setattr(verify_checkout, "candidate_tree", lambda _: "a" * 40)
+    monkeypatch.setattr(verify_checkout, "verify_repository", interrupted)
+    assert verify_checkout.main([]) == 75
+    assert "[verify] INTERRUPTED: /bin/sh failed" in capsys.readouterr().err
+
+
 def test_ignored_maven_config_and_working_edits_cannot_change_verified_candidate(tmp_path, monkeypatch):
     checkout, source, cache = _inputs(tmp_path, "logos-webservice")
     tree = _git(checkout, "rev-parse", "HEAD^{tree}")

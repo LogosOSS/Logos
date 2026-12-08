@@ -1441,7 +1441,13 @@ def _pull_request_body() -> str:
         body += f"\n\n## Verification\n\n{label}: **{verification}**."
         if output:
             body += f"\n\n```text\n{output}\n```"
-        if verification != "passed":
+        if verification != "passed" and os.environ.get("LOGOS_SESSION_VERIFICATION_INTERRUPTED") == "1":
+            body += (
+                "\n\nDraft: a resource limit of the verification container stopped the check before it finished,"
+                " twice. The output names the limit. This is no compile or test result for the change; repeat the"
+                " verification before requesting review."
+            )
+        elif verification != "passed":
             body += "\n\nDraft: fix the reported failure or unavailable dependencies before requesting review."
     disclosure = os.environ.get("LOGOS_SESSION_DISCLOSURE", "").strip()
     if disclosure:

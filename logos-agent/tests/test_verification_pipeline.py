@@ -100,6 +100,82 @@ async def test_checks_receive_no_credentials_and_runner_binds_outcome_to_tree(mo
     assert proof["tree"] == TREE
 
 
+async def _verify_with(monkeypatch, exit_codes):
+    manager = sessions.SessionManager()
+    baseline()
+    remaining, phases, events = list(exit_codes), [], []
+
+    async def helper(**kwargs):
+        phases.append(kwargs["phase"])
+        if kwargs["phase"] == "verify":
+            manager._last_helper_output[7] = f"output {len(remaining)}"
+            return remaining.pop(0)
+        return 0
+
+    async def event(_sid, _kind, payload):
+        events.append(payload["text"])
+
+    monkeypatch.setattr(manager, "_run_helper", helper)
+    monkeypatch.setattr(
+        manager, "_read_result", lambda _sid: {"candidate_tree": TREE, "candidate_paths": ["logos-ui/a.ts"]}
+    )
+    monkeypatch.setattr(sessions.db, "get_session", active)
+    monkeypatch.setattr(sessions.db, "add_event", event)
+    env = await manager._verify_before_push(7, {"volume_name": "workspace"}, {}, "/artifacts/7")
+    return env, phases, events
+
+
+async def test_interrupted_check_is_repeated_once_for_the_same_tree(monkeypatch):
+    env, phases, events = await _verify_with(monkeypatch, [75, 0])
+    assert phases == ["snapshot", "verify", "verify"]
+    assert env["LOGOS_SESSION_VERIFICATION"] == "passed"
+    assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == ""
+    assert env["LOGOS_SESSION_VERIFICATION_OUTPUT"] == "output 1"
+    assert events[0].startswith("Verification interrupted (exit 75); repeating it\noutput 2")
+    assert json.loads((sessions.state_dir(7) / "verification.json").read_text())["status"] == "passed"
+
+
+async def test_check_interrupted_twice_fails_and_is_marked_as_unfinished(monkeypatch):
+    env, phases, _events = await _verify_with(monkeypatch, [75, 75])
+    assert phases == ["snapshot", "verify", "verify"]
+    assert env["LOGOS_SESSION_VERIFICATION"] == "failed"
+    assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == "1"
+    proof = json.loads((sessions.state_dir(7) / "verification.json").read_text())
+    assert proof["status"] == "failed" and proof["exit_code"] == 75
+
+
+@pytest.mark.parametrize("exit_code", [1, 124])
+async def test_ordinary_failure_and_timeout_are_not_repeated(monkeypatch, exit_code):
+    env, phases, _events = await _verify_with(monkeypatch, [exit_code])
+    assert phases == ["snapshot", "verify"]
+    assert env["LOGOS_SESSION_VERIFICATION"] == "failed"
+    assert env["LOGOS_SESSION_VERIFICATION_INTERRUPTED"] == ""
+
+
+async def test_cancellation_between_attempts_stops_the_repeat(monkeypatch):
+    manager = sessions.SessionManager()
+    baseline()
+    rows = [{"id": 7, "status": "finalizing"}, {"id": 7, "status": "cancelled"}]
+    phases = []
+
+    async def helper(**kwargs):
+        phases.append(kwargs["phase"])
+        return 75 if kwargs["phase"] == "verify" else 0
+
+    async def row(_sid):
+        return rows.pop(0)
+
+    monkeypatch.setattr(manager, "_run_helper", helper)
+    monkeypatch.setattr(
+        manager, "_read_result", lambda _sid: {"candidate_tree": TREE, "candidate_paths": ["logos-ui/a.ts"]}
+    )
+    monkeypatch.setattr(sessions.db, "get_session", row)
+    monkeypatch.setattr(sessions.db, "add_event", no_event)
+    with pytest.raises(RuntimeError, match="cancelled before verification"):
+        await manager._verify_before_push(7, {"volume_name": "workspace"}, {}, "/artifacts/7")
+    assert phases == ["snapshot", "verify"]
+
+
 async def test_missing_disk_is_recorded_as_failed_verification_for_the_exact_tree(monkeypatch):
     manager = sessions.SessionManager()
     baseline()

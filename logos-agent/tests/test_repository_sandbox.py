@@ -104,6 +104,26 @@ class TestDisclosure:
 
         assert run_session._pull_request_body() == "closes #12\n\n<sub>model m</sub>"
 
+    @pytest.mark.parametrize(
+        "interrupted,notice",
+        [
+            ("1", "Draft: a resource limit of the verification container stopped the check"),
+            ("", "Draft: fix the reported failure or unavailable dependencies"),
+        ],
+    )
+    def test_the_draft_notice_tells_an_unfinished_check_from_a_failed_one(self, monkeypatch, interrupted, notice):
+        monkeypatch.delenv("LOGOS_SESSION_CLOSES", raising=False)
+        monkeypatch.delenv("LOGOS_SESSION_DISCLOSURE", raising=False)
+        monkeypatch.delenv("LOGOS_VERIFICATION_MODE", raising=False)
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "failed")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION_OUTPUT", "[verify] output")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION_INTERRUPTED", interrupted)
+
+        body = run_session._pull_request_body()
+
+        assert notice in body
+        assert body.count("Draft:") == 1
+
     def test_the_launch_records_the_model_the_session_runs_with(self):
         session = {"id": 5, "model": "the-model"}
 

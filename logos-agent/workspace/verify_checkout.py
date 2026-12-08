@@ -13,10 +13,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
 CHECKOUT = Path("/workspace/repo")
@@ -25,6 +27,14 @@ WORKSPACE_CACHE = Path("/cache")
 SCRATCH_ROOT = Path("/logos-verifier-scratch")
 SERVICES = ("logos-webservice", "logos-ui")
 COMMAND_TIMEOUT = 1800
+CGROUP = Path("/sys/fs/cgroup")
+# sysexits.h EX_TEMPFAIL: a check did not finish because its container hit a
+# resource limit. The runner repeats such a check; it says nothing about the tree.
+INTERRUPTED = 75
+
+
+class Interrupted(RuntimeError):
+    """A check was stopped by a signal or a container limit before it could finish."""
 
 
 def selected_services(paths: list[str]) -> list[str]:
@@ -109,9 +119,64 @@ def _environment(home: Path) -> dict[str, str]:
     return environment
 
 
+def _cgroup_value(name: str, key: str | None = None) -> int | None:
+    """One number of the container's own cgroup, or None where it is not readable."""
+    try:
+        text = (CGROUP / name).read_text()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        fields = line.split()
+        if key is None and len(fields) == 1 and fields[0].isdigit():
+            return int(fields[0])
+        if key is not None and len(fields) == 2 and fields[0] == key and fields[1].isdigit():
+            return int(fields[1])
+    return None
+
+
+def _limit_events() -> tuple[int, int]:
+    """How often the kernel killed for memory and refused a process in this container."""
+    return _cgroup_value("memory.events", "oom_kill") or 0, _cgroup_value("pids.events", "max") or 0
+
+
+def _megabytes(value: int | None) -> str:
+    return "unknown" if value is None else f"{value // (1024 * 1024)} MiB"
+
+
+def _interruption(returncode: int, before: tuple[int, int], seconds: float) -> str | None:
+    """Why a failed command counts as stopped by its container, or None for an ordinary failure."""
+    killed, refused = (now - earlier for now, earlier in zip(_limit_events(), before))
+    if returncode >= 0 and not killed:
+        return None
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        stopped = f"stopped by {name} after {seconds:.0f} s"
+    else:
+        stopped = f"failed with exit status {returncode} after {seconds:.0f} s"
+    memory = f"memory peak {_megabytes(_cgroup_value('memory.peak'))} of {_megabytes(_cgroup_value('memory.max'))}"
+    if killed:
+        cause = f"the kernel killed {killed} process(es) at the container memory limit ({memory})"
+    elif refused:
+        cause = f"the container process limit of {_cgroup_value('pids.max')} was reached ({memory})"
+    else:
+        cause = f"the container recorded no memory or process limit event ({memory})"
+    return f"{stopped}: {cause}. The check did not finish; this is not a compile or test result"
+
+
 def _run(command: list[str], directory: Path, environment: dict[str, str]) -> None:
     print(f"[verify] {directory.name}: {' '.join(command)}", flush=True)
-    subprocess.run(command, cwd=directory, env=environment, check=True, timeout=COMMAND_TIMEOUT)
+    before = _limit_events()
+    started = time.monotonic()
+    try:
+        subprocess.run(command, cwd=directory, env=environment, check=True, timeout=COMMAND_TIMEOUT)
+    except subprocess.CalledProcessError as exc:
+        reason = _interruption(exc.returncode, before, time.monotonic() - started)
+        if reason is None:
+            raise
+        raise Interrupted(f"{command[0]} {reason}") from exc
 
 
 def _git(checkout: Path, environment: dict[str, str], *arguments: str) -> str:
@@ -275,16 +340,23 @@ def main(arguments: list[str] | None = None) -> int:
             raise ValueError("unknown verification mode")
         if not services:
             print("[verify] No changed Java or Angular service; no compile check selected.", flush=True)
-        failed = False
+        failed = interrupted = False
         for service in services:
             try:
                 verify_service(service, CHECKOUT, CACHE, tree)
+            except Interrupted as exc:
+                print(f"[verify] INTERRUPTED {service}: {exc}", file=sys.stderr, flush=True)
+                interrupted = True
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 print(f"[verify] FAILED {service}: {exc}", file=sys.stderr, flush=True)
                 failed = True
             else:
                 print(f"[verify] PASSED {service}", flush=True)
-        return 1 if failed else 0
+        # An ordinary failure is a result even if another check was interrupted.
+        return 1 if failed else INTERRUPTED if interrupted else 0
+    except Interrupted as exc:
+        print(f"[verify] INTERRUPTED: {exc}", file=sys.stderr, flush=True)
+        return INTERRUPTED
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"[verify] FAILED: {exc}", file=sys.stderr, flush=True)
         return 1

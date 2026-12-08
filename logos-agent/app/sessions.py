@@ -204,6 +204,10 @@ def _footer(session_id: int, session: dict[str, Any] | None) -> str:
 # entry, so one actor can never release what another one holds; two holds
 # for the same container only over-reserve for a moment.
 _held_memory: dict[object, int] = {}
+# workspace/verify_checkout.py exits with this status when a container limit
+# stopped a check before it finished. Such a check runs once more.
+_VERIFICATION_INTERRUPTED = 75
+_VERIFICATION_ATTEMPTS = 2
 
 # Docker states that confirm a container has no running processes.
 _STOPPED_CONTAINER_STATES = frozenset({"created", "exited", "dead", "gone"})
@@ -2656,28 +2660,39 @@ class SessionManager:
             )
             await db.add_event(session_id, EventKind.LOG, {"text": output})
             return None
-        code = await self._run_helper(
-            phase="verify",
-            session_id=session_id,
-            # An allow-list, never a copy of the credential-bearing environment.
-            env={
-                "LOGOS_SESSION_PHASE": "verify",
-                "LOGOS_VERIFICATION_PATHS": json.dumps(paths),
-                "LOGOS_VERIFICATION_TREE": tree,
-                **(
-                    {
-                        "LOGOS_VERIFICATION_MODE": "repository",
-                        "LOGOS_VERIFICATION_COMMAND": env.get("LOGOS_VERIFICATION_COMMAND", ""),
-                    }
-                    if env.get("LOGOS_VERIFICATION_MODE") == "repository"
-                    else {}
-                ),
-            },
-            workspace_volume=workspace["volume_name"],
-            artifact_host_path=artifact_host_path,
-            cache_volume=cache_volume_for(workspace) if _uses_repository_sandbox(row) else None,
-        )
-        output = self._last_helper_output.pop(session_id, "")
+        for attempt in range(_VERIFICATION_ATTEMPTS):
+            code = await self._run_helper(
+                phase="verify",
+                session_id=session_id,
+                # An allow-list, never a copy of the credential-bearing environment.
+                env={
+                    "LOGOS_SESSION_PHASE": "verify",
+                    "LOGOS_VERIFICATION_PATHS": json.dumps(paths),
+                    "LOGOS_VERIFICATION_TREE": tree,
+                    **(
+                        {
+                            "LOGOS_VERIFICATION_MODE": "repository",
+                            "LOGOS_VERIFICATION_COMMAND": env.get("LOGOS_VERIFICATION_COMMAND", ""),
+                        }
+                        if env.get("LOGOS_VERIFICATION_MODE") == "repository"
+                        else {}
+                    ),
+                },
+                workspace_volume=workspace["volume_name"],
+                artifact_host_path=artifact_host_path,
+                cache_volume=cache_volume_for(workspace) if _uses_repository_sandbox(row) else None,
+            )
+            output = self._last_helper_output.pop(session_id, "")
+            if code != _VERIFICATION_INTERRUPTED or attempt + 1 == _VERIFICATION_ATTEMPTS:
+                break
+            # A check its container stopped says nothing about the tree. Repeat
+            # the same tree in a fresh container before reporting a failure.
+            await db.add_event(
+                session_id, EventKind.LOG, {"text": f"Verification interrupted (exit {code}); repeating it\n{output}"}
+            )
+            row = await db.get_session(session_id)
+            if not row or row.get("status") in {state.value for state in TERMINAL_STATUSES}:
+                raise RuntimeError("session was cancelled before verification")
         status = "passed" if code == 0 else "failed"
         # Persist diagnostics in runner-owned state. The verifier cannot write this
         # or the candidate, and a restart repeats the checks instead of trusting artefacts.
@@ -2693,6 +2708,9 @@ class SessionManager:
             "LOGOS_SESSION_VERIFIED_TREE": tree,
             "LOGOS_SESSION_VERIFICATION": status,
             "LOGOS_SESSION_VERIFICATION_OUTPUT": output[-4000:],
+            # The finalizer words the draft notice by this: an unfinished
+            # check asks for a repeat, not for a repair of the change.
+            "LOGOS_SESSION_VERIFICATION_INTERRUPTED": "1" if code == _VERIFICATION_INTERRUPTED else "",
         }
 
     async def _claimed_issues(self, session_id: int, session: dict[str, Any]) -> list[str]:
