@@ -610,6 +610,17 @@ _VLLM_METRIC_SPEC_ACCEPTED_TOKENS = (
     "spec_decode_num_accepted_tokens",
     "spec_decode_num_accepted_tokens_total",
 )
+# Number of draft rounds, and accepted tokens per draft position (label
+# ``position``, 0-based). Position i's acceptance rate is its accepted count
+# divided by the number of drafts.
+_VLLM_METRIC_SPEC_DRAFTS = (
+    "spec_decode_num_drafts",
+    "spec_decode_num_drafts_total",
+)
+_VLLM_METRIC_SPEC_ACCEPTED_PER_POS = (
+    "spec_decode_num_accepted_tokens_per_pos",
+    "spec_decode_num_accepted_tokens_per_pos_total",
+)
 _VLLM_METRIC_PROMPT_TOKENS_TOTAL = "prompt_tokens_total"
 _VLLM_METRIC_GENERATION_TOKENS_TOTAL = "generation_tokens_total"
 # Histogram buckets are matched as substrings (the bucket sample line also

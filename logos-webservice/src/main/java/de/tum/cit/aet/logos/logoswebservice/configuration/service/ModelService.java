@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
+import de.tum.cit.aet.logos.logoswebservice.audit.PermissionAuditContext;
 import de.tum.cit.aet.logos.logoswebservice.auth.AuthContext;
 import de.tum.cit.aet.logos.logoswebservice.common.ConflictException;
 import de.tum.cit.aet.logos.logoswebservice.common.NotFoundException;
@@ -53,6 +54,7 @@ public class ModelService {
     private final ApiKeyRepository apiKeyRepository;
     private final AliasPermissionRepository aliasPermissionRepository;
     private final AuditLogService auditLog;
+    private final PermissionAuditContext permissionAudit;
 
     public ModelService(ModelRepository modelRepository, ModelWeightService weightService,
                         OrchestratorNotificationService orchestratorNotificationService,
@@ -61,7 +63,8 @@ public class ModelService {
                         OrchestratorModelHealthClient orchestratorModelHealthClient,
                         ApiKeyRepository apiKeyRepository,
                         AliasPermissionRepository aliasPermissionRepository,
-                        AuditLogService auditLog) {
+                        AuditLogService auditLog, PermissionAuditContext permissionAudit) {
+        this.permissionAudit = permissionAudit;
         this.aliasPermissionRepository = aliasPermissionRepository;
         this.auditLog = auditLog;
         this.modelRepository = modelRepository;
@@ -249,7 +252,7 @@ public class ModelService {
         Map<String, Object> after = new LinkedHashMap<>(before);
         after.put("model_id", target.getId());
         after.put("model_name", target.getName());
-        auditLog.record("model.alias_moved", "model_alias", alias.getId(), null, before, after);
+        auditLog.recordAliasMove(alias.getId(), before, after);
         return new AliasMove(alias.getId(), fromModelId, true);
     }
 
@@ -272,7 +275,7 @@ public class ModelService {
         if (!modelRepository.existsById(id)) {
             throw new IllegalArgumentException("Model not found: " + id);
         }
-        weightService.rebalanceAfterDelete(id);
+        permissionAudit.withCause("direct", () -> weightService.rebalanceAfterDelete(id));
         orchestratorNotificationService.notifyRefresh(true);
         return Map.of("result", "Deleted Model");
     }
@@ -398,6 +401,10 @@ public class ModelService {
         if (aliases == null) {
             return;
         }
+        permissionAudit.withCause("direct", () -> replaceAliases(modelId, aliases));
+    }
+
+    private void replaceAliases(Integer modelId, List<String> aliases) {
         List<String> normalized = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String raw : aliases) {

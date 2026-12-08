@@ -229,7 +229,7 @@
                   <span class="stat-label" title="Fraction of prompt tokens served from the automatic prefix cache over this lane's lifetime. This is a hit rate, not how full the cache is — vLLM has no prefix-cache occupancy gauge yet.">Prefix hit <span class="stat-value neutral">{{ (row.lane.prefix_cache_hit_rate * 100).toFixed(1) }}%</span></span>
                 }
                 @if (row.lane.mtp_acceptance_rate != null) {
-                  <span class="stat-label">MTP accept <span class="stat-value neutral">{{ (row.lane.mtp_acceptance_rate * 100).toFixed(1) }}%</span></span>
+                  <span class="stat-label" [attr.title]="row.mtpTooltip">MTP accept <span class="stat-value neutral">{{ (row.lane.mtp_acceptance_rate * 100).toFixed(1) }}%</span>@if (row.mtpPositionsLabel != null) {<span class="stat-detail"> ({{ row.mtpPositionsLabel }})</span>}</span>
                 }
                 @if (row.lane.queue_waiting != null) {
                   <span class="stat-label">Queue <span class="stat-value neutral">{{ row.lane.queue_waiting }}</span></span>

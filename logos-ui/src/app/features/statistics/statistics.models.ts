@@ -156,6 +156,12 @@ export type LaneSignalData = {
   prefix_cache_hit_rate: number | null;
   mtp_acceptance_rate: number | null;
   /**
+   * Acceptance rate of the 1st, 2nd, ... draft token (0..1 each). Optional:
+   * workers that predate the field, and lanes without speculative decoding,
+   * report nothing.
+   */
+  mtp_acceptance_rate_per_position?: number[] | null;
+  /**
    * Context window this lane is serving at, in tokens.
    *
    * Per lane rather than per model on purpose: the planner sizes each lane

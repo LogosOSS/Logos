@@ -858,9 +858,9 @@ def test_an_operator_unload_also_drops_the_lane_from_the_calibration_journal():
     from unittest.mock import MagicMock
 
     planner = _planner(_Registry([_runtime_lane(LANE, MODEL, "0,1")]), _Table([]))
-    planner.lane_restore = MagicMock()
+    planner.lane_restore = MagicMock(forget=AsyncMock())
     asyncio.run(planner.forget_restored_lane(PROVIDER, LANE))
-    planner.lane_restore.forget.assert_called_once_with(PROVIDER, LANE)
+    planner.lane_restore.forget.assert_awaited_once_with(PROVIDER, LANE)
 
 
 def test_the_gpus_of_a_locked_lane_still_to_come_back_are_claimed_for_the_cycle():

@@ -125,6 +125,7 @@
     <include file="liquibase/changelog/130_fleet_notes.xml"/>
     <include file="liquibase/changelog/131_model_alias_permissions.xml"/>
     <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
-    <include file="liquibase/changelog/133_lane_displacements.xml"/>
-    <include file="liquibase/changelog/134_lane_displacement_restored.xml"/>
+    <include file="liquibase/changelog/133_model_alias_history.xml"/>
+    <include file="liquibase/changelog/134_lane_displacements.xml"/>
+    <include file="liquibase/changelog/135_lane_displacement_restored.xml"/>
 </databaseChangeLog>
