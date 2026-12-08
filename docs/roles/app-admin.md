@@ -272,11 +272,9 @@ applies at once.
 
 #### Model Requests
 
-Below the team's models, the **Model requests** section lists the models this
-team asked for first. The team's app admin accepts their license agreements
-here; the Logos admin does not.
-
-![Team detail — Model requests](/img/roles/team-detail-models-requests.png)
+The **Model requests** section at the bottom of the Models tab (above) lists
+the models this team asked for first. The team's app admin accepts their
+license agreements here; the Logos admin does not.
 
 Select the icon under **License agreement** to open the agreement.
 Read the license and the use policy if the repository provides one.
