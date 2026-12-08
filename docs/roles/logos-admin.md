@@ -388,7 +388,7 @@ If the model has no active lane, then only configured values can appear.
 **Not reported** identifies settings missing from an active replica's report.
 The card identifies temporary benchmark settings and differences between replicas.
 
-Select **Edit configuration** to open the model editor for the selected worker.
+Select **Edit model settings** to open the model editor for the selected worker.
 Open a row under **Running lanes** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
@@ -685,7 +685,7 @@ The page has these parts:
 If a comparable benchmark found better values, then the page shows the purple banner
 **Recommendation not in use**. The benchmark number under **Best benchmark** opens
 that run for this model and worker.
-Select **Edit configuration**, then **Use recommendation** to apply the suggested values
+Select **Edit model settings**, then **Use recommendation** to apply the suggested values
 to the draft. Select **Save** to store them.
 The nightly benchmark changes only the running lane. The recommendation can set the placement
 and **Max. parallel requests**.
@@ -699,7 +699,7 @@ If the worker is offline, the page shows a banner and you cannot edit the model.
 You can edit a model that has a calibration. The worker must be online.
 
 1. Open the model page.
-2. Select **Edit configuration**. For a model without a placement, select **Set placement**.
+2. Select **Edit model settings**.
 3. Select the number of GPUs. Only sizes that the calibration measured are available.
 4. Set the KV cache memory. Use whole GB inside the measured range.
 5. Set the maximum context length. The limit follows the chosen KV cache size.
@@ -754,7 +754,7 @@ A model without a calibration has no placement. The page shows its running setti
 
 ![Model page of a model that is not calibrated](/img/roles/logos-admin-node-model-calibrate.png)
 
-Select **Edit settings** to adjust the engine settings before calibration.
+Select **Edit model settings** to adjust the engine settings before calibration.
 Select **Save** to apply your changes.
 
 ![Editing the settings of a model before calibration](/img/roles/logos-admin-node-model-edit-settings.png)

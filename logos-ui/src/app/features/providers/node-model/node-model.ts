@@ -837,7 +837,7 @@ export class NodeModel implements OnInit {
     if (calibration?.status === 'calibrated') {
       this.notice.set({
         title: 'Calibration finished',
-        text: `${name} is calibrated. Choose TP, KV cache and context under Edit configuration.`,
+        text: `${name} is calibrated. Choose TP, KV cache and context under Edit model settings.`,
       });
     } else if (calibration?.status === 'unsupported') {
       this.notice.set({

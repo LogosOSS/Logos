@@ -714,7 +714,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
-      await button(p, "Edit configuration").click();
+      await button(p, "Edit model settings").click();
       await p.locator(".savebar").waitFor();
       // The save bar sticks to the window; in a full-page shot it belongs at the end.
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
@@ -734,7 +734,7 @@ const SHOTS = [
     user: ADMIN,
     go: async (p, ids) => {
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
-      await button(p, "Edit configuration").click();
+      await button(p, "Edit model settings").click();
       await button(p, "All engine settings").click();
       await p.getByRole("searchbox", { name: "Filter settings" }).fill("Speculative decoding");
       await p.getByLabel(/Speculative decoding/).waitFor();
@@ -756,7 +756,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await nodeModel(p, ids, "mistral-small-3.2-24b");
-      await button(p, "Edit settings").click();
+      await button(p, "Edit model settings").click();
       await p.locator(".grid--single .stack").first().waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },

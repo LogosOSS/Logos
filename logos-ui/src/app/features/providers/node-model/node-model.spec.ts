@@ -586,7 +586,7 @@ describe('NodeModel', () => {
       const root = await create();
       const labels = Array.from(root.querySelectorAll('.head button')).map((b) => b.textContent!.trim());
 
-      expect(labels).toEqual(['Edit settings', 'Calibrate model']);
+      expect(labels).toEqual(['Edit model settings', 'Calibrate model']);
       expect(root.textContent).not.toContain('Set placement');
     });
 
@@ -603,7 +603,7 @@ describe('NodeModel', () => {
         ]),
       );
       const root = await create();
-      expect(root.querySelector('.head button')!.textContent).toContain('Set placement');
+      expect(root.querySelector('.head button')!.textContent).toContain('Edit model settings');
 
       click(root, '.head button.btn-primary');
       fixture.detectChanges();
