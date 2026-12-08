@@ -327,7 +327,6 @@ They cover leases, permissions, caching, pagination, streaming, billing, webhook
 Forty requests contain an earlier analysis and a follow-up question. Ten requests start a conversation.
 The inputs contain approximately 1,070–1,296 Qwen tokens per request, including the chat template.
 These counts use the model tokenizer. Deployed counts can differ with another template.
-The corpus is `logos-orchestrator/src/logos/benchmarks/dev_coding_workload.json`.
 Each replay uses the same inputs, seeds and concurrent request count.
 Requests use temperature `0.2` and repetition penalty `1.05`. They contain no `ignore_eos` or explicit output limit.
 The model can end each answer naturally. Logos does not force a fixed output length.

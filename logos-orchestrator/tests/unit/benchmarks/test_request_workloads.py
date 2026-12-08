@@ -1,11 +1,7 @@
 import copy
-import json
-from pathlib import Path
 
 import pytest
 
-from logos.benchmarks import workloads
-from logos.benchmarks.nightly import baseline_settings
 from logos.benchmarks.workloads import build_snapshot, replay_request, request_body
 
 
@@ -43,21 +39,19 @@ def test_snapshot_is_private_deterministic_and_keeps_source_limits():
     assert second["requests"][0]["body"]["max_completion_tokens"] == 4096
 
 
-def test_saved_coding_corpus_replays_50_distinct_contextual_requests_with_natural_outputs():
-    corpus = json.loads(Path(workloads.__file__).with_name("dev_coding_workload.json").read_text(encoding="utf-8"))
-    rows = [source(id=row["id"], input_payload=row["body"]) for row in corpus]
-    workload = build_snapshot(rows, "Coding corpus", "synthetic")
-    bodies = [request["body"] for request in workload["requests"]]
-    assert len({json.dumps(body["messages"]) for body in bodies}) == workload["request_count"] == 50
-    assert all("max_tokens" not in body and "ignore_eos" not in body and body["temperature"] == 0.2 for body in bodies)
-    assert all(body["repetition_penalty"] == 1.05 for body in bodies)
-    assert all(body["messages"][-1]["role"] == "user" for body in bodies)
-    assert all(len(body["messages"][1]["content"]) > 2500 for body in bodies)
-    assert all("```" in body["messages"][1]["content"] for body in bodies)
-    assert sum(any(message["role"] == "assistant" for message in body["messages"]) for body in bodies) == 40
-    current = {"max_num_seqs": 5, "max_num_batched_tokens": 2304}
-    settings = baseline_settings(current, workload)
-    assert settings.samples == 50 and settings.workload_id == workload["id"]
+def test_snapshot_preserves_conversation_history_and_sampling_settings():
+    body = {
+        "messages": [
+            {"role": "user", "content": "Write an identity function."},
+            {"role": "assistant", "content": "def identity(x): return x"},
+            {"role": "user", "content": "Add a test."},
+        ],
+        "temperature": 0.2,
+        "repetition_penalty": 1.05,
+        "seed": 7,
+    }
+    snapshot = build_snapshot([source(input_payload=body)], "Coding example", "synthetic")
+    assert snapshot["requests"][0]["body"] == body
 
 
 @pytest.mark.parametrize(

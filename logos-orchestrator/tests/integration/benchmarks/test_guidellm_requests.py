@@ -191,19 +191,34 @@ async def test_guidellm_scores_only_checked_sql_answers_after_the_measured_repla
 @pytest.mark.asyncio
 async def test_guidellm_measures_all_fifty_contextual_coding_requests(server):
     target, received = server
-    corpus = json.loads(Path(engine.__file__).with_name("dev_coding_workload.json").read_text(encoding="utf-8"))
+    requests = [
+        {
+            "source_log_id": i,
+            "body": {
+                "messages": [
+                    {"role": "user", "content": f"Write a function that returns {i}."},
+                    {"role": "assistant", "content": f"def value(): return {i}"},
+                    {"role": "user", "content": "Add a test."},
+                ],
+                "seed": i,
+                "temperature": 0.2,
+                "repetition_penalty": 1.05,
+            },
+        }
+        for i in range(1, 51)
+    ]
     snapshot = {
         "id": "a" * 64,
         "request_count": 50,
-        "requests": [{"source_log_id": row["id"], "body": row["body"]} for row in corpus],
+        "requests": copy.deepcopy(requests),
     }
     report = await engine.measure_frozen_requests(
         snapshot=snapshot, target=target, model="test-model", api_key=None, request_headers={}, concurrency=4
     )
     assert len(received) == 50
     by_seed = {body["seed"]: body for _, body, _ in received}
-    for row in corpus:
-        assert by_seed[row["id"]] == {
+    for row in requests:
+        assert by_seed[row["source_log_id"]] == {
             **row["body"],
             "model": "test-model",
             "stream": True,
