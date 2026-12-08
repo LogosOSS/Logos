@@ -33,8 +33,6 @@ export interface AdvancedField {
   group: GroupId;
   where: 'overrides' | 'capability';
   help: string;
-  example: string;
-  states?: { off: string; on: string };
   placeholder?: string;
   min?: number;
   max?: number;
@@ -72,7 +70,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       label: 'GPU devices',
       kind: 'gpus',
       help: 'The GPUs this model may use. All of them by default.',
-      example: "Choose GPU 1 to keep GPU 0 available for another model.",
     },
     {
       key: 'min_context_fraction',
@@ -82,7 +79,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       max: 100,
       unit: '%',
       help: 'The planner only places this model where it can offer at least this share of its context window. 100 % means full context or nothing.',
-      example: "For a model with a 32k context, 50% lets the planner load it if at least 16k tokens fit.",
     },
   ]),
   ...fieldsOf('engine', 'overrides', [
@@ -94,15 +90,12 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       max: 65536,
       placeholder: 'Default',
       help: 'Requests the engine processes at the same time. Empty lets vLLM or the calibrated profile decide. The usable upper limit depends on the KV cache.',
-      example: "With a limit of 4, up to four requests can run together. Additional requests wait.",
     },
     {
       key: 'enable_prefix_caching',
       label: 'Prefix caching',
       kind: 'tri',
       help: 'Reuse the KV cache of shared prompt beginnings.',
-      example: "Two requests start with the same long system prompt. Reusing the first pass can shorten the wait for the second response.",
-      states: { off: "The engine processes the shared prompt again for each request.", on: "The engine can reuse cached work for identical prompt prefixes." },
     },
   ]),
   ...fieldsOf('memory', 'overrides', [
@@ -114,7 +107,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       max: 1,
       placeholder: 'Auto (from calibration)',
       help: 'Share of each GPU vLLM may use. Empty derives it from calibration.',
-      example: "0.8 gives the engine a budget of about 32 GB on a 40 GB GPU.",
     },
     {
       key: 'dtype',
@@ -122,7 +114,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'select',
       options: choices({ value: 'auto', label: 'Auto' }, { value: 'half', label: 'half (float16)' }, 'bfloat16', 'float32'),
       help: 'Data type of the weights and activations.',
-      example: "On compatible hardware, bfloat16 uses two bytes per value. float32 uses four and needs more memory.",
     },
     {
       key: 'quantization',
@@ -130,7 +121,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'From the model',
       help: 'Must match the model weights. Usually detected automatically.',
-      example: "For weights published in AWQ format, choose awq. Changing this field does not convert the weights.",
     },
     {
       key: 'kv_cache_dtype',
@@ -138,7 +128,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'select',
       options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2', 'nvfp4'),
       help: 'fp8 shrinks the KV cache on supported GPUs. nvfp4 shrinks it further, only for models whose attention supports it.',
-      example: "On a supported GPU, fp8 uses less memory per cached token than bfloat16. More tokens can fit in the same cache.",
     },
     {
       key: 'cpu_offload_gb',
@@ -149,7 +138,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       unit: 'GB',
       placeholder: '0 (off)',
       help: 'CPU memory used to offload weights. Slower, but fits larger models.',
-      example: "With 4 GB of offload, some weights can stay in system memory. Moving them to the GPU can slow generation.",
     },
     {
       key: 'mm_processor_cache_gb',
@@ -160,7 +148,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       unit: 'GB',
       placeholder: 'Default',
       help: 'Cache for image and audio inputs. 0 turns it off.',
-      example: "A 2 GB cache can reuse preprocessing for repeated image inputs. Set 0 to process them each time.",
     },
   ]),
   // Not an engine option: the profile of the model keeps it, like the GPU choice, under capability.
@@ -173,7 +160,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       unit: 'MB',
       placeholder: 'Measured by calibration',
       help: 'Replaces the memory that the calibration measured for the weights. Use it only if the calibration cannot measure it.',
-      example: "If the weights need 16 GB before the token cache, enter 16384 MB so the planner reserves that amount.",
     },
   ]),
   ...fieldsOf('performance', 'overrides', [
@@ -182,8 +168,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       label: 'Eager mode',
       kind: 'tri',
       help: 'Skip CUDA graph capture. Slower, but avoids graph memory overhead.',
-      example: "If a model runs out of memory while capturing CUDA graphs, eager mode can let it start.",
-      states: { off: "The engine can use CUDA graphs for supported operations.", on: "The engine executes each operation directly and skips graph capture." },
     },
     {
       key: 'attention_backend',
@@ -191,7 +175,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'select',
       options: choices('FLASHINFER', 'FLASH_ATTN', 'TRITON_ATTN', 'FLEX_ATTENTION'),
       help: 'The attention kernel. Empty lets vLLM choose.',
-      example: "On compatible hardware, select FLASH_ATTN to request that kernel. Default lets the engine choose.",
     },
     {
       key: 'cuda_graph_sizes',
@@ -199,24 +182,19 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'vLLM default, e.g. 1,2,4,8',
       help: 'Batch sizes to capture, comma separated. Ignored in eager mode.',
-      example: "With 1,2,4 the engine can prepare graphs for batches of one, two and four sequences.",
     },
     {
       key: 'disable_custom_all_reduce',
       label: 'Disable custom all-reduce',
       kind: 'tri',
       help: 'On turns the custom all-reduce kernel off. Use it when multi-GPU runs hang.',
-      example: "If several GPUs hang while exchanging results, try On to use the standard communication path.",
-      states: { off: "The engine can use its optimized multi-GPU communication.", on: "The engine uses the standard communication path instead." },
     },
     {
       key: 'speculative_config',
       label: 'Speculative decoding',
       kind: 'text',
       placeholder: 'Off',
-      help: 'Draft tokens can speed up generation when the model accepts them. Enter the method as JSON. An empty field uses the worker default.',
-      example: "For a model with a supported MTP head, {\"method\":\"mtp\",\"num_speculative_tokens\":2} asks it to propose two tokens at a time.",
-      states: { off: "The model generates one token at a time without draft proposals.", on: "A draft method proposes tokens. The model verifies them and can accept several in one step. A supported method and configuration are required." },
+      help: 'The vLLM speculative config as JSON, for example {"method":"mtp","num_speculative_tokens":2}.',
     },
   ]),
   ...fieldsOf('serving', 'overrides', [
@@ -226,7 +204,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'From the model',
       help: 'A file name in the chat-templates folder of the worker.',
-      example: "Choose a worker template that formats user and assistant messages the way this model was trained.",
     },
     {
       key: 'tool_call_parser',
@@ -234,7 +211,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'None',
       help: 'The parser for tool calls, for example hermes.',
-      example: "For a model that emits Hermes-style tool calls, hermes turns its output into structured tool calls.",
     },
     {
       key: 'reasoning_parser',
@@ -242,15 +218,12 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'text',
       placeholder: 'None',
       help: 'The parser that separates reasoning from the answer.',
-      example: "For a supported reasoning model, its matching parser can separate the reasoning text from the final answer.",
     },
     {
       key: 'enable_auto_tool_choice',
       label: 'Automatic tool choice',
       kind: 'tri',
       help: 'Let the model decide when to call a tool.',
-      example: "A weather assistant can choose to call a supplied forecast tool when the request allows automatic tool use.",
-      states: { off: "The model cannot automatically choose a tool through this feature.", on: "The model can choose a supplied tool when its tool parser supports it." },
     },
   ]),
   ...fieldsOf('arguments', 'overrides', [
@@ -260,7 +233,6 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       kind: 'lines',
       placeholder: '--max-num-batched-tokens=2048',
       help: 'Passed to vllm serve, one per line.',
-      example: "--max-num-batched-tokens=4096 limits how many tokens the engine can process in one scheduling step.",
     },
   ]),
 ];

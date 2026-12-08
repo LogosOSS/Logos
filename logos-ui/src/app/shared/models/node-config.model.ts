@@ -91,6 +91,8 @@ export interface NodeDeploymentReplica {
   lane_id: string | null;
   configuration: Record<string, unknown>;
   resolved_kv_cache_dtype?: string;
+  /** The GPU indexes the lane occupies, e.g. "0,1". Older orchestrators omit it. */
+  occupied_gpu_devices?: string;
 }
 
 export interface NodeModelInsight {

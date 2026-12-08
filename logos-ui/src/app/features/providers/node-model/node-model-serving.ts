@@ -64,13 +64,8 @@ function servingValues(settings: Record<string, unknown>, lane?: NodeDeploymentR
 }
 
 /** Missing configured values delegate to the worker. An absent field in a lane report is unknown. */
-export function servingComparison(
-  entry: NodeConfigEntry | undefined,
-  replicas: NodeDeploymentReplica[],
-  expected?: Record<string, unknown> | null,
-) {
+export function servingComparison(entry: NodeConfigEntry | undefined, replicas: NodeDeploymentReplica[]) {
   const configured = servingValues(configuredSettings(entry));
-  const estimates = expected ? servingValues(expected) : null;
   const reports = replicas.map(lane => servingValues(lane.configuration, lane));
   const primary = reports.length ? [...PLACEMENT, ...PERFORMANCE_SETTINGS] : PLACEMENT;
   const keys = [...new Set([...primary, ...configured.keys()])];
@@ -78,7 +73,7 @@ export function servingComparison(
     const field = configured.get(key)!;
     const reported = reports.map(report => report.get(key)!.value);
     if (!primary.includes(key) && field.value === null && reported.every(value => value === null)) return [];
-    return [{ key, label: field.label, configured: field.value ?? 'Automatic', expected: estimates?.get(key)?.value, reported }];
+    return [{ key, label: field.label, configured: field.value ?? 'Automatic', reported }];
   });
 }
 
@@ -137,6 +132,39 @@ export function laneReport(rows: ReturnType<typeof servingComparison>, index: nu
     }
   }
   return { differences, resolutions, other, missing };
+}
+
+/** Values shown in the closed row of a lane, in the order they drop out when the row gets narrow. */
+const LANE_SUMMARY: { key: string; text: (value: string) => string }[] = [
+  { key: 'tensor_parallel_size', text: value => `TP ${value}` },
+  { key: 'kv_cache_memory', text: value => value },
+  { key: 'max_model_len', text: value => value.replace(/ tokens$/, '') },
+  { key: 'max_num_seqs', text: value => `${value} req` },
+];
+
+/** One running lane for display: its GPUs, whether it matches the configuration, and every reported value. */
+export function laneView(rows: ReturnType<typeof servingComparison>, index: number, lane: Pick<NodeDeploymentReplica, 'lane_id' | 'occupied_gpu_devices'>) {
+  const report = laneReport(rows, index);
+  const differing = new Set(report.differences.map(row => row.key));
+  const values = rows.flatMap(row => {
+    const reported = row.reported[index];
+    return reported === null ? [] : [{ key: row.key, label: row.label, reported, configured: row.configured, differs: differing.has(row.key) }];
+  });
+  const occupied = lane.occupied_gpu_devices?.split(',').map(id => id.trim()).filter(Boolean).join(', ');
+  const devices = occupied || values.find(row => row.key === 'gpu_devices')?.reported;
+  const name = lane.lane_id ?? `Replica ${index + 1}`;
+  const summary = LANE_SUMMARY.flatMap(({ key, text }) => {
+    const value = values.find(row => row.key === key);
+    return value ? [{ key, text: text(value.reported), differs: value.differs }] : [];
+  });
+  return {
+    title: devices ? `${devices.includes(',') ? 'GPUs' : 'GPU'} ${devices}` : name,
+    id: devices ? lane.lane_id : null,
+    differs: report.differences.length > 0,
+    summary,
+    values,
+    missing: report.missing,
+  };
 }
 
 export function liveLaneMessage(status: string): string {
