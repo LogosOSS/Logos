@@ -123,7 +123,10 @@ describe('the license agreement column', () => {
   async function renderPage(requireApproval: boolean) {
     TestBed.resetTestingModule();
     listTeamRequests = vi.fn().mockResolvedValue(listResponse([APPROVED, GATED, WAITING, OPEN], requireApproval));
-    getTeamLicense = vi.fn().mockResolvedValue(makeLicense());
+    // The license answer follows the row it is opened for: the open row already
+    // has the Logos admin's acceptance, the waiting one does not.
+    getTeamLicense = vi.fn().mockImplementation((_teamId: number, modelId: number) =>
+      Promise.resolve(makeLicense({ admin_approved: modelId === OPEN.id })));
     approveTeamLicense = vi.fn().mockResolvedValue(
       makeLicense({ approved: true, approved_at: '2026-11-10T12:00:00Z' }),
     );
@@ -269,6 +272,29 @@ describe('the license agreement column', () => {
       close!.click();
       fx.detectChanges();
       expect(fx.componentInstance.licenseTarget()).toBeNull();
+    } finally {
+      fx.destroy();
+    }
+  });
+
+  it('unlocks the dialog when the global acceptance arrives after the list loaded', async () => {
+    const fx = await renderPage(true);
+    try {
+      // The list row still reports the waiting state, but the freshly loaded
+      // license shows the Logos admin accepted in the meantime, so the dialog
+      // must offer the acceptance instead of staying read-only.
+      getTeamLicense.mockResolvedValue(makeLicense({ admin_approved: true }));
+      const waiting = fx.nativeElement.querySelectorAll('.license-state')[2];
+      (waiting as HTMLButtonElement).click();
+      fx.detectChanges();
+      await tick();
+      fx.detectChanges();
+
+      expect(document.body.querySelector('.license-accept input[type="checkbox"]')).not.toBeNull();
+      const save = [...document.body.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Save',
+      );
+      expect(save).toBeDefined();
     } finally {
       fx.destroy();
     }

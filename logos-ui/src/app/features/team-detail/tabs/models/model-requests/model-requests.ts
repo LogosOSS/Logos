@@ -55,17 +55,19 @@ export class TeamModelRequests implements OnInit {
   /**
    * The waiting state of the open dialog: the deployment requires the Logos
    * admin's acceptance and it does not exist yet, so the dialog offers the
-   * agreement read-only until it does.
+   * agreement read-only until it does. The approval conditions come from the
+   * freshly loaded license, not the list row, so an acceptance that landed
+   * between the list loading and the dialog opening is picked up immediately.
    */
   waitingDialog = computed(() => {
     const target = this.licenseTarget();
-    return (
-      target !== null &&
-      target.is_gated !== true &&
-      this.requireAdminApproval() &&
-      !target.admin_license_approved &&
-      !target.license_approved
-    );
+    if (target === null || target.is_gated === true || !this.requireAdminApproval()) {
+      return false;
+    }
+    const license = this.license();
+    const adminApproved = license ? license.admin_approved : target.admin_license_approved;
+    const teamApproved = license ? license.approved : target.license_approved;
+    return !adminApproved && !teamApproved;
   });
 
   /**
