@@ -54,6 +54,14 @@ public class UserService {
         return userRepository.findAdmins().stream().map(this::toDto).toList();
     }
 
+    /**
+     * The account and its role-assignment audit entry commit or roll back
+     * together: without a transaction the insert of the user autocommits
+     * first, and a failed audit write would leave a privileged account behind
+     * that the trail never mentions and that cannot be recreated under the
+     * same email.
+     */
+    @Transactional
     public Map<String, Object> createUser(CreateUserRequestDTO body) {
         if (body.email() != null && !body.email().isBlank()
                 && userRepository.existsByEmailIgnoreCase(body.email())) {

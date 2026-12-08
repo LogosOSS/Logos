@@ -11,6 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import de.tum.cit.aet.logos.logoswebservice.audit.AuditLogService;
@@ -115,5 +117,17 @@ class UserServiceAuditTest {
         assertThat(targetId.getValue()).isEqualTo(42);
         assertThat(before.getValue()).isEmpty();
         assertThat(after.getValue()).containsEntry("role", "logos_admin");
+    }
+
+    @Test
+    void accountCreationCarriesATransactionAttribute() throws Exception {
+        Method createUser = UserService.class.getMethod("createUser", CreateUserRequestDTO.class);
+
+        // The rollback itself is covered against a real database in
+        // UserServiceAuditRollbackTest; this keeps the transaction boundary from
+        // being dropped silently, which no mock can observe.
+        assertThat(new AnnotationTransactionAttributeSource()
+            .getTransactionAttribute(createUser, UserService.class))
+            .isNotNull();
     }
 }
