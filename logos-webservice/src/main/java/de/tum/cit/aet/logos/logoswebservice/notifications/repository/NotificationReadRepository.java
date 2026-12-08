@@ -43,6 +43,8 @@ public interface NotificationReadRepository extends JpaRepository<NotificationRe
         FROM notifications n
         WHERE (n.event_key IS DISTINCT FROM ('webservice:billing-resolved:' || n.id)
                OR n.type NOT IN ('cloud_billing_fallback', 'cloud_billing_unknown'))
+          AND (n.event_key IS DISTINCT FROM ('orchestrator:lane-restore-resolved:' || n.id)
+               OR n.type <> 'lane_restore_failed')
           AND NOT EXISTS (
                 SELECT 1 FROM notification_reads rd
                 WHERE rd.notification_id = n.id AND rd.user_id = :userId)

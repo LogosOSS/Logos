@@ -149,8 +149,13 @@ def table(monkeypatch):
     return _Journal(monkeypatch)
 
 
-def _service(lanes, planner=None, notify=None):
-    return LaneRestoreService(_Registry(lanes), planner or _Planner(), notify=notify or AsyncMock(return_value=True))
+def _service(lanes, planner=None, notify=None, resolve=None):
+    return LaneRestoreService(
+        _Registry(lanes),
+        planner or _Planner(),
+        notify=notify or AsyncMock(return_value=True),
+        resolve=resolve or AsyncMock(return_value=True),
+    )
 
 
 def _pass(service):
@@ -314,7 +319,7 @@ def test_a_model_nightly_reserved_is_left_alone(table, monkeypatch):
 def test_an_operator_unload_and_dismiss_drop_the_entry(table):
     service = _service([_lane()], planner=_Planner(locked={LANE}))
     service.journal_lanes(PROVIDER)
-    service.forget(PROVIDER, LANE)
+    asyncio.run(service.forget(PROVIDER, LANE))
     assert table.rows == {} and service.reserved_gpus() == {}
     service.journal_lanes(PROVIDER)
     assert asyncio.run(service.dismiss(PROVIDER, LANE)) == 1
@@ -548,7 +553,7 @@ def test_an_operator_unload_while_the_notification_is_sent_stops_the_load(table,
         holder["event"], holder["entered"] = asyncio.Event(), asyncio.Event()
         await service.kick()
         await holder["entered"].wait()
-        await asyncio.to_thread(service.forget, PROVIDER, LANE)  # the planner's unload path
+        await service.forget(PROVIDER, LANE)  # the planner's unload path
         holder["event"].set()
         await asyncio.gather(*service._tasks.values())
 
@@ -562,7 +567,7 @@ def test_unloading_a_whole_worker_fences_every_journaled_lane(table):
     service = _service([_lane()])
     service.journal_lanes(PROVIDER)
 
-    service.forget(PROVIDER)
+    asyncio.run(service.forget(PROVIDER))
 
     assert (PROVIDER, LANE) in service._dismissed
 
@@ -661,3 +666,57 @@ def test_a_dismissal_between_two_commands_of_one_restore_stops_the_second(table,
     assert restorer.removed == [LANE]
     assert restorer.added == []
     assert table.rows == {}
+
+
+def test_a_lane_waking_or_falling_asleep_is_journaled_in_its_target_state(table):
+    service = _service(
+        [
+            _lane("waking", state="loaded", transition="waking", sleeping=True),
+            _lane("dozing", state="running", transition="falling_asleep"),
+            _lane("leaving", state="running", transition="stopping"),
+        ]
+    )
+
+    assert service.journal_lanes(PROVIDER) == 2
+    assert table.rows[(PROVIDER, "waking")]["sleeping"] is False
+    assert table.rows[(PROVIDER, "dozing")]["sleeping"] is True
+    assert (PROVIDER, "leaving") not in table.rows
+
+
+def test_completion_dismissal_and_unload_resolve_the_failure_notification(table):
+    resolve = AsyncMock(return_value=True)
+    service = _service([_lane()], resolve=resolve)
+    for finish in (
+        lambda: service._complete(PROVIDER, LANE),
+        lambda: service.dismiss(PROVIDER, LANE),
+        lambda: service.forget(PROVIDER, LANE),
+    ):
+        service.journal_lanes(PROVIDER)
+        table.rows[(PROVIDER, LANE)]["attempts"] = 1
+        asyncio.run(finish())
+        assert table.rows == {}
+    keys = {call.args[0] for call in resolve.await_args_list}
+    assert keys == {f"lane-restore-failed:{PROVIDER}:{LANE}:2026-11-29T04:00:00+00:00"}
+    assert resolve.await_count == 3
+
+
+def test_an_entry_that_never_failed_has_nothing_to_resolve(table):
+    resolve = AsyncMock(return_value=True)
+    service = _service([_lane()], resolve=resolve)
+    service.journal_lanes(PROVIDER)
+    asyncio.run(service._complete(PROVIDER, LANE))
+    resolve.assert_not_awaited()
+
+
+def test_an_unreachable_inbox_keeps_the_entry_on_completion_and_dismissal(table):
+    service = _service([_lane()], resolve=AsyncMock(return_value=False))
+    service.journal_lanes(PROVIDER)
+    table.rows[(PROVIDER, LANE)]["attempts"] = 1
+
+    asyncio.run(service._complete(PROVIDER, LANE))
+    assert (PROVIDER, LANE) in table.rows
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(service.dismiss(PROVIDER, LANE))
+    assert (PROVIDER, LANE) in table.rows
+    assert (PROVIDER, LANE) not in service._dismissed

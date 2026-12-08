@@ -14,7 +14,7 @@ from logos.benchmarks import nightly_store
 from logos.benchmarks.lane_restorer import LaneRestorer
 from logos.benchmarks.reservations import benchmark_reservations
 from logos.capacity.lane_restore import observed_lanes
-from logos.notifications import emit_notification
+from logos.notifications import emit_notification, resolve_notification
 
 logger = logging.getLogger(__name__)
 
@@ -29,15 +29,28 @@ _SERVING = {"loaded", "running", "sleeping"}
 _WAITING = {"starting", "cold"}
 
 
+# Lanes the worker is waking or putting to sleep are journaled with the state
+# the transition ends in: calibration waits for it and then removes the lane.
+_SETTLING_SLEEP = {"waking": False, "falling_asleep": True}
+
+
 class _Dismissed(Exception):
     """An operator dismissed the lane: no later command may go out for it."""
 
 
 class LaneRestoreService:
-    def __init__(self, registry, planner, *, notify: Callable[..., Awaitable[bool]] = emit_notification):
+    def __init__(
+        self,
+        registry,
+        planner,
+        *,
+        notify: Callable[..., Awaitable[bool]] = emit_notification,
+        resolve: Callable[[str], Awaitable[bool]] = resolve_notification,
+    ):
         self.registry = registry
         self.planner = planner
         self.notify = notify
+        self.resolve = resolve
         self._tasks: dict[int, asyncio.Task] = {}
         # GPUs of the locked lanes still to come back, by worker and lane.
         self._reserved: dict[int, dict[str, set[int]]] = {}
@@ -54,24 +67,41 @@ class LaneRestoreService:
         snapshot = self.registry.peek_runtime_snapshot(provider_id) or {}
         lanes = (snapshot.get("runtime") or {}).get("lanes") or []
         entries = {
-            lane_id: entry for lane_id, entry in observed_lanes(lanes).items() if entry["lane_config"].get("vllm", True)
+            lane_id: entry
+            for lane_id, entry in observed_lanes([self._settled(lane) for lane in lanes]).items()
+            if entry["lane_config"].get("vllm", True)
         }
         journal.record(provider_id, entries, reason)
         self._dismissed.difference_update((provider_id, lane_id) for lane_id in entries)
         self._reserve(provider_id, entries)
         return len(entries)
 
-    def forget(self, provider_id: int, lane_id: str | None = None) -> None:
+    @staticmethod
+    def _settled(lane: Any) -> Any:
+        """A lane in a wake or sleep transition, as it will be once that ends."""
+        if not isinstance(lane, dict) or lane.get("transition") not in _SETTLING_SLEEP:
+            return lane
+        asleep = _SETTLING_SLEEP[lane["transition"]]
+        return {
+            **lane,
+            "transition": None,
+            "runtime_state": "sleeping" if asleep else "loaded",
+            "sleep_state": "sleeping" if asleep else "awake",
+        }
+
+    async def forget(self, provider_id: int, lane_id: str | None = None) -> None:
         """An operator unloads the lane on purpose: it is not put back.
 
         A restore step that already holds the lane's row stops at its next dispatch.
+        The unload is not held up by an inbox that cannot be reached.
         """
-        if lane_id is None:
-            fenced = [row["lane_id"] for row in journal.rows() if row["provider_id"] == provider_id]
-        else:
-            fenced = [lane_id]
-        self._dismissed.update((provider_id, lane) for lane in fenced)
-        journal.forget(provider_id, lane_id)
+        rows = await asyncio.to_thread(journal.rows, provider_id)
+        rows = [row for row in rows if lane_id is None or row["lane_id"] == lane_id]
+        self._dismissed.update((provider_id, row["lane_id"]) for row in rows)
+        if lane_id is not None:
+            self._dismissed.add((provider_id, lane_id))
+        await self._resolve_notifications(rows)
+        await asyncio.to_thread(journal.forget, provider_id, lane_id)
         self._release(provider_id, lane_id)
 
     def reserved_gpus(self) -> dict[int, set[int]]:
@@ -109,12 +139,15 @@ class LaneRestoreService:
         # Before any await: every command dispatched from now on is stopped.
         self._dismissed.add((provider_id, lane_id))
         try:
-            if await asyncio.to_thread(journal.get, provider_id, lane_id) is None:
+            row = await asyncio.to_thread(journal.get, provider_id, lane_id)
+            if row is None:
                 self._dismissed.discard((provider_id, lane_id))
                 return 0
             if lane_id not in self._present(provider_id):
                 # The journal entry goes below, once, after this write.
                 await self.planner.forget_restored_lane(provider_id, lane_id, drop_journal=False)
+            if not await self._resolve_notifications([row]):
+                raise RuntimeError("The failure notification could not be resolved; try again")
             removed = await asyncio.to_thread(journal.forget, provider_id, lane_id)
         except BaseException:
             self._dismissed.discard((provider_id, lane_id))
@@ -123,9 +156,30 @@ class LaneRestoreService:
         return removed
 
     async def _complete(self, provider_id: int, lane_id: str) -> None:
-        """The lane is back as recorded: only the journal entry goes."""
-        await asyncio.to_thread(journal.forget, provider_id, lane_id)
+        """The lane is back as recorded: its alert is resolved, then the journal entry goes.
+
+        When the alert cannot be resolved the entry stays, and the next pass completes it again.
+        """
+        row = await asyncio.to_thread(journal.get, provider_id, lane_id)
+        if row is not None:
+            if not await self._resolve_notifications([row]):
+                return
+            await asyncio.to_thread(journal.forget, provider_id, lane_id)
         self._release(provider_id, lane_id)
+
+    async def _resolve_notifications(self, rows: list[dict]) -> bool:
+        """Mark the failure alerts of these entries read for every admin; False if one could not be."""
+        done = True
+        for row in rows:
+            if row["attempts"] < 1:
+                continue  # never reported
+            if not await self.resolve(self._event_key(row)):
+                done = False
+        return done
+
+    @staticmethod
+    def _event_key(row: dict) -> str:
+        return f"lane-restore-failed:{row['provider_id']}:{row['lane_id']}:{row['displaced_at'].isoformat()}"
 
     async def status(self) -> list[dict[str, Any]]:
         """The lanes still to come back, for the maintenance panel."""
@@ -285,7 +339,7 @@ class LaneRestoreService:
             "attempts": row["attempts"],
             "last_error": row.get("last_error"),
         }
-        key = f"lane-restore-failed:{row['provider_id']}:{row['lane_id']}:{row['displaced_at'].isoformat()}"
+        key = self._event_key(row)
         delivered = await self.notify(
             NOTIFICATION_TYPE, title, body, payload, [{"kind": "role", "role": "logos_admin"}], event_key=key
         )

@@ -6,8 +6,9 @@ server's internal emission endpoint, the same outbox pattern the model
 discovery notifier uses for price/capability refreshes.
 """
 
-from .client import emit_notification
+from .client import emit_notification, resolve_notification
 
 __all__ = [
     "emit_notification",
+    "resolve_notification",
 ]

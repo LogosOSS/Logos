@@ -1217,7 +1217,7 @@ class CapacityPlanner:
             )
         restore = getattr(self, "lane_restore", None)
         if drop_journal and restore is not None:
-            await asyncio.to_thread(restore.forget, int(provider_id), lane_id)
+            await restore.forget(int(provider_id), lane_id)
         return attempt
 
     async def _set_unloading(
