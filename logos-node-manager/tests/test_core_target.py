@@ -68,6 +68,8 @@ class FakeProject:
         self.bind_check_error: str | None = None
         self.rollback_up_error: str | None = None
         self.on_rollback = self.restore_previous_services
+        # The tag the rollback starts the kept images under: the tag that ran, while it still names them.
+        self.rollback_with = ROLLBACK_TAG
 
     def restore_previous_services(self) -> None:
         self.containers = [
@@ -91,7 +93,7 @@ class FakeProject:
 
     def up_project(self, tag: str, replicas: int) -> CommandResult:
         self.calls.append(("up_project", tag, replicas))
-        rollback = tag == ROLLBACK_TAG
+        rollback = tag == self.rollback_with
         error = self.rollback_up_error if rollback else self.up_error
         if error:
             return CommandResult(("up",), 1, stderr=error)
@@ -132,6 +134,10 @@ class FakeProject:
     def validate(self, tag: str) -> CommandResult:
         self.calls.append(("validate", tag))
         return CommandResult(("config",), 0)
+
+    def rollback_tag(self, previous_tag: str) -> str:
+        self.calls.append(("rollback_tag", previous_tag))
+        return self.rollback_with
 
     def keep_for_rollback(self, containers: list[ProjectContainer]) -> str | None:
         self.calls.append(("keep_for_rollback", tuple(c.info.id for c in containers)))
@@ -279,7 +285,11 @@ def test_a_core_host_rolls_back_with_the_compose_file_that_ran_before(make_tagge
     record = deployer.process(queued(store, "v3", deployment_id="run-2"))
 
     assert record.outcome is Outcome.ROLLED_BACK
-    assert project.calls[-2:] == [("use_compose", ran_before), ("up_project", ROLLBACK_TAG, 1)]
+    assert project.calls[-3:] == [
+        ("use_compose", ran_before),
+        ("rollback_tag", "v1"),
+        ("up_project", ROLLBACK_TAG, 1),
+    ]
 
 
 def test_a_first_deployment_from_the_tag_cannot_roll_back(make_tagged_core, project):
@@ -413,6 +423,16 @@ def test_a_failed_up_rolls_back_to_the_version_that_ran_before(make_core, projec
     assert ("prune_images",) not in project.calls
 
 
+def test_a_rollback_starts_the_tag_that_ran_while_it_still_names_the_kept_images(make_core, project):
+    project.up_error = "boom"
+    project.rollback_with = "v1"
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert project.calls[-2:] == [("rollback_tag", "v1"), ("up_project", "v1", 1)]
+
+
 def test_a_rollback_without_a_known_tag_names_the_version_that_ran_before(make_core, project):
     project.ran_tag = None
     project.up_error = "boom"
@@ -510,7 +530,35 @@ def test_an_old_container_with_old_restarts_is_no_problem(make_core, project):
     assert record.outcome is Outcome.SUCCEEDED
 
 
-def test_an_unhealthy_container_fails_the_deployment(make_core, project):
+def test_a_new_container_that_is_unhealthy_fails_the_deployment(make_core, project):
+    def unhealthy() -> None:
+        project.replace_logos_services()
+        project.containers[0] = ProjectContainer("logos-orchestrator", container("new-orch", health="unhealthy"))
+
+    project.on_up = unhealthy
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.ROLLED_BACK
+    assert record.failure is FailureKind.VERIFY_FAILED
+    assert record.message.startswith("the health check reports logos-orchestrator as unhealthy")
+
+
+def test_an_old_container_that_is_unhealthy_for_a_moment_is_waited_for(make_core, project):
+    def unhealthy_then_healthy() -> None:
+        project.replace_logos_services()
+        slow = [*project.containers[:2], ProjectContainer("logos-db", container("old-db", health="unhealthy"))]
+        project.timeline = [slow, slow, list(project.containers)]
+
+    project.on_up = unhealthy_then_healthy
+
+    record = run(make_core)
+
+    assert record.outcome is Outcome.SUCCEEDED
+    assert any("logos-db runs 0 of 1 ready copy" in event["note"] for event in record.events)
+
+
+def test_an_old_container_that_stays_unhealthy_fails_at_the_time_limit(make_core, project):
     def unhealthy() -> None:
         project.replace_logos_services()
         project.containers[2] = ProjectContainer("logos-db", container("old-db", health="unhealthy"))
@@ -519,9 +567,8 @@ def test_an_unhealthy_container_fails_the_deployment(make_core, project):
 
     record = run(make_core)
 
-    assert record.outcome is Outcome.ROLLED_BACK
     assert record.failure is FailureKind.VERIFY_FAILED
-    assert record.message.startswith("the health check reports logos-db as unhealthy")
+    assert "not ready after" in record.message and "logos-db runs 0 of 1 ready copy" in record.message
 
 
 def test_a_service_that_comes_up_late_is_waited_for(make_core, project, clock):

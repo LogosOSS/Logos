@@ -224,6 +224,54 @@ def test_an_image_that_cannot_be_kept_is_an_error(settings):
         docker.keep_for_rollback([ran("logos-orchestrator", "logos-orchestrator:v1", "sha256:orch")])
 
 
+def test_a_rollback_uses_the_tag_that_ran_while_it_names_the_kept_images(settings):
+    docker, runner = project_with(
+        settings,
+        ok("logos-orchestrator:node-manager-rollback\nproxy:3\n"),
+        ok("sha256:orch\n"),
+        ok("sha256:proxy\n"),
+        ok("logos-orchestrator:v1\nproxy:3\n"),
+        ok("sha256:orch\n"),
+        ok("sha256:proxy\n"),
+    )
+
+    assert docker.rollback_tag("v1") == "v1"
+    argv, _, env = runner.calls[0]
+    assert argv[-2:] == ("config", "--images")
+    assert env["IMAGE_TAG"] == ROLLBACK_TAG
+    assert runner.calls[3][2]["IMAGE_TAG"] == "v1"
+
+
+@pytest.mark.parametrize(
+    "image_of_the_tag",
+    [
+        # The tag has moved on to another image since.
+        ok("sha256:newer\n"),
+        # The image of the tag is gone from the host.
+        failed("Error response from daemon: No such image: logos-orchestrator:latest"),
+    ],
+)
+def test_a_rollback_uses_the_rollback_tag_when_the_tag_that_ran_names_other_images(settings, image_of_the_tag):
+    docker, _ = project_with(
+        settings,
+        ok("logos-orchestrator:node-manager-rollback\n"),
+        ok("sha256:orch\n"),
+        ok("logos-orchestrator:latest\n"),
+        image_of_the_tag,
+    )
+
+    assert docker.rollback_tag("latest") == ROLLBACK_TAG
+
+
+def test_a_rollback_uses_the_rollback_tag_when_no_tag_ran_or_the_images_cannot_be_named(settings):
+    docker, runner = project_with(settings)
+    assert docker.rollback_tag("") == ROLLBACK_TAG
+    assert not runner.calls
+
+    docker, _ = project_with(settings, failed("invalid compose file"))
+    assert docker.rollback_tag("v1") == ROLLBACK_TAG
+
+
 def config_with(*volumes: dict, image: str = "registry.example/logos/logos-agent:v2") -> str:
     return json.dumps({"services": {"logos-agent": {"image": image, "volumes": list(volumes)}}})
 
