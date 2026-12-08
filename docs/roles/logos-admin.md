@@ -1137,7 +1137,7 @@ branch `develop`. For a linked repository, the session works on that
 repository and its branch. The form disables **Screenshot paths** for linked
 repositories. A platform session can capture pages on the Dev instance that
 already runs. These screenshots do not deploy session changes. An operator
-[deploys changes separately](../deployment.md#deploy-from-github).
+[deploys changes separately](../deployment.md#start-a-deployment).
 
 In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
