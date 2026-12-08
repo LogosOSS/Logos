@@ -8,7 +8,7 @@ import pytest
 
 from logos.benchmarks import lane_displacements as journal
 from logos.benchmarks import lane_restore_service as module
-from logos.benchmarks.lane_restore_service import MAX_ATTEMPTS, LaneRestoreService
+from logos.benchmarks.lane_restore_service import LaneRestoreService
 from logos.benchmarks.reservations import benchmark_reservations
 
 PROVIDER = 7
@@ -130,15 +130,16 @@ class _Facade:
 class _Planner:
     _facade = _Facade()
 
-    def __init__(self, locked=()):
-        self.locked = set(locked)
+    def __init__(self, locked=None):
+        # None: every lane is locked, as a worker lock would make it.
+        self.locked = locked if locked is None else set(locked)
         self.forgotten = []
 
     async def forget_restored_lane(self, provider_id, lane_id, *, drop_journal=True):  # noqa: ARG002
         self.forgotten.append((provider_id, lane_id))
 
     def is_lane_locked(self, provider_id, lane_id):  # noqa: ARG002
-        return lane_id in self.locked
+        return self.locked is None or lane_id in self.locked
 
     def is_worker_locked(self, provider_id):  # noqa: ARG002
         return False
@@ -255,34 +256,15 @@ def test_nothing_is_restored_while_the_worker_calibrates(table, monkeypatch):
     assert restorer.added == [] and len(table.rows) == 1
 
 
-def test_an_unlocked_lane_is_reported_once_after_its_last_attempt(table, monkeypatch):
-    notify = AsyncMock(return_value=True)
-    restorer = _Restorer(fail=99)
-    _use(monkeypatch, restorer)
-    service = _service([_lane()], notify=notify)
-    service.journal_lanes(PROVIDER)
-    service.registry.lanes = []
-    for attempt in range(MAX_ATTEMPTS + 2):
-        table.rows[(PROVIDER, LANE)]["due"] = True
-        _pass(service)
-        assert (notify.await_count == 0) == (attempt + 1 < MAX_ATTEMPTS)
-    row = table.rows[(PROVIDER, LANE)]
-    assert (row["status"], row["attempts"]) == ("failed", MAX_ATTEMPTS)
-    assert notify.await_count == 1
-    args = notify.await_args
-    assert args.args[0] == "lane_restore_failed" and "deioma" in args.args[1]
-    assert args.args[4] == [{"kind": "role", "role": "logos_admin"}]
-
-
 def test_a_locked_lane_is_never_given_up_and_reported_at_the_first_failure(table, monkeypatch):
     notify = AsyncMock(return_value=True)
-    restorer = _Restorer(fail=MAX_ATTEMPTS + 2)
+    restorer = _Restorer(fail=5)
     _use(monkeypatch, restorer)
     service = _service([_lane()], planner=_Planner(locked={LANE}), notify=notify)
     service.journal_lanes(PROVIDER)
     assert service.reserved_gpus() == {PROVIDER: {0, 1}}
     service.registry.lanes = []
-    for _ in range(MAX_ATTEMPTS + 3):
+    for _ in range(6):
         table.rows[(PROVIDER, LANE)]["due"] = True
         _pass(service)
         if table.rows:
@@ -720,3 +702,27 @@ def test_an_unreachable_inbox_keeps_the_entry_on_completion_and_dismissal(table)
         asyncio.run(service.dismiss(PROVIDER, LANE))
     assert (PROVIDER, LANE) in table.rows
     assert (PROVIDER, LANE) not in service._dismissed
+
+
+def test_a_lane_that_was_not_locked_is_not_journaled_nor_restored(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    service = _service([_lane(), _lane("other")], planner=_Planner(locked={"other"}))
+
+    assert service.journal_lanes(PROVIDER) == 1
+    assert set(table.rows) == {(PROVIDER, "other")}
+    assert service.reserved_gpus() == {PROVIDER: {0, 1}}
+
+
+def test_a_lane_whose_lock_was_released_is_dropped_instead_of_loaded(table, monkeypatch):
+    restorer = _Restorer()
+    _use(monkeypatch, restorer)
+    planner = _Planner(locked={LANE})
+    service = _service([_lane()], planner=planner)
+    service.journal_lanes(PROVIDER)
+    service.registry.lanes = []
+    planner.locked = set()
+
+    _pass(service)
+
+    assert restorer.added == [] and table.rows == {}

@@ -1,6 +1,7 @@
-"""Puts lanes back that a calibration stopped, beside normal operation.
+"""Puts locked lanes back that a calibration stopped, beside normal operation.
 
-Locked lanes are retried without limit; others get a few attempts. A lane
+Only a lane an operator locked, or a lane of a locked worker, is journaled and
+loaded again; every other lane stays off. It is retried without limit. A lane
 that does not return is reported to the admins once and stays listed.
 """
 
@@ -18,7 +19,6 @@ from logos.notifications import emit_notification, resolve_notification
 
 logger = logging.getLogger(__name__)
 
-MAX_ATTEMPTS = 3
 RETRY_DELAY_S = 120.0
 MAX_LOCKED_DELAY_S = 900.0
 # Doubling past this changes nothing: the delay is capped long before.
@@ -63,13 +63,13 @@ class LaneRestoreService:
     # ------------------------------------------------------------------
 
     def journal_lanes(self, provider_id: int, reason: str = "calibration") -> int:
-        """Journal the worker's vLLM lanes before the run starts."""
+        """Journal the worker's locked vLLM lanes before the run starts."""
         snapshot = self.registry.peek_runtime_snapshot(provider_id) or {}
         lanes = (snapshot.get("runtime") or {}).get("lanes") or []
         entries = {
             lane_id: entry
             for lane_id, entry in observed_lanes([self._settled(lane) for lane in lanes]).items()
-            if entry["lane_config"].get("vllm", True)
+            if entry["lane_config"].get("vllm", True) and self._locked_lane(provider_id, lane_id)
         }
         journal.record(provider_id, entries, reason)
         self._dismissed.difference_update((provider_id, lane_id) for lane_id in entries)
@@ -215,6 +215,10 @@ class LaneRestoreService:
                 current = await asyncio.to_thread(journal.get, provider_id, row["lane_id"])
                 if current is None:
                     continue
+                if not self._locked(current):
+                    # The lock was released meanwhile: nobody wants it back automatically.
+                    await self._complete(provider_id, current["lane_id"])
+                    continue
                 await self._notify_if_due(current)
                 await self._restore_lane(provider_id, current, self._present(provider_id).get(current["lane_id"]))
         except asyncio.CancelledError:
@@ -292,21 +296,19 @@ class LaneRestoreService:
         return LaneRestorer(self.registry, before_dispatch=guard)
 
     def _due(self, row: dict) -> bool:
-        """Whether the next attempt may go: it is time, and not given up."""
-        return bool(row["due"]) and not (row["status"] == "failed" and not self._locked(row))
+        """Whether the next attempt may go: it is time."""
+        return bool(row["due"])
 
     async def _record_failure(self, provider_id: int, row: dict, exc: Exception) -> None:
         attempts = row["attempts"] + 1
-        locked = self._locked(row)
-        gave_up = not locked and attempts >= MAX_ATTEMPTS
         exponent = min(attempts - 1, _MAX_BACKOFF_EXPONENT)
-        delay = min(RETRY_DELAY_S * 2**exponent, MAX_LOCKED_DELAY_S) if locked else RETRY_DELAY_S
+        delay = min(RETRY_DELAY_S * 2**exponent, MAX_LOCKED_DELAY_S)
         error = str(exc) or type(exc).__name__
         logger.warning(
             "Restoring lane %s on provider=%s failed (attempt %d): %s", row["lane_id"], provider_id, attempts, error
         )
-        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], error, delay, gave_up=gave_up)
-        row.update(attempts=attempts, last_error=error, status="failed" if gave_up else "pending")
+        await asyncio.to_thread(journal.mark_failed, provider_id, row["lane_id"], error, delay, gave_up=False)
+        row.update(attempts=attempts, last_error=error, status="pending")
         await self._notify_if_due(row)
 
     # ------------------------------------------------------------------
@@ -316,8 +318,6 @@ class LaneRestoreService:
     async def _notify_if_due(self, row: dict) -> None:
         """Tell the admins once; tried again until the inbox takes it."""
         if row.get("notified_at") is not None or row["attempts"] < 1:
-            return
-        if not self._locked(row) and row["status"] != "failed":
             return
         worker = (
             row.get("provider_name") or self.planner._facade.get_provider_name(row["provider_id"]) or row["provider_id"]
@@ -352,8 +352,10 @@ class LaneRestoreService:
     # ------------------------------------------------------------------
 
     def _locked(self, row: dict) -> bool:
-        pid, lane_id = int(row["provider_id"]), row["lane_id"]
-        return self.planner.is_lane_locked(pid, lane_id) or self.planner.is_worker_locked(pid)
+        return self._locked_lane(int(row["provider_id"]), row["lane_id"])
+
+    def _locked_lane(self, provider_id: int, lane_id: str) -> bool:
+        return self.planner.is_lane_locked(provider_id, lane_id) or self.planner.is_worker_locked(provider_id)
 
     def _present(self, provider_id: int) -> dict[str, dict]:
         """The lanes the worker reports, by id."""
@@ -362,7 +364,7 @@ class LaneRestoreService:
 
     def _reserve(self, provider_id: int, entries: dict[str, dict]) -> None:
         for lane_id, entry in entries.items():
-            if not (self.planner.is_lane_locked(provider_id, lane_id) or self.planner.is_worker_locked(provider_id)):
+            if not self._locked_lane(provider_id, lane_id):
                 continue
             self._reserved.setdefault(provider_id, {})[lane_id] = self._gpus(provider_id, entry["lane_config"])
 
