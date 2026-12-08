@@ -9,7 +9,7 @@
     <div class="head-actions">
       <span class="worker-chip" [class.worker-chip--offline]="!workerOnline()" role="status">
         <span class="status-dot" [class.status-dot--warn]="!workerOnline()" aria-hidden="true"></span>
-        {{ workerOnline() ? 'Worker online' : 'Worker offline' }}
+        {{ !workerOnline() ? 'Worker offline' : workerCalibrating() ? 'Worker calibrating' : 'Worker online' }}
       </span>
       <a class="btn-secondary btn-sm" [routerLink]="['/providers', providerId(), 'node-settings']">
         <i class="pi pi-sliders-h" aria-hidden="true"></i>

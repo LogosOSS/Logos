@@ -90,6 +90,10 @@ class LaneRestoreService:
         journal.forget(provider_id, lane_id)
         self._release(provider_id, lane_id)
 
+    def owns(self, provider_id: int, lane_id: str) -> bool:
+        """Whether the journal brings this lane back; the planner leaves it alone."""
+        return lane_id in self._reserved.get(provider_id, {})
+
     def reserved_gpus(self) -> dict[int, set[int]]:
         """GPUs of locked lanes still to come back; the planner skips them."""
         union = {pid: set().union(*lanes.values()) for pid, lanes in self._reserved.items() if lanes}
@@ -256,7 +260,13 @@ class LaneRestoreService:
 
     def _gpus(self, provider_id: int, lane_config: dict) -> set[int]:
         raw = str(lane_config.get("gpu_devices") or "").replace(" ", "")
-        if raw and raw.lower() not in {"all", "none"}:
+        # An override of the CUDA visibility or numbering decides which GPUs the
+        # engine opens, so gpu_devices says nothing: the lane may use any of them.
+        overrides = (lane_config.get("vllm_config") or {}).get("env_overrides") or {}
+        remapped = (
+            "CUDA_VISIBLE_DEVICES" in overrides or overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID"
+        )
+        if raw and raw.lower() not in {"all", "none"} and not remapped:
             return {int(part) for part in raw.split(",") if part.isdigit()}
         # No fixed GPUs: the lane may land on any of them.
         runtime = (self.registry.peek_runtime_snapshot(provider_id) or {}).get("runtime") or {}

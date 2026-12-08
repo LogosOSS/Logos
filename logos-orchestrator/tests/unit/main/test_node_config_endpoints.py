@@ -92,6 +92,9 @@ class _FakeRegistry:
     def peek_runtime_snapshot(self, provider_id):
         return {} if self.connected else None
 
+    def calibrating_model(self, provider_id):
+        return "org/a"
+
     def supports_action(self, provider_id, action):
         return action in self.actions
 
@@ -511,6 +514,7 @@ def test_the_insights_gather_profiles_benchmarks_and_the_live_worker(internal, m
 
     (model,) = result["models"]
     assert model["model_name"] == "org/a" and model["source"] == "ui" and model["calibrating"] is True
+    assert result["worker"]["calibrating"] is True
     assert model["calibration"]["status"] == "calibrated"
     assert model["benchmark"]["best_observed"]["settings"] == {"tensor_parallel_size": 2}
     assert model["benchmark"]["current"] == {"max_model_len": 1}

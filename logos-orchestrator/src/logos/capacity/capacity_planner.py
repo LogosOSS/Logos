@@ -1028,6 +1028,12 @@ class CapacityPlanner:
         """Loads for recorded lanes the worker does not report, then sleeps for those put back that slept."""
         pending = self._restore_sleep_pending()
         busy = self._claimed_load_lane_ids(provider_id)
+        journal = getattr(self, "lane_restore", None)
+
+        def journaled(lane_id: str) -> bool:
+            """The calibration journal brings this lane back: one owner, so the planner does not."""
+            return journal is not None and journal.owns(provider_id, lane_id)
+
         actions: List[CapacityPlanAction] = []
         planned: set[str] = set()
         worker = self._facade.get_provider_name(provider_id) or provider_id
@@ -1044,14 +1050,18 @@ class CapacityPlanner:
                     continue
                 if lane_id in present and (provider_id, lane_id) not in pending:
                     continue  # back and asleep, or awake for good
-                if lane_id not in present and self._lane_is_in_load_failure_cooldown(provider_id, lane_id):
+                if (
+                    lane_id not in present
+                    and not journaled(lane_id)
+                    and self._lane_is_in_load_failure_cooldown(provider_id, lane_id)
+                ):
                     continue  # its load failed: do not hold the awake lanes back for it
                 gpus = self._parse_restore_gpus(entry)
                 unsettled_gpus = None if gpus is None or unsettled_gpus is None else unsettled_gpus | gpus
         for lock_id, new_record in sorted(records, key=lambda item: item[0] != WORKER_LOCK_ID):
             missing = sorted(missing_lanes(new_record, present), key=lambda item: not item[1].get("sleeping"))
             for lane_id, entry in missing:
-                if lane_id in planned or lane_id in busy:
+                if lane_id in planned or lane_id in busy or journaled(lane_id):
                     continue
                 lane_config = dict(entry["lane_config"])
                 model_name = str(lane_config["model"])
@@ -1117,7 +1127,10 @@ class CapacityPlanner:
         lane_config = entry.get("lane_config") or {}
         overrides = (lane_config.get("vllm_config") or {}).get("env_overrides") or {}
         raw = str(lane_config.get("gpu_devices") or "").replace(" ", "")
-        if "CUDA_VISIBLE_DEVICES" in overrides or raw.lower() in {"", "all"}:
+        remapped = (
+            "CUDA_VISIBLE_DEVICES" in overrides or overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID"
+        )
+        if remapped or raw.lower() in {"", "all"}:
             return None
         return {int(part) for part in raw.split(",") if part.isdigit()}
 
@@ -1216,7 +1229,15 @@ class CapacityPlanner:
             )
         restore = getattr(self, "lane_restore", None)
         if restore is not None:
-            await asyncio.to_thread(restore.forget, int(provider_id), lane_id)
+            # Like the mark: the journal cleanup runs to its end, and an unload that
+            # does not go out (cancelled or failed) clears its mark again.
+            cleanup = asyncio.ensure_future(asyncio.to_thread(restore.forget, int(provider_id), lane_id))
+            try:
+                await asyncio.shield(cleanup)
+            except BaseException:
+                await asyncio.gather(cleanup, return_exceptions=True)
+                await asyncio.shield(self.unload_refused(provider_id, lane_id, attempt))
+                raise
         return attempt
 
     async def _set_unloading(

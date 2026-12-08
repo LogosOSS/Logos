@@ -340,6 +340,7 @@ def _insights(snapshot, config=None, **kwargs):
         snapshot=snapshot,
         supports={"sync_node_config": True},
         calibrating=kwargs.get("calibrating", False),
+        calibrating_model=kwargs.get("calibrating_model"),
         benchmarks={},
     )
 
@@ -352,13 +353,25 @@ def test_the_answer_lists_stored_models_first_and_adds_reported_and_profiled_one
     assert (first["row"], first["reported"], first["source"], first["configured"]) == (True, True, "yaml_import", False)
     assert (second["row"], second["reported"], second["calibration"]["status"]) == (False, True, "not_calibrated")
     assert (third["row"], third["reported"], third["calibration"]["status"]) == (False, False, "calibrated")
-    assert result["worker"] == {"online": True, "supports_actions": {"sync_node_config": True}, "config_revision": 3}
+    assert result["worker"] == {
+        "online": True,
+        "calibrating": False,
+        "supports_actions": {"sync_node_config": True},
+        "config_revision": 3,
+    }
 
 
-def test_an_offline_worker_is_reported_and_the_calibration_flag_follows_the_provider():
-    result = _insights(None, calibrating=True, profiles={})
+def test_an_offline_worker_is_reported_and_only_the_calibrated_model_is_flagged():
+    result = _insights(None, calibrating=True, calibrating_model="org/a", profiles={})
     assert result["worker"]["online"] is False and result["gpus"] == []
+    assert result["worker"]["calibrating"] is True
     assert [m["calibrating"] for m in result["models"]] == [True]
+
+
+def test_a_calibrating_worker_flags_no_other_model():
+    result = _insights(None, calibrating=True, calibrating_model="org/other", profiles={})
+    assert result["worker"]["calibrating"] is True
+    assert [m["calibrating"] for m in result["models"]] == [False]
 
 
 def test_every_measured_tensor_parallel_size_is_listed_and_the_lanes_one_is_active():

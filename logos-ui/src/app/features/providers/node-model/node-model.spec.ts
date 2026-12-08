@@ -43,7 +43,7 @@ const insight = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight =>
 
 const insights = (models: NodeModelInsight[], online = true): NodeInsights => ({
   provider_id: 4,
-  worker: { online, supports_actions: {}, config_revision: 3 },
+  worker: { online, calibrating: false, supports_actions: {}, config_revision: 3 },
   gpus: [],
   models,
 });
@@ -1258,7 +1258,7 @@ describe('NodeModel', () => {
       });
 
       it('is switched off while the worker is offline', async () => {
-        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, supports_actions: {}, config_revision: 3 },
+        service['getNodeInsights'].mockResolvedValue({ ...unsupported(), worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 3 },
         });
         const root = await create();
 
@@ -1368,7 +1368,7 @@ describe('NodeModel', () => {
     });
 
     it('is switched off while the worker is offline or already measuring the model', async () => {
-      service['getNodeInsights'].mockResolvedValue({ ...uncalibrated(), worker: { online: false, supports_actions: {}, config_revision: 3 },
+      service['getNodeInsights'].mockResolvedValue({ ...uncalibrated(), worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 3 },
       });
       let root = await create();
       expect(button(root)!.disabled).toBe(true);

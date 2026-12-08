@@ -35,6 +35,7 @@ export class NodeModels implements OnInit {
 
   readonly models = computed(() => this.insights()?.models ?? []);
   readonly workerOnline = computed(() => this.insights()?.worker.online ?? false);
+  readonly workerCalibrating = computed(() => this.insights()?.worker.calibrating ?? false);
 
   // Connect model
   readonly connectOpen = signal(false);

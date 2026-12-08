@@ -21,9 +21,9 @@ const model = (overrides: Partial<NodeModelInsight> = {}): NodeModelInsight => (
   ...overrides,
 });
 
-const insights = (models: NodeModelInsight[], online = true): NodeInsights => ({
+const insights = (models: NodeModelInsight[], online = true, calibrating = false): NodeInsights => ({
   provider_id: 4,
-  worker: { online, supports_actions: {}, config_revision: 3 },
+  worker: { online, calibrating, supports_actions: {}, config_revision: 3 },
   gpus: [],
   models,
 });
@@ -130,6 +130,25 @@ describe('NodeModels', () => {
     TestBed.resetTestingModule();
     await create(insights([model()], true));
     expect(text()).toContain('Worker online');
+  });
+
+  it('says the worker calibrates, and marks only the model that is calibrated', async () => {
+    await create(
+      insights(
+        [
+          model({ model_name: 'org/a', calibrating: true, calibration: { status: 'not_calibrated', reason: null, results: [] } }),
+          model({ model_name: 'org/b', calibration: { status: 'not_calibrated', reason: null, results: [] } }),
+        ],
+        true,
+        true,
+      ),
+    );
+    expect(text()).toContain('Worker calibrating');
+    const labels = [...fixture.nativeElement.querySelectorAll('[data-label="Calibration"] .status')].map(
+      (el) => (el as HTMLElement).textContent ?? '',
+    );
+    expect(labels[0]).toContain('Calibrating');
+    expect(labels[1]).not.toContain('Calibrating');
   });
 
   it('says so when the node has no models', async () => {

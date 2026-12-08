@@ -277,6 +277,7 @@ def build_insights(
     snapshot: Mapping[str, Any] | None,
     supports: Mapping[str, bool],
     calibrating: bool,
+    calibrating_model: str | None = None,
     benchmarks: Mapping[str, Any],
     model_ids: Mapping[str, int] | None = None,
     gpu_slices: Mapping[str, int | None] | None = None,
@@ -325,13 +326,14 @@ def build_insights(
                     profiles.get(name), calibrated_at.get(name), (gpu_slices or {}).get(name)
                 ),
                 "benchmark": benchmarks.get(name),
-                "calibrating": calibrating,
+                "calibrating": calibrating and name == calibrating_model,
             }
         )
     return {
         "provider_id": provider_id,
         "worker": {
             "online": snapshot is not None,
+            "calibrating": calibrating,
             "supports_actions": dict(supports),
             "config_revision": config["revision"],
         },
