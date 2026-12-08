@@ -1522,6 +1522,35 @@ class ModelRequestControllerTest {
             .isEqualTo("webservice:gated-resolved:" + noticeId);
     }
 
+    @Test
+    void unflagAfterAdminAccessNotifiesTheTeamToReviewTheLicense() throws Exception {
+        // A gated request raises the admins' notice ...
+        Mockito.when(hfReachabilityClient.check("acme/unflag-team"))
+            .thenReturn(new HfReachabilityResult(
+                HfReachabilityResult.STATUS_REJECTED, HfReachabilityResult.REASON_MODEL_GATED, null));
+        voteFor("acme/unflag-team", TestJwt.testUser());
+
+        // ... the Logos admin's Hugging Face access takes effect and the
+        // recheck clears the gate ...
+        Mockito.when(hfReachabilityClient.check("acme/unflag-team"))
+            .thenReturn(new HfReachabilityResult(HfReachabilityResult.STATUS_REACHABLE, null, null));
+        mvc.perform(post("/logosdb/recheck_model_requests").with(TestJwt.testUser()))
+           .andExpect(status().isOk());
+
+        // ... so the team's app admins are asked to review the license ...
+        Integer ownerTargets = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id "
+                + "WHERE n.type = 'team_model_license_review' AND n.payload->>'model' = 'acme/unflag-team' "
+                + "AND r.recipient_kind = 'user'", Integer.class);
+        assertThat(ownerTargets).isEqualTo(2);
+        // ... and the admins' gated notice is resolved.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notifications WHERE type = 'gated_model_requested' "
+                + "AND payload->>'model' = 'acme/unflag-team' "
+                + "AND (event_key IS NULL OR event_key NOT LIKE 'webservice:gated-resolved:%')",
+            Integer.class)).isZero();
+    }
+
     private int seedModelWithLicense(String name, String licenseId) {
         jdbc.update("INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date) "
             + "VALUES (?, false, ?, ?, now())",

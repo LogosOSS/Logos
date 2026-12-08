@@ -381,6 +381,11 @@ public class RequestedModelService {
                 // gated-model request notifications for this model for all of
                 // them, not only the voter who just cleared the gate.
                 notificationService.resolveGatedRequests(normalized);
+                // The gate cleared through this vote, so the model is non-gated
+                // now: its requesting team's app admins review the license.
+                if (model.getFirstRequestingTeam() != null) {
+                    publishTeamLicenseReview(normalized, model.getFirstRequestingTeam());
+                }
             }
 
             if (gated && !Boolean.TRUE.equals(previousGated)) {
@@ -551,6 +556,12 @@ public class RequestedModelService {
                 // gated-model request notifications for this model for all of
                 // them, not only the admin whose action cleared the gate.
                 notificationService.resolveGatedRequests(model.getName());
+                // The gate is cleared because the Logos admin's Hugging Face
+                // access took effect, so the model is non-gated now: its
+                // requesting team's app admins review the license.
+                if (model.getFirstRequestingTeam() != null) {
+                    publishTeamLicenseReview(model.getName(), model.getFirstRequestingTeam());
+                }
             }
         }
         return cleared;
