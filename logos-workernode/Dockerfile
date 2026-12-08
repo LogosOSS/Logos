@@ -87,7 +87,7 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # flashinfer-python 0.7.6.post1 (see the release notes of the wheel). Before
 # replacing it with a PyPI release, check that the release contains that
 # change, or an NVFP4 KV cache on SM 12.0 fails at startup again.
-ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72026/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72026-cp38-abi3-manylinux_2_28_x86_64.whl"
+ARG VLLM_PIP_SPEC="vllm[audio]==v0.35.0"
 # FlashInfer's PyPI wheel leaves out most generated kernel sources of its
 # experimental backends to stay under PyPI's size limit (see
 # flashinfer/experimental/KERNEL_SOURCES_EXCLUDED.txt in the wheel), and its
