@@ -25,3 +25,26 @@ export interface PermissionAuditFilters {
   from?: string;
   to?: string;
 }
+
+/** One acceptance of a requested model's license agreement. */
+export interface LicenseApproval {
+  scope: 'global' | 'team';
+  team_id: number | null;
+  team_name: string | null;
+  user_id: number | null;
+  username: string | null;
+  approved_at: string | null;
+}
+
+/** A requested model's license agreement and its acceptances, for the audit log. */
+export interface LicenseAcceptanceRow {
+  requested_model_id: number;
+  model_name: string;
+  is_gated: boolean | null;
+  license_id: string | null;
+  license_text: string | null;
+  use_policy_file: string | null;
+  use_policy_text: string | null;
+  license_fetched_date: string | null;
+  approvals: LicenseApproval[];
+}

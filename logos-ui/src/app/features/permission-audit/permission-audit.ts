@@ -1,12 +1,17 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal, OnInit } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { PermissionAuditService } from '../../core/services/permission-audit.service';
-import { PermissionAuditEntry, PermissionAuditFilters } from '../../shared/models/permission-audit.model';
+import {
+  LicenseAcceptanceRow,
+  PermissionAuditEntry,
+  PermissionAuditFilters,
+} from '../../shared/models/permission-audit.model';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
+import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 
 const ID_FIELDS = ['team_id', 'api_key_id', 'model_id', 'provider_id'] as const;
 type IdField = typeof ID_FIELDS[number];
@@ -15,12 +20,12 @@ const emptyDraft = (): Draft => ({ team_id: '', api_key_id: '', model_id: '', pr
 
 @Component({
   selector: 'app-permission-audit',
-  imports: [DatePipe, FormsModule, DataTableComponent, ErrorMessageComponent],
+  imports: [DatePipe, FormsModule, DataTableComponent, ErrorMessageComponent, ModalFormComponent],
   templateUrl: './permission-audit.html',
   styleUrl: './permission-audit.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class PermissionAudit {
+export class PermissionAudit implements OnInit {
   private readonly service = inject(PermissionAuditService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -46,6 +51,11 @@ export class PermissionAudit {
   readonly hasMore = signal(false);
   draft = emptyDraft();
 
+  readonly licenses = signal<LicenseAcceptanceRow[]>([]);
+  readonly licensesLoading = signal(true);
+  readonly licensesError = signal('');
+  readonly licenseTarget = signal<LicenseAcceptanceRow | null>(null);
+
   constructor() {
     this.destroyRef.onDestroy(() => this.requestVersion++);
     this.route.queryParamMap.pipe(takeUntilDestroyed()).subscribe(params => {
@@ -57,6 +67,31 @@ export class PermissionAudit {
       }
       void this.applyFilters(false);
     });
+  }
+
+  ngOnInit(): void {
+    void this.loadLicenses();
+  }
+
+  /** Load the license acceptances for the license section; a failure is not fatal. */
+  async loadLicenses(): Promise<void> {
+    this.licensesLoading.set(true);
+    this.licensesError.set('');
+    try {
+      this.licenses.set(await this.service.listLicenses());
+    } catch {
+      this.licensesError.set('Could not load license acceptances.');
+    } finally {
+      this.licensesLoading.set(false);
+    }
+  }
+
+  openLicense(row: LicenseAcceptanceRow): void {
+    this.licenseTarget.set(row);
+  }
+
+  closeLicense(): void {
+    this.licenseTarget.set(null);
   }
 
   async applyFilters(updateUrl = true): Promise<void> {

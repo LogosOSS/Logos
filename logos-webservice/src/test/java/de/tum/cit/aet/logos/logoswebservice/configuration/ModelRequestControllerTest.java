@@ -29,6 +29,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -1451,6 +1452,30 @@ class ModelRequestControllerTest {
         Integer readOwners = jdbc.queryForObject(
             "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, teamReviewId);
         assertThat(readOwners).isEqualTo(2);
+    }
+
+    @Test
+    void auditLogLicenses_listsTheAcceptancesWithTextAndScope() throws Exception {
+        int id = seedTeamModelWithLicense("acme/licensed", "apache-2.0", 2001);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now()), (?, 2001, 1002, now())", id, id);
+
+        mvc.perform(get("/admin/audit-log/licenses").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[0].model_name").value("acme/licensed"))
+           .andExpect(jsonPath("$[0].license_id").value("apache-2.0"))
+           .andExpect(jsonPath("$[0].approvals.length()").value(2))
+           // The global acceptance is listed first, then the team's.
+           .andExpect(jsonPath("$[0].approvals[0].scope").value("global"))
+           .andExpect(jsonPath("$[0].approvals[0].username").isNotEmpty())
+           .andExpect(jsonPath("$[0].approvals[1].scope").value("team"))
+           .andExpect(jsonPath("$[0].approvals[1].team_id").value(2001));
+    }
+
+    @Test
+    void auditLogLicenses_isRefusedForANonLogosAdmin() throws Exception {
+        mvc.perform(get("/admin/audit-log/licenses").with(TestJwt.adminUser()))
+           .andExpect(status().isForbidden());
     }
 
     private int seedModelWithLicense(String name, String licenseId) {
