@@ -339,12 +339,10 @@ Use repeated measurements and a separate evaluation dataset before drawing perfo
 
 Version 4 adds 2 SQLite tasks and checks the answers against 6 test cases after the timed replay.
 The cases check cursor pagination and the order of resumed upload parts on isolated test data.
-On the Dev deployment workflow, select **save-quality-workload** to register version 4 in the dataset picker.
 To register it inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --save-quality-workload`.
 In **Edit schedule**, select the version 4 snapshot and choose **Apply dataset** to start its comparison series.
 
-To upgrade the Qwen pilot on **Hochbruegge VM2**, select **upgrade-quality-workload** in the Dev deployment workflow.
-For the same operation inside the Dev orchestrator, run `python -m logos.benchmarks.dev_nightly_pilot --upgrade-quality-workload`.
+To upgrade the Dev Qwen pilot in place, run `python -m logos.benchmarks.dev_nightly_pilot --upgrade-quality-workload` inside the Dev orchestrator.
 The command selects version 4 only when the pilot still uses its exact frozen version 3 dataset.
 It preserves the automatic benchmark switch. The output shows the dataset before and after the check.
 If the schedule is busy, repeat the operation after the current benchmark finishes.
