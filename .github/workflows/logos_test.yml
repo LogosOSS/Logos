@@ -115,6 +115,30 @@ jobs:
           coverage xml -o coverage.xml
         working-directory: logos-workernode
 
+      - name: Test the native GPU worker control plane
+        run: |
+          out="$RUNNER_TEMP/worker-control-coverage"
+          toolchain=golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
+          mkdir -p "$out/counters"
+          docker run --rm -e GOTOOLCHAIN=local -v "$PWD/logos-workernode:/worker:ro" -w /worker/control \
+            -v "$out:/out" "$toolchain" sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
+            '
+          docker build --build-arg WORKER_COVERAGE=true -f e2e/harness/nodesim/Dockerfile -t worker-control:integration .
+          docker buildx build --load --build-context python-worker=docker-image://worker-control:integration \
+            -t worker-control:release-stage -f logos-workernode/Dockerfile logos-workernode
+          python3 benchmarks/gpu_worker/release_smoke.py --image worker-control:release-stage
+          for suite in runtime calibration; do
+            args=()
+            if [ "$suite" = calibration ]; then args+=(--calibration); fi
+            python3 benchmarks/gpu_worker/measure.py --image worker-control:integration "${args[@]}" \
+              --worker-cpus 0 --fixture-cpus 1 --coverage-dir "$out/counters" --output "$out/$suite.json"
+          done
+          docker run --rm -v "$out:/out" "$toolchain" go tool covdata textfmt -i=/out/counters -o=/out/integration.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/worker --directory logos-workernode/control \
+            --out logos-workernode/control/coverage/unit.out "$out/unit.out" "$out/integration.out"
+
       - name: Generate Coverage Report
         run: |
           source .venv/bin/activate
@@ -143,6 +167,7 @@ jobs:
           path: |
             logos-orchestrator/coverage.xml
             logos-workernode/coverage.xml
+            logos-workernode/control/coverage/unit.out
             reports/coverage.xml
             reports/go-dialects.out
           retention-days: 1
@@ -177,11 +202,35 @@ jobs:
           .venv/bin/python -m coverage xml -o coverage.xml
         working-directory: logos-node-manager
 
+      - name: Test the Go node manager
+        run: |
+          mkdir -p "$RUNNER_TEMP/node-manager-coverage" logos-node-manager/go/coverage
+          docker run --rm --network none -e GOTOOLCHAIN=local \
+            -v "$PWD/logos-node-manager/go:/src:ro" -w /src -v "$RUNNER_TEMP/node-manager-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/node-manager.out ./...
+            '
+
+      - name: Exercise GPU worker and node manager replacements and rollbacks
+        env:
+          SMOKE_GO_COVERAGE: ${{ runner.temp }}/node-manager-coverage/smoke
+        run: |
+          bash logos-node-manager/tests/smoke/run-smoke.sh
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$RUNNER_TEMP/node-manager-coverage:/coverage" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
+            go tool covdata textfmt -i=/coverage/smoke -o=/coverage/smoke.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/node-manager \
+            --directory logos-node-manager/go --out logos-node-manager/go/coverage/unit.out \
+            "$RUNNER_TEMP/node-manager-coverage/node-manager.out" "$RUNNER_TEMP/node-manager-coverage/smoke.out"
+
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: node-manager-coverage
-          path: logos-node-manager/coverage.xml
+          path: |
+            logos-node-manager/coverage.xml
+            logos-node-manager/go/coverage/unit.out
           retention-days: 1
 
   test-agent:
@@ -228,11 +277,88 @@ jobs:
           .venv/bin/python -m coverage xml -o coverage.xml
         working-directory: logos-agent
 
+      - name: Check worker model relays and collect Go coverage
+        run: |
+          mkdir -p "$RUNNER_TEMP/model-relay-coverage" logos-agent/model-relay/coverage
+          docker run --rm --network none -e GOTOOLCHAIN=local \
+            -v "$PWD/logos-agent/model-relay:/src:ro" -w /src -v "$RUNNER_TEMP/model-relay-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/model-relay.out ./...
+            '
+          sed 's|^logos\.local/agent-model-relay/|logos-agent/model-relay/|' "$RUNNER_TEMP/model-relay-coverage/model-relay.out" \
+            > logos-agent/model-relay/coverage/unit.out
+
+      - name: Verify native agent worker and workspace contracts
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-worker-coverage/runtime" logos-agent/worker/coverage
+          chmod 0777 "$RUNNER_TEMP/agent-worker-coverage/runtime"
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$PWD/logos-agent:/agent:ro" -w /agent/worker \
+            -v /var/lib/logos-agent/verification-scratch -e LOGOS_TEST_MOUNTED_VERIFIER=1 \
+            -v "$RUNNER_TEMP/agent-worker-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
+              CGO_ENABLED=0 go build -cover -covermode=atomic -mod=readonly -trimpath -o /out/workspace ./cmd/workspace
+              CGO_ENABLED=0 go build -cover -covermode=atomic -coverpkg=./cmd/worker -mod=readonly -trimpath -o /out/worker ./cmd/worker
+            '
+          workspace_fixture() {
+            docker run --rm --network none --add-host api.github.com:127.0.0.1 --read-only --cap-drop=ALL \
+            --security-opt no-new-privileges --user 10001:10001 --memory 512m --tmpfs /tmp:exec,mode=1777 \
+            --tmpfs /opt/logos-workspace-tools/node_modules/.bin:exec,mode=1777 \
+            --tmpfs /run/logos-agent-worker:mode=1777 --tmpfs /workspace:mode=1777 --tmpfs /logos:mode=1777 -v "$PWD/benchmarks/agent_worker:/bench:ro" \
+            -e GOCOVERDIR=/cov -v "$RUNNER_TEMP/agent-worker-coverage/runtime:/cov" \
+            -v "$RUNNER_TEMP/agent-worker-coverage/worker:/worker-go:ro" -v "$RUNNER_TEMP/agent-worker-coverage/workspace:/workspace-go:ro" --entrypoint python3 \
+            mcr.microsoft.com/playwright:v1.65.0-noble@sha256:6e3fb709361521eb27161606e6da6d2674e5e89fa16516cb37d6fdd91372273d \
+            "$@"
+          }
+          workspace_fixture /bench/workspace_contracts.py /workspace-go
+          workspace_fixture /bench/workspace_replay.py --command /workspace-go --rounds 1 --label go
+          workspace_fixture /bench/release_recovery.py /worker-go /workspace-go
+          docker run --rm --network none --read-only --cap-drop=ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:mode=1777 --tmpfs /run/logos-agent-worker:mode=1777 \
+            -v "$PWD/benchmarks/agent_worker:/bench:ro" -e GOCOVERDIR=/cov \
+            -v "$RUNNER_TEMP/agent-worker-coverage/runtime:/cov" -v "$RUNNER_TEMP/agent-worker-coverage/worker:/worker:ro" \
+            --entrypoint python3 mcr.microsoft.com/playwright:v1.65.0-noble@sha256:6e3fb709361521eb27161606e6da6d2674e5e89fa16516cb37d6fdd91372273d \
+            /bench/worker_replay.py --command /worker --batches 2 --label go
+          docker run --rm --network none -e GOTOOLCHAIN=local -v "$RUNNER_TEMP/agent-worker-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 \
+            go tool covdata textfmt -i=/out/runtime -o=/out/contracts.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/agent-worker --directory logos-agent/worker \
+            --out logos-agent/worker/coverage/unit.out "$RUNNER_TEMP/agent-worker-coverage/unit.out" "$RUNNER_TEMP/agent-worker-coverage/contracts.out"
+
+      - name: Check the aggregate agent image's default Core process
+        run: |
+          docker build -f logos-agent/Dockerfile -t logos-agent-default:test .
+          sh benchmarks/agent_worker_api/default_image.sh logos-agent-default:test
+
+      - name: Verify native Agent Core HTTP, authorization and database contracts
+        env:
+          LOGOS_AGENT_TEST_DSN: postgres://postgres:test-password@localhost:5432/security_tests?sslmode=disable
+        run: |
+          mkdir -p "$RUNNER_TEMP/agent-api-coverage"
+          logos-agent/.venv/bin/python benchmarks/agent_worker_api/capacity_parity.py \
+            --write-reference "$RUNNER_TEMP/agent-api-coverage/capacity.jsonl"
+          logos-agent/.venv/bin/python benchmarks/agent_worker_api/route_coverage.py --write-reference "$RUNNER_TEMP/agent-api-coverage/routes.json"
+          python3 benchmarks/agent_security/replay.py --write-schema "$RUNNER_TEMP/agent-api-coverage/security.sql"
+          docker run --rm --network host -e GOTOOLCHAIN=local -e LOGOS_AGENT_ROUTING_CONTRACT=/out/routes.json -e LOGOS_AGENT_SECURITY_SCHEMA=/out/security.sql -e LOGOS_AGENT_TEST_DSN -e LOGOS_AGENT_CAPACITY_REFERENCE=/out/capacity.jsonl \
+            -v "$PWD/logos-agent/go:/src:ro" -w /src -v "$RUNNER_TEMP/agent-api-coverage:/out" \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/out/unit.out ./...
+            '
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/agent --directory logos-agent/go \
+            --out logos-agent/go/coverage/unit.out "$RUNNER_TEMP/agent-api-coverage/unit.out"
+
       - name: Upload coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-coverage
-          path: logos-agent/coverage.xml
+          path: |
+            logos-agent/coverage.xml
+            logos-agent/model-relay/coverage/unit.out
+            logos-agent/worker/coverage/unit.out
+            logos-agent/go/coverage/unit.out
           retention-days: 1
 
   test-webservice:
@@ -307,6 +433,8 @@ jobs:
             -f benchmarks/gateway_concurrency/seed.sql -f benchmarks/gateway_concurrency/seed_budget.sql
           psql -X -v ON_ERROR_STOP=1 postgresql://postgres@127.0.0.1:15432/postgres \
             -c 'CREATE DATABASE logos_gateway_contract_test TEMPLATE logos_gateway_test'
+          psql -X -v ON_ERROR_STOP=1 postgresql://postgres@127.0.0.1:15432/postgres \
+            -c 'CREATE DATABASE logos_orchestrator_test TEMPLATE logos_gateway_test'
           psql "$LOGOS_GATEWAY_CONTRACT_DSN" -X -v ON_ERROR_STOP=1 \
             -f benchmarks/gateway_replay/fixture.sql -f benchmarks/gateway_replay/contract_fixture.sql
 
@@ -328,9 +456,24 @@ jobs:
             -v "$RUNNER_TEMP/gateway-coverage:/coverage" \
             golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
               go vet -mod=readonly ./...
-              go test -mod=readonly -race -count=1 -coverprofile=/coverage/unit.out ./...
+              go test -mod=readonly -race -count=1 -coverpkg=./... -coverprofile=/coverage/unit.out ./...
               CGO_ENABLED=0 go build -mod=readonly -cover -covermode=atomic -o /coverage/gateway .
             '
+
+      - name: Test native orchestrator worker sessions and Python ranking fixtures
+        env:
+          LOGOS_ORCHESTRATOR_TEST_DSN: postgresql://postgres@127.0.0.1:15432/logos_orchestrator_test?sslmode=disable
+        run: |
+          docker run --rm --network host -e LOGOS_ORCHESTRATOR_TEST_DSN -e GOTOOLCHAIN=local -e LOGOS_ANSWER_ENCODER_DIR=/model \
+            -v "$RUNNER_TEMP/gateway-encoder/model:/model:ro" -v "$PWD:/repo:ro" \
+            -v "$RUNNER_TEMP/gateway-coverage:/coverage" -w /repo/logos-orchestrator/go \
+            golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 sh -ec '
+              go vet -mod=readonly ./...
+              go test -mod=readonly -race -count=1 -coverprofile=/coverage/orchestrator.out ./...
+            '
+
+      - name: Test the native CPU encoder with the pinned FP32 graph
+        run: docker build -f benchmarks/orchestrator_classifier/Dockerfile .
 
       - name: Verify gateway process, upstream HTTP and persisted billing contracts
         run: |
@@ -426,6 +569,8 @@ jobs:
         run: |
           python3 benchmarks/gateway_replay/merge_go_coverage.py --out logos-gateway/coverage/gateway.coverage \
             logos-gateway/coverage/unit.out logos-gateway/coverage/http.out reports/go-dialects.out
+          python3 benchmarks/gateway_replay/merge_go_coverage.py --module logos.local/orchestrator --directory logos-orchestrator/go \
+            --out logos-orchestrator/go/coverage/unit.out logos-gateway/coverage/orchestrator.out
 
       - name: Download web service build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

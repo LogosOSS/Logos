@@ -58,6 +58,14 @@ def test_an_output_that_would_overflow_the_context_is_capped():
     assert request["output_tokens"] == request["body"]["max_tokens"] == served_context(request["model"]) - 285
 
 
+def test_burst_bounds_a_long_sample_without_changing_the_prompt():
+    profile = load_timing_profile()
+    request = build_schedule("burst", 25, 47404519186, 0.3, profile)[16]
+    assert request["model"] == "microsoft/Phi-4-reasoning"
+    assert request["prompt_tokens"] == len(request["body"]["messages"][0]["content"].split()) == 295
+    assert request["output_tokens"] == request["body"]["max_tokens"] == 32473
+
+
 def test_failed_requests_do_not_become_success_latency_samples():
     results = [
         dict(ok=True, ttft_s=2, ttlt_s=5, time_to_outcome_s=6, arrival_lag_s=0),

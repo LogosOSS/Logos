@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"logos.local/worker/device"
+	"logos.local/worker/lane"
+	"logos.local/worker/settings"
+)
+
+func TestVLLMChild(t *testing.T) {
+	sep := slices.Index(os.Args, "--")
+	if os.Getenv("LOGOS_ENGINE_TEST_CHILD") != "yes" || sep < 0 {
+		return
+	}
+	args := os.Args[sep+1:]
+	if slices.Contains(args, "fail-model") {
+		os.Exit(1)
+	}
+	pos := slices.Index(args, "--port")
+	if pos < 0 {
+		os.Exit(2)
+	}
+	var sleeping atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("/is_sleeping", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"is_sleeping":%t}`, sleeping.Load()) })
+	mux.HandleFunc("/sleep", func(w http.ResponseWriter, r *http.Request) { sleeping.Store(true) })
+	mux.HandleFunc("/wake_up", func(w http.ResponseWriter, r *http.Request) { sleeping.Store(false) })
+	mux.HandleFunc("/reset_mm_cache", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "vllm:num_requests_waiting 3") })
+	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[{"id":"loaded-model"}]}`) })
+	_ = http.ListenAndServe("127.0.0.1:"+args[pos+1], mux)
+	os.Exit(2)
+}
+func newTestLaneEngine(t *testing.T) (*laneEngine, lane.Config) {
+	t.Helper()
+	c := settings.Defaults()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	c.Worker.PortStart, c.Worker.PortEnd = port, port
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "vllm")
+	if err = os.WriteFile(bin, []byte("#!/bin/sh\nexec \"$WORKER_ENGINE_TEST_BINARY\" -test.run=^TestVLLMChild$ -- \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, prog := range []string{"nvidia-smi", "nvcc", "cc"} {
+		if err := os.WriteFile(filepath.Join(dir, prog), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("WORKER_ENGINE_TEST_BINARY", os.Args[0])
+	t.Setenv("LOGOS_ENGINE_TEST_CHILD", "yes")
+	config, err := lane.Decode(map[string]any{"lane_id": "lane", "model": "loaded-model", "vllm_config": map[string]any{"vllm_binary": bin, "enable_sleep_mode": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newLaneEngine(c)
+	e.gpu = device.NewNvidiaAt(filepath.Join(dir, "nvidia-smi"))
+	t.Cleanup(e.Close)
+	return e, config
+}
+func TestLiveLaneDrainsTelemetryAndFailureRollback(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := e.add(ctx, c, false); err != nil {
+		t.Fatal(err)
+	}
+	id := c.LaneID()
+	if _, err := e.Acquire(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { _, err := e.sleepWake(ctx, id, false, nil); result <- err }()
+	for {
+		e.mu.Lock()
+		trans := e.lanes[id].transition
+		changed := e.changed
+		e.mu.Unlock()
+		if trans == "draining" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-changed:
+		}
+	}
+	if _, err := e.Acquire(ctx, id); err == nil {
+		t.Fatal("accepted a request while draining")
+	}
+	e.Release(id)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Acquire(ctx, id); err == nil {
+		t.Fatal("accepted a request while sleeping")
+	}
+	if _, err := e.sleepWake(ctx, id, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.Command(ctx, "get_lanes", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := resp.(map[string]any)["lanes"].([]map[string]any)[0]
+	if state["loaded_models"].([]map[string]any)[0]["name"] != "loaded-model" || state["backend_metrics"].(map[string]any)["queue_waiting"] != 3.0 {
+		t.Fatal(state)
+	}
+	if _, err := e.reconfigure(ctx, id, map[string]any{"updates": map[string]any{"model": "fail-model"}}); err == nil {
+		t.Fatal("expected start failure")
+	}
+	if _, err = e.Acquire(ctx, id); err != nil {
+		t.Fatalf("old model missing after failed restart: %v", err)
+	}
+	e.Release(id)
+	if err := e.remove(ctx, id, "wrong-model"); err == nil {
+		t.Fatal("removed a mismatched model")
+	}
+	if err := e.remove(ctx, id, "loaded-model"); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(e.cfg.Worker.PortStart))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+}
+
+func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if _, err := e.add(ctx, c, false); err != nil {
+		t.Fatal(err)
+	}
+	id := c.LaneID()
+	old, err := e.Acquire(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	prior := e.lanes[id]
+	e.mu.Unlock()
+	if err := prior.process.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-prior.done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	e.recoverLanes(ctx, time.Now())
+	current, err := e.Acquire(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.release()
+	_, _, counts, _ := e.BridgeStatus()
+	if counts[id] != 1 {
+		t.Fatalf("old request modified replacement count: %v", counts)
+	}
+	current.release()
+	if e.lanes[id] == prior {
+		t.Fatal("crashed handle retained")
+	}
+}

@@ -567,10 +567,12 @@ services:
   # The worker requires trusted HTTPS in Dev. Terminate TLS in front of :18081.
   logos-agent:
     build:
-      context: .
-      dockerfile: logos-agent/Dockerfile
+      context: ./logos-agent/go
     profiles: [agent]
     security_opt: [no-new-privileges:true]
+    # Historical artifacts and enrolled worker keys keep their original owners.
+    user: "0:0"
+    read_only: true
     cap_drop: [ALL]
     cap_add: [DAC_OVERRIDE]
     restart: unless-stopped

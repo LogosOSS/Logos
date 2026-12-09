@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"logos.local/gateway/modelnames"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -96,15 +96,10 @@ func (g *Gateway) deployments(ctx context.Context, k int, requested string) ([]d
 	return resolved(all, requested), nil
 }
 
-var plannerReplacer = strings.NewReplacer("/", "_", ":", "_", " ", "_")
-
-func planner(s string) string { return strings.ToLower(plannerReplacer.Replace(strings.TrimSpace(s))) }
+func (d deployment) ModelNames() (string, []string) { return d.name, d.aliases }
 
 func resolved(all []deployment, requested string) []deployment {
-	matches, ambiguous := resolveExact(all, requested)
-	if !ambiguous && len(matches) == 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(requested)), "claude-") {
-		matches, _ = resolveExact(all, strings.TrimSpace(requested)[len("claude-"):])
-	}
+	matches := modelnames.Resolve(all, requested)
 	typed := strings.TrimSpace(requested)
 	for i := range matches {
 		if !strings.EqualFold(typed, matches[i].name) {
@@ -112,69 +107,6 @@ func resolved(all []deployment, requested string) []deployment {
 		}
 	}
 	return matches
-}
-
-func resolveExact(all []deployment, requested string) ([]deployment, bool) {
-	name := strings.ToLower(strings.TrimSpace(requested))
-	if name == "" {
-		return nil, false
-	}
-	known := map[string]bool{}
-	if strings.HasPrefix(name, "planner-") {
-		for _, d := range all {
-			known[strings.ToLower(d.name)] = true
-			known[planner(d.name)] = true
-			for _, alias := range d.aliases {
-				known[strings.ToLower(strings.TrimSpace(alias))] = true
-				known[planner(alias)] = true
-			}
-		}
-	}
-	best := 5
-	chosen := ""
-	ambiguous := false
-	for _, d := range all {
-		rank := 5
-		canonical := strings.ToLower(d.name)
-		if canonical == name {
-			rank = 0
-		} else {
-			for _, alias := range d.aliases {
-				if strings.ToLower(strings.TrimSpace(alias)) == name {
-					rank = 1
-					break
-				}
-			}
-			sanitized := planner(canonical)
-			if rank > 1 && (name == sanitized || name == "planner-"+sanitized) {
-				rank = 2
-			}
-			if rank > 2 {
-				if suffix, ok := strings.CutPrefix(name, "planner-"+sanitized+"-"); ok && !known[sanitized+"-"+suffix] {
-					if n, err := strconv.ParseUint(suffix, 10, 31); err == nil && n >= 2 {
-						rank = 3
-					}
-				}
-			}
-		}
-		if rank < best {
-			best = rank
-			chosen = d.name
-			ambiguous = false
-		} else if rank == best && rank < 5 && chosen != d.name {
-			ambiguous = true
-		}
-	}
-	if ambiguous || best == 5 {
-		return nil, ambiguous
-	}
-	var matches []deployment
-	for _, d := range all {
-		if d.name == chosen {
-			matches = append(matches, d)
-		}
-	}
-	return matches, false
 }
 
 func (d deployment) direct() bool {

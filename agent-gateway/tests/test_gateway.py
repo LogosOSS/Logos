@@ -343,11 +343,12 @@ def test_public_ingress_cannot_stamp_agent_mode_or_secret(gateway):
     assert authorizations(upstream) == []
 
 
-def rendered_compose(path, *profiles):
+def rendered_compose(path, *profiles, image_env=None):
     env = {key: os.environ[key] for key in ("PATH", "HOME", "DOCKER_HOST") if key in os.environ}
     env.update({key: "synthetic-test" for key in re.findall(r"\$\{([A-Z0-9_]+):\?", path.read_text())})
     for key in ("LOGOS_AGENT_IMAGE_SHA256", "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256"):
         env[key] = "1" * 64
+    env.update(image_env or {})
     command = ["docker", "compose", "--env-file", "/dev/null", "-f", str(path)]
     for profile in profiles:
         command.extend(["--profile", profile])
@@ -373,14 +374,29 @@ def test_agent_control_plane_has_no_local_execution_mounts(filename):
     assert "logos-agent-egress-proxy" not in services
 
 
-def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose():
+@pytest.mark.parametrize("standalone", [True, False])
+def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose(standalone):
     root = Path(__file__).resolve().parents[2]
-    fixture = rendered_compose(root / "logos-agent/compose.worker.yaml")
+    relay_image = "ghcr.io/logososs/logos-agent-model-relay@sha256:" + "2" * 64
+    image_env = {"LOGOS_AGENT_MODEL_RELAY_IMAGE": relay_image} if standalone else {}
+    fixture = rendered_compose(root / "logos-agent/compose.worker.yaml", image_env=image_env)
     services = fixture["services"]
     assert fixture["networks"]["agent"]["internal"]
     assert fixture["networks"]["agent-remote"]["internal"]
     assert set(services["logos-agent-gateway"]["networks"]) == {"control", "agent"}
     assert set(services["logos-agent-remote-gateway"]["networks"]) == {"control", "agent-remote"}
+    for service, mode in (
+        ("logos-agent-gateway", "local"),
+        ("logos-agent-remote-gateway", "cloud"),
+    ):
+        assert services[service]["image"] == (relay_image if standalone else services["agent-worker"]["image"])
+        assert services[service]["entrypoint"] == ["/usr/local/bin/logos-model-relay"]
+        assert services[service]["command"] == [mode]
+        assert services[service]["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "healthcheck"]
+    egress = services["logos-agent-egress-proxy"]
+    assert egress["image"] == services["agent-worker"]["image"]
+    assert egress["command"] == ["python", "-m", "app.egress_proxy", "--worker"]
+    assert egress["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "egress-healthcheck"]
     assert set(services["agent-worker"]["networks"]) == {"control"}
     proxy = services["logos-agent-egress-proxy"]
     assert set(proxy["networks"]) == {"proxy-egress", "agent", "agent-remote"}

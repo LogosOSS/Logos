@@ -161,7 +161,8 @@ Without a saved request workload, every configuration uses GSM8K `main/test`, th
 Quantization, context length and model weights are not search parameters.
 The fixed output cap is not itself an optimization parameter.
 
-Logos stores completed GuideLLM reports in `model_provider_benchmarks` and shows them in the performance comparison.
+Logos uses GuideLLM for public Hugging Face datasets.
+Logos stores completed measurements in `model_provider_benchmarks` and shows them in the performance comparison.
 Internal benchmark requests use the `log_entry` logging path.
 The status endpoint shows the baseline in the plan because the scheduler selects later configurations during the round.
 The round report records each tested configuration, selection source, outcome, retries, and benchmark ID.
@@ -192,7 +193,7 @@ Unsupported inference controls and non-text content cause rejection.
 The feature rejects missing, failed, non-FULL or mixed-model source requests.
 Benchmark requests cannot become source data.
 
-GuideLLM measures every configuration on the complete snapshot with 4 concurrent requests.
+The Go orchestrator measures every configuration on the complete snapshot with 4 concurrent requests.
 Each request retains its temperature, tools and output limits.
 If the source omits an output limit, then Logos adds no output limit.
 A response can end at its saved output limit if the stream completes and the output token count equals that limit.
@@ -200,11 +201,11 @@ Worker context limits still apply. An incomplete stream or an unexpected cutoff 
 Failure details show successful, errored and incomplete request counts.
 Known response failures also show the source request ID and a fixed error description.
 HTTP failures show the status code. Provider error text, request content and credentials remain excluded.
-GuideLLM measures throughput, request latency, TTFT and TPOT.
+The orchestrator measures throughput, request latency, time to first token and time per output token.
 The result distributions include the maximum observation, shown as p100.
 The saved results also contain token counts and completion reasons.
+A saved result identifies the replay engine as `logos-frozen-replay-v1` and excludes response text.
 A change of measurement engine starts a new optimization reference.
-They do not contain response text.
 
 ## Deployment-Specific Request Sources
 

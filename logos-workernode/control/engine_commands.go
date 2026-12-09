@@ -1,0 +1,325 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"logos.local/worker/lane"
+	"maps"
+	"math/bits"
+	"slices"
+	"strings"
+	"time"
+)
+
+func shareGPU(selector string, required []int) bool {
+	if selector == "none" || len(required) == 0 {
+		return false
+	}
+	if selector == "" || selector == "all" {
+		return true
+	}
+	for _, idx := range lane.Indices(selector, nil) {
+		if slices.Contains(required, idx) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *laneEngine) acquireCalibrationSlice(ctx context.Context, required []int) ([]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	if e.rebootRequested || e.reserved != nil || len(e.nightly) > 0 {
+		e.mu.Unlock()
+		return nil, errors.New("GPUs are already reserved")
+	}
+	snap := e.gpu.Snapshot()
+	var all []int
+	for _, d := range snap.Devices {
+		if d.Health != "faulted" {
+			all = append(all, d.Extra.Index)
+		}
+	}
+	slices.Sort(all)
+	selected := lane.Indices(e.cfg.Worker.GPUs, all)
+	if len(selected) == 0 || len(snap.Devices) == 0 || !snap.TelemetryAvailable {
+		e.mu.Unlock()
+		return nil, errors.New("GPU inventory unavailable for calibration")
+	}
+	for _, i := range required {
+		if !slices.Contains(selected, i) {
+			e.mu.Unlock()
+			return nil, fmt.Errorf("calibration GPU %d not available", i)
+		}
+	}
+	var busy []int
+	for _, l := range e.lanes {
+		if l.transition != "" || l.state == "starting" {
+			e.mu.Unlock()
+			return nil, errors.New("a lane operation still holds GPUs")
+		}
+		for _, i := range selected {
+			if shareGPU(l.config.GPUs, []int{i}) {
+				busy = append(busy, i)
+			}
+		}
+	}
+	var preferred []int
+	for _, i := range selected {
+		if !slices.Contains(busy, i) {
+			preferred = append(preferred, i)
+		}
+	}
+	size := 1 << (bits.Len(uint(len(selected))) - 1)
+	if len(preferred) < size {
+		preferred = selected
+	}
+	subset := slices.Clone(required)
+	for _, i := range preferred {
+		if len(subset) >= size {
+			break
+		}
+		if !slices.Contains(subset, i) {
+			subset = append(subset, i)
+		}
+	}
+	slices.Sort(subset)
+	e.reserved = slices.Clone(subset)
+	var affected []*managedLane
+	for _, l := range e.lanes {
+		if shareGPU(l.config.GPUs, subset) {
+			l.transition = "stopping"
+			affected = append(affected, l)
+		}
+	}
+	e.changedLocked()
+	e.mu.Unlock()
+	for _, l := range affected {
+		err := e.waitIdle(ctx, l, 2*time.Minute)
+		if err == nil {
+			err = e.stop(l)
+		}
+		if err != nil {
+			e.mu.Lock()
+			for _, pending := range affected {
+				if e.lanes[pending.config.LaneID()] == pending {
+					pending.transition = ""
+				}
+			}
+			e.reserved = nil
+			e.changedLocked()
+			e.mu.Unlock()
+			return nil, err
+		}
+		e.mu.Lock()
+		e.addEventLocked(l, "removed", "released GPUs for calibration")
+		e.removeLocked(l)
+		e.mu.Unlock()
+	}
+	return subset, nil
+}
+func (e *laneEngine) releaseCalibrationSlice() {
+	e.mu.Lock()
+	e.reserved = nil
+	e.changedLocked()
+	e.mu.Unlock()
+}
+
+func needsRestart(a, b lane.Config) bool {
+	av, bv := a.Engine, b.Engine
+	return a.Model != b.Model || a.GPUs != b.GPUs || av.TP != bv.TP || av.MaxLen != bv.MaxLen || av.MaxSeqs != bv.MaxSeqs || av.Dtype != bv.Dtype || av.Quant != bv.Quant || av.KVType != bv.KVType || av.Eager != bv.Eager || av.Attention != bv.Attention || av.NoReduce != bv.NoReduce || av.Offload != bv.Offload || av.AutoTools != bv.AutoTools || av.ToolParser != bv.ToolParser || av.ReasoningParser != bv.ReasoningParser || !slices.Equal(av.Args, bv.Args)
+}
+
+func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[string]any, error) {
+	next := map[string]lane.Config{}
+	for _, c := range desired {
+		if _, dup := next[c.LaneID()]; dup {
+			return nil, fmt.Errorf("duplicate lane id %q", c.LaneID())
+		}
+		next[c.LaneID()] = c
+	}
+	e.mu.Lock()
+	if e.reserved != nil || len(e.nightly) > 0 {
+		e.mu.Unlock()
+		return nil, errors.New("a GPU reservation blocks replacing the lane set")
+	}
+	old := map[string]lane.Config{}
+	for id, l := range e.lanes {
+		old[id] = l.config
+		if l.static {
+			next[id] = l.config
+		}
+	}
+	maxLanes := e.cfg.Worker.MaxLanes
+	e.mu.Unlock()
+	if maxLanes > 0 && len(next) > maxLanes {
+		return nil, fmt.Errorf("MAX_LANES limit reached (%d)", maxLanes)
+	}
+	var removed, added []lane.Config
+	actions := []map[string]string{}
+	errs := []string{}
+	applyOne := func() error {
+		for _, id := range slices.Sorted(maps.Keys(old)) {
+			c, present := next[id]
+			before := old[id]
+			if present && !needsRestart(before, c) {
+				actions = append(actions, map[string]string{"action": "unchanged", "lane_id": id, "model": c.Model, "details": ""})
+				continue
+			}
+			if err := e.remove(ctx, id, before.Model); err != nil {
+				return err
+			}
+			removed = append(removed, before)
+			if !present {
+				actions = append(actions, map[string]string{"action": "removed", "lane_id": id, "model": before.Model, "details": ""})
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(next)) {
+			c := next[id]
+			before, present := old[id]
+			if present && !needsRestart(before, c) {
+				continue
+			}
+			if _, err := e.add(ctx, c, false); err != nil {
+				return err
+			}
+			added = append(added, c)
+			op := "added"
+			if present {
+				op = "restarted"
+			}
+			actions = append(actions, map[string]string{"action": op, "lane_id": id, "model": c.Model, "details": ""})
+		}
+		return nil
+	}
+	err := applyOne()
+	rolled := false
+	if err != nil {
+		errs = append(errs, err.Error())
+		rolled = true
+		for _, c := range added {
+			if err := e.remove(ctx, c.LaneID(), c.Model); err != nil {
+				errs = append(errs, err.Error())
+				rolled = false
+			}
+		}
+		for _, c := range removed {
+			if _, err := e.add(ctx, c, false); err != nil {
+				errs = append(errs, err.Error())
+				rolled = false
+			}
+		}
+	}
+	e.mu.Lock()
+	out := e.lanesLocked()
+	e.mu.Unlock()
+	return map[string]any{"success": err == nil, "actions": actions, "lanes": out, "errors": errs, "rolled_back": rolled}, nil
+}
+
+func (e *laneEngine) Command(ctx context.Context, action string, p map[string]any) (any, error) {
+	if result, handled, err := e.syncCommand(ctx, action, p); handled {
+		return result, err
+	}
+	if cal, ok := any(e).(interface {
+		calibrationCommand(context.Context, string, map[string]any) (any, bool, error)
+	}); ok {
+		if result, handled, err := cal.calibrationCommand(ctx, action, p); handled {
+			return result, err
+		}
+	}
+	e.mu.Lock()
+	calibrating := e.calibrating
+	hasSlice := len(e.reserved) > 0
+	e.mu.Unlock()
+	if calibrating && (action == "apply_lanes" || action == "reconfigure_lane" || !hasSlice && (action == "add_lane" || action == "wake_lane")) {
+		return map[string]any{"ok": false, "calibrating": true, "error": "a calibration session holds the node's GPUs"}, nil
+	}
+	id := strings.TrimSpace(stringField(p, "lane_id"))
+	switch action {
+	case "get_runtime":
+		return e.Runtime(ctx)
+	case "get_lanes":
+		e.refreshLanes(ctx)
+		e.mu.Lock()
+		s := e.lanesLocked()
+		e.mu.Unlock()
+		return map[string]any{"lanes": s}, nil
+	case "get_calibration_status":
+		return map[string]any{"calibrating": calibrating}, nil
+	case "add_lane":
+		nightly, _ := p["nightly_gpu_budget"].(bool)
+		var minimum map[int]float64
+		if v, ok := p["nightly_restore_mib_by_gpu"]; ok {
+			if !nightly {
+				return nil, budgetError("a restore budget requires strict nightly admission")
+			}
+			var err error
+			minimum, err = savedBudget(v)
+			if err != nil {
+				return nil, err
+			}
+		}
+		raw := maps.Clone(p)
+		delete(raw, "nightly_gpu_budget")
+		delete(raw, "nightly_restore_mib_by_gpu")
+		c, err := lane.Decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		if nightly {
+			budget, err := e.observeBudget(ctx, 0, minimum)
+			if err != nil {
+				return nil, err
+			}
+			return e.start(ctx, c, false, budget)
+		}
+		return e.add(ctx, c, false)
+	case "check_nightly_gpu_budget":
+		needed, err := e.existingBudget(ctx, id, nil)
+		return map[string]any{"ok": err == nil, "required_mib_by_gpu": needed}, err
+	case "release_nightly_gpu_budget":
+		e.mu.Lock()
+		delete(e.nightly, id)
+		e.mu.Unlock()
+		return map[string]any{"ok": true}, nil
+	case "delete_lane":
+		expected, _ := p["expected_model"].(string)
+		if _, present := p["expected_model"]; present && expected == "" {
+			return nil, errors.New("expected_model must name the model to remove")
+		}
+		err := e.remove(ctx, id, expected)
+		return map[string]any{"ok": err == nil, "lane_id": id}, err
+	case "sleep_lane", "wake_lane":
+		return e.sleepWake(ctx, id, action == "wake_lane", p)
+	case "reconfigure_lane":
+		if p["nightly_gpu_budget"] == true {
+			p = maps.Clone(p)
+			p["require_idle"] = true
+		}
+		return e.reconfigure(ctx, id, p)
+	case "apply_lanes":
+		raw, err := json.Marshal(p["lanes"])
+		if err != nil {
+			return nil, err
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, err
+		}
+		desired := []lane.Config{}
+		for _, r := range rows {
+			c, err := lane.Decode(r)
+			if err != nil {
+				return nil, err
+			}
+			desired = append(desired, c)
+		}
+		return e.apply(ctx, desired)
+	default:
+		return nil, fmt.Errorf("unsupported bridge command %q", action)
+	}
+}

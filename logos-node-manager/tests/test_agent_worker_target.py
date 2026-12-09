@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -9,7 +10,7 @@ from conftest import FakeEngine, queued
 from test_core_target import FakeProject, container
 from test_docker_ops import FakeRunner, failed, ok
 
-from logos_node_manager.agent_worker_target import WORKER_SERVICES, WORKSPACE, AgentWorkerTarget
+from logos_node_manager.agent_worker_target import MODEL_RELAYS, WORKER_SERVICES, WORKSPACE, AgentWorkerTarget
 from logos_node_manager.compose_source import ComposeSource
 from logos_node_manager.config import AGENT_WORKER, Settings
 from logos_node_manager.deployer import Deployer
@@ -21,11 +22,16 @@ from logos_node_manager.state import Outcome, Phase, StateStore
 REGISTRY = "registry.example:5000/logos"
 RUNNER_DIGEST = "a" * 64
 WORKSPACE_DIGEST = "b" * 64
-IMAGE_ENV = {
+RELAY_DIGEST = "c" * 64
+RELAY_IMAGE = f"{REGISTRY}/logos-agent-model-relay@sha256:{RELAY_DIGEST}"
+WORKER_BUNDLE = Path(__file__).resolve().parents[2] / "logos-agent" / "compose.worker.yaml"
+LEGACY_ENV = {
     "REGISTRY": REGISTRY,
     "LOGOS_AGENT_IMAGE_SHA256": RUNNER_DIGEST,
     "LOGOS_AGENT_WORKSPACE_IMAGE_SHA256": WORKSPACE_DIGEST,
 }
+
+IMAGE_ENV = {**LEGACY_ENV, "LOGOS_AGENT_MODEL_RELAY_IMAGE": RELAY_IMAGE}
 
 
 @pytest.fixture
@@ -85,8 +91,13 @@ def test_agent_self_updates_follow_success_by_default(agent_settings, store):
     assert not updater.enabled()
 
 
-def test_both_images_are_pinned_to_the_build_and_restored_before_compose_on_restart(agent_settings, store):
-    source = ComposeSource(agent_settings, FakeEngine(), store.compose_dir)
+@pytest.mark.parametrize("standalone", [False, True])
+def test_release_images_are_pinned_and_restored_before_compose_on_restart(agent_settings, store, standalone):
+    engine = FakeEngine()
+    if standalone:
+        engine.content = WORKER_BUNDLE.read_text()
+    expected_env = IMAGE_ENV if standalone else LEGACY_ENV
+    source = ComposeSource(agent_settings, engine, store.compose_dir)
     # First pull reports its manifest directly; the second engine reports the selected repository among other aliases.
     runner = FakeRunner(
         ok(f"Digest: sha256:{RUNNER_DIGEST}\n"),
@@ -96,16 +107,19 @@ def test_both_images_are_pinned_to_the_build_and_restored_before_compose_on_rest
                 [f"other/repo@sha256:{RUNNER_DIGEST}", f"{REGISTRY}/logos-agent-workspace@sha256:{WORKSPACE_DIGEST}"]
             )
         ),
+        *([ok(f"Digest: sha256:{RELAY_DIGEST}\n")] if standalone else []),
         ok(),
     )
     docker = AgentWorkerDocker(agent_settings, runner)
     d = Deployer(agent_settings, docker, store, compose=source, target_factory=lambda d: AgentWorkerTarget(d, docker))
     d._prepare(queued(store, "release"))
     saved = store.load("run-1")
-    assert saved.agent_image_env == IMAGE_ENV and saved.compose_settled
+    assert saved.agent_image_env == expected_env and saved.compose_settled
     assert runner.calls[0][0] == ("docker", "pull", f"{REGISTRY}/logos-agent:release")
     assert runner.calls[1][0] == ("docker", "pull", f"{REGISTRY}/logos-agent-workspace:release")
-    assert runner.calls[-1][2] == {"IMAGE_TAG": "release", **IMAGE_ENV}
+    if standalone:
+        assert runner.calls[3][0] == ("docker", "pull", f"{REGISTRY}/logos-agent-model-relay:release")
+    assert runner.calls[-1][2] == {"IMAGE_TAG": "release", **expected_env}
 
     agent_settings.env_file.write_text("REGISTRY=moved.example/other\n")
     resumed_runner = FakeRunner(ok("agent-worker\n"), ok())
@@ -115,7 +129,7 @@ def test_both_images_are_pinned_to_the_build_and_restored_before_compose_on_rest
     d._prepare(saved)
     assert resumed.services() == ["agent-worker"]
     resumed.service_logs(["agent-worker"])
-    assert all(env == IMAGE_ENV and saved.compose_file in argv for argv, _, env in resumed_runner.calls)
+    assert all(env == expected_env and saved.compose_file in argv for argv, _, env in resumed_runner.calls)
 
 
 @pytest.mark.parametrize(
@@ -124,24 +138,45 @@ def test_both_images_are_pinned_to_the_build_and_restored_before_compose_on_rest
 def test_an_unavailable_digest_prevents_deployment(agent_settings, results):
     docker = AgentWorkerDocker(agent_settings, FakeRunner(*results))
     with pytest.raises(DockerError, match="could not"):
-        docker.resolve_images("build")
+        docker.resolve_images("build", WORKER_BUNDLE, {})
 
 
-def healthy_worker():
+def test_missing_relay_manifest_fails_before_applying_the_bundle(agent_settings, store):
+    engine = FakeEngine()
+    engine.content = WORKER_BUNDLE.read_text()
+    source = ComposeSource(agent_settings, engine, store.compose_dir)
+    runner = FakeRunner(failed("manifest unavailable"))
+    docker = AgentWorkerDocker(agent_settings, runner)
+    deployer = Deployer(
+        agent_settings, docker, store, compose=source, target_factory=lambda d: AgentWorkerTarget(d, docker)
+    )
+    record = queued(store, "v2")
+    record.agent_image_env = LEGACY_ENV  # Interrupted after the two shared images were pinned.
+    deployer._prepare(record)
+    assert record.outcome is Outcome.FAILED
+    assert "logos-agent-model-relay:v2" in record.message
+    assert [argv for argv, _, _ in runner.calls] == [("docker", "pull", f"{REGISTRY}/logos-agent-model-relay:v2")]
+
+
+def healthy_worker(relay_image=RELAY_IMAGE):
     runner = f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"
     workspace = f"{REGISTRY}/logos-agent-workspace@sha256:{WORKSPACE_DIGEST}"
     items = [
-        ProjectContainer(name, container(name, health="healthy", image_ref=runner)) for name in sorted(WORKER_SERVICES)
+        ProjectContainer(
+            name, container(name, health="healthy", image_ref=relay_image if name in MODEL_RELAYS else runner)
+        )
+        for name in sorted(WORKER_SERVICES)
     ]
     items.append(ProjectContainer(WORKSPACE, container("init", image_ref=workspace, running=False, status="exited")))
     return items
 
 
-def test_heartbeat_and_recovery_may_take_longer_than_the_initial_health_retries(agent_settings, clock):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_heartbeat_and_recovery_may_take_longer_than_the_initial_health_retries(agent_settings, clock, standalone):
     project = FakeProject()
     project.containers = []
     project.service_names = sorted(WORKER_SERVICES | {WORKSPACE})
-    healthy = healthy_worker()
+    healthy = healthy_worker(RELAY_IMAGE if standalone else f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}")
     warming = [
         (
             ProjectContainer(c.service, replace(c.info, health="unhealthy", restart_count=1))
@@ -161,7 +196,7 @@ def test_heartbeat_and_recovery_may_take_longer_than_the_initial_health_retries(
         sleep=clock.sleep,
     )
     record = queued(store, "release")
-    record.agent_image_env = IMAGE_ENV
+    record.agent_image_env = IMAGE_ENV if standalone else LEGACY_ENV
     assert d.process(record).outcome is Outcome.SUCCEEDED
     assert any("agent-worker" in event["note"] and "waiting" in event["note"] for event in record.events)
     assert [call[0] for call in project.calls] == ["pull_project", "missing_bind_sources", "up_project"]
@@ -190,6 +225,8 @@ def test_a_partial_start_is_retried_with_the_requested_build(agent_settings, clo
     [
         ("agent-worker", {"image_ref": "old:runner"}),
         ("logos-agent-gateway", {"health": None}),
+        ("logos-agent-egress-proxy", {"image_ref": RELAY_IMAGE}),
+        ("logos-agent-remote-gateway", {"image_ref": f"{REGISTRY}/logos-agent@sha256:{RUNNER_DIGEST}"}),
         (WORKSPACE, {"exit_code": 2}),
         (WORKSPACE, {"status": "running", "running": True}),
         (WORKSPACE, {"image_ref": "old:workspace"}),

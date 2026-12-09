@@ -3,26 +3,18 @@
 # line talks to the engine of the host through the mounted socket and is compatible with older engines.
 FROM docker:29.10.1-cli AS docker-cli
 
-FROM python:3.13-slim
+FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+WORKDIR /src
+COPY logos-node-manager/go/go.mod logos-node-manager/go/*.go ./
+ARG SMOKE_COVERAGE=false
+RUN if [ "$SMOKE_COVERAGE" = true ]; then set -- -cover -covermode=atomic; else set --; fi \
+    && CGO_ENABLED=0 go build -mod=readonly -trimpath "$@" -o /node-manager .
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPATH=/app
-
+FROM alpine:3.24.0@sha256:a2d49ea686c2adfe3c992e47dc3b5e7fa6e6b5055609400dc2acaeb241c829f4
 COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
-
-WORKDIR /app
-
-# The build context is the root of the repository, because the image also carries the compose files of the commit (see
-# below). The .dockerignore of the root lets through exactly what is copied here.
-# The package has no runtime dependencies, so nothing is installed: it runs from
-# the source tree on PYTHONPATH (building a wheel would resolve the build
-# backend's own dependencies at build time). The `node-manager` command that
-# `docker exec` runs is a wrapper around `python -m`.
-COPY logos-node-manager/logos_node_manager ./logos_node_manager
-RUN printf '#!/bin/sh\nexec python -m logos_node_manager "$@"\n' > /usr/local/bin/node-manager \
-  && chmod 0755 /usr/local/bin/node-manager
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /node-manager /usr/local/bin/node-manager
 
 # The compose files of this commit, for the hosts to take out of the image of a tag: the manager of a host reads
 # /compose/core.yaml or /compose/worker.yml from it (see compose_source.py), so that the settings of a deployment always

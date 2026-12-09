@@ -24,11 +24,20 @@
 !logos-agent/pyproject.toml
 !logos-agent/uv.lock
 !logos-agent/app
-!logos-agent/workspace/run_session.py
-!logos-agent/workspace/session_activity.py
+!logos-agent/go/prompts
+!logos-agent/model-relay/go.mod
+!logos-agent/model-relay/*.go
+!logos-agent/model-relay/cmd/agent-health/*.go
+!logos-agent/worker/go.mod
+!logos-agent/worker/cmd/workspace
+!logos-agent/worker/cmd/worker
+!logos-agent/go/capacity
+!logos-agent/go/go.mod
+!logos-agent/go/go.sum
+!logos-agent/go/*.go
+!logos-agent/go/api_docs
 !logos-agent/workspace/verify_checkout.py
 !logos-agent/workspace/screenshot.js
-!logos-agent/workspace/logos_github.py
 !logos-agent/workspace/package.json
 !logos-agent/workspace/package-lock.json
 # Compile caches are resolved at image build time for offline session checks.
@@ -49,10 +58,12 @@
 # The E2E node simulator image: the real worker package plus the harness.
 !logos-workernode/requirements-standalone.lock
 !logos-workernode/logos_worker_node
+!logos-workernode/control
 !e2e/harness
 # The node manager image: the package, and the compose files that it carries for the hosts to take out of it (the
 # stack of the core and the worker). No tests, no virtual environment.
-!logos-node-manager/logos_node_manager
+!logos-node-manager/go/go.mod
+!logos-node-manager/go/*.go
 !docker-compose.yaml
 !logos-workernode/docker-compose.yml
 !logos-node-manager/docker-compose.core.yml

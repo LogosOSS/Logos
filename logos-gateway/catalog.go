@@ -3,10 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"logos.local/gateway/modelnames"
 	"net/http"
 	"net/url"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -72,17 +71,7 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 	return out, rows.Err()
 }
 func (m catalogEntry) openAI(id string) map[string]any {
-	out := map[string]any{"id": id, "object": "model", "created": catalogStart.Unix(), "owned_by": "logos"}
-	if m.minimum > 0 {
-		out["max_model_len"] = m.minimum
-		out["max_model_len_current_min"] = m.minimum
-	}
-	if m.current > 0 {
-		out["max_model_len_current_max"] = m.current
-	}
-	if m.overall > 0 {
-		out["max_model_len_overall"] = m.overall
-	}
+	out := modelnames.OpenAI(id, m.minimum, m.current, m.overall, catalogStart)
 	if m.recommended && id == m.name {
 		out["logos_default"] = true
 	}
@@ -166,10 +155,6 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 	return true
 }
 
-func anthropicModelEntry(id, display string, window any) map[string]any {
-	return map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil}
-}
-
 func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) map[string]any {
 	data := make([]map[string]any, 0, len(items))
 	for _, m := range items {
@@ -181,20 +166,11 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 				id = prefixed
 			}
 		}
-		display := m.description
-		if display == "" {
-			display = m.name
-		}
-		var window any
-		if m.minimum > 0 {
-			window = m.minimum
-		} else if m.overall > 0 {
-			window = m.overall
-		}
-		data = append(data, anthropicModelEntry(id, display, window))
+		entry := modelnames.Anthropic(id, m.name, m.description, m.minimum, m.overall, catalogStart)
 		if m.recommended {
-			data[len(data)-1]["logos_default"] = true
+			entry["logos_default"] = true
 		}
+		data = append(data, entry)
 		// Count the concrete id as seen so a colliding alias cannot produce a
 		// duplicate id, which would make the after_id cursor below repeat it.
 		seen := map[string]bool{strings.ToLower(id): true}
@@ -205,22 +181,9 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 			}
 			seen[key] = true
 			if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
-				data = append(data, anthropicModelEntry(alias, alias, window))
+				data = append(data, modelnames.Anthropic(alias, alias, "", m.minimum, m.overall, catalogStart))
 			}
 		}
 	}
-	if after := query.Get("after_id"); after != "" {
-		if i := slices.IndexFunc(data, func(m map[string]any) bool { return m["id"] == after }); i >= 0 {
-			data = data[i+1:]
-		}
-	}
-	total := len(data)
-	if n, err := strconv.Atoi(query.Get("limit")); err == nil {
-		data = data[:min(len(data), max(1, min(n, 1000)))]
-	}
-	var first, last any
-	if len(data) > 0 {
-		first, last = data[0]["id"], data[len(data)-1]["id"]
-	}
-	return map[string]any{"data": data, "first_id": first, "last_id": last, "has_more": len(data) < total}
+	return modelnames.Page(data, query)
 }

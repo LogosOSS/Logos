@@ -3151,7 +3151,7 @@ class DBManager:
                 JOIN effective_deployments ed ON ed.provider_id = p.id AND ed.model_id = m.id
             """
 
-        sql = text(f"""
+        sql = f"""
             {permission_cte}
             SELECT m.id          AS model_id,
                    m.name        AS model_name,
@@ -3172,9 +3172,22 @@ class DBManager:
             {permission_join}
             WHERE m.id = :model_id AND p.id = :provider_id
             LIMIT 1
-        """)
+        """
 
-        row = self.session.execute(sql, params).mappings().first()
+        if api_key_id is not None:
+            connection = self.session.connection()
+            if connection.dialect.name == "postgresql":
+                # PostgreSQL can reuse the plan for the permission views while checking
+                # rows against the current transaction snapshot on every execution.
+                statement = "logos_scoped_deployment_auth"
+                if statement not in connection.info:
+                    definition = (
+                        sql.replace(":model_id", "$1").replace(":provider_id", "$2").replace(":api_key_id", "$3")
+                    )
+                    connection.exec_driver_sql(f"PREPARE {statement}(integer, integer, integer) AS {definition}")
+                    connection.info[statement] = True
+                sql = f"EXECUTE {statement}(:model_id, :provider_id, :api_key_id)"
+        row = self.session.execute(text(sql), params).mappings().first()
         return dict(row) if row else None
 
     def get_endpoint_for_deployment(self, model_id: int, provider_id: int) -> Optional[str]:

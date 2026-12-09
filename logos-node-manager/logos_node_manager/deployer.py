@@ -143,13 +143,6 @@ class Deployer:
         """
         docker = self.docker
         if isinstance(docker, AgentWorkerDocker):
-            if not deployment.agent_image_env:
-                try:
-                    deployment.agent_image_env = docker.resolve_images(deployment.tag)
-                except DockerError as exc:
-                    self.finish(deployment, Outcome.FAILED, FailureKind.PULL_FAILED, str(exc))
-                    return
-                self.store.save(deployment)
             docker.use_release(deployment.agent_image_env)
         if self.compose is not None and docker is not None:
             docker.use_compose(self._recorded_compose(deployment))
@@ -192,6 +185,16 @@ class Deployer:
             self.store.save(deployment)
             return
         docker.use_compose(fetched.path)
+        if isinstance(docker, AgentWorkerDocker):
+            try:
+                deployment.agent_image_env = docker.resolve_images(
+                    deployment.tag, fetched.path, deployment.agent_image_env
+                )
+            except DockerError as exc:
+                self.finish(deployment, Outcome.FAILED, FailureKind.PULL_FAILED, str(exc))
+                return
+            docker.use_release(deployment.agent_image_env)
+            self.store.save(deployment)
         checked = docker.validate(deployment.tag)
         if not checked.ok:
             docker.use_compose(None)

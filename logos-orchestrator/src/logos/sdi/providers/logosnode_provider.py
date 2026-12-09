@@ -706,7 +706,7 @@ class LogosNodeDataProvider:
         runtime = snap.get("runtime") or {}
         raw_profiles = runtime.get("model_profiles") or {}
         raw_lanes = runtime.get("lanes") or []
-        if not isinstance(raw_profiles, dict):
+        if not raw_profiles or not isinstance(raw_profiles, dict):
             return {}
 
         profiles: Dict[str, ModelProfile] = {}
@@ -740,7 +740,14 @@ class LogosNodeDataProvider:
                 if profile.tensor_parallel_size is None and vllm_config.get("tensor_parallel_size") is not None:
                     profile.tensor_parallel_size = int(vllm_config.get("tensor_parallel_size") or 0)
 
-        if self._runtime_registry is not None and hasattr(self._runtime_registry, "peek_recent_samples"):
+        if all(
+            profile.engine is not None
+            and profile.observed_gpu_memory_utilization is not None
+            and profile.tensor_parallel_size is not None
+            for profile in profiles.values()
+        ):
+            return profiles
+        if hasattr(self._runtime_registry, "peek_recent_samples"):
             for sample in reversed(self._runtime_registry.peek_recent_samples(self.provider_id)):
                 if not isinstance(sample, dict):
                     continue

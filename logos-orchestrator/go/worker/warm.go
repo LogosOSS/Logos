@@ -1,0 +1,227 @@
+package worker
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// warmState belongs to a single socket session. A reconnect drops its bookings,
+// and a late release from the old session cannot affect the new worker.
+type warmState struct {
+	lanes                []warmLane
+	active, fresh, turns map[string]int
+	healthy              bool
+}
+type warmLane struct {
+	id, model                           string
+	window, step                        int
+	running, parallel, waiting, service float64
+}
+type laneTelemetry struct {
+	ID         string          `json:"lane_id"`
+	Model      string          `json:"model"`
+	State      string          `json:"runtime_state"`
+	Sleep      string          `json:"sleep_state"`
+	Transition string          `json:"transition"`
+	Cold       bool            `json:"cold_marked"`
+	Length     json.RawMessage `json:"context_length"`
+	Active     json.RawMessage `json:"active_requests"`
+	Parallel   json.RawMessage `json:"num_parallel"`
+	Backend    struct {
+		Length      json.RawMessage `json:"max_model_len"`
+		Service     json.RawMessage `json:"e2e_latency_p50_seconds"`
+		Running     json.RawMessage `json:"requests_running"`
+		Waiting     json.RawMessage `json:"queue_waiting"`
+		Usage       json.RawMessage `json:"gpu_cache_usage_percent"`
+		LegacyUsage json.RawMessage `json:"gpu_cache_usage_perc"`
+	} `json:"backend_metrics"`
+}
+
+func signalNumber(raw json.RawMessage) float64 {
+	n, _ := strconv.ParseFloat(strings.Trim(string(raw), "\""), 64)
+	if !(n >= 0) || math.IsInf(n, 0) {
+		return 0
+	}
+	return n
+}
+func (s *warmState) observe(snapshot map[string]json.RawMessage) {
+	var rows []laneTelemetry
+	var prof map[string]contextProfile
+	var status struct {
+		Healthy *bool `json:"healthy"`
+	}
+	_ = json.Unmarshal(snapshot["node_health"], &status)
+	s.healthy = status.Healthy == nil || *status.Healthy
+	_ = json.Unmarshal(snapshot["model_profiles"], &prof)
+	_ = json.Unmarshal(snapshot["lanes"], &rows)
+	s.lanes = s.lanes[:0]
+	if s.turns == nil {
+		s.turns = map[string]int{}
+		s.active = map[string]int{}
+		s.fresh = map[string]int{}
+	}
+	clear(s.fresh)
+	live := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		live[row.ID] = true
+		if row.ID == "" || row.Model == "" || row.Cold || row.Sleep == "sleeping" || (row.State != "loaded" && row.State != "running") {
+			continue
+		}
+		switch row.Transition {
+		case "draining", "falling_asleep", "stopping":
+			continue
+		}
+		window := reportedTokens(row.Backend.Length)
+		if window == 0 {
+			window = reportedTokens(row.Length)
+			if window == 4096 {
+				window = 0
+			}
+		}
+		if window == 0 {
+			window = reportedTokens(prof[row.Model].Calibrated)
+		}
+		if window == 0 {
+			window = reportedTokens(prof[row.Model].Native)
+		}
+		parallel := max(1.0, signalNumber(row.Parallel))
+		usage := row.Backend.Usage
+		if len(usage) == 0 || string(usage) == "null" {
+			usage = row.Backend.LegacyUsage
+		}
+		s.lanes = append(s.lanes, warmLane{id: row.ID, model: row.Model, window: window, step: max(1, int(parallel*max(0.0, 1-signalNumber(usage)/100))),
+			running: max(signalNumber(row.Active), signalNumber(row.Backend.Running)), parallel: parallel, waiting: signalNumber(row.Backend.Waiting), service: signalNumber(row.Backend.Service)})
+	}
+	for id := range s.turns {
+		if !live[id] {
+			delete(s.turns, id)
+		}
+	}
+}
+
+type laneRank struct {
+	otherPrefix        int
+	shortfall          int
+	waiting, occupancy float64
+	turn               int
+	provider           int64
+	lane               string
+}
+
+func (a laneRank) compare(b laneRank) int {
+	return cmp.Or(cmp.Compare(a.shortfall, b.shortfall), cmp.Compare(a.waiting, b.waiting), cmp.Compare(a.occupancy, b.occupancy), cmp.Compare(a.otherPrefix, b.otherPrefix), cmp.Compare(a.turn, b.turn), cmp.Compare(a.provider, b.provider), cmp.Compare(a.lane, b.lane))
+}
+
+type WarmLease struct {
+	Provider int64
+	Lane     string
+	model    string
+	session  *session
+	registry *Registry
+	epoch    int
+	once     sync.Once
+}
+
+func (r *Registry) wakeScheduler() {
+	if r.warmChanged != nil {
+		close(r.warmChanged)
+		r.warmChanged = nil
+	}
+}
+func (r *Registry) acquireWarmLocked(providers []int64, model string, tokens int, preferred int64, permit *BenchmarkReservation) *WarmLease {
+	var chosen *session
+	var best laneRank
+	for _, id := range providers {
+		s, err := r.active(id)
+		if err != nil || !s.HasStatus || s.calibrating || !s.warm.healthy || r.cordonedLocked(id) || !r.benchmarkAllows(s, model, "", permit) {
+			continue
+		}
+		if len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, model) {
+			continue
+		}
+		for _, l := range s.warm.lanes {
+			if l.model != model || s.cold != nil && s.cold.lane == l.id || s.residency.blocked(l.id) || !r.benchmarkAllows(s, model, l.id, permit) {
+				continue
+			}
+			fresh := s.warm.fresh[l.id]
+			rank := laneRank{waiting: l.waiting, occupancy: (max(l.running, float64(s.warm.active[l.id]-fresh)) + float64(fresh)) / l.parallel,
+				turn: max(r.warmRound[model]-1, s.warm.turns[l.id]), provider: id, lane: l.id}
+			if preferred != 0 && id != preferred {
+				rank.otherPrefix = 1
+			}
+			if l.window > 0 {
+				rank.shortfall = max(0, tokens-l.window)
+			}
+			// A shorter idle lane must not displace a fitting lane whose queue can drain.
+			// Wait for the worker's next status if the best fit has engine pressure.
+			if fresh >= l.step {
+				rank.waiting = max(1.0, rank.waiting)
+			}
+			if chosen == nil || rank.compare(best) < 0 {
+				chosen, best = s, rank
+			}
+		}
+	}
+	if chosen == nil || best.waiting > 0 {
+		return nil
+	}
+	if r.warmRound == nil {
+		r.warmRound = map[string]int{}
+	}
+	turn := best.turn + 1
+	r.warmRound[model] = max(r.warmRound[model], turn)
+	chosen.warm.turns[best.lane] = turn
+	if chosen.bookedModels == nil {
+		chosen.bookedModels = map[string]int{}
+	}
+	chosen.bookedModels[model]++
+	chosen.warm.active[best.lane]++
+	chosen.warm.fresh[best.lane]++
+	r.recordUseLocked(chosen, best.lane, model, time.Now())
+	return &WarmLease{model: model, Provider: chosen.Provider, Lane: best.lane, session: chosen, registry: r, epoch: chosen.statuses}
+}
+
+func (l *WarmLease) Release() {
+	l.once.Do(func() {
+		r := l.registry
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		s := l.session
+		if s.bookedModels[l.model] <= 1 {
+			delete(s.bookedModels, l.model)
+		} else {
+			s.bookedModels[l.model]--
+		}
+		if s.warm.active[l.Lane] <= 1 {
+			delete(s.warm.active, l.Lane)
+		} else {
+			s.warm.active[l.Lane]--
+		}
+		if s.statuses == l.epoch {
+			if s.warm.fresh[l.Lane] <= 1 {
+				delete(s.warm.fresh, l.Lane)
+			} else {
+				s.warm.fresh[l.Lane]--
+			}
+		}
+		r.wakeScheduler()
+	})
+}
+func (l *WarmLease) Stream(ctx context.Context, params map[string]any, idle time.Duration, consume func([]byte) error) error {
+	return l.StreamHTTP(ctx, params, idle, func(chunk []byte, _ int, _ string) error { return consume(chunk) })
+}
+
+// StreamHTTP includes the status and content type published by the lane with its first bytes.
+func (l *WarmLease) StreamHTTP(ctx context.Context, params map[string]any, idle time.Duration, consume func([]byte, int, string) error) error {
+	return l.registry.stream(ctx, l.Provider, "infer_stream", params, idle, consume, l.session)
+}
+func (l *WarmLease) Infer(ctx context.Context, params map[string]any) (Frame, error) {
+	return l.registry.command(ctx, l.Provider, "infer", params, l.session)
+}

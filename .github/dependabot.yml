@@ -124,17 +124,33 @@ updates:
     patterns: ["*"]
     multi-ecosystem-group: weekly-dependencies
 
+  - package-ecosystem: "gomod"
+    directories:
+      - "/logos-agent/go"
+      - "/logos-agent/model-relay"
+      - "/logos-agent/worker"
+      - "/logos-gateway"
+      - "/logos-node-manager/go"
+      - "/logos-orchestrator/go"
+      - "/logos-workernode/control"
+    patterns: ["*"]
+    multi-ecosystem-group: weekly-dependencies
+
   - package-ecosystem: "docker"
     directories:
       - "/agent-gateway"
       - "/benchmarks/aisim"
+      - "/benchmarks/orchestrator_classifier"
       - "/db"
       - "/e2e/harness/nodesim"
       - "/logos-agent"
+      - "/logos-agent/go"
+      - "/logos-agent/model-relay"
       - "/logos-agent/workspace"
       - "/logos-node-manager"
       - "/logos-node-manager/tests/smoke/dummy-worker"
       - "/logos-orchestrator"
+      - "/logos-orchestrator/go"
       - "/logos-ui"
       - "/logos-webservice"
       - "/logos-workernode"

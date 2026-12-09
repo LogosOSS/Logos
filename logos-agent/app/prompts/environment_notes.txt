@@ -1,0 +1,1 @@
+../../go/prompts/environment_notes.txt

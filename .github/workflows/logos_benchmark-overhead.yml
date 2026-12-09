@@ -116,14 +116,15 @@ jobs:
           # whose defaults can change the database driver or request path.
           uv sync --locked
           source .venv/bin/activate
-          # The worker under test runs in its own venv (the director launches
-          # .venv-worker/bin/python for it) so the worker's pinned
-          # dependencies cannot replace the orchestrator's locked versions.
-          uv venv .venv-worker
-          uv pip install --python .venv-worker/bin/python --no-deps --require-hashes \
-            -r ../logos-workernode/requirements-standalone.lock
-          uv pip check --python .venv-worker/bin/python
         working-directory: logos-orchestrator
+
+      - name: Build the release worker and simulated GPU environment
+        run: |
+          docker build --target control-build -f logos-workernode/Dockerfile -t logos-overhead-release logos-workernode
+          id=$(docker create logos-overhead-release)
+          docker cp "$id:/worker" "$RUNNER_TEMP/logos-overhead-worker"
+          docker rm "$id"
+          docker build -f e2e/harness/nodesim/Dockerfile -t logos-overhead-hardware .
 
       - name: Prime HF model cache
         run: |
@@ -137,6 +138,8 @@ jobs:
         # Streaming TTFT + a slow /is_sleeping probe with TTL=0 makes a
         # reintroduced acquire-time sleep wait fail the gate (issue #165).
         env:
+          LOGOS_BENCH_WORKER_BIN: ${{ runner.temp }}/logos-overhead-worker
+          LOGOS_BENCH_WORKER_IMAGE: logos-overhead-hardware
           HF_HUB_OFFLINE: "1"
           LOGOS_BENCH_STREAM: "1"
           LOGOS_BENCH_IS_SLEEPING_DELAY_MS: "500"

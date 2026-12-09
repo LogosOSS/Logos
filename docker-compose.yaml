@@ -678,12 +678,14 @@ services:
       - internal
 
   logos-agent:
-    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent:${IMAGE_TAG:-latest}
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-agent-core:${IMAGE_TAG:-latest}
     security_opt:
       - no-new-privileges:true
+    user: "0:0"
+    read_only: true
     cap_drop:
       - ALL
-    # Historical artifacts may belong to a workspace UID.
+    # Historical artifacts and enrolled worker keys keep their original owners.
     cap_add: [DAC_OVERRIDE]
     container_name: logos-agent
     restart: unless-stopped

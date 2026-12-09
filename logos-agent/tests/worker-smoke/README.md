@@ -50,7 +50,7 @@ sleep 31
 core start "$WORKER_TLS_INGRESS"
 core restart "$CORE_SERVICE"
 node restart "$runner"
-wait_for node exec "$runner" python -m app.worker --healthcheck
+wait_for node exec "$runner" /usr/local/bin/logos-agent-health worker
 wait_for has_state running
 test "$(node inspect -f '{{.Id}}' "$agent")" = "$cid"
 artifact=/var/lib/logos-agent/artifacts/$job

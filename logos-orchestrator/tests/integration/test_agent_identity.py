@@ -123,6 +123,12 @@ def test_normal_key_keeps_its_explicit_cloud_permissions(database):
     db.session.commit()
     assert [(d["provider_id"], d["model_id"]) for d in db.get_deployments_for_api_key(kid)] == [(2, 20)]
     assert db.get_api_key_by_value("normal")["id"] == kid
+    # Reuse the same PostgreSQL query plan across a committed revocation.
+    for _ in range(8):
+        assert db.get_auth_info_to_deployment(20, 2, kid)["provider_id"] == 2
+    db.session.execute(text("DELETE FROM api_key_provider_permissions WHERE api_key_id=:kid"), {"kid": kid})
+    db.session.commit()
+    assert db.get_auth_info_to_deployment(20, 2, kid) is None
 
 
 @pytest.mark.parametrize("scope", ["LOCAL", "EU"])

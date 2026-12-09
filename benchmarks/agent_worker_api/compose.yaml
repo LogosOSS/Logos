@@ -1,0 +1,76 @@
+name: logos-agent-worker-api-replay
+
+x-api: &api
+  cpus: 1
+  mem_limit: 768m
+  network_mode: service:db
+  depends_on:
+    db: {condition: service_healthy}
+    fixture: {condition: service_healthy}
+  environment:
+    DB_HOST: 127.0.0.1
+    DB_PORT: 5432
+    DB_NAME: postgres
+    DB_USER: postgres
+    DB_PASSWORD: fixture
+    LOGOS_AGENT_ENVIRONMENT: test
+    LOGOS_AGENT_WORKER_KEYS_FILE: /identity/agent_worker_keys
+    LOGOS_INTERNAL_SECRET: fixture-core-secret
+    LOGOS_ORCHESTRATOR_URL: http://127.0.0.1:8900
+    KEYCLOAK_ISSUER_URI: https://issuer.example.invalid
+    KEYCLOAK_JWKS_URI: http://127.0.0.1:8900/jwks
+    KEYCLOAK_AUDIENCE: replay
+  volumes:
+    - local-socket:/run/logos-agent-local:ro
+    - cloud-socket:/run/logos-agent-cloud:ro
+    - identity:/identity:ro
+
+services:
+  db:
+    image: postgres:17.12-trixie
+    network_mode: none
+    tmpfs: [/var/lib/postgresql/data]
+    environment:
+      POSTGRES_PASSWORD: fixture
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U postgres]
+      interval: 1s
+      timeout: 1s
+      retries: 45
+    volumes: [./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro]
+  fixture:
+    image: ${BASELINE_IMAGE:?Set the baseline Python runner image}
+    network_mode: service:db
+    entrypoint: [python, /replay.py, fixture]
+    environment:
+      FIXTURE_TCP_NODELAY: ${FIXTURE_TCP_NODELAY:-1}
+    volumes:
+      - ./replay.py:/replay.py:ro
+      - local-socket:/run/logos-agent-local
+      - cloud-socket:/run/logos-agent-cloud
+      - identity:/identity
+    healthcheck:
+      test: [CMD, python, -c, "import os; assert os.path.exists('/run/logos-agent-cloud/gateway.sock')"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  baseline:
+    <<: *api
+    profiles: [baseline]
+    image: ${BASELINE_IMAGE:?Set the baseline Python runner image}
+    entrypoint: [uvicorn, app.main:app, --host, 0.0.0.0, --port, "8082", --lifespan, "off", --no-access-log]
+  candidate:
+    <<: *api
+    profiles: [candidate]
+    image: ${CANDIDATE_IMAGE:-logos-agent-api:comparison}
+  replay:
+    profiles: [bench]
+    image: ${BASELINE_IMAGE:?Set the baseline Python runner image}
+    network_mode: service:db
+    entrypoint: [python, /replay.py, measure]
+    volumes: [./replay.py:/replay.py:ro, identity:/identity:ro]
+
+volumes:
+  local-socket: {}
+  cloud-socket: {}
+  identity: {}

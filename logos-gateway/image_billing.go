@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"logos.local/gateway/billingcounts"
 	"regexp"
 	"strconv"
 	"strings"
@@ -52,7 +53,7 @@ func imageTokens(reported object) usage {
 	}
 	keepCount(u, "prompt_tokens", reported["input_tokens"])
 	keepCount(u, "completion_tokens", reported["output_tokens"])
-	for k, prefix := range detailPrefixes {
+	for k, prefix := range billingcounts.DetailGroups() {
 		details := objectOf(reported[k])
 		for _, name := range []string{"image_tokens", "text_tokens", "cached_tokens"} {
 			keepCount(u, prefix+name, details[name])

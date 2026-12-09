@@ -24,7 +24,11 @@ Core model gateway           ←── HTTPS ── relay ← isolated workspace
                                             verifier: offline
 ```
 
+The Go image `logos-agent-core` serves the operator and worker APIs, polls GitHub and schedules repository analyses and defensive security assessments. Its database schema is owned by logos-webservice. The Core mounts historical artifacts and worker identities read-only. Its interactive API reference loads Swagger UI (`swagger-ui-dist` 5.36.0 at `/docs`) and ReDoc (`redoc` 2.5.4 at `/redoc`). The browser verifies the JavaScript and stylesheet against the SHA-384 digests embedded in the Go image.
+
 The worker connects to its environment and polls the queue. The worker engine applies memory, CPU and PID limits. Each workspace runs without root on a read-only root filesystem. Only its model relay and the allowlisting proxy share its internal network. Core stores the assignment and status. The worker retains the checkout, cache, verifier scratch and new artifacts.
+
+The local and cloud model relays run the same Go binary on separate workspace networks. Each relay streams requests to Core over HTTPS using the worker identity. The cloud relay accepts only a session’s authorized `POST /v1/messages` requests.
 
 Set up the two hosts and migrate existing data with the [dedicated agent worker guide](../docs/admin/agent-worker.md).
 

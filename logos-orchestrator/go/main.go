@@ -1,0 +1,262 @@
+// The native orchestrator accepts GPU provider connections and serves their
+// current status to the management API.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	_ "github.com/lib/pq"
+	"logos.local/orchestrator/apidocs"
+	"logos.local/orchestrator/batchapi"
+	"logos.local/orchestrator/catalog"
+	"logos.local/orchestrator/classification"
+	"logos.local/orchestrator/embeddings"
+	"logos.local/orchestrator/gatewayclient"
+	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/inference"
+	"logos.local/orchestrator/inferencejobs"
+	"logos.local/orchestrator/monitoring"
+	"logos.local/orchestrator/nightly"
+	"logos.local/orchestrator/profiles"
+	"logos.local/orchestrator/protocols"
+	"logos.local/orchestrator/worker"
+)
+
+func configured(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return fallback
+}
+func number(key string, fallback, min int) (int, error) {
+	n, err := strconv.Atoi(configured(key, strconv.Itoa(fallback)))
+	if err != nil || n < min {
+		return 0, fmt.Errorf("%s must be an integer >= %d", key, min)
+	}
+	return n, nil
+}
+
+func dataSource() string {
+	if v := os.Getenv("LOGOS_DB_URL"); v != "" {
+		u, err := url.Parse(v)
+		if err == nil && u.Scheme != "" && !u.Query().Has("sslmode") {
+			q := u.Query()
+			q.Set("sslmode", configured("PGSSLMODE", "prefer"))
+			u.RawQuery = q.Encode()
+			return u.String()
+		}
+		return v
+	}
+	dsn := url.URL{Scheme: "postgresql", Host: net.JoinHostPort(configured("DB_HOST", "logos-db"), configured("DB_PORT", "5432")),
+		User: url.UserPassword(configured("DB_USER", "postgres"), os.Getenv("DB_PASSWORD")), Path: "/" + configured("DB_NAME", "logosdb"),
+		RawQuery: url.Values{"sslmode": {configured("PGSSLMODE", "prefer")}}.Encode()}
+	return dsn.String()
+}
+
+func run(ctx context.Context) error {
+	pool, err := number("LOGOS_DB_POOL_SIZE", 10, 1)
+	if err != nil {
+		return err
+	}
+	overflow, err := number("LOGOS_DB_MAX_OVERFLOW", 20, 0)
+	if err != nil {
+		return err
+	}
+	recycle, err := number("LOGOS_DB_POOL_RECYCLE", 1800, 0)
+	if err != nil {
+		return err
+	}
+	stale, err := number("LOGOSNODE_STATS_STALE_AFTER_SECONDS", 30, 1)
+	if err != nil {
+		return err
+	}
+	networks, err := worker.TrustedNetworks(configured("LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"))
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("postgres", dataSource())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxIdleConns(pool)
+	db.SetMaxOpenConns(pool + overflow)
+	db.SetConnMaxLifetime(time.Duration(recycle) * time.Second)
+	pg := worker.Postgres{DB: db}
+	api := &worker.API{LaneHolds: pg, Registrar: pg, NodeSettings: pg, NodeConfig: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
+		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
+	api.Profiles = profiles.Store{DB: db}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_SHARED_PROFILES"))) {
+	case "0", "false", "no", "off":
+	default:
+		api.ShareProfiles = true
+	}
+	api.Registry.Profiles = profiles.Store{DB: db}
+	api.Registry.Config = pg
+	api.Registry.Settings = pg
+	api.Registry.ShareProfiles = api.ShareProfiles
+	api.Registry.Capabilities = pg
+	api.Registry.ColdGuards = pg
+	api.Registry.CalibrationDB = db
+	api.Registry.ProbeLogs = pg
+	for _, conf := range []struct {
+		key   string
+		limit *int
+	}{
+		{"LOGOSNODE_STREAM_MAX_CHUNKS", &api.Registry.StreamLimits.Chunks},
+		{"LOGOSNODE_STREAM_MAX_CHUNK_BYTES", &api.Registry.StreamLimits.ChunkBytes},
+		{"LOGOSNODE_STREAM_MAX_BYTES", &api.Registry.StreamLimits.StreamBytes},
+		{"LOGOSNODE_SESSION_MAX_STREAM_BYTES", &api.Registry.StreamLimits.SessionBytes},
+	} {
+		value, err := number(conf.key, *conf.limit, 1)
+		if err != nil {
+			return err
+		}
+		*conf.limit = value
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP"))) {
+	case "1", "true", "yes", "on":
+		api.AllowInsecure = true
+	}
+	mux := http.NewServeMux()
+	if err := apidocs.Routes(mux, os.Getenv("LOGOS_DOCS_ENABLED"), os.Getenv("LOGOS_DOMAIN")); err != nil {
+		return err
+	}
+	api.Routes(mux)
+	rpm, err := number("LOGOS_PUBLIC_ENDPOINT_RPM", 60, 0)
+	if err != nil {
+		return err
+	}
+	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
+	health.Routes(mux)
+	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
+	scheduler.Routes(mux)
+	benchmarks := &nightly.API{DB: db, Registry: api.Registry, Secret: health.Secret}
+	benchmarks.Routes(mux)
+	(worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret, BenchmarkInsights: benchmarks.BenchmarkInsights}).Routes(mux)
+	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
+	diagnostics.Routes(mux)
+	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
+	contexts.Routes(mux)
+	failureRPM, err := number("LOGOS_AUTH_FAILURE_RPM", 20, 0)
+	if err != nil {
+		return err
+	}
+	auth := &identity.Public{Store: identity.Postgres{DB: db}, Secret: health.Secret, AllowFailure: worker.FailureBudget(failureRPM, networks)}
+	publicModels := catalog.Catalog{Store: catalog.Postgres{DB: db}, Auth: auth, Stats: contexts.Stats, Start: time.Now().UTC().Truncate(time.Second)}
+	publicModels.Warmup = func(ctx context.Context, key int, model string) (bool, error) {
+		providers, err := pg.WarmupProviders(ctx, key, model)
+		if err != nil {
+			return false, err
+		}
+		return api.Registry.Announce(model, providers), nil
+	}
+	publicModels.Routes(mux)
+	upstream, err := gatewayclient.New(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"))
+	if err != nil {
+		return err
+	}
+	batches := batchapi.API{Gateway: upstream, Auth: auth, Keys: identity.Postgres{DB: db}}
+	batches.Routes(mux)
+	// A deployment-wide timeout overrides the per-stage worker settings.
+	workerTimeout := func(key string, fallback time.Duration) time.Duration {
+		value, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+		if err != nil || value < 1 {
+			return fallback
+		}
+		parsed := inference.Seconds(strconv.Itoa(value))
+		if parsed == 0 {
+			return fallback
+		}
+		return parsed
+	}
+	callTimeout := workerTimeout("LOGOSNODE_INFER_TIMEOUT_SECONDS", 120*time.Second)
+	idle := workerTimeout("LOGOSNODE_STREAM_TIMEOUT_SECONDS", callTimeout)
+	queueTimeout := 20 * time.Minute
+	if global := inference.Seconds(os.Getenv("LOGOS_TIMEOUT_S")); global > 0 {
+		queueTimeout = global
+		callTimeout = max(time.Second, global.Truncate(time.Second))
+		idle = callTimeout
+	}
+	live := &monitoring.Live{Secret: health.Secret}
+	live.Routes(mux)
+	trace := &monitoring.Traces{Secret: health.Secret}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LOGOS_PERF_TRACE"))) {
+	case "true", "1", "yes", "on":
+		trace.Enabled = true
+	}
+	trace.Routes(mux)
+	infer := inference.API{Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
+	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
+	if err != nil {
+		return err
+	}
+	encoder, err := embeddings.Open(encoderDir, filepath.Join(encoderDir, "encoder.onnx"), filepath.Join(encoderDir, "libonnxruntime.so"), encoderThreads)
+	if err != nil {
+		return fmt.Errorf("open FP32 model classifier: %w", err)
+	}
+	defer encoder.Close()
+	infer.Classifier = &classification.LiveCatalog{DB: db, Encoder: encoder}
+	infer.Gateway = upstream
+	benchmarks.Inference = &infer
+	infer.Routes(mux)
+	jobs := inferencejobs.New(db, auth, identity.Postgres{DB: db}, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
+	jobs.Routes(mux)
+	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
+	if err != nil {
+		return err
+	}
+	issuer := identity.Issuer{Store: identity.Postgres{DB: db}, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), BatchTTL: time.Duration(ttl) * time.Second}
+	issuer.Routes(mux)
+	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: protocols.CanonicalPublicPaths(live.Tagged(mux)), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
+	jobCtx, stopJobs := context.WithCancel(ctx)
+	var background sync.WaitGroup
+	background.Go(func() { jobs.Run(jobCtx) })
+	background.Go(func() { benchmarks.Run(jobCtx) })
+	defer func() {
+		stopJobs()
+		end, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		if err := benchmarks.Shutdown(end); err != nil {
+			log.Printf("benchmark shutdown: %v", err)
+		}
+		background.Wait()
+	}()
+	result := make(chan error, 1)
+	go func() { result <- server.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		end, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer done()
+		return server.Shutdown(end)
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+func main() {
+	ctx, done := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer done()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}

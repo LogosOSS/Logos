@@ -1,0 +1,68 @@
+{
+  "base": "cfd5f149ea230b58c5611e14ed18e03e98bdb9b6",
+  "rounds": [
+    {
+      "arm": "python",
+      "settled_requests": 450,
+      "logos_ttfc_p50_ms": 23.794896,
+      "direct_ttfc_p50_ms": 6.8752495,
+      "added_ttfc_p50_ms": 16.919646500000002,
+      "logos_ttfc_p95_ms": 28.4446747,
+      "direct_ttfc_p95_ms": 9.1702702,
+      "added_ttfc_p95_ms": 19.274404500000003,
+      "logos_ttfc_p99_ms": 38.11527883999996,
+      "direct_ttfc_p99_ms": 9.884509159999999,
+      "added_ttfc_p99_ms": 28.23076967999996,
+      "logos_completion_p50_ms": 30.163146,
+      "direct_completion_p50_ms": 9.922688,
+      "added_completion_p50_ms": 20.240458,
+      "logos_completion_p95_ms": 35.41453304999999,
+      "direct_completion_p95_ms": 11.8936,
+      "added_completion_p95_ms": 23.52093304999999,
+      "logos_completion_p99_ms": 45.58619074999997,
+      "direct_completion_p99_ms": 12.45782917,
+      "added_completion_p99_ms": 33.128361579999975,
+      "logos_requests_per_second": 32.568961611935094,
+      "direct_requests_per_second": 97.53104618624874
+    }
+  ],
+  "stream_clients": 1,
+  "resource_mode": true,
+  "median": {
+    "python": {
+      "logos_ttfc_p50_ms": 23.794896,
+      "direct_ttfc_p50_ms": 6.8752495,
+      "added_ttfc_p50_ms": 16.919646500000002,
+      "logos_ttfc_p95_ms": 28.4446747,
+      "direct_ttfc_p95_ms": 9.1702702,
+      "added_ttfc_p95_ms": 19.274404500000003,
+      "logos_ttfc_p99_ms": 38.11527883999996,
+      "direct_ttfc_p99_ms": 9.884509159999999,
+      "added_ttfc_p99_ms": 28.23076967999996,
+      "logos_completion_p50_ms": 30.163146,
+      "direct_completion_p50_ms": 9.922688,
+      "added_completion_p50_ms": 20.240458,
+      "logos_completion_p95_ms": 35.41453304999999,
+      "direct_completion_p95_ms": 11.8936,
+      "added_completion_p95_ms": 23.52093304999999,
+      "logos_completion_p99_ms": 45.58619074999997,
+      "direct_completion_p99_ms": 12.45782917,
+      "added_completion_p99_ms": 33.128361579999975,
+      "logos_requests_per_second": 32.568961611935094,
+      "direct_requests_per_second": 97.53104618624874
+    }
+  },
+  "regressions": [],
+  "images": {
+    "python_controller": "sha256:96884ead0765c48a67ad5fe55cf77a50fccea6c279bc99f6c295986a71d711a6",
+    "go_controller": "sha256:73d2cf633bef673ee5d02a97f11a4abf5817c90bf0d89ea23c60558888dc03f1",
+    "worker_fixture": "sha256:08d75c29f0102b87b363a575c59c72a7d2c9ceea0ca9bffc594a96fcb1f93aa7"
+  },
+  "native_worker_sha256": "9d0ebeb801702da013a54c4bac0ed588d57a524cb4fdfc2e8e0c536c38a3f744",
+  "aisim_sha256": "67b028a34714dc780a0924c7451bedf85f0ace0c6102e70ec98fb98ca501bf08",
+  "cpu_sets": {
+    "controller": "12,13",
+    "worker": "6,7",
+    "client": "8,9"
+  }
+}

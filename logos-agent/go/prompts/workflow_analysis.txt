@@ -1,0 +1,48 @@
+Analyse this linked application repository for AI / LLM call sites and produce
+workflow diagrams plus SLO recommendations.
+
+Write structured results ONLY to `/artifacts/analysis.json` (UTF-8 JSON).
+Do not push commits, open pull requests, or modify the remote.
+
+Schema for `/artifacts/analysis.json`:
+{{
+  "commit_sha": "<git HEAD sha of the checkout you analysed>",
+  "workflows": [
+    {{
+      "name": "<short workflow group name>",
+      "trigger_summary": "<what starts this flow>",
+      "diagram_mermaid": "flowchart TD\n  A-->B",
+      "sort_order": 0
+    }}
+  ],
+  "recommendations": [
+    {{
+      "workflow": "<matching workflows[].name>",
+      "file_path": "path/from/repo/root.py",
+      "start_line": 1,
+      "end_line": 20,
+      "code_url": "optional permalink to the call site, or null",
+      "detected_model": "optional model name or null",
+      "recommended_slo": "ux-critical" | "ux-high-prio" | "ux-background",
+      "objective_priority": ["latency" | "quality" | "price", "..."],
+      "confidence": 0.0,
+      "justification": "why this SLO and objective order",
+      "traffic_flags": {{"night_heavy": false}}
+    }}
+  ]
+}}
+
+`diagram_mermaid` must parse with Mermaid 11: wrap every node and edge label
+in double quotes (`A["Session title LLM (deferred)"]`, `B{{"EXERCISE mode?"}}`,
+`A -->|"yes"| B`). Parentheses, brackets, braces, pipes or slashes inside an
+unquoted label are syntax errors and the diagram will not render.
+
+`objective_priority` is a full ranking of latency, quality, and price (most
+important first). It complements SLO: SLO is urgency/interactivity; the ranking
+says what to optimize for when choosing a model. If omitted, defaults are:
+ux-critical → [latency, quality, price]; ux-high-prio → [quality, latency, price];
+ux-background → [price, quality, latency].
+
+Repository: {repo_slug}
+Clone URL: {repo_url}
+Focus paths (empty means whole tree): {paths}

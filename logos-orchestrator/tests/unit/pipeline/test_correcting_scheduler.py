@@ -373,6 +373,19 @@ def test_reevaluate_model_queues_skips_offline_provider():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("state", ["loaded", "running", "sleeping", "cold", "starting"])
+def test_fetch_placement_profiles_only_for_load_or_wake(state):
+    facade = MockLogosNodeFacade()
+    facade.set_model_name(1, 10, "model-a")
+    facade.set_view(1, 10, _make_view(best_lane_state=state))
+    facade.get_model_profiles = MagicMock(return_value={})
+    scheduler = ClassificationCorrectingScheduler(
+        queue_manager=PriorityQueueManager(), logosnode_facade=facade, azure_facade=MockAzureFacade()
+    )
+    scheduler._estimate_ettft(1, 10, "logosnode")
+    assert facade.get_model_profiles.call_count == int(state in ("cold", "starting", "sleeping"))
+
+
 def test_estimate_ettft_no_visible_lanes_sets_cold_warmth():
     """View is None → the COLD fallback must still carry warmth_state=-1 so
     cold-load responses get an X-Logos-Warmth-State header."""

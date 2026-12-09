@@ -1,0 +1,279 @@
+{
+  "requests": [
+    {
+      "input": {
+        "system": "x-anthropic-billing-header: sample=1;\nKeep this instruction.",
+        "tools": [
+          {
+            "name": "fetch",
+            "input_schema": {
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "system": "\nKeep this instruction.",
+        "tools": [
+          {
+            "name": "fetch",
+            "input_schema": {
+              "type": "object"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "system": [
+          {
+            "type": "text",
+            "text": "x-anthropic-billing-header: sample=9;",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          },
+          {
+            "type": "text",
+            "text": "Unchanged"
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ]
+      },
+      "expected": {
+        "system": [
+          {
+            "type": "text",
+            "text": "Unchanged"
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "system": [
+          {
+            "type": "text",
+            "text": "Keep marker inside x-anthropic-billing-header: sample=7;"
+          }
+        ]
+      },
+      "expected": {
+        "system": [
+          {
+            "type": "text",
+            "text": "Keep marker inside x-anthropic-billing-header: sample=7;"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "system": [
+          {
+            "type": "text",
+            "text": "X-Anthropic-Billing-Header: sample=1; real",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "system": [
+          {
+            "type": "text",
+            "text": "real",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "system": "X-Anthropic-Billing-Header: sample=1;"
+      },
+      "expected": {}
+    }
+  ],
+  "streams": [
+    {
+      "name": "responses-complete",
+      "path": "v1/responses",
+      "wire": "event: response.created\r\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r_42\",\"usage\":null}}\r\n\r\nevent: response.output_text.delta\r\ndata: {\"delta\":\"grün\"}\r\n\r\nevent: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_42\",\"object\":\"response\",\"status\":\"completed\",\"service_tier\":\"priority\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"grün\"}]}],\"usage\":{\"input_tokens\":7,\"output_tokens\":3,\"total_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":2}}}}\r\n\r\n",
+      "failed": false,
+      "terminal": true,
+      "text": "grün",
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 3,
+        "total_tokens": 10,
+        "input_tokens_details": {
+          "cached_tokens": 2
+        }
+      },
+      "response": {
+        "id": "r_42",
+        "object": "response",
+        "status": "completed",
+        "service_tier": "priority",
+        "output": [
+          {
+            "type": "message",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "grün"
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 3,
+          "total_tokens": 10,
+          "input_tokens_details": {
+            "cached_tokens": 2
+          }
+        }
+      }
+    },
+    {
+      "name": "responses-tool",
+      "path": "v1/responses",
+      "wire": "event: response.function_call_arguments.delta\r\ndata: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"topic\\\"\"}\r\n\r\nevent: response.incomplete\r\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r_9\",\"status\":\"incomplete\",\"usage\":{\"input_tokens\":11,\"output_tokens\":1,\"total_tokens\":12}}}\r\n\r\n",
+      "failed": false,
+      "terminal": true,
+      "text": "",
+      "usage": {
+        "input_tokens": 11,
+        "output_tokens": 1,
+        "total_tokens": 12
+      },
+      "response": {
+        "id": "r_9",
+        "status": "incomplete",
+        "usage": {
+          "input_tokens": 11,
+          "output_tokens": 1,
+          "total_tokens": 12
+        }
+      }
+    },
+    {
+      "name": "responses-failed",
+      "path": "v1/responses",
+      "wire": "event: response.failed\r\ndata: {\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"fixture stopped\"},\"usage\":{\"input_tokens\":9,\"output_tokens\":0,\"total_tokens\":9}}}\r\n\r\n",
+      "failed": true,
+      "terminal": true,
+      "text": "",
+      "usage": {
+        "input_tokens": 9,
+        "output_tokens": 0,
+        "total_tokens": 9
+      },
+      "response": {
+        "status": "failed",
+        "error": {
+          "message": "fixture stopped"
+        },
+        "usage": {
+          "input_tokens": 9,
+          "output_tokens": 0,
+          "total_tokens": 9
+        }
+      }
+    },
+    {
+      "name": "messages-cache-and-tool",
+      "path": "v1/messages",
+      "wire": "event: message_start\r\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":0,\"cache_read_input_tokens\":2}}}\r\n\r\nevent: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"größer\"}}\r\n\r\nevent: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"id\\\":7}\"}}\r\n\r\nevent: message_delta\r\ndata: {\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\r\n\r\nevent: message_stop\r\ndata: {\"type\":\"message_stop\"}\r\n\r\n",
+      "failed": false,
+      "terminal": true,
+      "text": "größer",
+      "usage": {
+        "input_tokens": 10,
+        "output_tokens": 4,
+        "cache_read_input_tokens": 2,
+        "total_tokens": 14
+      },
+      "response": {
+        "content": "größer",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 4,
+          "cache_read_input_tokens": 2,
+          "total_tokens": 14
+        }
+      }
+    },
+    {
+      "name": "messages-zero",
+      "path": "v1/messages",
+      "wire": "event: message_start\r\ndata: {\"message\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\r\n\r\nevent: message_delta\r\ndata: {\"usage\":{\"output_tokens\":0}}\r\n\r\nevent: message_stop\r\ndata: {}\r\n\r\n",
+      "failed": false,
+      "terminal": true,
+      "text": "",
+      "usage": {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0
+      },
+      "response": {
+        "content": "",
+        "usage": {
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "name": "messages-interrupted",
+      "path": "v1/messages",
+      "wire": "event: message_start\r\ndata: {\"message\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":0}}}\r\n\r\nevent: content_block_delta\r\ndata: {\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\r\n\r\n",
+      "failed": false,
+      "terminal": false,
+      "text": "partial",
+      "usage": {
+        "input_tokens": 9,
+        "output_tokens": 0,
+        "total_tokens": 9
+      },
+      "response": {
+        "content": "partial",
+        "usage": {
+          "input_tokens": 9,
+          "output_tokens": 0,
+          "total_tokens": 9
+        }
+      }
+    },
+    {
+      "name": "messages-error",
+      "path": "v1/messages",
+      "wire": "event: error\r\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"synthetic\"}}\r\n\r\n",
+      "failed": true,
+      "terminal": true,
+      "text": "",
+      "usage": {},
+      "response": {
+        "content": ""
+      }
+    }
+  ]
+}
