@@ -504,8 +504,13 @@ class DeploymentFlowTest {
         assertThat(ended.get("status").asText()).isEqualTo("succeeded");
         assertThat(ended.get("finished_at").isNull()).isFalse();
         assertThat(step(ended, "dev-core").get("events")).hasSize(1);
+        // One notification for the whole deployment, not one for each deployer.
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment'", Integer.class))
-            .isEqualTo(2);
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo("Now runs pr-93 · 2/2 deployers updated");
+        assertThat(jdbc.queryForObject("SELECT payload->>'plan_id' FROM notifications WHERE type = 'deployment'", String.class))
+            .isEqualTo(planId);
     }
 
     @Test
@@ -523,6 +528,22 @@ class DeploymentFlowTest {
         assertThat(poll(keys[1]).get("orders")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
             .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT body FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("0/2 deployers updated · dev-core: docker compose up failed: port is already allocated");
+    }
+
+    @Test
+    void anAbandonedDeploymentSendsOneFailedNotification() throws Exception {
+        coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        mvc.perform(post("/deployments/plans/" + plan.get("id").asText() + "/abandon").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications WHERE type = 'deployment_failed'", Integer.class))
+            .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT title FROM notifications WHERE type = 'deployment_failed'", String.class))
+            .isEqualTo("Deployment #" + plan.get("number").asLong() + " abandoned");
     }
 
     @Test

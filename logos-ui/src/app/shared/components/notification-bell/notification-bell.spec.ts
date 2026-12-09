@@ -102,6 +102,40 @@ describe('NotificationBell', () => {
     });
   }
 
+  describe('deployment notifications', () => {
+    const planId = '6f1c1d2e-3b4a-4c5d-8e9f-0a1b2c3d4e5f';
+    const newDeployment = (): AppNotification => ({ ...item(5), type: 'deployment', title: 'Deployment #12 succeeded',
+      body: 'Now runs a new version · 4/4 deployers updated', payload: { plan_id: planId, number: 12 } });
+
+    it('has no arrow and no detail dialog; a click on the card only marks it read', async () => {
+      service.list.mockResolvedValue({ content: [newDeployment()], last: true });
+      await bell.toggle();
+      fixture.detectChanges();
+      const card: HTMLButtonElement = fixture.nativeElement.querySelector('.item__read');
+      expect(card.getAttribute('aria-haspopup')).toBeNull();
+      expect(card.querySelector('.item__chevron')).toBeNull();
+      card.querySelector<HTMLElement>('.item__body')!.click();
+      await fixture.whenStable();
+      expect(service.markRead).toHaveBeenCalledOnce();
+      expect(bell.detail()).toBeNull();
+      expect(bell.open()).toBe(true);
+    });
+
+    it('links to the deployment page and marks the card read when the link is followed', async () => {
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+      service.list.mockResolvedValue({ content: [newDeployment()], last: true });
+      await bell.toggle();
+      fixture.detectChanges();
+      const link: HTMLAnchorElement = fixture.nativeElement.querySelector('.item__link');
+      expect(link.textContent!.trim()).toBe('View deployment #12');
+      expect(link.getAttribute('href')).toBe(`/deployments/${planId}`);
+      link.click();
+      expect(navigate.mock.calls[0][0].toString()).toBe(`/deployments/${planId}`);
+      expect(service.markRead).toHaveBeenCalledOnce();
+      expect(bell.open()).toBe(false);
+    });
+  });
+
   const gated = (payload: unknown): AppNotification => ({
     ...item(7),
     type: 'gated_model_requested',

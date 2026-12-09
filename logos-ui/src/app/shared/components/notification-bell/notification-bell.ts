@@ -20,7 +20,7 @@ import {
 } from '../../../core/services/notification.service';
 import { formatDateTime, formatRelativeTime } from '../../utils/date';
 import { RouterLink } from '@angular/router';
-import { isCloudBillingNotice, notificationBody, notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
+import { isCloudBillingNotice, isDeploymentNotice, notificationBody, notificationPreview, notificationExternalUrl, notificationTarget } from '../../../core/services/notification-target';
 
 const PAGE_SIZE = 15;
 /** Start loading the next page this close (px) to the end of the list. */
@@ -67,6 +67,7 @@ export class NotificationBell implements OnInit, OnDestroy {
   private generation = 0;
 
   readonly isCloudBillingNotice = isCloudBillingNotice;
+  readonly isDeploymentNotice = isDeploymentNotice;
   readonly meta = notificationMeta;
   readonly age = formatRelativeTime;
   readonly dateTime = formatDateTime;
@@ -170,6 +171,15 @@ export class NotificationBell implements OnInit, OnDestroy {
     this.detail.set(null);
     this.detailTrigger = undefined;
     this.open.set(false);
+  }
+
+  /** A deployment card has nothing more to show than the card: a click only reads it; its link opens the deployment. */
+  openCard(item: AppNotification, trigger: HTMLButtonElement): void {
+    if (isDeploymentNotice(item.type)) {
+      void this.markRead(item);
+      return;
+    }
+    this.showDetails(item, trigger);
   }
 
   showDetails(item: AppNotification, trigger: HTMLButtonElement): void {

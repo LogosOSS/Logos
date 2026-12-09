@@ -55,9 +55,9 @@
           @for (item of items(); track item.id) {
             @let preview = previewFor(item);
             <li class="item" [class.item--unread]="!item.read" [class.item--billing]="isCloudBillingNotice(item.type)">
-              <button #card type="button" class="item__read" (click)="showDetails(item, card)"
-                aria-haspopup="dialog"
-                [attr.aria-label]="'Open notification: ' + preview.title + (item.read ? '' : ' (unread)')"
+              <button #card type="button" class="item__read" (click)="openCard(item, card)"
+                [attr.aria-haspopup]="isDeploymentNotice(item.type) ? null : 'dialog'"
+                [attr.aria-label]="(isDeploymentNotice(item.type) ? 'Notification: ' : 'Open notification: ') + preview.title + (item.read ? '' : ' (unread)')"
                 [attr.aria-describedby]="preview.summary ? 'notification-summary-' + item.id : null">
                 <span [class]="'item__icon item__icon--' + meta(item.type).tone" aria-hidden="true">
                   <i [class]="'pi ' + meta(item.type).icon"></i>
@@ -65,7 +65,9 @@
                 <span class="item__heading">
                   <strong class="item__title">{{ preview.title }}</strong>
                   <time class="item__meta" [attr.datetime]="item.created_at">{{ age(item.created_at) }}</time>
-                  <i class="pi pi-chevron-right item__chevron" aria-hidden="true"></i>
+                  @if (!isDeploymentNotice(item.type)) {
+                    <i class="pi pi-chevron-right item__chevron" aria-hidden="true"></i>
+                  }
                 </span>
                 @if (preview.summary) {
                   <span class="item__body" [id]="'notification-summary-' + item.id">{{ preview.summary }}</span>
