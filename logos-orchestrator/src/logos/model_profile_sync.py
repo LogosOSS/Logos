@@ -18,6 +18,7 @@ import logos.main as _main
 from logos.dbutils.dbmanager import DBManager
 from logos.logosnode_snapshot import _build_live_local_provider_sample, _parse_iso_datetime
 from logos.main import _resolve_provider_name
+from logos.notifications import emit_notification, remote_code
 from logos.model_profile_store import (
     SYNC_MODEL_PROFILES_ACTION,
     ProfileWriteCache,
@@ -94,6 +95,8 @@ class ModelProfileSyncService:
         self.last_runtime_ts: dict[int, Any] = {}
         # provider_id -> monotonic time its last snapshot write started
         self.last_snapshot_at: dict[int, float] = {}
+        # (provider_id, model) pairs whose remote-code approval the admins were told about
+        self.remote_code_announced: set[tuple[int, str]] = set()
         if "LOGOS_SHARED_PROFILE_MAX_AGE_DAYS" in os.environ:
             logger.warning("LOGOS_SHARED_PROFILE_MAX_AGE_DAYS is no longer used: shared calibrations have no age limit")
 
@@ -161,6 +164,8 @@ class ModelProfileSyncService:
                     continue
                 if persisted is None:
                     continue
+                if not count_only:
+                    await self._announce_remote_code_verdicts(provider_id, sample)
                 changed_models, rejected_models = persisted
                 if changed_models:
                     self._snapshots_linked(provider_id, changed_models)
@@ -172,6 +177,26 @@ class ModelProfileSyncService:
                     self.resync_rounds.pop(provider_id, None)
         finally:
             self.sample_writers.pop(provider_id, None)
+
+    async def _announce_remote_code_verdicts(self, provider_id: int, sample: Dict[str, Any]) -> None:
+        """Tell the Logos admins about each model that waits for the approval to run custom code."""
+        runtime_payload = sample.get("runtime_payload")
+        profiles = runtime_payload.get("model_profiles") if isinstance(runtime_payload, dict) else None
+        if not isinstance(profiles, dict):
+            return
+        for model_name, profile in profiles.items():
+            key = (provider_id, model_name)
+            if not remote_code.verdict_is_remote_code(profile):
+                self.remote_code_announced.discard(key)
+                continue
+            if key in self.remote_code_announced:
+                continue
+            notification = remote_code.remote_code_notification(
+                provider_id, _resolve_provider_name(provider_id), model_name
+            )
+            revision = int(profile.get("sync_revision") or 0)
+            if await emit_notification(**notification, event_key=remote_code.event_key(provider_id, model_name, revision)):
+                self.remote_code_announced.add(key)
 
     async def handle_calibration_rejected(self, provider_id: int, event: Dict[str, Any]) -> None:
         """Drop a shared calibration a node could not start its lane with."""

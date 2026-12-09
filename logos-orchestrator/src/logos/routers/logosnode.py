@@ -67,7 +67,7 @@ from logos.node_config import (
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
 from logos.node_settings import error_items as settings_error_items
 from logos.node_settings import settings_errors
-from logos.notifications import emit_notification
+from logos.notifications import emit_notification, remote_code, resolve_notifications
 from logos.notifications.deployment import deployment_notification
 from logos.role_auth import require_logos_admin_key
 
@@ -837,10 +837,10 @@ async def logosnode_stop_calibration(data: LogosNodeStatusRequest):
     )
 
 
-def clear_unsupported_in_db(provider_id: int, model_name: str) -> int | None:
-    """Drop a node's stored unsupported verdict for one model; None when there is none."""
+def clear_unsupported_in_db(provider_id: int, model_name: str, only_reason: str | None = None) -> int | None:
+    """Drop a node's stored unsupported verdict for one model; None when there is none (or not of ``only_reason``)."""
     with DBManager() as db:
-        revision = db.clear_calibration_unsupported(provider_id, model_name)
+        revision = db.clear_calibration_unsupported(provider_id, model_name, only_reason)
         db.session.commit()
         return revision
 
@@ -1125,6 +1125,19 @@ async def _replace_stored(provider_id: int, write: Any, current_revision: Any) -
     return await asyncio.to_thread(_run)
 
 
+async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> None:
+    """Lift the verdict of each model whose own configuration now allows custom code, and close its notification."""
+    for row in rows:
+        if not remote_code.entry_allows_remote_code(row):
+            continue
+        model = row["model_name"]
+        revision = await asyncio.to_thread(clear_unsupported_in_db, provider_id, model, remote_code.REASON)
+        if revision is not None:
+            profile_sync.write_cache.forget(provider_id, model)
+            await profile_sync.push_profiles(provider_id, [model])
+        await resolve_notifications("trust_remote_code_required", {"model": model, "provider_id": provider_id})
+
+
 async def save_node_config(
     provider_id: int,
     entries: list[Any],
@@ -1161,6 +1174,7 @@ async def save_node_config(
     if outcome == "stale":
         return admin_error_response(409, f"Configuration changed meanwhile (revision {revision}); reload it")
     await _push_node_config(provider_id)
+    await _approve_remote_code(provider_id, rows)
     return {"provider_id": provider_id, "config_revision": revision}
 
 

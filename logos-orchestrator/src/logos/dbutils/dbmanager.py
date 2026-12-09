@@ -2414,9 +2414,12 @@ class DBManager:
         )
         return True, int(snapshot.id)
 
-    def clear_calibration_unsupported(self, provider_id: int, model_name: str) -> Optional[int]:
+    def clear_calibration_unsupported(
+        self, provider_id: int, model_name: str, only_reason: Optional[str] = None
+    ) -> Optional[int]:
         """Drop a node's unsupported verdict; returns the new sync_revision.
 
+        With ``only_reason`` the verdict is dropped only when it carries that reason.
         The caller commits.
         """
         row = self.session.execute(
@@ -2427,9 +2430,11 @@ class DBManager:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE provider_id = :provider_id AND model_name = :model_name
                   AND (profile->>'calibration_unsupported') IS NOT NULL
+                  AND (CAST(:only_reason AS text) IS NULL
+                       OR profile->>'calibration_unsupported_reason' = CAST(:only_reason AS text))
                 RETURNING sync_revision
             """),
-            {"provider_id": provider_id, "model_name": model_name},
+            {"provider_id": provider_id, "model_name": model_name, "only_reason": only_reason},
         ).fetchone()
         return int(row.sync_revision) if row is not None else None
 

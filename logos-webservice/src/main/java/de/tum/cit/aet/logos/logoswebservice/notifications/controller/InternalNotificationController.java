@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.PublishNotificationRequestDTO;
+import de.tum.cit.aet.logos.logoswebservice.notifications.dto.ResolveNotificationRequestDTO;
 import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
 
 /**
@@ -58,6 +59,21 @@ public class InternalNotificationController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
+    }
+
+    /** Resolve the open remote-code approval notices of one model on one worker. */
+    @PostMapping("/notifications/resolve")
+    public ResponseEntity<?> resolve(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestBody ResolveNotificationRequestDTO request) {
+        if (!authorized(authorization)) {
+            return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
+        }
+        if (!"trust_remote_code_required".equals(request.type())) {
+            return ResponseEntity.badRequest().body(Map.of("error", "unsupported type"));
+        }
+        service.resolveRemoteCodeApprovals(request.model(), request.providerId());
+        return ResponseEntity.ok(Map.of("status", "accepted"));
     }
 
     private boolean authorized(String authorization) {
