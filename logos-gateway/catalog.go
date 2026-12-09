@@ -17,6 +17,9 @@ type catalogEntry struct {
 	description               string
 	minimum, current, overall int
 	cloud, local, allGranted  bool
+	// recommended marks the one model a Logos admin set as the start model of
+	// coding tools. Listings carry it as logos_default on the model's own id.
+	recommended bool
 }
 
 // Scope context measurements to the same deployments a key can use. The
@@ -39,7 +42,8 @@ SELECT m.id,m.name,coalesce(m.description,''),w.cloud,w.local,
  coalesce(w.min_window,0),coalesce(w.max_window,w.min_window,0),
  greatest(coalesce(w.overall,w.max_window,w.min_window,0),coalesce(w.historic,0)),
  coalesce((SELECT min(max_input_tokens) FROM model_capabilities WHERE model_id=m.id AND max_input_tokens>0),0),
- coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]')
+ coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'),
+ m.recommended_default
  FROM windows w JOIN models m ON m.id=w.model_id ORDER BY m.id`
 
 func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) {
@@ -53,7 +57,7 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 		var m catalogEntry
 		var aliases []byte
 		var fallback int
-		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases); err != nil {
+		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases, &m.recommended); err != nil {
 			return nil, err
 		}
 		if m.cloud && m.minimum == 0 && m.current == 0 && m.overall == 0 {
@@ -67,7 +71,11 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 	return out, rows.Err()
 }
 func (m catalogEntry) openAI(id string) map[string]any {
-	return modelnames.OpenAI(id, m.minimum, m.current, m.overall, catalogStart)
+	out := modelnames.OpenAI(id, m.minimum, m.current, m.overall, catalogStart)
+	if m.recommended && id == m.name {
+		out["logos_default"] = true
+	}
+	return out
 }
 func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gatewayKey) bool {
 	path := normalizedPath(r.URL.Path)
@@ -133,7 +141,7 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 		}
 		out := m.openAI(m.name)
 		if warm {
-			for _, field := range []string{"id", "object", "created", "owned_by"} {
+			for _, field := range []string{"id", "object", "created", "owned_by", "logos_default"} {
 				delete(out, field)
 			}
 			out["model"] = m.name
@@ -158,7 +166,24 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 				id = prefixed
 			}
 		}
-		data = append(data, modelnames.Anthropic(id, m.name, m.description, m.minimum, m.overall, catalogStart))
+		entry := modelnames.Anthropic(id, m.name, m.description, m.minimum, m.overall, catalogStart)
+		if m.recommended {
+			entry["logos_default"] = true
+		}
+		data = append(data, entry)
+		// Count the concrete id as seen so a colliding alias cannot produce a
+		// duplicate id, which would make the after_id cursor below repeat it.
+		seen := map[string]bool{strings.ToLower(id): true}
+		for _, alias := range m.aliases {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
+				data = append(data, modelnames.Anthropic(alias, alias, "", m.minimum, m.overall, catalogStart))
+			}
+		}
 	}
 	return modelnames.Page(data, query)
 }

@@ -1103,10 +1103,9 @@ async def internal_logosnode_node_settings_replace(data: InternalNodeSettingsRep
     return await save_node_settings(data.provider_id, data.settings, data.expected_revision, data.user_id)
 
 
-def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]:
+def _gather_insights(provider_id: int, config: Dict[str, Any], snapshot: dict | None) -> Dict[str, Any]:
     """Collect what the editor shows next to the settings (blocking)."""
     registry = _main._logosnode_registry
-    snapshot = registry.peek_runtime_snapshot(provider_id)
     supports = {
         action: registry.supports_action(provider_id, action)
         for action in (SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION)
@@ -1117,8 +1116,9 @@ def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]
         pairs = db.get_model_provider_pairs(provider_id)
         known = [entry["model_name"] for entry in config["entries"]] + [row["model_name"] for row in rows]
         known += list(pairs)
-        snapshot_models = (snapshot or {}).get("capabilities_models") or []
-        model_ids = db.get_catalog_model_ids(sorted(set(known) | set(snapshot_models)))
+        known.extend((snapshot or {}).get("capabilities_models") or [])
+        known.extend((snapshot or {}).get("configured_models") or [])
+        model_ids = db.get_catalog_model_ids(sorted(set(known)))
     profiles = {row["model_name"]: effective_profile(provider_id, row) for row in rows}
     calibrated_at = {row["model_name"]: row.get("cal_calibrated_at") for row in rows}
     gpu_slices = {row["model_name"]: row.get("slice_gpu_count") for row in rows}
@@ -1151,6 +1151,7 @@ def _gather_insights(provider_id: int, config: Dict[str, Any]) -> Dict[str, Any]
         snapshot=snapshot,
         supports=supports,
         calibrating=calibrating,
+        calibrating_model=registry.calibrating_model(provider_id),
         benchmarks=benchmarks,
         model_ids=model_ids,
         gpu_slices=gpu_slices,
@@ -1164,7 +1165,11 @@ async def internal_logosnode_node_config_insights(data: InternalNodeConfigInsigh
     config = await asyncio.to_thread(_load_node_config, data.provider_id)
     if config is None:
         return admin_error_response(404, f"Provider {data.provider_id} not found")
-    insights = await asyncio.to_thread(_gather_insights, data.provider_id, config)
+    registry = _main._logosnode_registry
+    snapshot = None
+    if registry.is_provider_online(data.provider_id):
+        snapshot = await registry.inspect_runtime_snapshot(data.provider_id, refresh=False)
+    insights = await asyncio.to_thread(_gather_insights, data.provider_id, config, snapshot)
     if data.lane_model:
         selected = next((model for model in insights["models"] if model["model_name"] == data.lane_model), None)
         if selected is not None:

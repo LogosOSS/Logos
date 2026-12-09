@@ -1459,47 +1459,48 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ram_cache_replan_task = asyncio.create_task(_ram_cache_replan_loop(app), name="ram-cache-replan")
 
     logger.info("LogosWorkerNode started on port %d", cfg.worker.port)
-    yield
-
-    logger.info("Shutting down LogosWorkerNode")
-    # First: stop the re-plan from touching the cache while lanes are being
-    # torn down. A tick mid-shutdown is harmless at worst, but there is no
-    # reason to take "worst" for free.
-    if ram_cache_replan_task is not None:
-        ram_cache_replan_task.cancel()
-        # We just cancelled it, so CancelledError is the expected outcome —
-        # suppress that explicitly (no try/except/pass). The re-plan loop
-        # catches its own errors, so any other exception here is unexpected;
-        # log it without letting it abort the rest of the shutdown.
-        with suppress(asyncio.CancelledError):
-            try:
-                await ram_cache_replan_task
-            except Exception:  # noqa: BLE001
-                logger.warning("RAM cache re-plan task raised during shutdown", exc_info=True)
     try:
-        await logos_bridge.stop()
-    except Exception:
-        logger.warning("Error stopping Logos bridge", exc_info=True)
-    try:
-        await asyncio.wait_for(lane_manager.destroy_all(), timeout=_LANE_MANAGER_SHUTDOWN_TIMEOUT)
-    except asyncio.TimeoutError:
-        logger.error(
-            "Timed out destroying lanes after %ss; continuing shutdown with best-effort cleanup",
-            _LANE_MANAGER_SHUTDOWN_TIMEOUT,
-        )
-    except Exception:
-        logger.warning("Error destroying lanes", exc_info=True)
-    await lane_manager.close()
-    if gpu_watchdog is not None:
-        await gpu_watchdog.stop()
-    await gpu_collector.stop()
-    # Cancel any pending background RAM cache copies. Won't roll back an
-    # rsync that's already in flight, but stops the worker from queueing
-    # more after shutdown was requested.
-    try:
-        await model_cache.stop_background_caching()
-    except Exception:  # noqa: BLE001
-        logger.debug("model_cache.stop_background_caching failed", exc_info=True)
+        yield
+    finally:
+        logger.info("Shutting down LogosWorkerNode")
+        # First: stop the re-plan from touching the cache while lanes are being
+        # torn down. A tick mid-shutdown is harmless at worst, but there is no
+        # reason to take "worst" for free.
+        if ram_cache_replan_task is not None:
+            ram_cache_replan_task.cancel()
+            # We just cancelled it, so CancelledError is the expected outcome —
+            # suppress that explicitly (no try/except/pass). The re-plan loop
+            # catches its own errors, so any other exception here is unexpected;
+            # log it without letting it abort the rest of the shutdown.
+            with suppress(asyncio.CancelledError):
+                try:
+                    await ram_cache_replan_task
+                except Exception:  # noqa: BLE001
+                    logger.warning("RAM cache re-plan task raised during shutdown", exc_info=True)
+        try:
+            await logos_bridge.stop()
+        except Exception:
+            logger.warning("Error stopping Logos bridge", exc_info=True)
+        try:
+            await asyncio.wait_for(lane_manager.destroy_all(), timeout=_LANE_MANAGER_SHUTDOWN_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.error(
+                "Timed out destroying lanes after %ss; continuing shutdown with best-effort cleanup",
+                _LANE_MANAGER_SHUTDOWN_TIMEOUT,
+            )
+        except Exception:
+            logger.warning("Error destroying lanes", exc_info=True)
+        await lane_manager.close()
+        if gpu_watchdog is not None:
+            await gpu_watchdog.stop()
+        await gpu_collector.stop()
+        # Cancel any pending background RAM cache copies. Won't roll back an
+        # rsync that's already in flight, but stops the worker from queueing
+        # more after shutdown was requested.
+        try:
+            await model_cache.stop_background_caching()
+        except Exception:  # noqa: BLE001
+            logger.debug("model_cache.stop_background_caching failed", exc_info=True)
 
 
 def create_app() -> FastAPI:

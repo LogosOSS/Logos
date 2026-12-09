@@ -1,5 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.audit;
 
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,7 +23,7 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.User;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.UserRepository;
 
 /**
- * Append-only record of who changed which budget or logging/privacy setting.
+ * Append-only record of administrative changes and their actors.
  *
  * <p>The actor is the caller of the current HTTP request ({@code authContext}
  * request attribute), so a service does not have to be handed it and a new
@@ -70,10 +72,18 @@ public class AuditLogService {
                 changedTo.put(key, is);
             }
         }
-        if (changedTo.isEmpty()) {
-            return;
+        if (!changedTo.isEmpty()) {
+            insert(action, targetType, targetId, teamId, changedFrom, changedTo);
         }
+    }
 
+    /** Keep the alias name on both sides so a move remains readable after the alias is removed. */
+    public void recordAliasMove(int aliasId, Map<String, Object> before, Map<String, Object> after) {
+        insert("model.alias_moved", "model_alias", aliasId, null, before, after);
+    }
+
+    private void insert(String action, String targetType, Object targetId, Integer teamId,
+                        Map<String, Object> before, Map<String, Object> after) {
         Integer actorId = null;
         String actorRole = null;
         String actorName = null;
@@ -101,8 +111,8 @@ public class AuditLogService {
                 .addValue("targetType", targetType)
                 .addValue("targetId", targetId == null ? null : String.valueOf(targetId))
                 .addValue("teamId", teamId)
-                .addValue("before", json(changedFrom))
-                .addValue("after", json(changedTo)));
+                .addValue("before", json(before))
+                .addValue("after", json(after)));
         log.info("audit: {} {} {} by {}", action, targetType, targetId, actorName != null ? actorName : actorId);
     }
 
@@ -130,6 +140,59 @@ public class AuditLogService {
                 return m;
             })
             .toList();
+    }
+
+    /**
+     * Every requested model that carries a license acceptance, with its stored
+     * license text and the acceptance record (Logos admin global, plus each
+     * team), for the audit log's license section.
+     */
+    public List<LicenseAcceptanceRow> licenseAcceptances() {
+        var rows = jdbc.queryForList("""
+            SELECT rm.id AS model_id, rm.name AS model_name, rm.is_gated,
+                   rm.license_id, rm.license_text, rm.use_policy_file, rm.use_policy_text,
+                   rm.license_fetched_date,
+                   a.team_id, a.user_id, a.approved_at,
+                   t.name AS team_name, u.username
+            FROM requested_models rm
+            JOIN model_license_approvals a ON a.requested_model_id = rm.id
+            LEFT JOIN teams t ON t.id = a.team_id
+            LEFT JOIN users u ON u.id = a.user_id
+            ORDER BY rm.name, a.team_id NULLS FIRST, a.id
+            """, Map.of());
+        Map<Integer, Map<String, Object>> headers = new LinkedHashMap<>();
+        Map<Integer, List<LicenseAcceptanceRow.Approval>> approvals = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            int modelId = ((Number) row.get("model_id")).intValue();
+            headers.putIfAbsent(modelId, row);
+            Object teamId = row.get("team_id");
+            approvals.computeIfAbsent(modelId, key -> new ArrayList<>()).add(
+                new LicenseAcceptanceRow.Approval(
+                    teamId == null ? "global" : "team",
+                    teamId == null ? null : ((Number) teamId).intValue(),
+                    (String) row.get("team_name"),
+                    row.get("user_id") == null ? null : ((Number) row.get("user_id")).intValue(),
+                    (String) row.get("username"),
+                    toOffset(row.get("approved_at"))));
+        }
+        List<LicenseAcceptanceRow> out = new ArrayList<>();
+        for (Map.Entry<Integer, Map<String, Object>> header : headers.entrySet()) {
+            Map<String, Object> h = header.getValue();
+            out.add(new LicenseAcceptanceRow(
+                header.getKey(), (String) h.get("model_name"), (Boolean) h.get("is_gated"),
+                (String) h.get("license_id"), (String) h.get("license_text"),
+                (String) h.get("use_policy_file"), (String) h.get("use_policy_text"),
+                toOffset(h.get("license_fetched_date")),
+                approvals.get(header.getKey())));
+        }
+        return out;
+    }
+
+    /** The driver may hand back a timestamp or an offset date-time; normalize to the latter. */
+    private static OffsetDateTime toOffset(Object value) {
+        if (value instanceof OffsetDateTime odt) return odt;
+        if (value instanceof java.util.Date date) return date.toInstant().atOffset(OffsetDateTime.now().getOffset());
+        return null;
     }
 
     /**

@@ -97,15 +97,21 @@ async def test_core_only_forwards_cloud_messages_with_a_session_grant(monkeypatc
     forward.assert_not_awaited()
 
 
-async def test_worker_egress_drops_grant_when_core_goes_away(monkeypatch):
-    proxy = egress_proxy.EgressProxy(worker=True)
+async def test_worker_egress_requires_the_private_socket_before_reporting_healthy(monkeypatch):
+    monkeypatch.delenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", raising=False)
+    with pytest.raises(RuntimeError, match="requires the worker grant socket configuration"):
+        await egress_proxy.serve()
+
+
+async def test_worker_egress_drops_grant_when_core_goes_away(grant_socket, monkeypatch):
+    proxy = egress_proxy.EgressProxy()
     grant = {"status": "running", "token_hash": egress_proxy.token_hash("s"), "hosts": ["example.org"]}
     rpc = AsyncMock(side_effect=[grant, httpx.ConnectError("offline")])
     monkeypatch.setattr(worker_client, "post", rpc)
     clock = Mock(side_effect=[0, egress_proxy.GRANT_TTL_S + 1])
     monkeypatch.setattr(egress_proxy, "time", Mock(monotonic=clock))
-    assert egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
-    assert not egress_proxy.authorised(await proxy._grant(13), "s", "example.org")
+    assert egress_proxy.authorised(await proxy._grant(13, "s"), "example.org")
+    assert not egress_proxy.authorised(await proxy._grant(13, "s"), "example.org")
 
 
 async def test_disconnect_cancels_the_upstream_even_before_the_model_replies(monkeypatch):

@@ -16,6 +16,18 @@ export interface Model {
   profile_ratings?: ModelProfileRatings | null;
   /** Only present for logos_admin (the endpoint is open to all roles). */
   last_used_at?: string | null;
+  /** The one model coding tools such as claude-logos start on when the user picks none. */
+  recommended_default?: boolean;
+}
+
+/** One model alias with its current model and the grants that follow it. */
+export interface ModelAliasEntry {
+  id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  team_grants: number;
+  key_grants: number;
 }
 
 export interface AddModelPayload {
@@ -36,10 +48,14 @@ export interface UpdateModelPayload {
   tags?: string;
   /** Full replacement list; an empty list removes all aliases. */
   aliases?: string[];
+  /** Aliases of other models that move to this model in the same transaction as the edit. */
+  move_aliases?: string[];
   weight_latency?: number;
   weight_accuracy?: number;
   weight_cost?: number;
   weight_quality?: number;
   /** Full replacement map of Likert 1–5 ratings (empty object clears). */
   profile_ratings?: ModelProfileRatings;
+  /** True moves the recommended default to this model; false clears it here. */
+  recommended_default?: boolean;
 }

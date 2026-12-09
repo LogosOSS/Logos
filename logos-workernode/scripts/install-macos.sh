@@ -33,8 +33,8 @@ DEFAULT_METAL_VENV="$HOME/.venv-vllm-metal"
 # real paths.
 canonicalize_dir() {
     local p="$1"
-    while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
-    if [ -d "$p" ]; then (cd "$p" 2>/dev/null && pwd -P) || printf '%s' "$p"; else printf '%s' "$p"; fi
+    while [[ "$p" != "/" ]] && [[ "${p%/}" != "$p" ]]; do p="${p%/}"; done
+    if [[ -d "$p" ]]; then (cd "$p" 2>/dev/null && pwd -P) || printf '%s' "$p"; else printf '%s' "$p"; fi
 }
 METAL_VENV="$(canonicalize_dir "$METAL_VENV")"
 DEFAULT_METAL_VENV="$(canonicalize_dir "$DEFAULT_METAL_VENV")"
@@ -56,30 +56,30 @@ export LOGOS_METAL_VENV="$METAL_VENV"
 # use. Bump ref and checksums together when upgrading (and re-check the patch
 # patterns below against the new installer — see the version-pinning section
 # of MACOS.md).
-VLLM_METAL_REF="v0.32.0"
+VLLM_METAL_REF="v0.34.0"
 VLLM_METAL_INSTALLER="https://raw.githubusercontent.com/vllm-project/vllm-metal/${VLLM_METAL_REF}/install.sh"
 # Always re-compute these when bumping — an identical checksum is a fact to
 # confirm, never to assume (install.sh / lib.sh have been byte-identical across
 # some past tags, and have not been across others).
-VLLM_METAL_INSTALLER_SHA256="b3b8b7a283a508c5fa1421bdd8f76ce4e02e0b768029cbdc3dde6c864d3de597"
+VLLM_METAL_INSTALLER_SHA256="d90fba337a7340732f3c2e0b4994e5eef2319730ba6eedc314814dd6a5a48bae"
 # The pinned installer performs further fetches of its own before it installs
 # anything — and it only checksums itself. At this tag it sources
 # scripts/lib.sh from the mutable `main` branch (executed code!), selects the
-# vllm-metal wheel from /releases/latest, and discovers a vLLM core wheel by
-# probing release URLs. So each of those artifacts is fetched from the pinned
-# tag and verified HERE, before the installer ever runs, and the installer is
-# patched to consume the verified copies:
+# vllm-metal wheel from /releases/latest, and builds a vLLM core wheel URL
+# from the vLLM release tag. So each of those artifacts is fetched from the
+# pinned tag and verified HERE, before the installer ever runs, and the
+# installer is patched to consume the verified copies:
 VLLM_METAL_LIB="https://raw.githubusercontent.com/vllm-project/vllm-metal/${VLLM_METAL_REF}/scripts/lib.sh"
-VLLM_METAL_LIB_SHA256="f309a3430bb5c1f06e9d91a7fadd90bfa83f2567641bc85e9237227d96fc1d27"
-VLLM_METAL_WHEEL_NAME="vllm_metal-0.32.0-cp312-cp312-macosx_15_0_arm64.whl"
+VLLM_METAL_LIB_SHA256="d506106bd12f5f92295a0f2c2711e3e17d4e76ca3dd2feebfd1e6ad967a9233f"
+VLLM_METAL_WHEEL_NAME="vllm_metal-0.34.0-cp312-cp312-macosx_15_0_arm64.whl"
 VLLM_METAL_WHEEL_URL="https://github.com/vllm-project/vllm-metal/releases/download/${VLLM_METAL_REF}/${VLLM_METAL_WHEEL_NAME}"
-VLLM_METAL_WHEEL_SHA256="458d34157eb02a6bfb0e293c70485df18f72b7eb1d1ce8f1eefea95ba47ab63c"
+VLLM_METAL_WHEEL_SHA256="27141e0134e92358b494b3609df3a3f4be611852a9201b34ad7dbc0cbad8029f"
 # vLLM core wheel (macOS arm64 CPU build from the vLLM release assets; the
 # Python / platform tags in the filename change across releases). PyPI carries
 # no macOS vLLM wheel, hence the release URL.
-VLLM_CORE_WHEEL_NAME="vllm-0.32.0+cpu-cp38-abi3-macosx_11_0_arm64.whl"
-VLLM_CORE_WHEEL_URL="https://github.com/vllm-project/vllm/releases/download/v0.32.0/vllm-0.32.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"
-VLLM_CORE_WHEEL_SHA256="c28cf0fede58f02c4886d2794217ec3c7e4bbd22dfeb16b4b32586a8f230bb75"
+VLLM_CORE_WHEEL_NAME="vllm-0.34.0+cpu-cp38-abi3-macosx_11_0_arm64.whl"
+VLLM_CORE_WHEEL_URL="https://github.com/vllm-project/vllm/releases/download/v0.34.0/vllm-0.34.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"
+VLLM_CORE_WHEEL_SHA256="cd0abe2a9d698bc0bef36ac9aa38da34307c53572ddee60ca35faef280af99d2"
 # Two different things, deliberately separate.
 #
 # PINNED is the version of the wheels above — what the managed default venv is
@@ -92,7 +92,7 @@ VLLM_CORE_WHEEL_SHA256="c28cf0fede58f02c4886d2794217ec3c7e4bbd22dfeb16b4b32586a8
 # venvs, which only have to be new enough. A routine release bump is NOT a new
 # compatibility requirement, so the workflow leaves this alone — raise it by
 # hand only when something genuinely stops working below that version.
-VLLM_METAL_PINNED_VERSION="0.32.0"
+VLLM_METAL_PINNED_VERSION="0.34.0"
 VLLM_METAL_MIN_VERSION="0.29.0"
 
 log()  { printf '\033[1;36m[install]\033[0m %s\n' "$*"; }
@@ -114,15 +114,15 @@ fetch_verified() {
 }
 
 # ── Preflight ────────────────────────────────────────────────────────────────
-[ "$(uname -s)" = "Darwin" ] || die "This installer is macOS-only (found $(uname -s)).
+[[ "$(uname -s)" = "Darwin" ]] || die "This installer is macOS-only (found $(uname -s)).
 The Metal backend needs direct GPU access, which exists only on a real Mac —
 not in a Linux container. Use the CUDA image for Linux GPU nodes."
 
-[ "$(uname -m)" = "arm64" ] || die "Apple Silicon required (found $(uname -m)).
+[[ "$(uname -m)" = "arm64" ]] || die "Apple Silicon required (found $(uname -m)).
 An x86_64/Rosetta Python cannot load MLX."
 
 macos_major="$(sw_vers -productVersion | cut -d. -f1)"
-if [ "$macos_major" -lt 15 ]; then
+if [[ "$macos_major" -lt 15 ]]; then
     die "macOS 15 (Sequoia) or later required — found $(sw_vers -productVersion)."
 fi
 
@@ -153,7 +153,7 @@ log "vllm-metal venv:   $METAL_VENV"
 # --clear, but an explicit removal keeps a half-written venv from being
 # reused.
 installed_metal_version() {
-    [ -x "$METAL_VENV/bin/python" ] || return 1
+    [[ -x "$METAL_VENV/bin/python" ]] || return 1
     "$METAL_VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("vllm-metal"))' 2>/dev/null
 }
 
@@ -167,15 +167,15 @@ stale_metal_venv=""
 stale_worker_venv=""
 restore_stale_venvs() {
     local rc="$1"
-    [ "$rc" -ne 0 ] || return 0
-    if [ -n "${stale_metal_venv:-}" ] && [ -d "$stale_metal_venv" ]; then
+    [[ "$rc" -ne 0 ]] || return 0
+    if [[ -n "${stale_metal_venv:-}" ]] && [[ -d "$stale_metal_venv" ]]; then
         warn "Install failed — restoring the previous vllm-metal venv"
         rm -rf "$METAL_VENV"
         mv "$stale_metal_venv" "$METAL_VENV" \
             && warn "  restored $METAL_VENV (still the old version; re-run to retry the upgrade)" \
             || warn "  could not restore it; the previous venv is in $stale_metal_venv"
     fi
-    if [ -n "${stale_worker_venv:-}" ] && [ -d "$stale_worker_venv" ]; then
+    if [[ -n "${stale_worker_venv:-}" ]] && [[ -d "$stale_worker_venv" ]]; then
         warn "Install failed — restoring the previous worker venv"
         rm -rf "$WORKER_VENV"
         mv "$stale_worker_venv" "$WORKER_VENV" \
@@ -202,7 +202,7 @@ PYFLOORCHK
 
 metal_needs_install=1
 stale_metal_venv=""
-if [ -x "$METAL_VENV/bin/vllm" ]; then
+if [[ -x "$METAL_VENV/bin/vllm" ]]; then
     current_metal="$(installed_metal_version || true)"
     # The two locations are held to different standards on purpose. The default
     # venv is managed by this script, so it tracks the pin exactly and is
@@ -213,7 +213,7 @@ if [ -x "$METAL_VENV/bin/vllm" ]; then
     # compatible environment, and since the branch below cannot rebuild custom
     # paths it would abort — with the worker already stopped when run through
     # the bootstrap.
-    if [ "$METAL_VENV" != "$DEFAULT_METAL_VENV" ]; then
+    if [[ "$METAL_VENV" != "$DEFAULT_METAL_VENV" ]]; then
         if metal_meets_floor "$current_metal"; then
             log "vllm-metal ${current_metal:-unknown} in $METAL_VENV meets the floor ($VLLM_METAL_MIN_VERSION) — skipping install"
             metal_needs_install=0
@@ -223,7 +223,7 @@ LOGOS_METAL_VENV points at a custom location, which upstream's installer cannot
 populate, so this script will not delete it. Upgrade or remove that venv
 yourself, or unset LOGOS_METAL_VENV to use the default."
         fi
-    elif [ "$current_metal" = "$VLLM_METAL_PINNED_VERSION" ]; then
+    elif [[ "$current_metal" = "$VLLM_METAL_PINNED_VERSION" ]]; then
         log "vllm-metal $current_metal already present — skipping install"
         metal_needs_install=0
     else
@@ -236,7 +236,7 @@ yourself, or unset LOGOS_METAL_VENV to use the default."
         mv "$METAL_VENV" "$stale_metal_venv"
     fi
 fi
-if [ "$metal_needs_install" -eq 1 ]; then
+if [[ "$metal_needs_install" -eq 1 ]]; then
     log "Installing vllm-metal into $METAL_VENV (this downloads several GB)…"
     # The verified artifacts are staged in a directory of their own; the
     # installer gets a plain temp FILE, not a directory. That matters: if a
@@ -282,28 +282,17 @@ pin(
     f'    local lib_url="file://{stage}/scripts/lib.sh"  # pinned + sha256-verified by logos install-macos.sh',
     "lib.sh source (was: mutable main branch)",
 )
+# The pattern is deliberately the bare wheel-URL line and nothing around it:
+# upstream wraps that line in scaffolding that changes between releases (while
+# vLLM's release tags diverge from their names — vLLM published v0.33.0 on git
+# tag v0.33.0rc3 — the installer remaps the download tag), and a pattern
+# spanning that scaffolding would force a manual bump every time upstream
+# cleans it up, even though neutralizing the URL line is all this patch needs.
+# The remap and URL construction left unused in the patched installer are
+# inert string arithmetic.
 pin(
-    """  # vLLM 0.32 tags its macOS wheel cp38-abi3; earlier releases use cp312-cp312.
-  # SCAFFOLDING: remove cp312-cp312 when the latest stable release pins vLLM >= 0.32.
-  for wheel_tag in cp38-abi3 cp312-cp312; do
-    candidate_url="${download_url}/vllm-${vllm_version}%2Bcpu-${wheel_tag}-macosx_11_0_arm64.whl"
-    status=$(curl -sIL --retry 3 -o /dev/null -w '%{http_code}' "$candidate_url" || true)
-    if [[ "$status" == 200 ]]; then
-      vllm_wheel_url="$candidate_url"
-      break
-    fi
-    if [[ "$status" != 404 ]]; then
-      error "Failed to reach ${candidate_url} (HTTP ${status})."
-      echo "Please check your internet connection and try again." >&2
-      exit 1
-    fi
-  done
-
-  if [[ -z "$vllm_wheel_url" ]]; then
-    error "vLLM ${vllm_release_tag} has no prebuilt macOS arm64 wheel."
-    exit 1
-  fi""",
-    f'  vllm_wheel_url="{stage}/wheels/{vllm_wheel}"  # pinned + sha256-verified by logos install-macos.sh',
+    '  local vllm_wheel_url="${download_url}/vllm-${vllm_version}%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"',
+    f'  local vllm_wheel_url="{stage}/wheels/{vllm_wheel}"  # pinned + sha256-verified by logos install-macos.sh',
     "vLLM core wheel URL (was: upstream release-URL discovery)",
 )
 pin(
@@ -333,11 +322,11 @@ PATCH
     fi
 
     bash "$installer_tmp"
-    if [ ! -x "$METAL_VENV/bin/vllm" ] && [ -x "$DEFAULT_METAL_VENV/bin/vllm" ]; then
+    if [[ ! -x "$METAL_VENV/bin/vllm" ]] && [[ -x "$DEFAULT_METAL_VENV/bin/vllm" ]]; then
         die "vllm-metal was installed into $DEFAULT_METAL_VENV, but LOGOS_METAL_VENV points at $METAL_VENV.
 Upstream's installer always creates ~/.venv-vllm-metal — populate a custom location yourself (e.g. upstream's editable install) or unset LOGOS_METAL_VENV."
     fi
-    [ -x "$METAL_VENV/bin/vllm" ] || die "vllm-metal install finished but $METAL_VENV/bin/vllm is missing."
+    [[ -x "$METAL_VENV/bin/vllm" ]] || die "vllm-metal install finished but $METAL_VENV/bin/vllm is missing."
 fi
 
 # Enforce the documented version floor on every run — fresh install and
@@ -383,7 +372,7 @@ PYCHECK
 # The replacement is installed, at the pinned version, with a loadable plugin —
 # only now is the previous venv safe to discard. Until this point the rollback
 # handler would have put it back.
-if [ -n "${stale_metal_venv:-}" ] && [ -d "$stale_metal_venv" ]; then
+if [[ -n "${stale_metal_venv:-}" ]] && [[ -d "$stale_metal_venv" ]]; then
     log "Removing the superseded vllm-metal venv"
     rm -rf "$stale_metal_venv"
     stale_metal_venv=""
@@ -402,12 +391,12 @@ python_minor() {
 }
 
 PYTHON_BIN="${LOGOS_PYTHON:-}"
-if [ -n "$PYTHON_BIN" ]; then
+if [[ -n "$PYTHON_BIN" ]]; then
     # An explicit LOGOS_PYTHON is honoured but still checked — a stale value is
     # exactly as fatal as a bad auto-pick, and much more surprising.
     minor="$(python_minor "$PYTHON_BIN")"
-    [ -n "$minor" ] || die "LOGOS_PYTHON=$PYTHON_BIN is not a usable python3."
-    [ "$minor" -ge "$WORKER_PYTHON_MIN_MINOR" ] || die \
+    [[ -n "$minor" ]] || die "LOGOS_PYTHON=$PYTHON_BIN is not a usable python3."
+    [[ "$minor" -ge "$WORKER_PYTHON_MIN_MINOR" ]] || die \
         "LOGOS_PYTHON=$PYTHON_BIN is Python 3.$minor; this worker needs 3.$WORKER_PYTHON_MIN_MINOR or newer."
 else
     # Preferred version first, NOT newest first. python3.13 is what
@@ -428,12 +417,12 @@ else
         command -v "$candidate" >/dev/null 2>&1 || continue
         resolved="$(command -v "$candidate")"
         minor="$(python_minor "$resolved")"
-        [ -n "$minor" ] && [ "$minor" -ge "$WORKER_PYTHON_MIN_MINOR" ] || continue
+        [[ -n "$minor" ]] && [[ "$minor" -ge "$WORKER_PYTHON_MIN_MINOR" ]] || continue
         PYTHON_BIN="$resolved"
         break
     done
 fi
-[ -n "$PYTHON_BIN" ] || die "No Python 3.$WORKER_PYTHON_MIN_MINOR+ found.
+[[ -n "$PYTHON_BIN" ]] || die "No Python 3.$WORKER_PYTHON_MIN_MINOR+ found.
 macOS ships only Python 3.9 (/usr/bin/python3), which cannot run this worker.
 Install a supported one and re-run:
 
@@ -455,10 +444,10 @@ log "Worker venv:       $WORKER_VENV  (from $PYTHON_BIN, Python 3.$(python_minor
 # 3.13, so this branch fires on a routine upgrade. A transient venv or pip
 # failure would then leave an already-stopped worker with no runtime at all.
 # Same treatment as the Metal venv above — move aside, restore on failure.
-if [ -x "$WORKER_VENV/bin/python" ]; then
+if [[ -x "$WORKER_VENV/bin/python" ]]; then
     have="$(python_minor "$WORKER_VENV/bin/python")"
     want="$(python_minor "$PYTHON_BIN")"
-    if [ "$have" != "$want" ]; then
+    if [[ "$have" != "$want" ]]; then
         log "  existing venv runs Python 3.${have:-?}, rebuilding it for 3.$want"
         stale_worker_venv="$WORKER_VENV.stale-$$"
         rm -rf "$stale_worker_venv"
@@ -475,7 +464,7 @@ fi
 
 # Dependencies are in and importable — the previous venv is now redundant.
 # Until this point the EXIT handler would have put it back.
-if [ -n "${stale_worker_venv:-}" ] && [ -d "$stale_worker_venv" ]; then
+if [[ -n "${stale_worker_venv:-}" ]] && [[ -d "$stale_worker_venv" ]]; then
     rm -rf "$stale_worker_venv"
     stale_worker_venv=""
 fi
@@ -484,12 +473,12 @@ fi
 mkdir -p "$INSTALL_ROOT/data" "$INSTALL_ROOT/logs" "$INSTALL_ROOT/chat-templates"
 
 # config.yml is operator state: seed it once, never overwrite on redeploy.
-if [ ! -f "$INSTALL_ROOT/config.yml" ]; then
+if [[ ! -f "$INSTALL_ROOT/config.yml" ]]; then
     cp "$INSTALL_ROOT/config.example.mlx.yml" "$INSTALL_ROOT/config.yml"
     warn "Seeded config.yml from the example — review it before starting."
     warn "  capabilities_models and model_profile_overrides need your models."
 fi
-if [ ! -f "$INSTALL_ROOT/.env" ]; then
+if [[ ! -f "$INSTALL_ROOT/.env" ]]; then
     warn "No .env found at $INSTALL_ROOT/.env — the worker needs LOGOS_URL and LOGOS_API_KEY."
 fi
 

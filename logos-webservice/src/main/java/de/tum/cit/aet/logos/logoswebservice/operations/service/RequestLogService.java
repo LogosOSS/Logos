@@ -48,6 +48,14 @@ public class RequestLogService {
         return values.get("status") instanceof String status && !status.isBlank() ? status : null;
     }
 
+    /**
+     * Blank/absent means every provider type; the value is compared as text, so
+     * an unsupported one matches no provider instead of widening the filter.
+     */
+    public static String readProviderType(Map<String, Object> values) {
+        return values.get("provider_type") instanceof String type && !type.isBlank() ? type : null;
+    }
+
     public static List<Integer> readFeedIds(Map<String, Object> body, String field) {
         Object value = body.get(field);
         if (value == null) return List.of();
@@ -92,7 +100,7 @@ public class RequestLogService {
     /** Unfiltered newest page of the range, without a row count — the live push. */
     public Map<String, Object> getLatestRequests(String startDate, String endDate) {
         return readLatestRequests(startDate, endDate,
-            new FeedSelection(null, null, null, null, false, null, List.of(), List.of()),
+            new FeedSelection(null, null, null, null, null, false, null, List.of(), List.of()),
             null, null, LATEST_REQUESTS_PAGE_SIZE, false);
     }
 
@@ -131,25 +139,26 @@ public class RequestLogService {
                                                  String cursorTs, String cursorId,
                                                  int limit, boolean withTotal) {
         return readLatestRequests(startDate, endDate,
-            new FeedSelection(userId, teamId, null, null, false, status, List.of(), List.of()),
+            new FeedSelection(userId, teamId, null, null, null, false, status, List.of(), List.of()),
             cursorTs, cursorId, limit, withTotal);
     }
 
-    /** Same as above, additionally narrowed to one API key ({@code null} for every key). */
+    /** Same as above, additionally narrowed to one API key ({@code null} for every key) and provider type. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String, Object> getLatestRequests(String startDate, String endDate,
                                                  Integer userId, Integer teamId,
-                                                 Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                                 Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                                  String status, String cursorTs, String cursorId,
                                                  int limit, boolean withTotal,
                                                  List<Integer> modelIds, List<Integer> providerIds) {
         return readLatestRequests(startDate, endDate,
-            new FeedSelection(userId, teamId, providerId, apiKeyId, errorsOnly, status, modelIds, providerIds),
+            new FeedSelection(userId, teamId, providerId, providerType, apiKeyId, errorsOnly, status, modelIds, providerIds),
             cursorTs, cursorId, limit, withTotal);
     }
 
-    private record FeedSelection(Integer userId, Integer teamId, Integer providerId, Integer apiKeyId,
-                                 boolean errorsOnly, String status, List<Integer> modelIds, List<Integer> providerIds) {}
+    private record FeedSelection(Integer userId, Integer teamId, Integer providerId, String providerType,
+                                 Integer apiKeyId, boolean errorsOnly, String status,
+                                 List<Integer> modelIds, List<Integer> providerIds) {}
 
     // The public entry points with counts open one snapshot for the page and its total.
     private Map<String, Object> readLatestRequests(String startDate, String endDate,
@@ -179,7 +188,7 @@ public class RequestLogService {
         // dropped before the rows go out.
         List<Map<String, Object>> fetched = logEntryRepository
             .findLatestRequests(startTs, endTs, selection.userId(), selection.teamId(), selection.providerId(),
-                                selection.apiKeyId(), selection.errorsOnly(),
+                                selection.providerType(), selection.apiKeyId(), selection.errorsOnly(),
                                 selection.modelIds().isEmpty(), queryIds(selection.modelIds()),
                                 selection.providerIds().isEmpty(), queryIds(selection.providerIds()),
                                 selection.status(), cursor, cursorRequestId, pageSize + 1)
@@ -188,6 +197,7 @@ public class RequestLogService {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("request_id", p.getRequestId());
                 m.put("model_name", p.getModelName());
+                m.put("requested_model", p.getRequestedModel());
                 m.put("provider_name", p.getProviderName());
                 m.put("is_cloud", Boolean.TRUE.equals(p.getCloud()));
                 m.put("status", p.getResultStatus() != null ? p.getResultStatus() : "pending");
@@ -239,7 +249,7 @@ public class RequestLogService {
         if (withTotal) {
             Long total = logEntryRepository.countRequestsInRange(
                 startTs, endTs, selection.userId(), selection.teamId(), selection.providerId(),
-                selection.apiKeyId(), selection.errorsOnly(),
+                selection.providerType(), selection.apiKeyId(), selection.errorsOnly(),
                 selection.modelIds().isEmpty(), queryIds(selection.modelIds()),
                 selection.providerIds().isEmpty(), queryIds(selection.providerIds()), selection.status());
             // The feed shows a window onto the range, so it has to say how big
@@ -278,14 +288,14 @@ public class RequestLogService {
                               Integer userId, Integer teamId,
                               Integer providerId, boolean errorsOnly, String status,
                               List<Integer> modelIds, List<Integer> providerIds) {
-        return countFeedRows(startDate, endDate, userId, teamId, providerId, null, errorsOnly, status,
+        return countFeedRows(startDate, endDate, userId, teamId, providerId, null, null, errorsOnly, status,
             modelIds, providerIds);
     }
 
     public long countFeedRows(String startDate, String endDate,
                               Integer userId, Integer teamId,
-                              Integer providerId, Integer apiKeyId, boolean errorsOnly, String status,
-                              List<Integer> modelIds, List<Integer> providerIds) {
+                              Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
+                              String status, List<Integer> modelIds, List<Integer> providerIds) {
         ZonedDateTime endDt = parseInstantOrNow(endDate);
         ZonedDateTime startDt = parseInstantOrNull(startDate);
         if (startDt == null || startDt.isAfter(endDt)) {
@@ -294,7 +304,7 @@ public class RequestLogService {
         Timestamp startTs = Timestamp.from(startDt.toInstant());
         Timestamp endTs = Timestamp.from(endDt.toInstant());
         Long total = logEntryRepository.countRequestsInRange(
-            startTs, endTs, userId, teamId, providerId, apiKeyId, errorsOnly,
+            startTs, endTs, userId, teamId, providerId, providerType, apiKeyId, errorsOnly,
             modelIds.isEmpty(), queryIds(modelIds), providerIds.isEmpty(), queryIds(providerIds), status);
         return total != null ? total : 0L;
     }
@@ -332,12 +342,12 @@ public class RequestLogService {
                                    Integer userId, Integer teamId,
                                    Integer providerId, boolean errorsOnly,
                                    List<Integer> modelIds) {
-        return scopeMovementSig(startDate, endDate, userId, teamId, providerId, null, errorsOnly, modelIds);
+        return scopeMovementSig(startDate, endDate, userId, teamId, providerId, null, null, errorsOnly, modelIds);
     }
 
     public String scopeMovementSig(String startDate, String endDate,
                                    Integer userId, Integer teamId,
-                                   Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                   Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                    List<Integer> modelIds) {
         ZonedDateTime endDt = parseInstantOrNow(endDate);
         ZonedDateTime startDt = parseInstantOrNull(startDate);
@@ -347,7 +357,8 @@ public class RequestLogService {
         Timestamp startTs = Timestamp.from(startDt.toInstant());
         Timestamp endTs = Timestamp.from(endDt.toInstant());
         var movement = logEntryRepository.findScopeMovement(
-            startTs, endTs, userId, teamId, providerId, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly);
+            startTs, endTs, userId, teamId, providerId, providerType, apiKeyId, modelIds.isEmpty(),
+            queryIds(modelIds), errorsOnly);
         if (movement == null) return "";
         return movement.getRowCount() + ";" + movement.getLastEventTs();
     }

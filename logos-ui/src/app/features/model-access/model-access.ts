@@ -173,16 +173,26 @@ export class ModelAccess implements OnInit {
    * effective_access is false for it as well.
    */
   isOrphaned(entry: TeamAccess | KeyAccess): boolean {
-    return entry.model_grant && !entry.provider_grants.some((g) => g.granted);
+    return this.hasModelAccessGrant(entry) && !entry.provider_grants.some((g) => g.granted);
   }
 
-  /** Host-provider grant without the model grant: secondary signal. */
+  /** Host-provider grant without a model or alias grant: secondary signal. */
   isProviderOnly(entry: TeamAccess | KeyAccess): boolean {
     return (
-      !entry.model_grant &&
+      !this.hasModelAccessGrant(entry) &&
       !entry.effective_access &&
       entry.provider_grants.some((g) => g.granted)
     );
+  }
+
+  /** Granted aliases that give the entry this model, for example "local-best". */
+  aliasGrantsOf(entry: TeamAccess | KeyAccess): string[] {
+    return entry.alias_grants ?? [];
+  }
+
+  /** A direct model grant or a grant on an alias that currently points at the model. */
+  hasModelAccessGrant(entry: TeamAccess | KeyAccess): boolean {
+    return entry.model_grant || this.aliasGrantsOf(entry).length > 0;
   }
 
   // ── Formatting ───────────────────────────────────────────────────────────

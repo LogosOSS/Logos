@@ -319,6 +319,12 @@ FROM (VALUES
 WHERE models.name = v.name
   AND (models.profile_ratings IS NULL OR models.profile_ratings = '{}'::jsonb);
 
+-- The recommended default model that coding tools start on. Only set when no
+-- model carries the flag yet, so a shared database keeps its own default.
+UPDATE models SET recommended_default = true
+WHERE name = 'qwen-2.5-72b-instruct'
+  AND NOT EXISTS (SELECT 1 FROM models WHERE recommended_default);
+
 -- Retired demo model: created here, given usage below, then deleted at the
 -- end of the seed. The delete trigger stamps its name onto the usage rows,
 -- so the statistics page shows the usage as a trash-marked deleted-model
@@ -351,7 +357,8 @@ FROM models m
 JOIN (VALUES
     ('llama-3.1-8b-instruct', 'llama-3.1-8b'),
     ('qwen-2.5-72b-instruct', 'qwen-72b'),
-    ('mistral-small-3.2-24b', 'mistral-3.2')
+    ('mistral-small-3.2-24b', 'mistral-3.2'),
+    ('llama-3.1-8b-instruct', 'local-default')
 ) AS a(model_name, alias) ON a.model_name = m.name
 WHERE NOT EXISTS (
     SELECT 1 FROM model_aliases ma WHERE lower(ma.alias) = lower(a.alias)
@@ -402,6 +409,15 @@ FROM teams t
 CROSS JOIN models m
 WHERE t.name = 'Logos'
   AND m.name IN ('llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b')
+ON CONFLICT DO NOTHING;
+
+-- The team also holds a grant on the alias local-default. The grant follows
+-- the alias when an administrator moves it to another model.
+INSERT INTO team_alias_permissions (team_id, alias_id)
+SELECT t.id, a.id
+FROM teams t
+JOIN model_aliases a ON a.alias = 'local-default'
+WHERE t.name = 'Logos'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO team_provider_permissions (team_id, provider_id)
@@ -514,12 +530,14 @@ JOIN providers pl ON pl.name = 'Docs Local Worker'
 WHERE u.username IN ('tobias.wasner', 'alexandra.szuminska', 'henriette.huhn');
 
 -- A few application-key requests so Statistics Recent requests can show the
--- environment chip (key icon + "production") next to the team.
+-- environment chip (key icon + "production") next to the team. The
+-- application sends the alias mistral-3.2, so the feed shows "via mistral-3.2".
+-- These rows are newer than the rate-limit rows, so they are on the first page.
 INSERT INTO log_entry (
     request_id, api_key_id, model_id, provider_id, result_status,
     timestamp_request, timestamp_forwarding, time_at_first_token, timestamp_response,
     was_cold_start, queue_depth_at_enqueue, user_id, team_id, environment,
-    rate_limit_admitted, cost_finalized, settled_cost_micro_cents
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, requested_model
 )
 SELECT
     'docs-role-app-' || g.n,
@@ -527,12 +545,12 @@ SELECT
     m.id,
     p.id,
     'success',
-    now() - ((g.n + 3) || ' seconds')::interval,
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.2 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.3 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.9 seconds',
+    now() - make_interval(secs => g.n * 0.2),
+    now() - make_interval(secs => g.n * 0.2) + interval '0.2 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.3 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.9 seconds',
     false, 0, NULL, k.team_id, 'docs-role-screenshots',
-    true, true, 42000
+    true, true, 42000, 'mistral-3.2'
 FROM generate_series(1, 3) AS g(n)
 JOIN api_keys k ON k.name = 'docs-role-logos-app-key'
 JOIN models m ON m.name = 'mistral-small-3.2-24b'
@@ -777,13 +795,16 @@ INSERT INTO agent_sessions (
     workspace_id, task, model, status,
     open_pull_request, created_by, created_at, started_at, finished_at,
     tokens_in, tokens_out, cost_usd, memory_mb, memory_peak_bytes,
-    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch
+    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch,
+    trigger_kind, trigger_ref, trigger_title
 )
 SELECT w.id, 'Add input validation to the signup form', 'qwen-2.5-72b-instruct', 'succeeded',
        true, 'docs-role-screenshots',
        now() - interval '5 hours', now() - interval '5 hours', now() - interval '4 hours',
        9000, 2500, 0.24, 2048, 1460::bigint * 1048576,
-       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch
+       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch,
+       -- An assigned issue of the fictional repository: the card leads with it.
+       'issue', 'issue-42', 'Signup form accepts an empty email address'
 FROM agent_workspaces w
 JOIN teams t ON t.name = 'Logos'
 JOIN team_repositories tr ON tr.team_id = t.id AND tr.repo_slug = 'docs-example/sample-app'
@@ -1045,6 +1066,62 @@ INSERT INTO requested_model_votes (requested_model_id, user_id)
 SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
 WHERE m.name = 'logos-docs/example-chat' AND u.username = 'alexandra.szuminska'
 ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The models the "Logos" team asked for first, shown in the **Model requests**
+-- section of its Models tab. Under the default
+-- REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL the Logos admin's acceptance precedes
+-- the team's: one model is ready for the team to accept, the other is already
+-- accepted.
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-vision', false, t.id,
+       'example-license', 'Example agreement for the vision model.', now(),
+       'USE_POLICY.md', 'Example use policy for the vision model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-audio', false, t.id,
+       'example-license', 'Example agreement for the audio model.', now(),
+       'USE_POLICY.md', 'Example use policy for the audio model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+-- The app admin's team requested both; the vote shows in the Votes column.
+INSERT INTO requested_model_votes (requested_model_id, user_id)
+SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'alexandra.szuminska'
+ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The Logos admin accepted both licenses (the global, team_id NULL rows) so the
+-- team's app admin can accept them.
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, NULL, u.id, now()
+FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'tobias.wasner'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id IS NULL)
+;
+
+-- The team already accepted the audio model's license (the check in the table).
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, t.id, u.id, now()
+FROM requested_models m
+CROSS JOIN teams t
+CROSS JOIN users u
+WHERE m.name = 'logos-docs/example-audio'
+  AND t.name = 'Logos'
+  AND u.username = 'alexandra.szuminska'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id = t.id)
+;
 
 COMMIT;
 

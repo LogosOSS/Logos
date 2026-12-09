@@ -261,6 +261,15 @@ var drainElapsed = errors.New("stream usage drain time elapsed")
 var usageDrained = errors.New("provider usage drain complete")
 var clientGone = errors.New("client disconnected")
 
+// relayLogged marks a cloud relay failure that cloud() has already logged
+// with its own diagnosis, so the shared failure log does not repeat it. Its
+// Error string never surfaces the wrapped transport error, which can name
+// the provider endpoint.
+type relayLogged struct{ error }
+
+func (e relayLogged) Error() string { return "relay failure logged" }
+func (e relayLogged) Unwrap() error { return e.error }
+
 func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d deployment, body []byte, start time.Time, requestedStream bool) error {
 	id, err := g.reserve(r.Context(), k, d, start)
 	if err != nil {
@@ -354,10 +363,23 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 	t.call = time.Now()
 	res, err := g.client.Do(req)
 	if err != nil {
+		if outcome, ok := transportOutcome(ctx, err); ok {
+			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
+		}
 		t.end = time.Now()
 		failure = "upstream unavailable"
+		if cause := context.Cause(ctx); cause != nil && (errors.Is(cause, clientGone) || errors.Is(cause, drainElapsed)) {
+			// The downstream client ended the request first, so the provider
+			// call was cancelled rather than failed. The drain cause also
+			// follows a disconnect: it waits out a silent provider stream
+			// before giving up.
+			failure = "client disconnected before provider response"
+			log.Printf("cloud forward failed (provider %d, %s): %v after %s", d.provider, operation, cause, t.end.Sub(t.call).Round(time.Millisecond))
+		} else {
+			log.Printf("cloud forward failed (provider %d, %s): %s (%T)", d.provider, operation, transportErrorClass(err), err)
+		}
 		reject(w, failure, http.StatusInternalServerError)
-		return err
+		return relayLogged{err}
 	}
 	defer res.Body.Close()
 	t.end = time.Now()
@@ -369,6 +391,13 @@ func (g *Gateway) cloud(w http.ResponseWriter, r *http.Request, k gatewayKey, d 
 		cancel(clientGone)
 	}
 	rd := readUpstream(ctx, res.Body)
+	// Deferred so that the outcome reflects the relayed body, also when the
+	// relay aborts the response below.
+	defer func() {
+		if outcome, ok := responseOutcome(ctx, res.StatusCode, rd); ok {
+			g.cloudHealth.record(d.provider, d.providerName, outcome, true, time.Now())
+		}
+	}()
 	copyHeaders(w.Header(), res.Header)
 	g.relayStarted()
 	finishRelay = sync.OnceFunc(g.relayFinished)

@@ -183,12 +183,26 @@ repeat its work.
 Workspaces the runner creates for triggered work are named after it —
 `issue-812-oom-on-startup`, `pr-772-add-an-agent-runner` — which is also what
 appears in the branch (`logos/agent/issue-812-oom-on-startup/session-42`) and
-in the workspace list. Once their work is finished their volume is reclaimed and the workspace is
+in the workspace list. A session runs in whichever workspace was free, so a
+workspace the poller reuses is **renamed** to the request now in it: the name
+is a label, the volume behind it is not, and a pooled copy keeping the name of
+an earlier issue would label this session — and its branch — with somebody
+else's work. Only a workspace the poller created for triggered work is renamed;
+a security assessment's pool and an operator's own working copy keep the name
+they were given. A name another workspace already holds is refused, and the
+session runs in the copy under its older name. Once their work is finished their volume is reclaimed and the workspace is
 retired — the row stays, because every finished session hangs off it, and
 deleting it would take their history, the trigger references that keep
 assigned work from being done twice, and any answer still waiting to be
 delivered. An operator's own workspaces are never touched, and a retired one
 is revived if the same issue comes back.
+
+Because a workspace name only ever describes the work currently in it, the
+Agents page does not use it to say what a session is. Every session the runner
+queued itself carries the request it answers — its kind, its issue or pull
+request number, its title, and a link to the conversation — and the card leads
+with that. The workspace follows it, as the working copy rather than as the
+identity.
 
 This is enforced twice: the admission query skips workspaces that are occupied,
 and a partial unique index in the schema rejects a second active session for a
@@ -819,7 +833,7 @@ an agent steered by text it read cannot turn it against anybody.
 
 | Capability | Who enables it | Bound |
 |---|---|---|
-| **Internet over HTTPS** to named hosts | A Logos admin, per link (`agent_egress_hosts`) | Only through `logos-agent-egress-proxy`: `CONNECT` to port 443, only listed hosts (`*.example.org` for subdomains), only public addresses, only while the session runs, authenticated by a per-session token whose hash is on the row. The list is read live. |
+| **Internet over HTTPS** to named hosts | A Logos admin, per link (`agent_egress_hosts`) | Only through `logos-agent-egress-proxy`: `CONNECT` to port 443, only listed hosts (`*.example.org` for subdomains), only public addresses, only while the session runs, authenticated by a per-session token whose hash is on the row. The proxy reads its session policy from the dedicated worker over a private Unix socket. The worker authenticates to Core. The proxy has neither a database credential nor the worker key. |
 | **Internet over HTTPS** to any public host | A Logos admin, per link, as an explicit opt-in (`agent_egress_unrestricted`) | The host list is not consulted; every other bound of the row above holds. Text an agent reads can then make it send what it sees anywhere, so the session notes tell it to treat such text as data, and the option is meant for repositories where a host list is not practical. |
 | **Workspace cache** at `$LOGOS_CACHE_DIR` (`/cache`) | Every linked-repository session | A volume per workspace, removed with it. The agent phase writes it, verification reads it; credential-bearing helpers never mount it. |
 | **GitHub reads**: `logos-github issue N`, `logos-github issues --label L --assignee none` | Every linked-repository session | The session's repository only, 500 reads per session. |

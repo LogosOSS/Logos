@@ -36,6 +36,10 @@ The time range and all filters, including state, apply to the whole **Requests**
 For example, select **Error** to see failed requests and timeouts in the list, totals and charts.
 Drag across the **Request volume** chart to select a time range.
 
+If a request uses an alias, then **Recent requests** shows the model and
+**via** with the alias, for example **via mistral-3.2**. Use this label to find
+the applications that use an alias before you move it.
+
 Internal Logos benchmarks appear only in **Recent requests** with a **Benchmark** badge.
 They must match the same filters and are included in the list count.
 The totals and charts exclude benchmark requests.
@@ -196,6 +200,59 @@ The preview depends on current worker availability. It does not reserve a worker
 
 ![Models page](/img/roles/logos-admin-models.png)
 
+### Model Aliases
+
+An alias is a second name of a model, for example `local-default`. An
+application can send the alias in the `model` field. Logos sends the request to
+the model that has the alias now. Team owners can grant an alias to a team or to
+a key with custom permissions (see [Alias Grants](app-admin.md#alias-grants)). Such a grant
+follows the alias to its current model.
+
+To move an alias to another model:
+
+1. Select the pencil icon (**Edit model**) of the model that must get the alias.
+2. Enter the alias in **Aliases**.
+3. If the alias belongs to another model, then a note names that model and the
+   grants of the alias. Select **Move here**. The note shows **Moves here on save**.
+4. Select **Save**.
+
+![Edit Model with Move here for an alias of another model](/img/roles/logos-admin-model-alias-move.png)
+
+Logos saves the model and moves the alias in one transaction. If Logos rejects
+the save, then the alias stays on its model. The alias continues to work during
+the move. Its team and key grants stay on the alias, so the access moves
+to the new model. The orchestrator gets the change at once.
+
+If you remove an alias that has grants, then **Remove aliases with grants?**
+opens. It shows the number of team and key grants of each alias. Logos removes
+these grants with the alias. Select **Remove and save** to continue. If the
+grants do not load, then the dialog cannot remove an alias. Select
+**Try again** to load the grants.
+
+![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
+
+### Recommended Default Model
+
+The recommended default model is the model that coding tools start on if the
+user selects no model. Only one model can be the recommended default. The model
+list of the API (`/v1/models`) marks this model with `"logos_default": true`.
+Only keys that can use the model see the marker.
+
+To set the recommended default model:
+
+1. Select the pencil icon (**Edit model**) of the model.
+2. Select **Recommended default model**.
+3. If another model is the default now, then a note names that model. The
+   default moves from that model when you save.
+4. Select **Save**.
+
+![Edit Model with Recommended default model selected](/img/roles/logos-admin-model-default.png)
+
+The model list shows **Default** below the name of the default model. To remove
+the default, clear **Recommended default model** and select **Save**. If no
+model is the default, or if a key cannot use it, then `claude-logos` starts on
+the first chat model in the list of the key.
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -220,7 +277,7 @@ Select it to open **Gated model**. Select **Go to Hugging Face** to request acce
 #### Access
 
 Open **Model Details → Access** to see which teams and custom keys can use the model.
-The **Model** column shows manual grants. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
+The **Model** column shows manual grants. **via alias** in this column names an alias grant of the team or key that gives access to the model now. **Azure auto** marks the hosting provider that makes the model available even without a manual grant.
 Select **Model** to grant the model separately from its providers.
 Use a provider checkbox to grant or revoke that provider.
 A lock in a provider cell identifies the team privacy rule that prevents the grant.
@@ -300,11 +357,12 @@ A missing stream terminator or an earlier context limit makes the run fail.
 
 ![Frozen request batch plan and fixed settings](../static/img/roles/logos-admin-benchmark-frozen-batch.png)
 
-Under **Workers**, select the worker for this model. Each option shows the connection and nightly rotation status.
+Under **Workers**, select the worker for this model. Each option shows the connection and automatic benchmark status.
 This selection changes **Currently deployed** and **Timeline** together.
 Logos gives priority to an online worker with saved measurements.
 The **Timeline** initially shows the six most recent completed runs for the selected worker and workload.
-Read the runs from left to right in completion order.
+Read the runs from left to right in completion order. Each saved dataset has one timeline.
+A dashed line marks a change in the recorded measurement conditions.
 Each dot shows output tokens per second (tok/s) on the vertical scale. An open circle marks a baseline.
 A blue ring marks a benchmark with the same settings as the active worker.
 Select **Matches active settings** to find it in a long timeline.
@@ -316,12 +374,25 @@ Expand **What does Logos check?** to see how Logos selects a trial.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
+For a workload with coding checks, the trial must pass each test case that the baseline passed.
+Open a faster trial that narrowly missed the p95 limit. If Logos repeated it, read **Latency recheck**.
+Compare the two baseline measurements and the repeated candidate. The original adoption decision remains visible above the recheck.
+
+![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
+
 Expand **Benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
 
-![Worker selection, nightly rotation status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+![Worker selection, automatic benchmark status, deployed settings and throughput timeline](../static/img/roles/logos-admin-nightly-results.png)
+
+Select the info icon above a dashed line to compare the two adjacent runs.
+The table shows which settings caused the marker and the value from each run.
+**Other run settings** lists additional differences between the same two runs.
+If a run did not record a setting, its value is unknown.
+
+![Timeline settings for two adjacent runs, including a newly recorded KV cache data type](../static/img/roles/logos-admin-timeline-settings.png)
 
 Read **Currently deployed** below **Workers** in **Performance → Overview**.
 Check which worker reported the state and when it sent its runtime report.
@@ -339,7 +410,13 @@ If the model has no active lane, then only configured values can appear.
 **Not reported** identifies settings missing from an active replica's report.
 The card identifies temporary benchmark settings and differences between replicas.
 
+Select **Edit model settings** to open the model editor for the selected worker.
+Open a row under **Running lanes** to compare the live values with the saved configuration.
+Select **View performance** to return to the same worker's overview and timeline.
+
 Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+**Best measured result** and **Best passing result** show median response time and output tokens per second.
+The first value is the one Logos used to select the run.
 Select a run in **Timeline** to compare its parameters with the round baseline.
 Expand **Warnings and exclusions** to see warnings and failed checks for each run.
 Open **Answer length changes** to see the token counts for each answer with a length warning.
@@ -368,7 +445,7 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ### Nightly Benchmarks
 
-The **Performance** tab provides nightly benchmarks for each model/worker pair.
+The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
@@ -381,23 +458,24 @@ See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, 
 4. Check the time window and **Request workload**. Apply any dataset change.
 5. Select **Enable automatic benchmarks**. If the button is unavailable, then read the message.
 
-![Nightly schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
+![Automatic benchmark schedule ready to enable](../static/img/roles/logos-admin-nightly-enable.png)
 
-The worker then shows **Nightly enabled**.
+The worker then shows **Auto benchmarks enabled**.
 The tile shows **Offline** if Logos cannot connect to the worker.
 The schedule stays active after a page reload.
-Each night, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
+In each maintenance window, Logos selects up to `LOGOS_NIGHTLY_MAX_PAIRS` eligible pairs, with new or older attempts first.
 
 **Request workload** shows the dataset in use. Select **Change dataset** to choose a saved dataset.
 If it has several snapshots, use the date, request count and identifier to select one. Select **Apply dataset**.
+
+![Changed dataset source ready to apply](../static/img/roles/logos-admin-nightly-workload.png)
+
 To create a snapshot, choose **Recent FULL request logs** and keep **Latest 100 requests**. Select **Create and apply dataset**.
 This saves up to 100 replayable requests from the model’s logs. You can also select a time window. Each dataset has a 5 MB limit.
 
-![Create a fixed request dataset](../static/img/roles/logos-admin-nightly-workload.png)
-
 The dataset keeps its inputs when source logs are deleted.
 The first successful run establishes a new reference for this dataset.
-Each night measures production settings and searches around the previous winner.
+In each window, Logos measures the production settings and tests changes to the previous winner.
 Eligible improvements over the current baseline apply automatically after the worker confirms its configuration and model readiness.
 The scheduler tests each worker’s selected models in sequence.
 Rounds for the same model can share the measured baseline within the window.
@@ -411,18 +489,29 @@ Each sortable column cycles through the initial order, ascending order and desce
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)
 
-Open the notification to see the recorded measurements and any recovery details.
+Open the notification to read the session outcome and any recovery details.
 
 ![Full text of a nightly benchmark notification](../static/img/roles/logos-admin-benchmark-notification-details.png)
 
+A completed session can contain several rounds. The notification counts successful measurements across all these rounds.
+If the report selects a round baseline, it shows its median and p95 once.
+Check the adoption message to see whether the worker applied any new settings.
+
+![Completed session with a round baseline and its median and p95 response times](../static/img/roles/logos-admin-benchmark-baseline-notification.png)
+
 A direct benchmark link opens the measurement dialog. It shows the selected benchmark when new results arrive.
 If the measurement is deleted, then the dialog shows that the benchmark is unavailable.
+From a baseline, select a trial under **Variants compared with this baseline** to see which parameters changed.
+
+![Baseline settings and links to the measured variants](../static/img/roles/logos-admin-benchmark-baseline-variants.png)
+
+The trial shows its measured response times and any recorded reasons for exclusion.
 Close the dialog to return to the same worker and timeline position.
 
 ![Benchmark dialog with its result and changed parameters](../static/img/roles/logos-admin-benchmark-linked-result.png)
 
 
-![Enabled nightly rotation in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
+![Automatic benchmarks enabled in the performance overview](../static/img/roles/logos-admin-nightly-benchmarks.png)
 
 Open **Edit schedule** for the selected worker to see its request workload. The **Maintenance window** link opens the shared schedule in **Statistics → Maintenance**.
 
@@ -437,19 +526,19 @@ The dataset controls are unavailable because the deployment setting controls thi
 The worker shows a selection error if too few requests qualify.
 See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
-![Nightly selection of recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
+![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
 To remove the pair from the nightly rotation:
 
 1. Under **Workers**, select a worker and open **Edit schedule**.
-2. Select **Disable nightly runs**.
+2. Select **Disable automatic benchmarks**.
 3. Read the dialog and select **Disable**.
-4. Check that the selected worker shows **Nightly disabled**.
+4. Check that the selected worker shows **Auto benchmarks disabled**.
 
 Select **Cancel** to keep the pair in rotation.
 Deactivation stops an active benchmark and restores the worker configuration before production resumes.
 
-![Confirmation dialog to disable nightly benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
+![Confirmation dialog to disable automatic benchmarks](../static/img/roles/logos-admin-nightly-disable.png)
 
 ## Providers
 
@@ -602,22 +691,26 @@ The model page shows the configuration of one model on one worker node.
 
 The page has these parts:
 
-- **Configuration**: the tile of the tensor parallel size (TP), the KV cache memory for each GPU
-  and the maximum context length. Each slider shows the measured range. A grey band marks what the
-  calibration measured. Hatching marks what it did not measure.
-- **Figures**: the GPU memory in use, the context capacity, the load times and, if a benchmark ran
-  this placement, its throughput and latencies.
-- **Advanced settings**: the settings of the model that are not part of the placement.
-  Select **N set** to open or close the list.
+- **Figures** shows GPU memory, context capacity, load times and, when available, benchmark throughput and latencies.
+- **Configuration** shows tensor parallel size, KV cache per GPU and maximum context length.
+  **Automatic** delegates the choice to the worker.
+- **Advanced settings** shows the other saved options. In the editor, each field has a short explanation.
+- **Running lanes** shows a row for each active lane. Values that differ from the saved configuration
+  are highlighted. Open the lane to see all its reported values and the saved value for each difference.
+  When the saved KV cache type is **Automatic**, the details show both the resolved type and the
+  automatic setting. **Not reported** lists the fields the lane did not report.
 - **Best benchmark**: the best result of the nightly benchmarks for this model.
   Select **Open all benchmarks** to see them all. The part is not shown if the model has no benchmark.
 
+![Lane differences and automatic cache precision](/img/roles/logos-admin-node-model-lane-report.png)
+
 If a comparable benchmark found better values, then the page shows the purple banner
-**Recommendation not in use**. It names the placement, the number of parallel requests and the batch size,
-and how much faster the run was. The page compares the run with the stored configuration of the model.
-The nightly benchmark changes only the running lane and never the stored configuration.
-Select **Edit configuration** and then **Use recommendation** to store the values.
-The button sets the placement and **Max. parallel requests**.
+**Recommendation not in use**. The benchmark number under **Best benchmark** opens
+that run for this model and worker.
+Select **Edit model settings**, then **Use recommendation** to apply the suggested values
+to the draft. Select **Save** to store them.
+The nightly benchmark changes only the running lane. The recommendation can set the placement
+and **Max. parallel requests**.
 It also writes `--max-num-seqs` and `--max-num-batched-tokens` as the last lines of **Extra arguments**.
 A flag in **Extra arguments** decides over the field and over the global arguments of the node.
 A change of these batch values makes the calibration outdated.
@@ -628,7 +721,7 @@ If the worker is offline, the page shows a banner and you cannot edit the model.
 You can edit a model that has a calibration. The worker must be online.
 
 1. Open the model page.
-2. Select **Edit configuration**. For a model without a placement, select **Set placement**.
+2. Select **Edit model settings**.
 3. Select the number of GPUs. Only sizes that the calibration measured are available.
 4. Set the KV cache memory. Use whole GB inside the measured range.
 5. Set the maximum context length. The limit follows the chosen KV cache size.
@@ -637,10 +730,12 @@ You can edit a model that has a calibration. The worker must be online.
 
 ![Editor of a model configuration](/img/roles/logos-admin-node-model-edit.png)
 
-The **Current configuration** card shows the stored values. It changes only after you save.
+Edit TP, KV cache per GPU and maximum context length under **Configuration**.
+The sliders mark the calibrated range. Changing a value shows its previous value under **Saved**.
+Open a row under **Running lanes** to check the running values while editing.
 A choice of the size, the KV cache memory or the context length does not make the calibration
 outdated if the calibration measured it. A choice that the calibration did not measure makes it outdated.
-The figures below the sliders follow your changes.
+The **Figures** above **Configuration** update as you edit.
 
 If a comparable benchmark found a better placement, then the purple banner
 **Recommended by benchmark** shows it. Select **Use recommendation** to set the size, the
@@ -648,6 +743,11 @@ KV cache memory and the context length. You can change them afterwards.
 
 **Advanced settings** has groups: **Placement**, **Engine** and, under **All engine settings**,
 **Memory and precision**, **Performance and stability**, **Serving** and **Arguments**.
+Read the explanation below each field. For example, **Speculative decoding** accepts a vLLM
+configuration as JSON. With no specification, decoding is off.
+
+![Speculative decoding setting with its JSON example](/img/roles/logos-admin-node-model-field-help.png)
+
 In **Memory and precision**, the field **Base residency** replaces the memory that the calibration
 measured for the weights. Use it only if the calibration cannot measure the model.
 A new value marks the calibration as outdated.
@@ -676,7 +776,7 @@ A model without a calibration has no placement. The page shows its running setti
 
 ![Model page of a model that is not calibrated](/img/roles/logos-admin-node-model-calibrate.png)
 
-Select **Edit settings** to adjust the engine settings before calibration.
+Select **Edit model settings** to adjust the engine settings before calibration.
 Select **Save** to apply your changes.
 
 ![Editing the settings of a model before calibration](/img/roles/logos-admin-node-model-edit-settings.png)
@@ -702,11 +802,16 @@ Logos removes the result and the worker calibrates the model again.
 
 1. Expand the worker node.
 2. Select **Connect model**.
-3. Select a model of the Logos catalog.
-4. Select **Connect**.
+3. Open the **Model** list.
+4. Type a part of the model name in the search field, for example `qwen4`.
+5. Select the model.
+6. Select **Connect**.
 
-![Dialog to connect a model to a node](/img/roles/logos-admin-node-connect-model.png)
+![Connect model dialog with the Model list open and the search qwen4](/img/roles/logos-admin-node-connect-model.png)
 
+The search finds each model that contains the text at any position in its name.
+Uppercase and lowercase letters are equal.
+Thus `qwen4` finds `Qwen/Qwen4-35B-A3B`.
 The model is in the list as **Not calibrated** with the placement **Not loadable**.
 The dialog shows only models that the node does not list yet.
 
@@ -842,8 +947,7 @@ shows the reason and the end of the container log of the new container.
 ![Page of a deployment that was rolled back](../static/img/roles/logos-admin-deployment-rolled-back.png)
 
 If the core fails, the workers do not start. They have the status **Not
-started**. A core deployment has no automatic rollback. Fix the cause and deploy
-again.
+started**. Fix the cause and deploy again.
 
 ### Add a core or agent worker deployer
 
@@ -859,7 +963,7 @@ Choose **Agent worker** for the host that runs agent sessions. Use the resulting
 
 ![Dialog with the key of a new core deployer](../static/img/roles/logos-admin-deployer-key.png)
 
-Store the key as the secret `LOGOS_DEPLOYER_KEY` of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
+Store the key as `LOGOS_DEPLOYER_KEY` in the `.env` file of the selected host. When the agent deployer comes online, each deployment updates its runner and workspace images after Core succeeds. Open **View details** to see its progress. If you lose a
 key, click **New key** for the deployer. The old key stops at once. A GPU worker uses its provider key. It appears in the list when its node manager asks Logos for
 orders.
 
@@ -936,13 +1040,13 @@ Clear the option to remove automatic access. Manually granted models keep their 
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 
-## Permission Audit
+## Audit Log
 
-Only Logos Admins can open **Permission Audit** in the sidebar.
+Only Logos Admins can open **Audit Log** in the sidebar.
 The page shows model and provider permission changes for teams and API keys.
 Each entry shows the action, time, recorded names, IDs, actor and cause.
 
-1. Open **Permission Audit** to see changes across all teams.
+1. Open **Audit Log** to see changes across all teams.
 2. Enter a team, API key, model or provider ID to limit the results.
 3. Enter a local time range if necessary.
 4. Select **Apply filters**.
@@ -955,9 +1059,11 @@ The URL keeps the filters when you share or bookmark the page.
 
 ![Permission audit log](/img/roles/logos-admin-permission-audit.png)
 
-If you delete a team or API key, its history remains available from **Permission Audit**.
+If you delete a team or API key, its history remains available from **Audit Log**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
+Alias grants appear with the alias name and the label **Alias**.
+If you remove an alias, then the log records the removal of its grants.
 History starts when permission auditing is enabled.
 The page does not change permissions.
 
@@ -995,6 +1101,9 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
@@ -1095,7 +1204,7 @@ branch `develop`. For a linked repository, the session works on that
 repository and its branch. The form disables **Screenshot paths** for linked
 repositories. A platform session can capture pages on the Dev instance that
 already runs. These screenshots do not deploy session changes. An operator
-[deploys changes separately](../deployment.md#deploy-from-github).
+[deploys changes separately](../deployment.md#start-a-deployment).
 
 In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
@@ -1220,7 +1329,7 @@ The page answers one question: which hosts are critically vulnerable now? The fl
 list of hosts and the Trivy findings of all severities. The model rates each important finding for this
 fleet. A Trivy severity alone does not show if a finding matters on your hosts.
 
-![Fleet security with host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
+![Fleet security with the configuration repository, host classes, critical hosts and collapsed lists](/img/roles/logos-admin-fleet-security.png)
 
 ### Host classes
 
@@ -1356,12 +1465,11 @@ account.
 1. Create a team in Logos. Make an admin the owner of the team.
 2. Give the team no model permissions and no provider permissions. The key then cannot spend budget.
 3. Create one API key for the team. Give this key to the orchestrator.
-4. In the GitHub repository, open **Settings → Environments** and select the deployment environment.
-5. Add the variable `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` with the ID of the team. If it is not set, key intake is off.
-6. Deploy again. The deploy workflow writes the environment variables to the `.env` file on the VM.
+4. In the `.env` file next to `docker-compose.yaml`, set `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` to the ID of the team.
+   If it is not set, key intake is off.
+5. Deploy again. A new `.env` file takes effect at the next deployment.
 
-Set the other settings in the table below the same way. A deployment without the GitHub workflows sets them
-in the `.env` file next to `docker-compose.yaml`.
+Set the other settings in the table below in the same `.env` file.
 
 The orchestrator sends the key in the `logos-key` header. The agent service also accepts `logos_key`, and
 it reads `logos_key` first. Through the Logos edge, use `logos-key`. The Logos rate gateway is an nginx, and
@@ -1379,6 +1487,41 @@ gets 401. A key of another team gets 403. The key can use only the three routes 
 Each request needs a `Content-Length` header. A request without it gets 411. A request with a body over the
 limit gets 413. The limit is 8 MiB on the inventory route and 16 MiB on the scan route. Set a limit in the
 proxy in front of the agent service too.
+
+### Link a configuration repository
+
+The model reads files only in a repository checkout. An image with a registered repository gets the checkout
+of that repository. Upstream images such as `postgres` and host packages have no repository of their own. For
+these findings, the model can read the repository that holds the fleet's deployment configuration, for example
+compose files and firewall rules. It can then answer many questions itself, such as which services hold the
+credentials of a database.
+
+The configuration repository is the repository linked on the security ingest team:
+
+1. Check that the repository holds no unencrypted secrets. The checkout is in the session workspace.
+2. Give the security ingest team the privacy setting **Local models only**. Fleet sessions run on local
+   models in any case; the setting keeps it that way for everything else that uses the team.
+3. On the **Repositories** tab, link the repository. Paste a read-only deploy key.
+4. Clear **Automatic workflow analysis**, and leave the coding agent off. The repository is configuration,
+   not an application.
+
+Link only this one repository on the team. The top of the fleet page shows the configuration repository, or
+why Logos uses none: no ingest team, no linked repository, more than one, or no active deploy key. The
+settings of the link for the coding agent, such as internet access and comments, do not apply to fleet
+sessions. These sessions have no internet access and do not use GitHub.
+
+The session clones the repository with the deploy key before the model starts. The model never gets the key,
+and the session cannot push. If the key is revoked or the link changes after a finding was queued, the
+session fails, and the finding is rated again later. The session never clones the repository in another way.
+
+Put what is special about the repository into an `AGENTS.md` or `CLAUDE.md` file at its root. For example,
+say where the configuration of each compose project is. The model reads this file first. The file describes
+the repository. It cannot set a rating. If declared configuration differs from what the orchestrator reports,
+the reported facts count.
+
+A push to the repository does not cause new ratings, and neither does linking it. Each rating records the
+commit that the model read. Findings get the checkout when the model rates them again, for example after their
+evidence changes.
 
 ### Standing fact routes
 
@@ -1450,8 +1593,13 @@ means unknown, but an empty list means none.
   "firewall": {
     "active": true,
     "default_incoming": "deny",
-    "filters_published_ports": false,
-    "rules": [{"action": "allow", "protocol": "tcp", "port": "443", "source": "any"}]
+    "filters_published_ports": true,
+    "default_routed": "deny",
+    "rules": [
+      {"action": "allow", "protocol": "tcp", "port": "22", "source": "192.0.2.0/24"},
+      {"direction": "route", "action": "allow", "protocol": "tcp", "port": "3000", "source": "any"},
+      {"direction": "route", "action": "allow", "protocol": "any", "port": null, "source": "10.0.0.0/8"}
+    ]
   },
   "containers": [{
     "name": "app-db-1",
@@ -1473,12 +1621,32 @@ means unknown, but an empty list means none.
   other containers of the same host on it. The network `host` means that the container uses the network of
   the host. If a container of the host has no `networks`, the model learns that the list of other containers
   is incomplete.
-- `firewall` describes the live inbound rules of the host in their order. `action` is `allow`, `deny`,
-  `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports. `source` is
-  `any` or an address range. Send at most 200 rules. Omit `rules` if the orchestrator does not know them;
-  an empty list means that the host has no rules. Set `filters_published_ports` to `true` only if the
-  rules also filter the ports that containers publish, for example with rules in the Docker `DOCKER-USER`
-  chain. Docker-published ports bypass ordinary host firewall rules such as ufw rules.
+- `firewall` describes the live rules of the host in their order. `direction` is `in` (the default) for a rule
+  that governs a service of the host itself or of a container on the network `host`, or `route` for a rule
+  that governs forwarded traffic, which with Docker is traffic to published container ports. `action` is
+  `allow`, `deny`, `reject` or `limit`. `port` is a port, a range such as `8000:8010`, or `null` for all ports.
+  For a route rule, the port is the container port, because the rule applies after Docker translates the
+  address. `source` is `any` or an address range. `destination` is `any` (the default) or the address range a
+  route rule is limited to, such as one container's address. Send at most 200 rules in both directions
+  together. Omit `rules` if the orchestrator does not know them; an empty list means that the host has no
+  rules.
+- Set `filters_published_ports` to `true` only if the firewall filters the ports that containers publish, for
+  example with rules in the Docker `DOCKER-USER` chain, for IPv4 and IPv6 alike (or Docker publishes no ports
+  over IPv6). Without that, Docker-published ports bypass the host firewall, ufw included. Omit it when the
+  orchestrator cannot tell.
+- Derive the route rules and `default_routed` from the live `DOCKER-USER` chain, in its order. Send every
+  rule of the chain that lets new connections to a published port through as an `allow` route rule in its
+  place, including rules that `RETURN` traffic for a source, protocol or port range. For example, send a
+  trusted private range as `{"direction": "route", "action": "allow", "protocol": "any", "port": null,
+  "source": "<range>"}`. The standard ufw-docker rules also let through UDP to container ports 32768 to 65535
+  and UDP from source port 53 to ports 1024 to 65535. Send such rules too.
+- If the contract cannot express a rule exactly, such as a match on the source port, send a broader `allow`
+  rule that covers it, so that a published port can only look more exposed than it is, never less. If the
+  chain cannot be represented this way, omit `default_routed`.
+- `default_routed` is what happens to new connections to a published port that none of these route rules
+  matches. Take it from the chain's own rules for that traffic, not from ufw's `default routed` policy, which
+  Docker-published ports bypass. With the ufw-docker integration and the exceptions above sent as route
+  rules, it is `deny`. Where `DOCKER-USER` does not filter, it is `allow`. Omit it when unknown.
 
 When the orchestrator first sends these facts, the evidence of the affected findings changes. The model rates
 them again, and overrides on them stop counting. The same happens when the firewall rules change, including

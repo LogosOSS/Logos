@@ -7,8 +7,9 @@ import java.util.List;
 /**
  * Read-only snapshot of who can actually reach a single model.
  *
- * <p>Manual model and provider grants are shown separately from the effective
- * deployment pairs. A team can also reach Azure deployments automatically
+ * <p>Manual model, alias and provider grants are shown separately from the
+ * effective deployment pairs. {@code aliasGrants} names the granted aliases that
+ * currently point at the model. A team can also reach Azure deployments automatically
  * without a manual model grant.
  */
 public record ModelAccessResponseDTO(
@@ -43,6 +44,7 @@ public record ModelAccessResponseDTO(
             String privacyScope,
             boolean allLocalProviders,
             boolean modelGrant,
+            List<String> aliasGrants,
             List<ProviderGrantDTO> providerGrants,
             List<Integer> automaticProviderIds,
             boolean effectiveAccess) {}
@@ -55,6 +57,7 @@ public record ModelAccessResponseDTO(
             String teamName,
             String privacyScope,
             boolean modelGrant,
+            List<String> aliasGrants,
             List<ProviderGrantDTO> providerGrants,
             boolean effectiveAccess) {}
 

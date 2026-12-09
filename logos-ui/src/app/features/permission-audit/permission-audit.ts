@@ -4,7 +4,10 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { PermissionAuditService } from '../../core/services/permission-audit.service';
-import { PermissionAuditEntry, PermissionAuditFilters } from '../../shared/models/permission-audit.model';
+import {
+  PermissionAuditEntry,
+  PermissionAuditFilters,
+} from '../../shared/models/permission-audit.model';
 import { DataTableComponent } from '../../shared/components/data-table/data-table';
 import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
 

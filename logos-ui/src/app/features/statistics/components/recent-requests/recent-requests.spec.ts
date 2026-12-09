@@ -47,6 +47,19 @@ describe('recent request time progression', () => {
     expect(fixture.nativeElement.querySelector('.rr-badge--benchmark')).toBeNull();
   });
 
+  it('names the alias a request was sent to and nothing for a canonical-name request', () => {
+    push(row({ model_name: 'example-large', requested_model: 'local-best' }));
+    const alias = fixture.nativeElement.querySelector('.rr-card__alias');
+    expect(alias?.textContent?.trim()).toBe('via local-best');
+    expect(fixture.nativeElement.querySelector('.rr-card__model')?.textContent).toBe('example-large');
+
+    push(row({ model_name: 'example-large', requested_model: null }));
+    expect(fixture.nativeElement.querySelector('.rr-card__alias')).toBeNull();
+
+    push(row({ model_name: 'example-large', requested_model: 'Example-Large' }));
+    expect(fixture.nativeElement.querySelector('.rr-card__alias')).toBeNull();
+  });
+
   it('shows canonical running and the provider even without a scheduling timestamp', () => {
     const running = row({ lifecycle_state: 'running', status: 'pending', scheduled_ts: null });
     push(running);
@@ -450,9 +463,8 @@ describe('model selection across request pages', () => {
     fixture.detectChanges();
     const next = fixture.componentInstance.nextPage();
     expect(calls[0][3]).toMatchObject({ modelIds: [1, 2] });
-    // The page's single provider filter narrows the feed instead of a second,
-    // feed-local provider multi-select.
-    expect(calls[0][3]).not.toHaveProperty('providerIds');
+    // The page's provider selection arrives as ids and narrows the feed pages.
+    expect(calls[0][3]).toHaveProperty('providerIds', []);
     fixture.componentRef.setInput('filterModelIds', ['2']);
     fixture.detectChanges();
     resolvePage({ requests: [rows[0]], total: 11, limit: 10, has_more: false, next_cursor: null });

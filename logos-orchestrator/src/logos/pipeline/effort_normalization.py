@@ -71,10 +71,13 @@ EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 # rejected once more and resent, which relearns its scale.
 _LEARNED_EFFORT_SCALES: Dict[str, EffortScale] = {}
 
-# "Supported values are: high, medium, low" (vLLM / Harmony) and
-# "Supported types are xhigh (default), medium, and low" (Qwen3.8 template).
-# The list runs to the end of the line or of the JSON string it sits in.
-_SUPPORTED_LIST_RE = re.compile(r"supported\s+(?:values|types|levels)\s*(?:are)?\s*:?\s*([^\n\"]*)", re.IGNORECASE)
+# "Supported values are: high, medium, low" (vLLM / Harmony), "Supported
+# types are xhigh (default), medium, and low" (Qwen3.8 template) and
+# "expected one of ('xhigh', 'high', 'low', 'off')" (Qwen4 template). The list
+# runs to the end of the line or of the JSON string it sits in.
+_SUPPORTED_LIST_RE = re.compile(
+    r"(?:supported\s+(?:values|types|levels)\s*(?:are)?|expected\s+one\s+of)\s*:?\s*([^\n\"]*)", re.IGNORECASE
+)
 
 
 def effort_scale_from_accepted(accepted: FrozenSet[str]) -> EffortScale:
@@ -100,7 +103,10 @@ def parse_effort_rejection(error_text: Any) -> Optional[FrozenSet[str]]:
 
     Only an error about the reasoning effort that lists at least one known
     level counts; anything else — a context-length error, a timeout, an
-    unrelated "supported values" message — returns None.
+    unrelated "supported values" message — returns None. Words outside the
+    known levels are dropped: a template's own name for "no reasoning", such
+    as Qwen4's ``off``, is not a value vLLM accepts, and ``none`` reaches it
+    as ``enable_thinking=false`` anyway.
     """
     text = str(error_text or "")
     if "effort" not in text.lower():

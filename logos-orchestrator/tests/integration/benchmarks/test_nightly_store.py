@@ -1155,6 +1155,7 @@ def synthetic_workers(database, monkeypatch):
                     "active_requests": 0,
                     "nightly_vllm_version": "0.26.0",
                     "nightly_engine_fingerprint": "c" * 64,
+                    "launch_settings": {"kv_cache_dtype": "auto", "speculative_config": ""},
                     "lane_config": {
                         "lane_id": "serving",
                         "model": "model-a",
@@ -1509,3 +1510,47 @@ def test_trial_and_budget_debit_commit_together(database):
     session = store.status(31)["optimizer"]["nightly_session"]
     assert session["trials_used"] == 1
     assert session["default_dataset_trials"] == {"start_key": "original-lane", "parameters": [{"max_num_seqs": 17}]}
+
+
+@pytest.mark.parametrize("crashed", [False, True])
+def test_p95_recheck_jobs_spend_budget_and_recovery_keeps_terminal_evidence(database, crashed):
+    engine, Database = database
+    store.set_enabled(31, True, False)
+    assert store.claim(31, date(2026, 10, 29), worker_id=1, worker_plan=[31])
+    store.save(31, "running", [], {"lane_id": "test-lane", "p95_recheck_for": 42})
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO model_provider_benchmarks (id, model_provider_id, configuration) "
+                "VALUES (42, 31, CAST(:config AS jsonb))"
+            ),
+            {"config": '{"nightly":{"eligible_for_selection":false}}'},
+        )
+    evidence = {"status": "started", "candidate_id": 42, "repeat_passed": None}
+    store.save_p95_recheck(31, evidence)
+    for job, role in [(701, "baseline"), (702, "candidate")]:
+        with Database() as db:
+            db.session.execute(
+                text(
+                    "INSERT INTO jobs (id, environment, status) VALUES (:job, 'model-provider-benchmark', 'completed')"
+                ),
+                {"job": job},
+            )
+            store.journal_job(db, 31, job, "p95_recheck_" + role)
+        evidence["repeat_" + role] = {"job_id": job}
+        store.save_p95_recheck(31, evidence)
+    if not crashed:
+        store.save_p95_recheck(31, {**evidence, "status": "completed", "repeat_passed": True})
+
+    store.finish(31, "interrupted_recovered" if crashed else "completed", [])
+    session = store.status(31)["optimizer"]["nightly_session"]
+    assert session["trials_used"] == 2 and session["successful_configurations"] == 0
+    assert session["p95_recheck_for"] == 42
+    # A stale writer after recovery must not reopen the diagnostic.
+    store.save_p95_recheck(31, {**evidence, "status": "started"})
+    with engine.connect() as conn:
+        [comparison] = conn.execute(text("SELECT configuration->'nightly' FROM model_provider_benchmarks")).scalars()
+    assert comparison["eligible_for_selection"] is False
+    assert comparison["p95_recheck"]["status"] == ("partial" if crashed else "completed")
+    assert comparison["p95_recheck"]["repeat_passed"] == (None if crashed else True)
+    assert comparison["p95_recheck"]["repeat_baseline"]["job_id"] == 701

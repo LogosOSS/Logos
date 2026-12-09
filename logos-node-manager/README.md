@@ -175,15 +175,12 @@ An early download (see "Orders from Logos") keeps one image under the name `<ima
 pulls this image takes the name away, and the rules above then apply to it. An image that no deployment takes, for
 example because the core failed, stays until the next early download replaces it.
 
-The deploy workflow removes the image of the node manager in the step "Update node manager". When the
-new manager answers `node-manager ping`, the step removes every image of the manager that no container uses
-(`docker image prune -a`, limited to the label `io.logos.component=node-manager`). A pull takes the name from the old
-image, so only the label finds it, and the same call removes images that piled up in earlier updates. An image that a
-container uses stays. If the new manager does not start, the old image stays on the host, so the previous version can
-run again.
+To remove every image of the manager that no container uses, run
+`docker image prune -a --filter label=io.logos.component=node-manager`. A pull takes the name from the old image, so
+only the label finds it, and the same call removes images that piled up in earlier updates. An image that a container
+uses stays. Run it only when the new manager answers `node-manager ping`: until then, the old image is the way back.
 
-A problem during the removal does not fail the step. Images built before the label existed have none: remove them once
-by ID with `docker rmi`. A host without the deploy workflow keeps its old manager images and needs the same command.
+Images built before the label existed have none: remove them once by ID with `docker rmi`.
 
 ## Compose file from the tag
 
@@ -380,15 +377,20 @@ of a deployment would otherwise restart the manager in the middle of its own dep
 
 | Phase | What happens |
 |---|---|
-| `pulling` | Notes the containers of the project, then runs `docker compose pull` for every service. If the pull fails, the running services are not touched. |
+| `pulling` | Notes the containers of the project and keeps their images under the local tag `node-manager-rollback`. Then runs `docker compose pull` for every service and checks that the host has the source of every bind mount that says `create_host_path: false`: Docker would refuse such a container only after Compose stopped the old one. If the pull or this check fails, the running services are not touched. |
 | `draining` | Passes at once. The core has no node to cordon. |
 | `swapping` | Runs `docker compose up -d --remove-orphans --scale <service>=<n>`. The number comes from `LOGOS_WEBSERVICE_REPLICAS` in the `.env` (1 if it is missing or not a number). If every container is the one that ran before, nothing is replaced and the phase `verifying` follows. |
-| `verifying` | Waits until each active service has its configured number of running containers, including separate webservice and gateway replica counts, until no new container restarted or exited with an error, until no health check reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first. If nothing was replaced, the deployment ends as `unchanged` when all of this holds, and as `failed` if it does not. |
+| `verifying` | Waits until each active service has its configured number of running containers, including separate webservice and gateway replica counts, until every health check reports `healthy`, until no new container restarted, exited with an error or reports `unhealthy`, and until `NODE_MANAGER_CORE_HEALTH_URL` answers. All of it must hold for the stability window. The time limit is `CORE_VERIFY_TIMEOUT_S` (15 minutes). The new webservice applies its database migrations first, and the orchestrator counts as healthy once it answers at all. A container that the deployment did not replace and that reports `unhealthy` is waited for like one that is not ready yet. If nothing was replaced, the deployment ends as `unchanged` when all of this holds. |
+| `rolling_back` | Runs `docker compose up` with the compose file that ran before and checks the services like a new version. `IMAGE_TAG` is the tag that ran before while it still names the kept images on the host: Compose then leaves the containers alone that the failed deployment did not replace, and a later deployment of that tag has nothing to replace. If the tag has moved on (`latest`), `IMAGE_TAG` is `node-manager-rollback`, and Compose makes every service anew. The deployment ends as `rolled_back`, or as `failed` (`rollback_failed`) when the previous version does not come up either. |
 
-* **There is no rollback.** The new webservice changes the database structure when it starts. The previous version may
-  not work with the new structure, and a rollback would hide that. A core deployment that fails ends as `failed`
-  (`swap_failed` or `verify_failed`), with the end of the log of the services that failed. A person decides whether to
-  fix forward or restore a backup. The workers of the plan do not start.
+* **A failed core rolls back.** When `docker compose up` fails or the check does not pass, the manager starts the
+  images that ran before with the compose file that ran before. The record keeps the reason (`swap_failed` or
+  `verify_failed`) and the end of the log of the services that failed. The workers of the plan do not start.
+* **A rollback is not a restore.** The new webservice may already have changed the database structure. Its migrations
+  only add to the structure, so the previous version usually runs on it, and its check decides. A deployment cannot
+  roll back when the images could not be kept or when it is unknown which compose file ran (the first deployment that
+  takes its compose file from the tag, before any deployment ended well). It then ends as `failed`, and a person decides
+  whether to fix forward or restore a backup.
 * **After a success** the core manager removes unused images. A legacy core runner that starts local sessions
   still receives the workspace image configured in its running container. With dedicated agent workers the core
   hosts the relay and each worker downloads its own workspace image.
@@ -452,18 +454,14 @@ to the compose profile `node-manager`, so it only exists on hosts that enable th
 COMPOSE_PROFILES=node-manager
 ```
 
-The deploy workflows write this line for every worker whose matrix entry has `node-manager: true`. They also write
-`NODE_MANAGER_DRAIN_ENABLED` for it: `true` if the entry has `drain: true`, `false` otherwise. With `drain: true` the
-job of the worker ends as soon as the image is on the host (`deploy --until-pulled`), and the drain, the swap and the
-checks go on there. The orchestrator then keeps at most one node out of service, because the matrix of the workflow can no
-longer do it. A worker without `drain: true` is followed to its end (`deploy --wait`) and replaces its container at
-once. Give every worker of a workflow `drain: true`, or put the workers without it first: a worker without it does not
-wait for a node that still drains. The next run prints how the last deployment of the host ended.
+Set `NODE_MANAGER_DRAIN_ENABLED` in the same file: `true` drains the node before each swap, `false` replaces the
+container at once. The orchestrator keeps at most one node out of service. Set the drain on every worker: a worker
+without it does not wait for a node that still drains.
 
 The image of the service is `${REGISTRY}/logos-node-manager`. The default registry is `ghcr.io/logososs`, the public GHCR
 namespace of Logos. It carries the images of `main` (tags `latest` and the full commit hash), of pull requests (tags
-`pr-<number>` and `pr-<number>-<commit hash>`) and of releases (a version such as `1.0.2`). The deploy workflows write `REGISTRY` and `IMAGE_TAG` to the `.env` of the worker. On a
-host without them, set `IMAGE_TAG` there to pull a tag other than `latest`.
+`pr-<number>` and `pr-<number>-<commit hash>`) and of releases (a version such as `1.0.2`). Set `IMAGE_TAG` in the
+`.env` of the worker to pull a tag other than `latest`.
 
 The service needs two things from the host:
 
@@ -725,7 +723,8 @@ replaces the container at once, as a manual `docker compose up` does. With the d
   `node-manager status --logs` shows them on the host. The Logos admins also get a notification when the
   deployment ends (see "Reports").
 * **The reports are one per node.** There is no notification for a whole rollout.
-* **A core deployment has no rollback and no drain.** The users of the environment notice the restart of the webservice.
+* **A core deployment has no drain.** The users of the environment notice the restart of the webservice, and a rollback
+  restarts it once more.
   With one copy of the webservice there is a gap with no page and no API, while the new one starts and applies its
   migrations. A report that Logos cannot take during that time is sent again after the restart.
 * **An abandoned plan does not recall an order.** Logos cannot take back an order that the manager already fetched.

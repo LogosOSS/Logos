@@ -24,6 +24,18 @@ type deployment struct {
 	meter                                         *operationMeter
 	schedulerPricing                              bool
 	localCandidates                               []int
+	// requested is the model name the caller sent when it differs
+	// case-insensitively from the canonical name, for example an alias.
+	requested string
+}
+
+// requestedModel is the value of log_entry.requested_model: NULL for a
+// request by the canonical name.
+func (d deployment) requestedModel() any {
+	if d.requested == "" {
+		return nil
+	}
+	return d.requested
 }
 
 const deploymentProjection = `SELECT m.id,m.name,p.id,p.provider_type,p.cloud_provider_type,p.base_url,
@@ -87,7 +99,14 @@ func (g *Gateway) deployments(ctx context.Context, k int, requested string) ([]d
 func (d deployment) ModelNames() (string, []string) { return d.name, d.aliases }
 
 func resolved(all []deployment, requested string) []deployment {
-	return modelnames.Resolve(all, requested)
+	matches := modelnames.Resolve(all, requested)
+	typed := strings.TrimSpace(requested)
+	for i := range matches {
+		if !strings.EqualFold(typed, matches[i].name) {
+			matches[i].requested = typed
+		}
+	}
+	return matches
 }
 
 func (d deployment) direct() bool {

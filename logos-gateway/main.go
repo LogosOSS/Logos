@@ -23,8 +23,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-
-	_ "github.com/lib/pq"
 )
 
 const limit = 51 << 20
@@ -45,6 +43,7 @@ type Gateway struct {
 	inFlight, rejected               atomic.Int64
 	cloudRequests, localRequests     atomic.Uint64
 	occupancy                        relayOccupancy
+	cloudHealth                      cloudHealth
 	cors                             originPolicy
 }
 
@@ -93,7 +92,8 @@ func main() {
 func run() error {
 	life, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	db, err := sql.Open("postgres", postgresDSN())
+	dsn := postgresDSN()
+	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return err
 	}
@@ -144,11 +144,13 @@ func run() error {
 		client:      http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		maxInFlight: int64(maxOwned), drainTimeout: time.Duration(drain) * time.Second, cors: parseOrigins(os.Getenv("LOGOS_CORS_ALLOWED_ORIGINS"))}
 	a.start(life)
+	go a.keys.listen(life, dsn)
 	if local != nil {
 		g.gpuWindows = newGPUWindows(life, localURL, os.Getenv("LOGOS_INTERNAL_SECRET"), local.Transport)
 	}
 	g.startBatches(life)
 	g.startCloudQueue(life)
+	g.startCloudHealth(life)
 	if err := g.startJobs(life); err != nil {
 		return err
 	}
@@ -359,6 +361,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.providerSpendStatus(w, r)
 		return
 	}
+	if path == "/internal/cloud_health" {
+		g.cloudHealthStatus(w, r)
+		return
+	}
 	if path == "/internal/gateway_relay_stats" && r.Method == http.MethodGet {
 		g.relayStats(w, false)
 		return
@@ -506,6 +512,10 @@ func (g *Gateway) forwardNamed(w http.ResponseWriter, r *http.Request, k gateway
 	}
 	g.cloudRequests.Add(1)
 	if err := g.cloud(w, r, k, d, outbound, arrived, bodyStream(fields)); err != nil {
-		log.Printf("cloud forward failed (provider %d): %T", d.provider, err)
+		// cloud() logs pre-response relay failures with their diagnosis.
+		var logged relayLogged
+		if !errors.As(err, &logged) {
+			log.Printf("cloud forward failed (provider %d): %T", d.provider, err)
+		}
 	}
 }

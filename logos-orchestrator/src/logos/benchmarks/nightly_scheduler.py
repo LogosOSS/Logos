@@ -10,9 +10,10 @@ from starlette.requests import Request
 
 from logos.benchmarks import adaptive_plan, nightly_proposer
 from logos.benchmarks import nightly_store as store
-from logos.benchmarks import optimization, recent_requests, workloads
+from logos.benchmarks import optimization, p95_recheck, recent_requests, workloads
 from logos.benchmarks.configuration import ServingOverrides
 from logos.benchmarks.guidellm_runner import apply_serving_overrides, lane_is_serving, lane_serving_configuration
+from logos.benchmarks.lane_restorer import LaneRestorer, lane_is_ready, lane_not_found
 from logos.benchmarks.maintenance import AUTOMATIC_CALIBRATION
 from logos.benchmarks.nightly import (
     CAPACITY_WAITING,
@@ -243,7 +244,7 @@ class NightlyScheduler:
             if removed:
                 self.registry.update_desired_lane_remove(provider_id, recovery["lane_id"])
         elif recovery.get("mutated", True) and recovery.get("benchmark_lane_mutated", True):
-            await self._restore_lane(recovery)
+            await self._restore_lane(recovery, force_restart=bool(recovery.get("p95_recheck_in_flight")))
         for lane_config in recovery.get("slept_lanes", []):
             await self._restore_slept_lane(provider_id, lane_config)
         for lane_config in recovery.get("removed_lanes", []):
@@ -336,44 +337,19 @@ class NightlyScheduler:
 
     @staticmethod
     def _lane_not_found(error, lane_id):
-        return str(error) == str(KeyError(f"Lane '{lane_id}' not found"))
+        return lane_not_found(error, lane_id)
+
+    @property
+    def _restorer(self):
+        return LaneRestorer(
+            self.registry,
+            require_lease=self._require_lease,
+            lease_alive=lambda: LEASE_CHECK.get()(),
+            timeout_seconds=lambda: LANE_READY_STATUS_TIMEOUT_SECONDS,
+        )
 
     async def _add_removed_lane(self, provider_id, config):
-        self._require_lease()
-        lane_id = configured_lane_id(config)
-        expectation = {"model": config["model"], "lane_config": config, "exact": True}
-        replies = []
-        try:
-            # Dispatch even when the lane appears present. The worker serializes
-            # mutations of this ID, including a deletion whose reply was lost.
-            lane = await self.registry.send_command(
-                provider_id, "add_lane", config, timeout_seconds=900, on_dispatched=replies.append
-            )
-        except LogosNodeCommandError:
-            if not replies:
-                raise
-            runtime = await self.registry.send_command(provider_id, "get_lanes", {}, timeout_seconds=30)
-            lane = next((item for item in runtime.get("lanes", []) if item.get("lane_id") == lane_id), None)
-            if lane is None:
-                raise
-        if lane.get("model") != config["model"] or lane.get("lane_id") != lane_id:
-            raise RuntimeError(f"Worker returned a different lane while restoring {lane_id}")
-        actual = lane.get("lane_config")
-        if actual is None:
-            raise RuntimeError(f"Worker did not report the configuration for lane {lane_id}")
-        if actual != config:
-            self._require_lease()
-            # A normal add applies node defaults. Restore any explicit live
-            # overrides a previous operation had set on the original lane.
-            await self.registry.send_command(
-                provider_id,
-                "reconfigure_lane",
-                {"lane_id": lane_id, "updates": config, "require_idle": True, "force_restart": True},
-                timeout_seconds=900,
-                on_dispatched=replies.append,
-            )
-        await self._wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
-        self.registry.update_desired_lane_add(provider_id, config, lane_id=lane_id)
+        await self._restorer.add_lane(provider_id, config)
 
     async def _restore_slept_lane(self, provider_id, config):
         self._require_lease()
@@ -404,64 +380,11 @@ class NightlyScheduler:
         await self._wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
 
     async def _wait_for_lane_status(self, provider_id, lane_id, answer, recovery):
-        state = "awaiting a fresh status"
-        try:
-            async with asyncio.timeout(LANE_READY_STATUS_TIMEOUT_SECONDS):
-                while True:
-                    if not LEASE_CHECK.get()() or not self.registry.is_provider_online(provider_id):
-                        raise RuntimeError(f"Lost the worker or maintenance lock while restoring lane {lane_id}")
-                    if self.registry.reflects_command(provider_id, answer):
-                        snapshot = self.registry.peek_runtime_snapshot(provider_id) or {}
-                        lanes = (snapshot.get("runtime") or {}).get("lanes") or []
-                        lane = next((item for item in lanes if item.get("lane_id") == lane_id), None)
-                        if recovery is None:
-                            confirmed = lane is None
-                        elif recovery.get("sleeping"):
-                            confirmed = (
-                                lane is not None
-                                and lane.get("sleep_state") == "sleeping"
-                                and lane.get("transition") is None
-                            )
-                        else:
-                            confirmed = self._restored_lane_is_ready(lane, recovery)
-                        if confirmed:
-                            return
-                        state = (
-                            "lane missing"
-                            if lane is None
-                            else (
-                                f"runtime={lane.get('runtime_state')}, sleep={lane.get('sleep_state')}, "
-                                f"transition={lane.get('transition')}, active_requests={lane.get('active_requests')}"
-                            )
-                        )
-                    await asyncio.sleep(1)
-        except TimeoutError as exc:
-            expected = (
-                "absent"
-                if recovery is None
-                else "sleeping" if recovery.get("sleeping") else "ready with those settings"
-            )
-            raise RuntimeError(
-                f"Worker {provider_id} did not report that lane {lane_id} {expected} "
-                f"within {LANE_READY_STATUS_TIMEOUT_SECONDS:g}s ({state})."
-            ) from exc
+        await self._restorer.wait_for_lane_status(provider_id, lane_id, answer, recovery)
 
     @staticmethod
     def _restored_lane_is_ready(lane, recovery):
-        return (
-            lane is not None
-            and lane.get("model") == recovery["model"]
-            and (
-                lane.get("lane_config") == recovery["lane_config"]
-                if recovery.get("exact")
-                else (lane.get("lane_config") or {}).get("vllm_config") == recovery["vllm_config"]
-            )
-            and lane_is_serving(lane)
-            and lane.get("sleep_state") in {"awake", "unsupported"}
-            and lane.get("transition") is None
-            and lane.get("active_requests") == 0
-            and not any((lane.get("backend_metrics") or {}).get(key) for key in ("requests_running", "queue_waiting"))
-        )
+        return lane_is_ready(lane, recovery)
 
     async def settle(self, pair_id, recovery, report):
         """Complete a journaled adoption, or restore the original settings on failure."""
@@ -797,15 +720,17 @@ class NightlyScheduler:
         search["attempted"] = [{}]
         if search["state"].get("adaptive_baseline") == original:
             search["attempted"].extend(search["state"].get("attempted_parameters", []))
+            search["refinements"] = dict(search["state"].get("refinements", {}))
         search["adaptive_baseline"] = original
         search["worker_session"] = snapshot.get("session_id")
+        search["recheck_devices"] = lane.get("occupied_gpu_devices")
         search["baseline_key"] = optimization.baseline_key(
             schedule, search, baseline_settings({}, workload), recovery, snapshot, lane
         )
         search["baseline_id"] = (optimizer.get("nightly_session") or {}).get("baseline_id")
         return workload, search
 
-    async def _same_measurement_environment(self, pair_id, search, settings, recovery, expected_vllm):
+    async def _same_measurement_environment(self, pair_id, search, settings, recovery, expected_vllm, *, recheck=False):
         if not search:
             return True
         pid = recovery["provider_id"]
@@ -814,7 +739,17 @@ class NightlyScheduler:
         if session and snapshot.get("session_id") != session:
             return False
         key = search.get("baseline_key")
-        if not key:
+        if not key and not recheck:
+            # Unknown or changing placement rules out diagnostics; an ordinary trial keeps its original policy.
+            if devices := search.get("recheck_devices"):
+                lanes = (snapshot.get("runtime") or {}).get("lanes") or []
+                if not any(
+                    lane.get("lane_id") == recovery["lane_id"]
+                    and lane.get("model") == recovery["model"]
+                    and lane.get("occupied_gpu_devices") == devices
+                    for lane in lanes
+                ):
+                    search["recheck_devices"] = None
             return True
         try:
             runtime = await self.registry.send_command(pid, "get_runtime", {}, timeout_seconds=30)
@@ -832,12 +767,31 @@ class NightlyScheduler:
         )
         if lane is None or lane.get("lane_config") != {**recovery["lane_config"], "vllm_config": expected_vllm}:
             return False
+        if not key:
+            # The pinned lane and worker session survive this round; cross-round reuse requires the full key.
+            return bool(
+                session
+                and search.get("recheck_devices")
+                and lane.get("occupied_gpu_devices") == search["recheck_devices"]
+            )
         return key == optimization.baseline_key(
             store.status(pair_id), search, settings, recovery, {"runtime": runtime}, lane
         )
 
     async def _measure_round(
-        self, pair_id, recovery, report, *, search, workload, limits, attempted, can_adopt, trial_limit, expected_vllm
+        self,
+        pair_id,
+        recovery,
+        report,
+        *,
+        search,
+        workload,
+        limits,
+        attempted,
+        can_adopt,
+        trial_limit,
+        expected_vllm,
+        baseline_serving,
     ):
         pid = recovery["provider_id"]
         current = limits["current"]
@@ -855,7 +809,7 @@ class NightlyScheduler:
             search["baseline_id"] = None
             if cached_id and search.get("baseline_key"):
                 cached = next(iter(store.round_measurements(pair_id, [cached_id])), None)
-                if optimization.reusable_baseline(cached, search, baseline_settings_for_round, current):
+                if optimization.reusable_baseline(cached, search, baseline_settings_for_round, baseline_serving):
                     baseline = cached
                     search["baseline_id"] = cached_id
                     measurement_seconds = cached["configuration"]["nightly"]["measurement_seconds"]
@@ -885,9 +839,17 @@ class NightlyScheduler:
                 if search and can_adopt and self._remaining_seconds() <= 2 * measurement_seconds:
                     # Even a winning trial still needs a second measurement for confirmation.
                     break
-                parameters, source = await self._next_trial(
-                    pid, tuning, limits, choices, attempted, leading, observations
+                refinement = (
+                    adaptive_plan.next_refinement(search.get("refinements", {}), attempted, limits)
+                    if search and not leading
+                    else None
                 )
+                if refinement:
+                    parameters, source = refinement, "refinement"
+                else:
+                    parameters, source = await self._next_trial(
+                        pid, tuning, limits, choices, attempted, leading, observations
+                    )
                 if parameters is None and search and can_adopt and leading:
                     exhausted = True
                     confirming = True
@@ -1025,6 +987,27 @@ class NightlyScheduler:
             observation = _observation(
                 run, parameters, outcome["status"], baseline=index == 0, eligible=not index or eligible
             )
+            if search and kind == "trial" and outcome["status"] == "success" and run and not eligible:
+                if optimization.borderline_p95(run, baseline):
+                    observation["p95_near_miss"] = True
+                    search.setdefault("refinements", {}).update(adaptive_plan.midpoint(tuning, parameters))
+                    if not leading and p95_recheck.can_repeat(
+                        search, recovery, trial_limit, self._remaining_seconds(), measurement_seconds
+                    ):
+                        if not await p95_recheck.repeat(
+                            self,
+                            pair_id,
+                            baseline,
+                            run,
+                            settings,
+                            baseline_settings_for_round,
+                            search,
+                            recovery,
+                            report,
+                            expected_vllm,
+                            measurement_seconds,
+                        ):
+                            return state, True, measurement_seconds
             observations.append(observation)
             if eligible and (leading is None or observation["median_latency_ms"] < leading["median_latency_ms"]):
                 leading = {**observation, "benchmark_id": result}
@@ -1117,10 +1100,15 @@ class NightlyScheduler:
                 recovery["required_mib_by_gpu"] = required_mib
                 store.save(pair_id, "preparing", report, recovery)
             baseline_token = NIGHTLY_BASELINE_CONFIG.set(recovery["vllm_config"])
+            # Measured baselines include settings reported by the running engine.
+            # Capture those settings before any trial reconfigures the lane.
+            baseline_serving = lane_serving_configuration(lane)
             measured_config = recovery["vllm_config"]
             while True:
                 schedule = self._check_window(pair_id)
                 session = (schedule.get("optimizer") or {}).get("nightly_session") or {}
+                if previous_recheck := session.get("p95_recheck_for"):
+                    recovery["p95_recheck_for"] = previous_recheck
                 remaining = session.get("trial_budget", TRIALS_PER_ROUND) - session.get("trials_used", 0)
                 if remaining <= 0:
                     break
@@ -1149,6 +1137,7 @@ class NightlyScheduler:
                     can_adopt=can_adopt,
                     trial_limit=min(TRIALS_PER_ROUND, remaining),
                     expected_vllm=lane["lane_config"].get("vllm_config") or {},
+                    baseline_serving=baseline_serving,
                 )
                 if state != "completed":
                     break

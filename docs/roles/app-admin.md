@@ -97,6 +97,11 @@ the team permissions, then the custom permissions of the keys do not change.
 If you remove a provider from a key, then the key also loses the models of
 that provider.
 
+The key settings also show an **Aliases** list. An alias grant on a key works
+like an alias grant on the team (see [Alias Grants](#alias-grants)). The key can use the
+model that has the alias now, through the providers of the key. If you remove
+a provider from a key, then the key keeps its alias grants.
+
 In the key settings, the model list shows all models that the selected
 providers serve. The **Models** page shows the models that you can use now.
 
@@ -242,7 +247,45 @@ has Likert profile ratings, the tab shows a spider chart next to it.
 
 This tab shows which catalogue models the team can use.
 
-![Team detail — Models](/img/roles/team-detail-models.png)
+#### Alias Grants
+
+The **Aliases** section is below the model list. An alias is a second name of a
+model, for example `local-default`. An application can send the alias instead
+of the model name. A Logos Admin can move the alias to another model. Then the
+application uses the new model, and you do not change the application.
+
+Each row shows the alias and, after the arrow, the model that has the alias now.
+Use the switch of a row to grant or revoke the alias for the team. The change
+applies at once.
+
+- An alias grant gives access to the model that has the alias now. Requests
+  can use the alias or the model name.
+- If a Logos Admin moves the alias, then the access moves with it. You do not
+  change the team permissions.
+- If a Logos Admin removes the alias, then Logos also removes its grants.
+- The team privacy setting and the provider permissions also apply to an alias
+  grant. **Outside the team's privacy scope** identifies an alias whose model
+  the team cannot use. You cannot grant this alias. You can revoke an existing
+  grant.
+
+![Team detail — Models with the Aliases section](/img/roles/team-detail-models.png)
+
+#### Model Requests
+
+The **Model requests** section at the bottom of the Models tab (above) lists
+the models this team asked for first. The team's app admin accepts their
+license agreements here; the Logos admin does not.
+
+Select the icon under **License agreement** to open the agreement.
+Read the license and the use policy if the repository provides one.
+If you accept the terms, select the checkbox and then **Save**.
+
+![Model requests — license agreement](/img/roles/team-detail-models-requests-license.png)
+
+The icon shows the agreement's state: a check once it is accepted, a × for an
+agreement you can accept now, a clock while the Logos admin's acceptance is
+still pending, and a warning for a gated model.
+The Logos admin handles access and the license of a gated model.
 
 ### Activity
 

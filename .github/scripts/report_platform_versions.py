@@ -128,8 +128,13 @@ def report():
     for name, version in re.findall(r"^(vllm|torch|nvidia-cuda-(?:runtime|nvcc|crt)|nvidia-nvvm)==(\S+)", lock, re.M):
         print(f"- {name} {version}")
     # A direct wheel pin has no "==" entry; its version is in the file name.
-    for version in re.findall(r"^vllm @ \S*/vllm-([^-\s]+)-\S+\.whl", lock, re.M):
-        print(f"- vllm {version.replace('%2B', '+')} (direct wheel)")
+    for line in lock.splitlines():
+        if not line.startswith("vllm @ "):
+            continue
+        wheel = line.removeprefix("vllm @ ").split(maxsplit=1)[0].rsplit("/", 1)[-1]
+        version, sep, _ = wheel.removeprefix("vllm-").partition("-")
+        if wheel.startswith("vllm-") and sep and version and ".whl" in wheel:
+            print(f"- vllm {version.replace('%2B', '+')} (direct wheel)")
     print(
         "\nThe scheduled vLLM and vLLM Metal updates own the release and wheel pins. "
         "The lock generator matches compiler wheels to the runtime CUDA minor."

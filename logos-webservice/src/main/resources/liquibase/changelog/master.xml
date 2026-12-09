@@ -123,5 +123,15 @@
     <include file="liquibase/changelog/128_agent_worker_deployer.xml"/>
     <include file="liquibase/changelog/129_fleet_container_exposure.xml"/>
     <include file="liquibase/changelog/130_fleet_notes.xml"/>
-    <include file="liquibase/changelog/131_local_inference_jobs.xml"/>
+    <include file="liquibase/changelog/131_model_alias_permissions.xml"/>
+    <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
+    <include file="liquibase/changelog/133_model_alias_history.xml"/>
+    <include file="liquibase/changelog/134_model_license_approvals_user_set_null.xml"/>
+    <include file="liquibase/changelog/135_notifications_resolved.xml"/>
+    <include file="liquibase/changelog/136_lane_displacements.xml"/>
+    <include file="liquibase/changelog/137_lane_displacement_restored.xml"/>
+    <include file="liquibase/changelog/138_lane_displacement_trim.xml"/>
+    <include file="liquibase/changelog/139_agent_session_trigger_title.xml"/>
+    <include file="liquibase/changelog/140_model_recommended_default.xml"/>
+    <include file="liquibase/changelog/141_local_inference_jobs.xml"/>
 </databaseChangeLog>

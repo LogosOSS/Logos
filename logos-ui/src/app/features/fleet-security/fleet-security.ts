@@ -21,7 +21,14 @@ interface RemovedHost { key: string; display_name: string; kind: string; groups:
 interface Overview {
   counts: { critical: number; relevant: number; clean: number; unknown: number; pending: number };
   hosts: FleetHost[]; gaps: Gap[]; removed: RemovedHost[];
+  configuration_repository?: { repo_slug: string; branch: string } | null; configuration_reason?: string | null;
 }
+const CONFIGURATION_REASONS: Record<string, string> = {
+  no_ingest_team: 'the security ingest team is not configured.',
+  no_link: 'link one on the security ingest team.',
+  several_links: 'the security ingest team links more than one repository.',
+  no_key: 'its link on the security ingest team has no active deploy key.',
+};
 interface Answer { question: string; answer: string; by?: string; at?: string }
 interface Override { rating: Rating; reason: string; by?: string; at?: string }
 export interface Finding {
@@ -348,6 +355,13 @@ export class FleetSecurity implements OnInit {
       const list = await firstValueFrom(this.http.get<FleetEvent[]>(`${BASE}/assessments/${id}/events`));
       this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: list } : e));
     } catch (err) { this.events.update(e => (e[id] === 'loading' ? { ...e, [id]: { error: this.message(err) } } : e)); }
+  }
+  /** Which configuration repository fleet sessions read, or why there is none. */
+  configurationText(o: Overview): string | null {
+    const repository = o.configuration_repository;
+    if (repository) return `Configuration repository: ${repository.repo_slug} (${repository.branch})`;
+    const reason = o.configuration_reason ? CONFIGURATION_REASONS[o.configuration_reason] : undefined;
+    return reason ? `No configuration repository: ${reason}` : null;
   }
   eventLabel(status: string): string { return EVENT_LABELS[status] ?? status; }
   eventText(e: FleetEvent): string {

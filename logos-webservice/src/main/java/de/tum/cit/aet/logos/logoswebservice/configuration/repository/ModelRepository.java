@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -15,6 +16,12 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
 
     List<Model> findByNameIgnoreCase(String name);
 
+    /** Clears the recommended default flag on every model except {@code modelId}. */
+    @Modifying
+    @Query(value = "UPDATE models SET recommended_default = false WHERE recommended_default AND id <> :modelId",
+        nativeQuery = true)
+    int clearRecommendedDefaultExcept(@Param("modelId") Integer modelId);
+
     /**
      * Single-model twin of {@link #findAllWithPricing()} for the admin model
      * access page — same price pick (most recently routed provider) and the
@@ -23,7 +30,7 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
     @Query(value = """
         SELECT m.id, m.name, m.weight_latency, m.weight_accuracy, m.weight_cost,
                m.weight_quality, m.tags, m.description,
-               m.profile_ratings::text AS profile_ratings_json,
+               m.profile_ratings::text AS profile_ratings_json, m.recommended_default,
                (SELECT string_agg(a.alias, ', ' ORDER BY a.alias)
                 FROM model_aliases a
                 WHERE a.model_id = m.id
@@ -73,7 +80,7 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
     @Query(value = """
         SELECT m.id, m.name, m.weight_latency, m.weight_accuracy, m.weight_cost,
                m.weight_quality, m.tags, m.description,
-               m.profile_ratings::text AS profile_ratings_json,
+               m.profile_ratings::text AS profile_ratings_json, m.recommended_default,
                (SELECT string_agg(a.alias, ', ' ORDER BY a.alias)
                 FROM model_aliases a
                 WHERE a.model_id = m.id
@@ -150,6 +157,14 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
             JOIN model_provider mp ON akmp.model_id = mp.model_id
             JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
             WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
+            UNION
+            SELECT DISTINCT alias.model_id
+            FROM api_key_alias_permissions akap
+            JOIN model_aliases alias ON alias.id = akap.alias_id
+            JOIN api_keys ak ON akap.api_key_id = ak.id
+            JOIN model_provider mp ON alias.model_id = mp.model_id
+            JOIN allowed_key_provider_grants akpp ON akpp.api_key_id = ak.id AND akpp.provider_id = mp.provider_id
+            WHERE ak.user_id = :userId AND ak.is_active = true AND ak.use_custom_permissions = true
         )
         """;
 
@@ -159,7 +174,7 @@ public interface ModelRepository extends JpaRepository<Model, Integer> {
     @Query(value = EFFECTIVE_MODELS_FOR_USER + """
         SELECT m.id, m.name, m.weight_latency, m.weight_accuracy, m.weight_cost,
                m.weight_quality, m.tags, m.description,
-               m.profile_ratings::text AS profile_ratings_json,
+               m.profile_ratings::text AS profile_ratings_json, m.recommended_default,
                (SELECT string_agg(a.alias, ', ' ORDER BY a.alias)
                 FROM model_aliases a
                 WHERE a.model_id = m.id

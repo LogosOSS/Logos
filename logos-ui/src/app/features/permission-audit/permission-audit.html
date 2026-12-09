@@ -1,8 +1,8 @@
 <section class="permission-audit">
   <div class="audit-header">
     <div>
-      <h1 class="page-title">Permission audit log</h1>
-      <p class="page-subtitle">Trace model and provider access across teams and API keys.</p>
+      <h1 class="page-title">Audit Log</h1>
+      <p class="page-subtitle">Trace model and provider access and license agreements across teams and API keys.</p>
     </div>
   </div>
 
@@ -70,9 +70,14 @@
           } @else { <span class="scope-note">Team permission</span> }
         </div>
         <div role="cell" data-label="Target">
-          <button type="button" class="entity-link" [attr.aria-label]="'Filter by ' + entry.target_type + ' ' + (entry.target_name || entry.target_id)"
-            (click)="filterBy(entry.target_type === 'model' ? 'model_id' : 'provider_id', entry.target_id)">{{ entry.target_name || 'Unnamed target' }}</button>
-          <span class="meta">{{ entry.target_type === 'model' ? 'Model' : 'Provider' }} #{{ entry.target_id }}</span>
+          @if (entry.target_type === 'alias') {
+            <code class="alias-target">{{ entry.target_name || 'Unnamed alias' }}</code>
+            <span class="meta">Alias #{{ entry.target_id }}</span>
+          } @else {
+            <button type="button" class="entity-link" [attr.aria-label]="'Filter by ' + entry.target_type + ' ' + (entry.target_name || entry.target_id)"
+              (click)="filterBy(entry.target_type === 'model' ? 'model_id' : 'provider_id', entry.target_id)">{{ entry.target_name || 'Unnamed target' }}</button>
+            <span class="meta">{{ entry.target_type === 'model' ? 'Model' : 'Provider' }} #{{ entry.target_id }}</span>
+          }
         </div>
         <div role="cell" data-label="Actor">
           @if (entry.actor_user_id !== null) {

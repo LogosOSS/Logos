@@ -92,6 +92,16 @@ class _FakeRegistry:
     def peek_runtime_snapshot(self, provider_id):
         return {} if self.connected else None
 
+    def calibrating_model(self, provider_id):
+        return "org/a"
+
+    def is_provider_online(self, provider_id):
+        return self.connected
+
+    async def inspect_runtime_snapshot(self, provider_id, *, refresh):
+        assert not refresh
+        return self.peek_runtime_snapshot(provider_id)
+
     def supports_action(self, provider_id, action):
         return action in self.actions
 
@@ -206,6 +216,24 @@ def test_a_saved_configuration_is_stored_and_pushed_to_the_worker(env):
     assert db.replaced[0][3:] == (42, "ui")
     assert db.session.commits == 1
     assert registry.sent == [(7, SYNC_NODE_CONFIG_ACTION, _STORED)]
+
+
+def test_a_save_keeps_the_form_of_numbers_that_did_not_change(env, monkeypatch):
+    db, registry = env()
+    stored = {
+        "revision": 3,
+        "yaml_imported": True,
+        "entries": [{"model_name": "org/a", "capability": {"min_context_fraction": 1.0}, "overrides": {}}],
+    }
+    monkeypatch.setattr(db, "get_node_config", lambda provider_id: dict(stored))
+
+    _replace([_entry(capability={"min_context_fraction": 1}, overrides={"max_num_seqs": 8})])
+
+    saved = db.replaced[0][1][0]
+    assert repr(saved["capability"]["min_context_fraction"]) == "1.0"
+    assert saved["overrides"] == {"max_num_seqs": 8}
+    checked = registry.validated[0][1]["entries"][0]
+    assert repr(checked["capability"]["min_context_fraction"]) == "1.0"
 
 
 def test_an_invalid_configuration_is_rejected_before_anything_is_written(env):
@@ -493,6 +521,7 @@ def test_the_insights_gather_profiles_benchmarks_and_the_live_worker(internal, m
 
     (model,) = result["models"]
     assert model["model_name"] == "org/a" and model["source"] == "ui" and model["calibrating"] is True
+    assert result["worker"]["calibrating"] is True
     assert model["calibration"]["status"] == "calibrated"
     assert model["benchmark"]["best_observed"]["settings"] == {"tensor_parallel_size": 2}
     assert model["benchmark"]["current"] == {"max_model_len": 1}

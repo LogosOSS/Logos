@@ -29,8 +29,8 @@ COPY logos-agent/compose.worker.yaml /compose/agent-worker.yaml
 COPY logos-node-manager/docker-compose.agent-worker.yml /compose/agent-worker-deployer.yml
 LABEL io.logos.compose-bundle="1"
 
-# Marks every image of the manager. The deploy workflows remove the unused ones by this label after an update: once a
-# newer image is pulled, an older one has no name left, so the label is the only thing that still identifies it.
+# Marks every image of the manager. The clean-up of unused ones uses this label: once a newer image is pulled, an older
+# one has no name left, so the label is the only thing that still identifies it.
 LABEL io.logos.component="node-manager"
 
 # Runs as root on purpose: the Docker socket of the host belongs to root, and the manager's only job is to use it.

@@ -15,6 +15,7 @@ import httpx
 
 from . import (
     docker_engine,
+    egress_grants,
     github,
     inference_settings,
     memory_budget,
@@ -198,7 +199,7 @@ async def _serve(stop: asyncio.Event) -> None:
     if stop.is_set():
         return
     ready = asyncio.Event()
-    async with asyncio.TaskGroup() as tasks:
+    async with egress_grants.listen(), asyncio.TaskGroup() as tasks:
         heartbeat = tasks.create_task(_heartbeats(budget, ready))
         cleanup = None
         started = False

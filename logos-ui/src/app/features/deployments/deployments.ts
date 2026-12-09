@@ -77,7 +77,7 @@ export class Deployments implements OnInit {
   /** What a protected Logos tells the admin, in the banner and again in the dialog before a deployment starts. */
   readonly liveWarning =
     'This Logos serves real traffic. Each node leaves service while its containers are replaced. ' +
-    'A GPU worker that fails its checks is rolled back. The core has no automatic rollback.';
+    'A GPU worker that fails its checks is rolled back.';
 
   readonly statusChips: { value: 'all' | PlanStatus; label: string }[] = [
     { value: 'all', label: 'All' },

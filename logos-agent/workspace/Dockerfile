@@ -13,14 +13,17 @@ COPY logos-agent/worker/go.mod .
 COPY logos-agent/worker/cmd/workspace ./cmd/workspace
 RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -o /workspace-control ./cmd/workspace
 
-FROM maven:3-eclipse-temurin-26@sha256:69a6c37f0a91fca2c9d0cdd684c9c0ea7b1bc00d4196749c24440b2e02ad163d AS java-verification
+FROM maven:3-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8 AS java-verification
 COPY logos-webservice/install-temurin.sh /tmp/install-temurin.sh
 RUN sh /tmp/install-temurin.sh jdk && rm /tmp/install-temurin.sh
 ENV JAVA_VERSION=jdk-25.0.5.1+2
 WORKDIR /build/logos-webservice
 COPY logos-webservice/pom.xml ./pom.xml
 COPY logos-webservice/src ./src
-RUN mvn --batch-mode --no-transfer-progress \
+# Same Central-to-mirror failover as the application image.
+COPY logos-webservice/maven-central /opt/maven-central
+ENV MAVEN_ARGS="-Daether.transport.http.retryHandler.count=2"
+RUN /opt/maven-central/mvn.sh --batch-mode --no-transfer-progress \
       -Dmaven.repo.local=/opt/logos-verification/maven-repository test-compile
 RUN --network=none rm -rf target \
   && mvn --offline --batch-mode --no-transfer-progress \
@@ -29,7 +32,7 @@ RUN --network=none rm -rf target \
 # Keep the content-addressed npm cache so npm ci can validate each session's
 # actual lockfile offline; changed dependency versions fail instead of using
 # node_modules from a different revision.
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS ui-verification
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS ui-verification
 WORKDIR /build/logos-ui
 COPY logos-ui/package.json logos-ui/package-lock.json ./
 RUN npm ci --cache /opt/logos-verification/npm-cache --no-audit --no-fund
@@ -42,7 +45,7 @@ RUN --network=none npm ci --offline --cache /opt/logos-verification/npm-cache --
   && node node_modules/@angular/cli/bin/ng.js build --configuration production \
   && node node_modules/@angular/cli/bin/ng.js test --watch=false
 
-FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

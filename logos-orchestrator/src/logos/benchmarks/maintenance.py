@@ -32,6 +32,8 @@ UNSUPPORTED_COMMAND = "Unsupported bridge command"
 class MaintenanceCoordinator:
     def __init__(self, registry):
         self.registry = registry
+        # Set by the application; journals the lanes a run may stop.
+        self.lane_restore = None
 
     def busy_reason(self, provider_id):
         """Why a planned replacement of the worker's container has to wait, or None.
@@ -79,6 +81,10 @@ class MaintenanceCoordinator:
                 dispatched = True
 
             try:
+                if self.lane_restore is not None:
+                    # Before the worker can stop a lane, and inside the try: a
+                    # failure here must release the claim like any other.
+                    self.lane_restore.journal_lanes(provider_id)
                 result = await send(on_dispatched)
             except LogosNodeCommandRejectedError as exc:
                 if SESSION_ALREADY_RUNNING not in str(exc):
@@ -119,6 +125,9 @@ class MaintenanceCoordinator:
         from logos.logosnode_registry import LogosNodeCommandError, LogosNodeOfflineError
 
         completed = []
+        if self.lane_restore is not None:
+            # Beside the claims: a restore never waits for, or holds, the slot.
+            await self.lane_restore.kick()
         with store.cluster_lock() as connection:
             if connection is None:
                 return completed

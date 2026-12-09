@@ -255,6 +255,20 @@ def _resolve_exact_model_name(
     return None
 
 
+def requested_model_for_log(requested_name: Any, canonical_name: Optional[str]) -> Optional[str]:
+    """Return the value of ``log_entry.requested_model`` for a resolved request.
+
+    The typed name is kept only when it differs case-insensitively from the
+    canonical name of the resolved model, for example an alias or the
+    ``claude-`` prefixed form. A request by the canonical name, or one that
+    did not resolve to a model, records None.
+    """
+    requested = str(requested_name or "").strip()
+    if not requested or not canonical_name:
+        return None
+    return None if requested.lower() == str(canonical_name).strip().lower() else requested
+
+
 def resolve_proxy_model_from_deployments(
     deployments: list[Dict[str, Any]],
     requested_name: str,
@@ -310,6 +324,16 @@ def _safe_float(value: Any) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _safe_rate_list(value: Any) -> Optional[list[float]]:
+    """A list of rates as floats, or None when the value is not a non-empty list of numbers."""
+    if not isinstance(value, list) or not value:
+        return None
+    rates = [_safe_float(item) for item in value]
+    if any(rate is None for rate in rates):
+        return None
+    return rates  # type: ignore[return-value]
 
 
 def _safe_int(value: Any) -> Optional[int]:
@@ -618,6 +642,11 @@ def _build_logosnode_scheduler_signals(runtime: Dict[str, Any]) -> Dict[str, Any
             "gpu_cache_usage_percent": _safe_float(backend_metrics.get("gpu_cache_usage_percent")),
             "prefix_cache_hit_rate": _safe_float(backend_metrics.get("prefix_cache_hit_rate")),
             "mtp_acceptance_rate": _safe_float(backend_metrics.get("mtp_acceptance_rate")),
+            # Acceptance of the 1st, 2nd, ... draft token; shows whether the
+            # last draft position still pays off.
+            "mtp_acceptance_rate_per_position": _safe_rate_list(
+                backend_metrics.get("mtp_acceptance_rate_per_position")
+            ),
             "prompt_tokens_total": _safe_float(backend_metrics.get("prompt_tokens_total")),
             "generation_tokens_total": _safe_float(backend_metrics.get("generation_tokens_total")),
             "ttft_histogram": ttft_histogram,

@@ -569,6 +569,35 @@ async def set_workspace_base_branch(workspace_id: int, base_branch: str) -> None
         await db.commit()
 
 
+@worker_rpc.write
+async def rename_workspace(workspace_id: int, name: str) -> bool:
+    """Give an idle workspace the name of the work now in it.
+
+    A pooled workspace is reused by whatever the poller queues next, so its
+    name is the last request that got it — which reads as though the session
+    now running were that older one, in the workspace list and in the branch
+    derived from the name. Renaming costs nothing while no session is active:
+    the volume is keyed by ``volume_name``, not by the name.
+
+    False when another workspace already carries the name, which leaves the
+    workspace as it was rather than failing the session over a label.
+    """
+    async with sessionmaker()() as db:
+        moved = await db.execute(
+            text("""
+                UPDATE agent_workspaces w SET name = :name
+                 WHERE w.id = :id
+                   AND w.name <> :name
+                   AND NOT EXISTS (
+                       SELECT 1 FROM agent_workspaces other
+                        WHERE other.name = :name AND other.id <> :id)
+                """),
+            {"id": workspace_id, "name": name},
+        )
+        await db.commit()
+    return bool(moved.rowcount)
+
+
 @worker_rpc.read
 async def get_workspace(workspace_id: int) -> dict[str, Any] | None:
     async with sessionmaker()() as db:
@@ -935,6 +964,7 @@ async def create_session(
     no_push: bool = False,
     trigger_kind: str | None = None,
     trigger_ref: str | None = None,
+    trigger_title: str | None = None,
     branch: str | None = None,
     reply_target: str | None = None,
     reaction_target: str | None = None,
@@ -1165,7 +1195,7 @@ async def create_session(
                     INSERT INTO agent_sessions
                         (workspace_id, task, model, status, created_by,
                          open_pull_request, deploy_to_dev, screenshot_paths,
-                         no_push, trigger_kind, trigger_ref, branch_name,
+                         no_push, trigger_kind, trigger_ref, trigger_title, branch_name,
                          reply_target, reaction_target, priority, priority_reason,
                          repo_url, repo_slug, team_repository_id, verification_command,
                          repo_base_branch, memory_override_mb,
@@ -1173,7 +1203,7 @@ async def create_session(
                     VALUES
                         (:workspace_id, :task, :model, 'queued', :created_by,
                          :open_pr, :deploy, CAST(:paths AS jsonb),
-                         :no_push, :trigger_kind, :trigger_ref, :branch,
+                         :no_push, :trigger_kind, :trigger_ref, :trigger_title, :branch,
                          :reply_target,
                          :reaction_target,
                          :priority, :priority_reason,
@@ -1195,6 +1225,10 @@ async def create_session(
                     "no_push": no_push,
                     "trigger_kind": trigger_kind,
                     "trigger_ref": trigger_ref,
+                    # The title of the request, read from the repository when
+                    # the session was queued: the Agents page shows what the
+                    # session answers rather than the workspace it landed in.
+                    "trigger_title": trigger_title,
                     # Set only when the work belongs on a branch that already
                     # exists — a review session updating the pull request it
                     # answers. Otherwise the launch derives the branch from
@@ -1486,7 +1520,7 @@ _SESSION_SELECT = f"""
            s.branch_name, s.pr_url, s.created_by, s.created_at,
            s.started_at, s.finished_at, s.exit_code, s.error,
            s.container_id, s.open_pull_request, s.deploy_to_dev,
-           s.screenshot_paths, s.no_push, s.trigger_kind, s.trigger_ref,
+           s.screenshot_paths, s.no_push, s.trigger_kind, s.trigger_ref, s.trigger_title,
            s.reply_target, s.reaction_target,
            s.priority, s.priority_reason, s.environment_notes,
            s.repo_url, s.repo_slug, s.team_repository_id, s.verification_command, s.repo_base_branch,

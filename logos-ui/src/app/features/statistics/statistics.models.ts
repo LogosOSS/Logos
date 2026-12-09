@@ -156,6 +156,12 @@ export type LaneSignalData = {
   prefix_cache_hit_rate: number | null;
   mtp_acceptance_rate: number | null;
   /**
+   * Acceptance rate of the 1st, 2nd, ... draft token (0..1 each). Optional:
+   * workers that predate the field, and lanes without speculative decoding,
+   * report nothing.
+   */
+  mtp_acceptance_rate_per_position?: number[] | null;
+  /**
    * Context window this lane is serving at, in tokens.
    *
    * Per lane rather than per model on purpose: the planner sizes each lane
@@ -321,6 +327,11 @@ export type RequestLifecycleState = 'queued' | 'running' | 'error' | 'finished';
 export interface RequestItem {
   request_id: string;
   model_name: string;
+  /**
+   * The model name the caller sent when it differs from the resolved model,
+   * for example an alias. Null for a request by the canonical name.
+   */
+  requested_model?: string | null;
   provider_name: string;
   is_cloud: boolean | null;
   status: string; // 'success', 'error', 'timeout', 'pending'
@@ -391,4 +402,6 @@ export interface FeedFilterOption {
   id: number;
   label: string;
   requestCount: number;
+  /** Provider kind ('logosnode' or 'cloud'); absent for lists that are not providers. */
+  type?: string;
 }

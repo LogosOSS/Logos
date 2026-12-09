@@ -10,6 +10,7 @@ import {
   laneDisplayState,
   laneSleepAction,
   messageIn,
+  mtpPositions,
   WORKER_LOCK_LANE_ID,
 } from './lane-health-panel';
 import { LaneSignalData } from '../../statistics.models';
@@ -114,6 +115,22 @@ describe('formatContextWindow', () => {
     expect(formatContextWindow(0)).toBeNull();
     expect(formatContextWindow(-1)).toBeNull();
     expect(formatContextWindow(Number.NaN)).toBeNull();
+  });
+});
+
+describe('mtpPositions', () => {
+  it('shows one whole percentage per draft position, with the exact values in the tooltip', () => {
+    const positions = mtpPositions([0.8004, 0.636, 0.31]);
+    expect(positions?.label).toBe('80 · 64 · 31');
+    expect(positions?.tooltip).toContain('token 1: 80.0%, token 2: 63.6%, token 3: 31.0%');
+  });
+
+  it('shows nothing for a single position or no report', () => {
+    // One position is the overall rate again; older workers send nothing.
+    expect(mtpPositions([0.7])).toBeNull();
+    expect(mtpPositions([])).toBeNull();
+    expect(mtpPositions(null)).toBeNull();
+    expect(mtpPositions(undefined)).toBeNull();
   });
 });
 
@@ -411,6 +428,30 @@ describe('LaneHealthPanel pending-note baseline', () => {
     (panel as unknown as { pickerProviderId: number | null }).pickerProviderId = 1;
     panel.selectedModel.set('foo');
     fixture.detectChanges();
+  });
+
+  it('shows the MTP acceptance by draft position beside the overall rate', () => {
+    fixture.componentRef.setInput('lanesByProvider', {
+      'gpu-01': {
+        'planner-foo': lane({ mtp_acceptance_rate: 0.718, mtp_acceptance_rate_per_position: [0.8, 0.636] }),
+      },
+    });
+    fixture.detectChanges();
+    const mtp = [...fixture.nativeElement.querySelectorAll('.metrics-row .stat-label')].find((el) =>
+      (el as HTMLElement).textContent?.includes('MTP accept'),
+    ) as HTMLElement;
+    expect(mtp.textContent?.replace(/\s+/g, ' ').trim()).toBe('MTP accept 71.8% (80 · 64)');
+    expect(mtp.getAttribute('title')).toContain('token 2: 63.6%');
+  });
+
+  it('keeps the overall MTP rate alone when the worker reports no positions', () => {
+    fixture.componentRef.setInput('lanesByProvider', {
+      'gpu-01': { 'planner-foo': lane({ mtp_acceptance_rate: 0.718 }) },
+    });
+    fixture.detectChanges();
+    const row = fixture.nativeElement.querySelector('.metrics-row') as HTMLElement;
+    expect(row.textContent).toContain('71.8%');
+    expect(row.querySelector('.stat-detail')).toBeNull();
   });
 
   it.each([0, null])('shows the reported budget in the KV cache header with usage %s', (usage) => {

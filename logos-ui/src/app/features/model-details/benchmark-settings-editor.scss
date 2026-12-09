@@ -7,7 +7,8 @@ input, select, textarea { box-sizing: border-box; width: 100%; min-width: 0; min
 input.ng-invalid { border-color: rgb(var(--color-error)); }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 12px; border: 1px solid rgb(var(--color-outline-200) / var(--opacity-strong)); border-radius: 6px; color: rgb(var(--color-text-accent)); background: rgb(var(--color-surface-0)); font: inherit; font-size: var(--model-detail-font-size, var(--font-size-sm)); cursor: pointer; }
 button:disabled, input:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid rgb(var(--color-text-accent)); outline-offset: -2px; }
+input.ng-invalid:focus-visible, [aria-invalid='true']:focus-visible { outline-color: rgb(var(--color-error)); }
 .dataset-picker { display: grid; gap: 8px; color: rgb(var(--color-typography-100)); }
 .dataset-picker__toggle { width: 100%; justify-content: space-between; padding-inline-end: 14px; text-align: left; color: inherit; }
 .dataset-picker__toggle span, .dataset-grid__option span { min-width: 0; overflow-wrap: anywhere; }

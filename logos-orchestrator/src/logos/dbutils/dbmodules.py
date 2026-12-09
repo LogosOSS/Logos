@@ -159,6 +159,7 @@ class Model(Base):
     weight_quality = Column(Integer)
     tags = Column(Text)
     description = Column(Text)
+    recommended_default = Column(Boolean, nullable=False, server_default="false")
 
 
 class Provider(Base):
@@ -255,6 +256,9 @@ class LogEntry(Base):
     response_payload = Column(JSON)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="SET NULL"))
     model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
+    # The model name the caller sent, only when it differs case-insensitively
+    # from the canonical name of model_id (for example an alias).
+    requested_model = Column(Text, nullable=True)
     policy_id = Column(Integer, ForeignKey("policies.id", ondelete="SET NULL"))
 
     classification_statistics = Column(JSON)

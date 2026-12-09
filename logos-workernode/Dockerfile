@@ -80,8 +80,15 @@ ARG BASE_IMAGE=ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d
 # release implements the qwen4_moe architecture: a build of the upstream
 # change that adds it, published as a release asset of this repository.
 # requirements.lock carries its SHA-256, and the update workflow replaces it
-# with the first PyPI release that is at least as new.
-ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3/vllm-0.35.0rc1.dev243%2Bgc427d05c3-cp38-abi3-manylinux_2_28_x86_64.whl"
+# only with a PyPI release whose tag contains the wheel's build commit and
+# every pull request it carries (the +g<commit> and .pr<number> parts of its
+# version). A release with a higher version number can still lack them.
+#
+# The wheel also carries vllm-project/vllm#72087, which runs Qwen4's NVFP4 KV
+# cache on SM 11.x and 12.x GPUs through a Triton kernel, and requires
+# flashinfer-python 0.7.6.post1 like vLLM main (see the release notes of the
+# wheel). Without that change an NVFP4 KV cache on SM 12.0 fails at startup.
+ARG VLLM_PIP_SPEC="vllm[audio] @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72087/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72087-cp38-abi3-manylinux_2_28_x86_64.whl"
 # TORCH_INDEX_URL — leave empty (default) to use the PyPI torch that vLLM
 # installs, which already includes CUDA support matching its nvidia-* deps.
 # Only set this to override with a specific CUDA wheel index (e.g.
@@ -94,7 +101,7 @@ ARG NCCL_PIP_SPEC=
 # uv — pinned to a specific version to mitigate supply-chain risk (update
 # explicitly). Used via RUN --mount so the binary is never stored in a layer.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
 FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS control-build
 ARG TARGETOS TARGETARCH

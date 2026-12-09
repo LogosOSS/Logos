@@ -384,8 +384,15 @@ def _fork_environment(push_repo_slug: str | None) -> dict[str, str]:
 
 
 def _uses_repository_sandbox(session: dict[str, Any]) -> bool:
-    """Whether a session works on a linked repository (cache, proxy, GitHub requests)."""
-    return bool(session.get("repo_slug")) and session.get("team_repository_id") is not None
+    """Whether a session works on a linked repository (cache, proxy, GitHub requests).
+
+    Never a fleet session: it holds the whole fleet's evidence, and its link only supplies a checkout.
+    """
+    return (
+        bool(session.get("repo_slug"))
+        and session.get("team_repository_id") is not None
+        and session.get("trigger_kind") != "security-fleet"
+    )
 
 
 def container_name(session_id: int) -> str:
@@ -1066,7 +1073,7 @@ class SessionManager:
         """Carry out what the given sessions asked of GitHub (see github_broker)."""
         for session in sessions:
             link = session.get("team_repository_id")
-            if link is None or not session.get("repo_slug"):
+            if link is None or not session.get("repo_slug") or session.get("trigger_kind") == "security-fleet":
                 # The platform repository's sessions answer through the
                 # runner's settlement only, as they always have.
                 continue
@@ -2423,6 +2430,14 @@ class SessionManager:
         # nothing to clone: the helper builds an empty repository and the
         # session holds no credential at all.
         no_checkout = str(session.get("trigger_kind") or "") == "security-fleet" and not session.get("repo_url")
+        # Fleet evidence with the fleet's configuration repository: cloned
+        # with that link's read-only deploy key, never with the bot token.
+        # The trigger_ref marks it even after the link is deleted and its
+        # team_repository_id is NULL; the key request then fails closed.
+        fleet_configuration = str(session.get("trigger_kind") or "") == "security-fleet" and (
+            session.get("team_repository_id") is not None
+            or str(session.get("trigger_ref") or "").endswith(":configuration")
+        )
         push_env = {} if no_checkout else await self._push_environment(session)
         checkout_fork = None
         if (
@@ -2477,7 +2492,7 @@ class SessionManager:
         # Only an active per-link deploy key authenticates private checkout;
         # otherwise the helper uses anonymous HTTPS.
         team_repo_id = session.get("team_repository_id")
-        if settings.session_github_token and not is_analysis and not no_checkout:
+        if settings.session_github_token and not is_analysis and not no_checkout and not fleet_configuration:
             env["GITHUB_TOKEN"] = settings.session_github_token
 
         # Deploy keys live in runner-owned state and are mounted read-only
@@ -2485,6 +2500,19 @@ class SessionManager:
         key_runner_path: Path | None = None
         if no_checkout:
             pass
+        elif fleet_configuration:
+            from . import repo_credentials
+
+            pem = None
+            if session.get("team_repository_id") is not None:
+                pem = await repo_credentials.fleet_configuration_key(int(session["id"]))
+            if not pem:
+                raise RuntimeError("the fleet configuration repository changed or has no usable deploy key")
+            env["LOGOS_REPO_URL"] = _deploy_key_url(env["LOGOS_REPO_URL"])
+            key_runner_path = state_dir(int(session["id"])) / "deploy_key"
+            repo_credentials.write_deploy_key_file(pem, key_runner_path)
+            _give_to_session_user(key_runner_path)
+            env["LOGOS_SSH_DEPLOY_KEY"] = "1"
         elif is_analysis and team_repo_id is not None:
             from . import repo_credentials, worker_rpc
 
