@@ -72,7 +72,7 @@ test('opens the selected worker’s editor and returns to its performance overvi
   await workerConfiguration(page, true);
   await page.goto(`/models/${model.id}/details?tab=performance`);
   const deployment = page.getByRole('region', { name: 'Currently deployed', exact: true });
-  const edit = deployment.getByRole('link', { name: 'Edit configuration' });
+  const edit = deployment.getByRole('link', { name: 'Edit model settings' });
   const selectedWorker = page.getByRole('button', { name: secondWorkerButton });
   await expect(deployment.getByRole('heading', { name: workers[0].name })).toBeVisible();
   await selectedWorker.click();
@@ -121,7 +121,7 @@ test('a configured model with no live lane links back to the same worker', async
   const deployment = page.getByRole('region', { name: 'Currently deployed', exact: true });
   await expect(deployment.getByRole('heading', { name: secondWorker.name })).toBeVisible();
   await expect(deployment.getByText('Configured · no active replica', { exact: true })).toBeVisible();
-  await deployment.getByRole('link', { name: 'Edit configuration' }).click();
+  await deployment.getByRole('link', { name: 'Edit model settings' }).click();
   await expect(page.getByRole('region', { name: 'Save changes' })).toBeVisible();
 });
 

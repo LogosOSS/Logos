@@ -620,7 +620,7 @@
               @if (overviewPair()?.provider_id ?? overviewProviderId(); as providerId) {
                 <a class="btn-secondary" [routerLink]="['/providers', providerId, 'models']"
                   [queryParams]="{ model: overviewPair()?.model_name ?? model.name, edit: true }">
-                  <i class="pi pi-pencil" aria-hidden="true"></i> Edit configuration
+                  <i class="pi pi-pencil" aria-hidden="true"></i> Edit model settings
                 </a>
               }
             </header>

@@ -481,7 +481,7 @@ describe('Nightly worker selection', () => {
     const deployed = root.querySelector('#performance-deployment')!;
     expect(deployed.textContent).toContain('Configured · no active replica');
     const edit = deployed.querySelector<HTMLAnchorElement>('a.btn-secondary')!;
-    expect(edit.textContent).toContain('Edit configuration');
+    expect(edit.textContent).toContain('Edit model settings');
     expect(edit.pathname).toBe('/providers/131/models');
     expect(new URLSearchParams(edit.search).get('model')).toBe('example/shared');
     http.verify();
