@@ -11,14 +11,20 @@ REASON = "requires-trust-remote-code"
 
 
 def test_only_the_models_own_arguments_allow_custom_code():
-    assert remote_code.entry_allows_remote_code({"capability": {}, "overrides": {"extra_args": ["--trust-remote-code"]}})
-    assert remote_code.entry_allows_remote_code({"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {}})
+    assert remote_code.entry_allows_remote_code(
+        {"capability": {}, "overrides": {"extra_args": ["--trust-remote-code"]}}
+    )
+    assert remote_code.entry_allows_remote_code(
+        {"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {}}
+    )
     assert not remote_code.entry_allows_remote_code({"capability": {}, "overrides": {"extra_args": ["--max-num-seqs"]}})
     assert not remote_code.entry_allows_remote_code({"capability": {}, "overrides": {}})
 
 
 def test_the_verdict_is_recognized_by_its_reason():
-    assert remote_code.verdict_is_remote_code({"calibration_unsupported": True, "calibration_unsupported_reason": REASON})
+    assert remote_code.verdict_is_remote_code(
+        {"calibration_unsupported": True, "calibration_unsupported_reason": REASON}
+    )
     assert not remote_code.verdict_is_remote_code(
         {"calibration_unsupported": True, "calibration_unsupported_reason": "invalid-repo-id"}
     )

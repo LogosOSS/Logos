@@ -18,7 +18,6 @@ import logos.main as _main
 from logos.dbutils.dbmanager import DBManager
 from logos.logosnode_snapshot import _build_live_local_provider_sample, _parse_iso_datetime
 from logos.main import _resolve_provider_name
-from logos.notifications import emit_notification, remote_code
 from logos.model_profile_store import (
     SYNC_MODEL_PROFILES_ACTION,
     ProfileWriteCache,
@@ -33,6 +32,7 @@ from logos.model_profile_store import (
     reported_profile,
     shared_profiles_enabled,
 )
+from logos.notifications import emit_notification, remote_code
 
 logger = logging.getLogger("LogosLogger")
 
@@ -195,7 +195,9 @@ class ModelProfileSyncService:
                 provider_id, _resolve_provider_name(provider_id), model_name
             )
             revision = int(profile.get("sync_revision") or 0)
-            if await emit_notification(**notification, event_key=remote_code.event_key(provider_id, model_name, revision)):
+            if await emit_notification(
+                **notification, event_key=remote_code.event_key(provider_id, model_name, revision)
+            ):
                 self.remote_code_announced.add(key)
 
     async def handle_calibration_rejected(self, provider_id: int, event: Dict[str, Any]) -> None:
