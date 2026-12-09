@@ -2494,6 +2494,60 @@ class DBManager:
             reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
         return configured, reset
 
+    def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
+        """The stored configuration rows of the given models on every node but one."""
+        rows = self.session.execute(
+            text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE model_name = ANY(:names) AND provider_id <> :pid
+                ORDER BY provider_id, position, id
+            """),
+            {"names": list(model_names), "pid": exclude_provider_id},
+        ).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def update_node_entries(self, entries: List[Dict[str, Any]], updated_by: Optional[int]) -> List[int]:
+        """Rewrite the capability and overrides of stored rows; each node it touches gets a new configuration revision.
+
+        Every entry names ``provider_id`` and ``model_name`` and carries the new ``capability`` and ``overrides``.
+        Returns the nodes that changed. The caller commits.
+        """
+        for entry in entries:
+            self.session.execute(
+                text("""
+                    UPDATE node_model_config
+                    SET capability = CAST(:capability AS jsonb), overrides = CAST(:overrides AS jsonb),
+                        updated_by = :updated_by, updated_at = CURRENT_TIMESTAMP
+                    WHERE provider_id = :pid AND model_name = :model_name
+                """),
+                {
+                    "pid": entry["provider_id"],
+                    "model_name": entry["model_name"],
+                    "capability": json.dumps(entry["capability"]),
+                    "overrides": json.dumps(entry["overrides"]),
+                    "updated_by": updated_by,
+                },
+            )
+        changed = sorted({int(entry["provider_id"]) for entry in entries})
+        if changed:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": changed},
+            )
+        return changed
+
     def get_node_config(self, provider_id: int) -> Dict[str, Any]:
         """A node's configured models in list order, with its revision.
 

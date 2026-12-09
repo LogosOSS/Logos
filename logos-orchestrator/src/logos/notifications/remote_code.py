@@ -3,6 +3,9 @@
 vLLM runs the modeling code of some repositories only with ``--trust-remote-code``. Calibration never sets that flag:
 the model is marked unsupported, and the Logos admins are told. The approval is the flag in the model's own
 configuration; once it is saved, the notification is resolved for every admin.
+
+The approval belongs to the model, not to a worker: saving the flag on one worker puts it into the configuration
+of every worker that lists the model, and removing it takes it from all of them.
 """
 
 from __future__ import annotations
@@ -31,6 +34,21 @@ def entry_allows_remote_code(entry: dict[str, Any]) -> bool:
         if FLAG in args:
             return True
     return False
+
+
+def with_remote_code(entry: dict[str, Any], allowed: bool) -> dict[str, Any] | None:
+    """The entry with the flag set or removed in its own arguments, or None when it already is so."""
+    if entry_allows_remote_code(entry) == allowed:
+        return None
+    capability = dict(entry.get("capability") or {})
+    overrides = dict(entry.get("overrides") or {})
+    if allowed:
+        overrides["extra_args"] = [*(overrides.get("extra_args") or []), FLAG]
+    else:
+        for settings in (capability, overrides):
+            if "extra_args" in settings:
+                settings["extra_args"] = [a for a in settings["extra_args"] or [] if a != FLAG]
+    return {**entry, "capability": capability, "overrides": overrides}
 
 
 def event_key(provider_id: int, model: str, sync_revision: int) -> str:

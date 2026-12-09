@@ -99,3 +99,14 @@ async def test_a_lost_delivery_is_tried_again_with_the_next_status(monkeypatch):
     await service._announce_remote_code_verdicts(7, _sample(verdict))
 
     assert len(calls) == 2
+
+
+def test_the_flag_is_set_in_the_overrides_and_removed_from_both_sources():
+    plain = {"model_name": "m", "capability": {}, "overrides": {"extra_args": ["--max-num-seqs"]}}
+    allowed = remote_code.with_remote_code(plain, True)
+    assert allowed["overrides"]["extra_args"] == ["--max-num-seqs", "--trust-remote-code"]
+    assert remote_code.with_remote_code(allowed, True) is None
+    both = {"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {"extra_args": ["--trust-remote-code"]}}
+    withdrawn = remote_code.with_remote_code(both, False)
+    assert withdrawn["capability"]["extra_args"] == [] and withdrawn["overrides"]["extra_args"] == []
+    assert remote_code.with_remote_code(plain, False) is None

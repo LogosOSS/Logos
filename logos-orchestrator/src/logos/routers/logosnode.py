@@ -1125,6 +1125,56 @@ async def _replace_stored(provider_id: int, write: Any, current_revision: Any) -
     return await asyncio.to_thread(_run)
 
 
+def _carry_remote_code(provider_id: int, rows: list[dict[str, Any]], previous: list[dict[str, Any]]) -> list[str]:
+    """Make the saved rows agree with the approval the other workers hold; returns the models whose flag was withdrawn.
+
+    A model whose flag the admin just removed is withdrawn everywhere. A model without the flag that another worker
+    runs with it takes the flag over: the approval belongs to the model.
+    """
+    before = {entry["model_name"]: remote_code.entry_allows_remote_code(entry) for entry in previous}
+    withdrawn = [
+        row["model_name"]
+        for row in rows
+        if before.get(row["model_name"]) and not remote_code.entry_allows_remote_code(row)
+    ]
+    wanting = [
+        row for row in rows if row["model_name"] not in withdrawn and not remote_code.entry_allows_remote_code(row)
+    ]
+    if wanting:
+        with DBManager() as db:
+            elsewhere = db.other_node_entries([row["model_name"] for row in wanting], provider_id)
+        approved = {entry["model_name"] for entry in elsewhere if remote_code.entry_allows_remote_code(entry)}
+        for index, row in enumerate(rows):
+            if row["model_name"] in approved and not remote_code.entry_allows_remote_code(row):
+                rows[index] = remote_code.with_remote_code(row, True) or row
+    return withdrawn
+
+
+async def _spread_remote_code(
+    provider_id: int, rows: list[dict[str, Any]], withdrawn: list[str], updated_by: int | None
+) -> None:
+    """Give the other workers the approval of each model the admin allowed or withdrew on this one."""
+    allowed = {row["model_name"] for row in rows if remote_code.entry_allows_remote_code(row)}
+    models = sorted(allowed | set(withdrawn))
+    if not models:
+        return
+
+    def _rewrite() -> dict[int, list[dict[str, Any]]]:
+        with DBManager() as db:
+            updates: list[dict[str, Any]] = []
+            for entry in db.other_node_entries(models, provider_id):
+                changed = remote_code.with_remote_code(entry, entry["model_name"] in allowed)
+                if changed is not None:
+                    updates.append(changed)
+            touched = db.update_node_entries(updates, _stored_author(db, updated_by))
+            db.session.commit()
+        return {pid: [u for u in updates if u["provider_id"] == pid] for pid in touched}
+
+    for other, entries in (await asyncio.to_thread(_rewrite)).items():
+        await _push_node_config(other)
+        await _approve_remote_code(other, [entry for entry in entries if entry["model_name"] in allowed])
+
+
 async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> None:
     """Lift the verdict of each model whose own configuration now allows custom code, and close its notification."""
     for row in rows:
@@ -1157,9 +1207,12 @@ async def save_node_config(
             400, "; ".join(errors), error_items(errors, [entry.model_name.strip() or "<blank>" for entry in entries])
         )
     rows = [{**entry.model_dump(), "model_name": entry.model_name.strip()} for entry in entries]
+    withdrawn: list[str] = []
     if rows:
-        if await asyncio.to_thread(_load_node_config, provider_id) is None:
+        stored = await asyncio.to_thread(_load_node_config, provider_id)
+        if stored is None:
             return admin_error_response(404, f"Provider {provider_id} not found")
+        withdrawn = await asyncio.to_thread(_carry_remote_code, provider_id, rows, stored["entries"])
         refusal = await _worker_refusal(provider_id, rows)
         if refusal is not None:
             return refusal
@@ -1175,6 +1228,7 @@ async def save_node_config(
         return admin_error_response(409, f"Configuration changed meanwhile (revision {revision}); reload it")
     await _push_node_config(provider_id)
     await _approve_remote_code(provider_id, rows)
+    await _spread_remote_code(provider_id, rows, withdrawn, updated_by)
     return {"provider_id": provider_id, "config_revision": revision}
 
 

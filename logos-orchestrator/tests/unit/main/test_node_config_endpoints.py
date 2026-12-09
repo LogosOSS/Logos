@@ -66,6 +66,12 @@ class _FakeDB:
     def get_node_config(self, provider_id):
         return dict(_STORED)
 
+    def other_node_entries(self, model_names, exclude_provider_id):
+        return []
+
+    def update_node_entries(self, entries, updated_by):
+        return []
+
     def replace_node_config(self, provider_id, entries, expected_revision, updated_by, source):
         self.replaced.append((provider_id, entries, expected_revision, updated_by, source))
         return self.new_revision

@@ -887,3 +887,97 @@ async def test_a_saved_model_that_allows_remote_code_lifts_its_verdict_and_close
     assert cleared == [(7, "acme/custom", "requires-trust-remote-code")]
     assert pushed == [(7, ["acme/custom"])]
     assert resolved == [("trust_remote_code_required", {"model": "acme/custom", "provider_id": 7})]
+
+
+def _entry(model, *args, provider_id=None):
+    entry = {"model_name": model, "capability": {}, "overrides": {"extra_args": list(args)} if args else {}}
+    return {**entry, "provider_id": provider_id} if provider_id is not None else entry
+
+
+class _ConfigDB:
+    """Stands in for DBManager: the rows other workers hold, and what is written back."""
+
+    def __init__(self, elsewhere):
+        self.elsewhere = elsewhere
+        self.updates = []
+        self.session = type("S", (), {"commit": lambda self: None})()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def other_node_entries(self, model_names, exclude_provider_id):
+        return [e for e in self.elsewhere if e["model_name"] in model_names and e["provider_id"] != exclude_provider_id]
+
+    def update_node_entries(self, entries, updated_by):
+        self.updates = entries
+        return sorted({e["provider_id"] for e in entries})
+
+    def user_exists(self, user_id):
+        return True
+
+
+def test_a_model_another_worker_runs_with_custom_code_takes_the_flag_over(monkeypatch):
+    db = _ConfigDB([_entry("acme/custom", "--trust-remote-code", provider_id=2)])
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)
+    rows = [_entry("acme/custom"), _entry("acme/plain")]
+
+    withdrawn = logosnode_mod._carry_remote_code(1, rows, [_entry("acme/custom")])
+
+    assert withdrawn == []
+    assert "--trust-remote-code" in rows[0]["overrides"]["extra_args"]
+    assert rows[1] == _entry("acme/plain")
+
+
+def test_removing_the_flag_on_one_worker_withdraws_it_instead_of_taking_it_back(monkeypatch):
+    db = _ConfigDB([_entry("acme/custom", "--trust-remote-code", provider_id=2)])
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)
+    rows = [_entry("acme/custom")]
+
+    withdrawn = logosnode_mod._carry_remote_code(1, rows, [_entry("acme/custom", "--trust-remote-code")])
+
+    assert withdrawn == ["acme/custom"]
+    assert rows == [_entry("acme/custom")]
+
+
+async def test_allowing_a_model_on_one_worker_approves_it_on_every_worker_that_lists_it(monkeypatch):
+    db = _ConfigDB([_entry("acme/custom", provider_id=2), _entry("acme/custom", "--trust-remote-code", provider_id=3)])
+    pushed, approved = [], []
+
+    async def _push(provider_id):
+        pushed.append(provider_id)
+
+    async def _approve(provider_id, rows):
+        approved.append((provider_id, [r["model_name"] for r in rows]))
+
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)
+    monkeypatch.setattr(logosnode_mod, "_push_node_config", _push)
+    monkeypatch.setattr(logosnode_mod, "_approve_remote_code", _approve)
+
+    await logosnode_mod._spread_remote_code(1, [_entry("acme/custom", "--trust-remote-code")], [], 5)
+
+    assert [u["provider_id"] for u in db.updates] == [2]
+    assert "--trust-remote-code" in db.updates[0]["overrides"]["extra_args"]
+    assert pushed == [2] and approved == [(2, ["acme/custom"])]
+
+
+async def test_withdrawing_a_model_removes_the_flag_on_the_other_workers(monkeypatch):
+    db = _ConfigDB([_entry("acme/custom", "--trust-remote-code", provider_id=2)])
+    pushed, approved = [], []
+
+    async def _push(provider_id):
+        pushed.append(provider_id)
+
+    async def _approve(provider_id, rows):
+        approved.append((provider_id, rows))
+
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)
+    monkeypatch.setattr(logosnode_mod, "_push_node_config", _push)
+    monkeypatch.setattr(logosnode_mod, "_approve_remote_code", _approve)
+
+    await logosnode_mod._spread_remote_code(1, [_entry("acme/custom")], ["acme/custom"], 5)
+
+    assert db.updates[0]["overrides"]["extra_args"] == []
+    assert pushed == [2] and approved == [(2, [])]
