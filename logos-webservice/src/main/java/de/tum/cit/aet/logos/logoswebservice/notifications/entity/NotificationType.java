@@ -47,6 +47,13 @@ public enum NotificationType {
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */
     calibration_failed,
+    /**
+     * A model's calibration stopped because vLLM needs {@code --trust-remote-code}
+     * and only an admin may allow it, per model (audience: Logos admin). The
+     * payload carries {@code model} and {@code provider_id}; it is resolved
+     * once the model allows the flag.
+     */
+    trust_remote_code_required,
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */

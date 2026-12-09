@@ -105,6 +105,16 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         """, nativeQuery = true)
     List<Notification> findTeamLicenseReviews(@Param("model") String model, @Param("teamId") Integer teamId);
 
+    /** The open remote-code approval notices for a model on one worker. */
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.type = 'trust_remote_code_required'
+          AND lower(n.payload->>'model') = lower(:model)
+          AND (n.payload->>'provider_id')::int = :providerId
+          AND n.resolved = false
+        """, nativeQuery = true)
+    List<Notification> findOpenRemoteCodeApprovals(@Param("model") String model, @Param("providerId") Integer providerId);
+
     /** Every open license-review notice for a model, both scopes. */
     @Query(value = """
         SELECT n.* FROM notifications n

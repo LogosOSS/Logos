@@ -247,6 +247,19 @@ public class NotificationService {
         markLicenseReviewsResolved(notifications.findOpenLicenseReviewsForModel(modelName));
     }
 
+    /**
+     * Mark the remote-code approval notices for a model on one worker read once
+     * the model allows the flag: the task is done for every Logos admin,
+     * including those who were offline.
+     */
+    @Transactional
+    public void resolveRemoteCodeApprovals(String modelName, Integer providerId) {
+        if (modelName == null || modelName.isBlank() || providerId == null) {
+            return;
+        }
+        markLicenseReviewsResolved(notifications.findOpenRemoteCodeApprovals(modelName, providerId));
+    }
+
     /** Persist the shared completion and push the read state to connected inboxes. */
     private void markLicenseReviewsResolved(List<Notification> open) {
         for (Notification n : open) {
