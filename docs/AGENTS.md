@@ -375,6 +375,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
 | `logos-admin-models.png` | `tobias.wasner` | `/models` | `roles/logos-admin.md` |
 | `logos-admin-model-alias-move.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, alias `local-default` entered, **Move here** selected (not saved) | `roles/logos-admin.md#model-aliases` |
+| `logos-admin-model-default.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, **Recommended default model** selected, the default moves from `qwen-2.5-72b-instruct` (not saved) | `roles/logos-admin.md#recommended-default-model` |
 | `logos-admin-model-alias-remove.png` | `tobias.wasner` | `/models` — **Edit Model** of `llama-3.1-8b-instruct` without `local-default`, **Remove aliases with grants?** (not confirmed) | `roles/logos-admin.md#model-aliases` |
 | `model-requests.png` | `tobias.wasner` | **Model requests** tab with a team vote | `roles/logos-admin.md#model-requests` |
 | `model-request-license.png` | `tobias.wasner` | **License agreement** with a use policy | `roles/logos-admin.md#model-requests` |

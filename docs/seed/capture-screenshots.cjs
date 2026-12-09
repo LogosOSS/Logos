@@ -575,6 +575,17 @@ const SHOTS = [
     },
   },
   {
+    // Take the recommended default over from qwen-2.5-72b-instruct. Never save.
+    file: "roles/logos-admin-model-default.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.getByLabel("Recommended default model").check();
+      await p.getByText("Saving moves the default from", { exact: false }).waitFor();
+    },
+  },
+  {
     // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
     file: "roles/logos-admin-model-alias-remove.png",
     user: ADMIN,
