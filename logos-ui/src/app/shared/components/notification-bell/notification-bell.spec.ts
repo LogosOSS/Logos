@@ -107,17 +107,17 @@ describe('NotificationBell', () => {
     const newDeployment = (): AppNotification => ({ ...item(5), type: 'deployment', title: 'Deployment #12 succeeded',
       body: 'Now runs a new version · 4/4 deployers updated', payload: { plan_id: planId, number: 12 } });
 
-    it('has no arrow and no detail dialog; a click on the card only marks it read', async () => {
+    it('keeps the arrow and the detail dialog like every other notification', async () => {
       service.list.mockResolvedValue({ content: [newDeployment()], last: true });
       await bell.toggle();
       fixture.detectChanges();
       const card: HTMLButtonElement = fixture.nativeElement.querySelector('.item__read');
-      expect(card.getAttribute('aria-haspopup')).toBeNull();
-      expect(card.querySelector('.item__chevron')).toBeNull();
+      expect(card.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(card.querySelector('.item__chevron')).not.toBeNull();
       card.querySelector<HTMLElement>('.item__body')!.click();
       await fixture.whenStable();
       expect(service.markRead).toHaveBeenCalledOnce();
-      expect(bell.detail()).toBeNull();
+      expect(document.querySelector('[aria-modal=true] .detail__body')?.textContent).toContain('4/4 deployers updated');
       expect(bell.open()).toBe(true);
     });
 
@@ -127,7 +127,7 @@ describe('NotificationBell', () => {
       await bell.toggle();
       fixture.detectChanges();
       const link: HTMLAnchorElement = fixture.nativeElement.querySelector('.item__link');
-      expect(link.textContent!.trim()).toBe('View deployment #12');
+      expect(link.textContent!.trim()).toBe('View details');
       expect(link.getAttribute('href')).toBe(`/deployments/${planId}`);
       link.click();
       expect(navigate.mock.calls[0][0].toString()).toBe(`/deployments/${planId}`);

@@ -43,8 +43,7 @@ export function notificationTarget(item: AppNotification) {
     const payload = (item.payload && typeof item.payload === 'object' ? item.payload : {}) as Record<string, unknown>;
     const plan = payload['plan_id'];
     if (typeof plan !== 'string' || !PLAN_ID.test(plan)) return null;
-    const number = identifier(payload['number']);
-    return { commands: ['/deployments', plan], queryParams: {}, label: number === null ? 'View deployment' : `View deployment #${number}` };
+    return { commands: ['/deployments', plan], queryParams: {}, label: 'View details' };
   }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;

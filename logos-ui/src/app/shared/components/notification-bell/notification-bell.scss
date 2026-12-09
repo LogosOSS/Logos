@@ -297,6 +297,31 @@
   text-overflow: ellipsis;
 }
 
+// A deployment is three lines: the title, the summary on one line, and the link on a line of its own.
+.item--deployment {
+  grid-template-rows: auto auto auto;
+
+  .item__read {
+    grid-row-end: 4;
+    padding-bottom: 0;
+  }
+
+  .item__body {
+    grid-column-end: -1;
+    margin-inline-end: 0;
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  & > .item__link {
+    grid-area: 3 / 1 / 4 / 3;
+    justify-self: start;
+    margin-inline: 52px 14px;
+    margin-bottom: 10px;
+  }
+}
+
 .item > .item__link {
   grid-area: 2 / 2;
   align-self: start;

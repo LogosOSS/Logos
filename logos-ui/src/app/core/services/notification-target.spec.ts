@@ -214,12 +214,12 @@ describe('Deployment notification target', () => {
   it('opens the deployment of the plan, for a success and for a failure', () => {
     for (const type of ['deployment', 'deployment_failed']) {
       expect(notificationTarget(deployment(type, { plan_id: planId, number: 12 })))
-        .toEqual({ commands: ['/deployments', planId], queryParams: {}, label: 'View deployment #12' });
+        .toEqual({ commands: ['/deployments', planId], queryParams: {}, label: 'View details' });
     }
   });
 
   it('still links an older per-step notification that has no deployment number', () => {
-    expect(notificationTarget(deployment('deployment', { plan_id: planId }))?.label).toBe('View deployment');
+    expect(notificationTarget(deployment('deployment', { plan_id: planId }))?.label).toBe('View details');
   });
 
   it('offers no link without a plan id of the expected form', () => {

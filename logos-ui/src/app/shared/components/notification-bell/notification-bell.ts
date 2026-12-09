@@ -173,15 +173,6 @@ export class NotificationBell implements OnInit, OnDestroy {
     this.open.set(false);
   }
 
-  /** A deployment card has nothing more to show than the card: a click only reads it; its link opens the deployment. */
-  openCard(item: AppNotification, trigger: HTMLButtonElement): void {
-    if (isDeploymentNotice(item.type)) {
-      void this.markRead(item);
-      return;
-    }
-    this.showDetails(item, trigger);
-  }
-
   showDetails(item: AppNotification, trigger: HTMLButtonElement): void {
     this.detailTrigger = trigger;
     this.detail.set(item);
