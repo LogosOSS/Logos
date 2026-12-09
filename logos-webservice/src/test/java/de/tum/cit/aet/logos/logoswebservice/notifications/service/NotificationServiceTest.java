@@ -205,6 +205,26 @@ class NotificationServiceTest {
     }
 
     @Test
+    void resolvedRemoteCodeApprovalStopsCountingAsUnreadForEveryAdmin() {
+        long id = service.publish(new PublishNotificationRequestDTO(
+            "trust_remote_code_required", "Remote code approval needed", null,
+            Map.of("model", "acme/custom", "provider_id", 7),
+            "orchestrator", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        // Another worker's or model's approval does not close it.
+        service.resolveRemoteCodeApprovals("acme/custom", 8);
+        service.resolveRemoteCodeApprovals("other/model", 7);
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        service.resolveRemoteCodeApprovals("acme/custom", 7);
+
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
+        assertThat(service.listMine(1003, "logos_admin", TEAM, false, PageRequest.of(0, 50)).getContent())
+            .filteredOn(item -> item.id() == id).singleElement().matches(item -> item.read());
+    }
+
+    @Test
     void markAllRead_skipsResolvedGatedRequests() {
         service.publish(new PublishNotificationRequestDTO(
             "gated_model_requested", "Gated model requested", null, Map.of("model", "acme/gated"),
