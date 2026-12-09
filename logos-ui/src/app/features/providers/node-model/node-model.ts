@@ -17,6 +17,7 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { ModalConfirmComponent } from '../../../shared/components/modal/modal-confirm/modal-confirm';
 import { combineLatest } from 'rxjs';
 
+import { StatisticsService } from '../../statistics/services/statistics.service';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
@@ -76,6 +77,7 @@ const CONTEXT_MIN = 1024;
 })
 export class NodeModel implements OnInit {
   private readonly service = inject(ProviderManagementService);
+  private readonly statistics = inject(StatisticsService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -331,6 +333,10 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The lane the question "Restart this lane with the configuration?" is about. */
+  readonly reloadAsk = signal<string | null>(null);
+  /** The lane that is being stopped and started again. */
+  readonly reloadingLane = signal<string | null>(null);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
@@ -849,6 +855,47 @@ export class NodeModel implements OnInit {
         title: 'Calibration ended without a result',
         text: `${name} has no new measurement. The calibration was stopped or failed; the log of the worker has the reason.`,
       });
+    }
+  }
+
+  /** Stops a running lane and starts the model again from the stored configuration. The admin confirmed first. */
+  async reloadLane(): Promise<void> {
+    const laneId = this.reloadAsk();
+    this.reloadAsk.set(null);
+    const id = this.providerId();
+    if (laneId === null || id === null || this.reloadingLane() !== null) {
+      return;
+    }
+    const page = this.pageKey();
+    const model = this.modelName();
+    this.reloadingLane.set(laneId);
+    this.notice.set(null);
+    let stopped = false;
+    try {
+      await this.statistics.unloadLane(id, laneId);
+      stopped = true;
+      await this.statistics.addLane(id, model);
+      if (page === this.pageKey()) {
+        this.notice.set({
+          title: 'Lane restarting',
+          text: 'The lane was stopped and starts again with the saved configuration. It appears here once it reports its values.',
+        });
+      }
+    } catch (e) {
+      if (page === this.pageKey()) {
+        const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
+        this.notice.set({
+          title: stopped ? 'Lane stopped, restart failed' : 'Lane not restarted',
+          text: stopped
+            ? `The lane was stopped, but starting it again failed. ${reason} Load the model again from the statistics page.`
+            : `The lane keeps running. ${reason}`,
+        });
+      }
+    } finally {
+      if (page === this.pageKey()) {
+        this.reloadingLane.set(null);
+        await this.tryRefresh();
+      }
     }
   }
 

@@ -336,7 +336,19 @@
                   </ul>
                 }
                 @if (lane.view.differs) {
-                  <p class="lane-note"><b>Saving does not change a running lane.</b> It uses the values it started with until it restarts.</p>
+                  <p class="lane-note"><b>Saving a config does not change a running lane.</b> It uses the values it started with until it restarts.</p>
+                  @if (lane.view.id; as laneId) {
+                    <button
+                      type="button"
+                      class="btn-secondary lane-action"
+                      [disabled]="!workerOnline() || reloadingLane() !== null || editing()"
+                      [attr.aria-busy]="reloadingLane() === laneId"
+                      (click)="reloadAsk.set(laneId)"
+                    >
+                      <i class="pi pi-refresh" aria-hidden="true"></i>
+                      {{ reloadingLane() === laneId ? 'Restarting…' : 'Restart with config' }}
+                    </button>
+                  }
                 }
               </details>
             }
@@ -881,6 +893,16 @@
   confirmLabel="Retry calibration"
   [danger]="false"
   (confirmed)="retryCalibration()"
+/>
+
+<app-modal-confirm
+  [visible]="reloadAsk() !== null"
+  (visibleChange)="$event || reloadAsk.set(null)"
+  title="Restart this lane with the configuration?"
+  message="The lane stops and the model starts again with the saved configuration. Requests running on this lane are interrupted, and the model is unavailable on it until the start has finished."
+  icon="pi-refresh"
+  confirmLabel="Stop and restart"
+  (confirmed)="reloadLane()"
 />
 
 <app-modal-confirm

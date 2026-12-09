@@ -3,6 +3,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { BehaviorSubject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { StatisticsService } from '../../statistics/services/statistics.service';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
 import { CALIBRATION_POLL_MS, NodeModel } from './node-model';
@@ -64,6 +65,7 @@ const config: NodeConfig = {
 describe('NodeModel', () => {
   let fixture: ComponentFixture<NodeModel>;
   let service: Record<string, ReturnType<typeof vi.fn>>;
+  let statistics: Record<string, ReturnType<typeof vi.fn>>;
   let query: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
   const create = async (model: string | null = 'org/a'): Promise<HTMLElement> => {
@@ -73,6 +75,7 @@ describe('NodeModel', () => {
       providers: [
         provideRouter([]),
         { provide: ProviderManagementService, useValue: service },
+        { provide: StatisticsService, useValue: statistics },
         {
           provide: ActivatedRoute,
           useValue: { paramMap: new BehaviorSubject(convertToParamMap({ providerId: '4' })), queryParamMap: query },
@@ -94,6 +97,7 @@ describe('NodeModel', () => {
 
   beforeEach(() => {
     TestBed.resetTestingModule();
+    statistics = { unloadLane: vi.fn().mockResolvedValue({}), addLane: vi.fn().mockResolvedValue({}) };
     service = {
       getNodeConfig: vi.fn().mockResolvedValue(config),
       getNodeInsights: vi.fn().mockResolvedValue(insights([insight()])),
@@ -124,6 +128,32 @@ describe('NodeModel', () => {
   it('shows no performance link for a model outside the catalog', async () => {
     const root = await create();
     expect(root.querySelectorAll('.model-links a')).toHaveLength(1);
+  });
+
+  it('stops a differing lane and starts the model again after the admin confirms', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    const root = await create();
+    const button = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(button.textContent).toContain('Restart with config');
+    button.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.reloadAsk()).toBe('a');
+    expect(statistics['unloadLane']).not.toHaveBeenCalled();
+
+    await fixture.componentInstance.reloadLane();
+    expect(statistics['unloadLane']).toHaveBeenCalledWith(4, 'a');
+    expect(statistics['addLane']).toHaveBeenCalledWith(4, 'org/a');
+    expect(fixture.componentInstance.notice()?.title).toBe('Lane restarting');
+  });
+
+  it('shows no restart button for a lane that matches the configuration', async () => {
+    const root = await create();
+    expect(root.querySelector('.lane-report button')).toBeNull();
   });
 
   it('shows each running lane in one row and compares it with the saved settings', async () => {
