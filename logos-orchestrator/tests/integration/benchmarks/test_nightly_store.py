@@ -88,7 +88,7 @@ def database(monkeypatch):
             "100_nightly_rotation_window.xml",
             "101_nightly_window_revision.xml",
             "123_global_maintenance_window.xml",
-            "136_automatic_benchmark_request_sample_size.xml",
+            "140_automatic_benchmark_request_sample_size.xml",
         ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))

@@ -789,13 +789,16 @@ INSERT INTO agent_sessions (
     workspace_id, task, model, status,
     open_pull_request, created_by, created_at, started_at, finished_at,
     tokens_in, tokens_out, cost_usd, memory_mb, memory_peak_bytes,
-    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch
+    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch,
+    trigger_kind, trigger_ref, trigger_title
 )
 SELECT w.id, 'Add input validation to the signup form', 'qwen-2.5-72b-instruct', 'succeeded',
        true, 'docs-role-screenshots',
        now() - interval '5 hours', now() - interval '5 hours', now() - interval '4 hours',
        9000, 2500, 0.24, 2048, 1460::bigint * 1048576,
-       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch
+       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch,
+       -- An assigned issue of the fictional repository: the card leads with it.
+       'issue', 'issue-42', 'Signup form accepts an empty email address'
 FROM agent_workspaces w
 JOIN teams t ON t.name = 'Logos'
 JOIN team_repositories tr ON tr.team_id = t.id AND tr.repo_slug = 'docs-example/sample-app'

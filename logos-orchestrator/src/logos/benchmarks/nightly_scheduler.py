@@ -13,6 +13,7 @@ from logos.benchmarks import nightly_store as store
 from logos.benchmarks import optimization, p95_recheck, recent_requests, workloads
 from logos.benchmarks.configuration import ServingOverrides
 from logos.benchmarks.guidellm_runner import apply_serving_overrides, lane_is_serving, lane_serving_configuration
+from logos.benchmarks.lane_restorer import LaneRestorer, lane_is_ready, lane_not_found
 from logos.benchmarks.maintenance import AUTOMATIC_CALIBRATION
 from logos.benchmarks.nightly import (
     CAPACITY_WAITING,
@@ -335,44 +336,19 @@ class NightlyScheduler:
 
     @staticmethod
     def _lane_not_found(error, lane_id):
-        return str(error) == str(KeyError(f"Lane '{lane_id}' not found"))
+        return lane_not_found(error, lane_id)
+
+    @property
+    def _restorer(self):
+        return LaneRestorer(
+            self.registry,
+            require_lease=self._require_lease,
+            lease_alive=lambda: LEASE_CHECK.get()(),
+            timeout_seconds=lambda: LANE_READY_STATUS_TIMEOUT_SECONDS,
+        )
 
     async def _add_removed_lane(self, provider_id, config):
-        self._require_lease()
-        lane_id = configured_lane_id(config)
-        expectation = {"model": config["model"], "lane_config": config, "exact": True}
-        replies = []
-        try:
-            # Dispatch even when the lane appears present. The worker serializes
-            # mutations of this ID, including a deletion whose reply was lost.
-            lane = await self.registry.send_command(
-                provider_id, "add_lane", config, timeout_seconds=900, on_dispatched=replies.append
-            )
-        except LogosNodeCommandError:
-            if not replies:
-                raise
-            runtime = await self.registry.send_command(provider_id, "get_lanes", {}, timeout_seconds=30)
-            lane = next((item for item in runtime.get("lanes", []) if item.get("lane_id") == lane_id), None)
-            if lane is None:
-                raise
-        if lane.get("model") != config["model"] or lane.get("lane_id") != lane_id:
-            raise RuntimeError(f"Worker returned a different lane while restoring {lane_id}")
-        actual = lane.get("lane_config")
-        if actual is None:
-            raise RuntimeError(f"Worker did not report the configuration for lane {lane_id}")
-        if actual != config:
-            self._require_lease()
-            # A normal add applies node defaults. Restore any explicit live
-            # overrides a previous operation had set on the original lane.
-            await self.registry.send_command(
-                provider_id,
-                "reconfigure_lane",
-                {"lane_id": lane_id, "updates": config, "require_idle": True, "force_restart": True},
-                timeout_seconds=900,
-                on_dispatched=replies.append,
-            )
-        await self._wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
-        self.registry.update_desired_lane_add(provider_id, config, lane_id=lane_id)
+        await self._restorer.add_lane(provider_id, config)
 
     async def _restore_slept_lane(self, provider_id, config):
         self._require_lease()
@@ -403,64 +379,11 @@ class NightlyScheduler:
         await self._wait_for_lane_status(provider_id, lane_id, replies[-1].result(), expectation)
 
     async def _wait_for_lane_status(self, provider_id, lane_id, answer, recovery):
-        state = "awaiting a fresh status"
-        try:
-            async with asyncio.timeout(LANE_READY_STATUS_TIMEOUT_SECONDS):
-                while True:
-                    if not LEASE_CHECK.get()() or not self.registry.is_provider_online(provider_id):
-                        raise RuntimeError(f"Lost the worker or maintenance lock while restoring lane {lane_id}")
-                    if self.registry.reflects_command(provider_id, answer):
-                        snapshot = self.registry.peek_runtime_snapshot(provider_id) or {}
-                        lanes = (snapshot.get("runtime") or {}).get("lanes") or []
-                        lane = next((item for item in lanes if item.get("lane_id") == lane_id), None)
-                        if recovery is None:
-                            confirmed = lane is None
-                        elif recovery.get("sleeping"):
-                            confirmed = (
-                                lane is not None
-                                and lane.get("sleep_state") == "sleeping"
-                                and lane.get("transition") is None
-                            )
-                        else:
-                            confirmed = self._restored_lane_is_ready(lane, recovery)
-                        if confirmed:
-                            return
-                        state = (
-                            "lane missing"
-                            if lane is None
-                            else (
-                                f"runtime={lane.get('runtime_state')}, sleep={lane.get('sleep_state')}, "
-                                f"transition={lane.get('transition')}, active_requests={lane.get('active_requests')}"
-                            )
-                        )
-                    await asyncio.sleep(1)
-        except TimeoutError as exc:
-            expected = (
-                "absent"
-                if recovery is None
-                else "sleeping" if recovery.get("sleeping") else "ready with those settings"
-            )
-            raise RuntimeError(
-                f"Worker {provider_id} did not report that lane {lane_id} {expected} "
-                f"within {LANE_READY_STATUS_TIMEOUT_SECONDS:g}s ({state})."
-            ) from exc
+        await self._restorer.wait_for_lane_status(provider_id, lane_id, answer, recovery)
 
     @staticmethod
     def _restored_lane_is_ready(lane, recovery):
-        return (
-            lane is not None
-            and lane.get("model") == recovery["model"]
-            and (
-                lane.get("lane_config") == recovery["lane_config"]
-                if recovery.get("exact")
-                else (lane.get("lane_config") or {}).get("vllm_config") == recovery["vllm_config"]
-            )
-            and lane_is_serving(lane)
-            and lane.get("sleep_state") in {"awake", "unsupported"}
-            and lane.get("transition") is None
-            and lane.get("active_requests") == 0
-            and not any((lane.get("backend_metrics") or {}).get(key) for key in ("requests_running", "queue_waiting"))
-        )
+        return lane_is_ready(lane, recovery)
 
     async def settle(self, pair_id, recovery, report):
         """Complete a journaled adoption, or restore the original settings on failure."""

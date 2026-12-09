@@ -17,6 +17,7 @@ import de.tum.cit.aet.logos.logoswebservice.operations.repository.LogEntryReposi
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ModelBreakdownProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ModelTimeSeriesProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.RequestLogTotalsProjection;
+import de.tum.cit.aet.logos.logoswebservice.operations.repository.ProviderOptionProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ScopeOptionProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.StatusCountProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.TimeSeriesProjection;
@@ -38,15 +39,16 @@ public class RequestLogStatsService {
 
     /**
      * Aggregates for one time range, optionally narrowed to a team, a single
-     * requester, a provider, an API key, and/or failed requests only.
+     * requester, a provider or provider type, an API key, and/or failed requests
+     * only.
      *
-     * {@code userId} / {@code teamId} / {@code providerId} are nullable and
-     * independent: null means "everyone" / "every provider", and they combine
-     * (a user within a team on one provider). {@code errorsOnly} keeps only
-     * rows whose outcome is {@code error} or {@code timeout}. The scope reaches
-     * every aggregate below, because they are all drawn on the same page — a
-     * filter that moved only some of them would leave the page contradicting
-     * itself.
+     * {@code userId} / {@code teamId} / {@code providerId} / {@code providerType}
+     * are nullable and independent: null means "everyone" / "every provider" /
+     * "every provider type", and they combine (a user within a team on one
+     * provider). {@code errorsOnly} keeps only rows whose outcome is {@code
+     * error} or {@code timeout}. The scope reaches every aggregate below,
+     * because they are all drawn on the same page — a filter that moved only
+     * some of them would leave the page contradicting itself.
      */
     public Map<String, Object> getRequestLogStats(String startDate, String endDate, int targetBuckets,
                                                   Integer userId, Integer teamId) {
@@ -78,13 +80,13 @@ public class RequestLogStatsService {
                                                   Integer userId, Integer teamId,
                                                   Integer providerId, Integer apiKeyId, boolean errorsOnly,
                                                   List<Integer> modelIds) {
-        return getRequestLogStats(startDate, endDate, targetBuckets, userId, teamId, providerId, apiKeyId,
+        return getRequestLogStats(startDate, endDate, targetBuckets, userId, teamId, providerId, null, apiKeyId,
             errorsOnly, modelIds, null, List.of());
     }
 
     public Map<String, Object> getRequestLogStats(String startDate, String endDate, int targetBuckets,
-            Integer userId, Integer teamId, Integer providerId, Integer apiKeyId, boolean errorsOnly,
-            List<Integer> modelIds, String status, List<Integer> providerIds) {
+            Integer userId, Integer teamId, Integer providerId, String providerType, Integer apiKeyId,
+            boolean errorsOnly, List<Integer> modelIds, String status, List<Integer> providerIds) {
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         ZonedDateTime endDt = endDate != null ? ZonedDateTime.parse(endDate).withZoneSameInstant(ZoneOffset.UTC) : now;
         ZonedDateTime startDt = startDate != null
@@ -106,11 +108,11 @@ public class RequestLogStatsService {
         // from log_entry directly, which is what useRollup = false selects.
         boolean useRollup = bucketSeconds >= SECONDS_PER_HOUR;
 
-        Map<String, Object> totals = queryTotals(startTs, endTs, userId, teamId, providerId, apiKeyId, errorsOnly, modelIds, status, providerIds);
-        Map<String, Integer> statusCounts = queryStatusCounts(startTs, endTs, userId, teamId, providerId, apiKeyId, errorsOnly, modelIds, status, providerIds);
-        List<Map<String, Object>> modelBreakdown = queryModelBreakdown(startTs, endTs, userId, teamId, providerId, apiKeyId, errorsOnly, modelIds, status, providerIds);
-        List<Map<String, Object>> timeSeries = queryTimeSeries(startTs, endTs, bucketSeconds, useRollup, userId, teamId, providerId, apiKeyId, errorsOnly, modelIds, status, providerIds);
-        List<Map<String, Object>> modelTimeSeries = queryModelTimeSeries(startTs, endTs, bucketSeconds, useRollup, userId, teamId, providerId, apiKeyId, errorsOnly, modelIds, status, providerIds);
+        Map<String, Object> totals = queryTotals(startTs, endTs, userId, teamId, providerId, providerType, apiKeyId, errorsOnly, modelIds, status, providerIds);
+        Map<String, Integer> statusCounts = queryStatusCounts(startTs, endTs, userId, teamId, providerId, providerType, apiKeyId, errorsOnly, modelIds, status, providerIds);
+        List<Map<String, Object>> modelBreakdown = queryModelBreakdown(startTs, endTs, userId, teamId, providerId, providerType, apiKeyId, errorsOnly, modelIds, status, providerIds);
+        List<Map<String, Object>> timeSeries = queryTimeSeries(startTs, endTs, bucketSeconds, useRollup, userId, teamId, providerId, providerType, apiKeyId, errorsOnly, modelIds, status, providerIds);
+        List<Map<String, Object>> modelTimeSeries = queryModelTimeSeries(startTs, endTs, bucketSeconds, useRollup, userId, teamId, providerId, providerType, apiKeyId, errorsOnly, modelIds, status, providerIds);
 
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("totals", totals);
@@ -146,13 +148,13 @@ public class RequestLogStatsService {
                                                       Integer userId, Integer teamId, Integer providerId,
                                                       Integer apiKeyId, boolean errorsOnly,
                                                       List<Integer> modelIds) {
-        return getRequestLatencyStats(startDate, endDate, userId, teamId, providerId, apiKeyId,
+        return getRequestLatencyStats(startDate, endDate, userId, teamId, providerId, null, apiKeyId,
             errorsOnly, modelIds, null, List.of());
     }
 
     public Map<String, Object> getRequestLatencyStats(String startDate, String endDate,
-            Integer userId, Integer teamId, Integer providerId, Integer apiKeyId, boolean errorsOnly,
-            List<Integer> modelIds, String status, List<Integer> providerIds) {
+            Integer userId, Integer teamId, Integer providerId, String providerType, Integer apiKeyId,
+            boolean errorsOnly, List<Integer> modelIds, String status, List<Integer> providerIds) {
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         ZonedDateTime endDt = endDate != null ? ZonedDateTime.parse(endDate).withZoneSameInstant(ZoneOffset.UTC) : now;
         ZonedDateTime startDt = startDate != null
@@ -166,8 +168,8 @@ public class RequestLogStatsService {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (RequestLatencyProjection p : logEntryRepository.findRequestLatency(
                 Timestamp.from(startDt.toInstant()), Timestamp.from(endDt.toInstant()),
-                userId, teamId, providerId, apiKeyId, ids.isEmpty(), queryIds(ids), errorsOnly, status,
-                providerIds.isEmpty(), queryIds(providerIds))) {
+                userId, teamId, providerId, providerType, apiKeyId, ids.isEmpty(), queryIds(ids), errorsOnly,
+                status, providerIds.isEmpty(), queryIds(providerIds))) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("modelId", p.getModelId());
             m.put("modelName", p.getModelName());
@@ -224,18 +226,21 @@ public class RequestLogStatsService {
 
     public Map<String, Object> getScopeOptions(String startDate, String endDate, Integer teamId,
                                                Integer userId, Integer providerId, boolean errorsOnly) {
-        return getScopeOptions(startDate, endDate, teamId, userId, providerId, null, errorsOnly);
+        return getScopeOptions(startDate, endDate, teamId, userId, providerId, null, null, errorsOnly, List.of());
     }
 
     /**
      * Same as above, with the application and service keys the requester
      * picker offers next to the people. Like the requesters they are narrowed
-     * by team and provider; the provider and model lists are narrowed by the
-     * selected key in turn.
+     * by team, provider and provider type; the provider and model lists are
+     * narrowed by the selected key in turn. The provider list itself is never
+     * narrowed — it is the picker the type and provider selections switch
+     * between.
      */
     public Map<String, Object> getScopeOptions(String startDate, String endDate, Integer teamId,
-                                               Integer userId, Integer providerId, Integer apiKeyId,
-                                               boolean errorsOnly) {
+                                               Integer userId, Integer providerId, String providerType,
+                                               Integer apiKeyId, boolean errorsOnly,
+                                               List<Integer> providerIds) {
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         ZonedDateTime endDt = endDate != null ? ZonedDateTime.parse(endDate).withZoneSameInstant(ZoneOffset.UTC) : now;
         ZonedDateTime startDt = startDate != null
@@ -248,16 +253,29 @@ public class RequestLogStatsService {
         Timestamp endTs = Timestamp.from(endDt.toInstant());
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("teams", toScopeOptions(logEntryRepository.findTeamsWithTraffic(startTs, endTs, providerId, errorsOnly)));
+        payload.put("teams", toScopeOptions(logEntryRepository.findTeamsWithTraffic(startTs, endTs, providerId, providerType, errorsOnly,
+            providerIds.isEmpty(), queryIds(providerIds))));
         payload.put("requesters",
-            toScopeOptions(logEntryRepository.findRequestersWithTraffic(startTs, endTs, teamId, providerId, errorsOnly)));
-        payload.put("providers",
-            toScopeOptions(logEntryRepository.findProvidersWithTraffic(startTs, endTs, teamId, userId, apiKeyId, errorsOnly)));
+            toScopeOptions(logEntryRepository.findRequestersWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
+        payload.put("providers", logEntryRepository.findProvidersWithTraffic(startTs, endTs, teamId, userId, apiKeyId, errorsOnly)
+            .stream().map(RequestLogStatsService::toProviderScopeOptions).toList());
         payload.put("apiKeys",
-            toScopeOptions(logEntryRepository.findApiKeysWithTraffic(startTs, endTs, teamId, providerId, errorsOnly)));
+            toScopeOptions(logEntryRepository.findApiKeysWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
         payload.put("models",
-            toScopeOptions(logEntryRepository.findModelsWithTraffic(startTs, endTs, teamId, userId, providerId, apiKeyId, errorsOnly)));
+            toScopeOptions(logEntryRepository.findModelsWithTraffic(startTs, endTs, teamId, userId, providerId, providerType, apiKeyId, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
         return payload;
+    }
+
+    private static Map<String, Object> toProviderScopeOptions(ProviderOptionProjection p) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", p.getId());
+        m.put("label", p.getLabel());
+        m.put("requestCount", p.getRequestCount());
+        m.put("type", p.getType());
+        return m;
     }
 
     private static List<Map<String, Object>> toScopeOptions(List<ScopeOptionProjection> rows) {
@@ -273,10 +291,10 @@ public class RequestLogStatsService {
     }
 
     private Map<String, Object> queryTotals(Timestamp start, Timestamp end, Integer userId, Integer teamId,
-                                            Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                            Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                             List<Integer> modelIds, String lifecycleStatus, List<Integer> providerIds) {
         RequestLogTotalsProjection p = logEntryRepository.findTotals(
-            start, end, userId, teamId, providerId, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds));
+            start, end, userId, teamId, providerId, providerType, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("requests", p.getRequests());
         m.put("cloudRequests", p.getCloudRequests());
@@ -291,11 +309,11 @@ public class RequestLogStatsService {
     }
 
     private Map<String, Integer> queryStatusCounts(Timestamp start, Timestamp end, Integer userId, Integer teamId,
-                                                   Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                                   Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                                    List<Integer> modelIds, String lifecycleStatus, List<Integer> providerIds) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (StatusCountProjection p : logEntryRepository.findStatusCounts(
-                start, end, userId, teamId, providerId, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds))) {
+                start, end, userId, teamId, providerId, providerType, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds))) {
             String status = p.getStatus() == null ? "pending" : p.getStatus().toLowerCase();
             if ("unknown".equals(status)) status = "pending";
             counts.put(status, p.getCnt());
@@ -304,10 +322,10 @@ public class RequestLogStatsService {
     }
 
     private List<Map<String, Object>> queryModelBreakdown(Timestamp start, Timestamp end, Integer userId, Integer teamId,
-                                                          Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                                          Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                                           List<Integer> modelIds, String lifecycleStatus, List<Integer> providerIds) {
         return logEntryRepository.findModelBreakdown(
-                start, end, userId, teamId, providerId, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds)).stream()
+                start, end, userId, teamId, providerId, providerType, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds)).stream()
             .map(p -> {
                 Map<String, Object> m = new LinkedHashMap<>();
                 // A named orphan survives model deletion; an unresolved
@@ -328,9 +346,9 @@ public class RequestLogStatsService {
 
     private List<Map<String, Object>> queryTimeSeries(Timestamp start, Timestamp end, int bucketSeconds,
                                                       boolean useRollup, Integer userId, Integer teamId,
-                                                      Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                                      Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                                       List<Integer> modelIds, String lifecycleStatus, List<Integer> providerIds) {
-        return logEntryRepository.findTimeSeries(start, end, bucketSeconds, useRollup, userId, teamId, providerId, apiKeyId,
+        return logEntryRepository.findTimeSeries(start, end, bucketSeconds, useRollup, userId, teamId, providerId, providerType, apiKeyId,
                 modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds)).stream()
             .filter(p -> p.getBucketTs() != null)
             .map(p -> {
@@ -348,11 +366,11 @@ public class RequestLogStatsService {
 
     private List<Map<String, Object>> queryModelTimeSeries(Timestamp start, Timestamp end, int bucketSeconds,
                                                            boolean useRollup, Integer userId, Integer teamId,
-                                                           Integer providerId, Integer apiKeyId, boolean errorsOnly,
+                                                           Integer providerId, String providerType, Integer apiKeyId, boolean errorsOnly,
                                                            List<Integer> modelIds, String lifecycleStatus, List<Integer> providerIds) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (ModelTimeSeriesProjection p : logEntryRepository.findModelTimeSeries(start, end, bucketSeconds, useRollup,
-                userId, teamId, providerId, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds))) {
+                userId, teamId, providerId, providerType, apiKeyId, modelIds.isEmpty(), queryIds(modelIds), errorsOnly, lifecycleStatus, providerIds.isEmpty(), queryIds(providerIds))) {
             if (p.getBucketTs() == null) continue;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("timestamp", (long) (double) p.getBucketTs() * 1000L);
