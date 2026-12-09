@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 import de.tum.cit.aet.logos.logoswebservice.deployments.service.ImageTags;
 
 /**
- * Reads the Audit Log: the permission changes and the deployments in one list, newest first.
+ * Reads the Audit Log: the permission changes and the deployments that changed something, in one list, newest first.
  *
  * <p>The two kinds live in tables of their own. Each is read to one entry more than a page, in the order of the log,
  * and the two are merged, so a page costs two short queries. The extra entry tells whether another page follows.
@@ -52,18 +52,20 @@ public class AuditEventService {
         LIMIT :limit
         """;
 
+    /** Only the deployments that changed something (see {@link DeploymentChanges}), so a page is full of them. */
     private static final String DEPLOYMENT_SQL = """
         SELECT p.id, p.number, p.tag, p.status, p.initiator, p.initiator_user_id, p.abandoned_by,
                p.created_at, p.finished_at, %s
         FROM deployment_plans p
         %s
-        WHERE (CAST(:fromTime AS timestamptz) IS NULL OR p.created_at >= :fromTime)
+        WHERE %s
+          AND (CAST(:fromTime AS timestamptz) IS NULL OR p.created_at >= :fromTime)
           AND (CAST(:toTime AS timestamptz) IS NULL OR p.created_at < :toTime)
           AND (CAST(:cursorTime AS timestamptz) IS NULL OR p.created_at < :cursorTime
                OR (p.created_at = :cursorTime AND p.number < :tieBound))
         ORDER BY p.created_at DESC, p.number DESC
         LIMIT :limit
-        """.formatted(DeploymentOutcomes.COLUMNS, DeploymentOutcomes.JOIN);
+        """.formatted(DeploymentOutcomes.COLUMNS, DeploymentOutcomes.JOIN, DeploymentChanges.CONDITION);
 
     private final NamedParameterJdbcTemplate jdbc;
 

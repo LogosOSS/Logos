@@ -2,6 +2,7 @@ package de.tum.cit.aet.logos.logoswebservice.audit;
 
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.SHA;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.abandon;
+import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.changedPlan;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.plan;
 import static de.tum.cit.aet.logos.logoswebservice.audit.AuditFixtures.step;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -20,10 +21,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -44,9 +48,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 
 /**
- * The Audit Log: one history of the permission changes and the deployments. The rows are written straight into the
- * tables with fixed times, so that the order, the pages and the filters are exact; the triggers that record permission
- * changes are covered by {@link PermissionAuditLogTest}.
+ * The Audit Log: one history of the permission changes and the deployments that changed something. The rows are written
+ * straight into the tables with fixed times, so that the order, the pages and the filters are exact; the triggers that
+ * record permission changes are covered by {@link PermissionAuditLogTest}.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -92,11 +96,13 @@ class AuditEventsTest {
 
     @Test
     void permissionChangesAndDeploymentsShareOneHistoryNewestFirst() throws Exception {
-        UUID failed = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T0, T0.plusSeconds(60));
-        step(jdbc, failed, 1, "dev-worker", "failed", "pull_failed", "no space left on device\nthe log follows");
+        // The core got the new version and a worker could not pull it: the deployment changed something and failed.
+        UUID failed = changedPlan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T0, T0.plusSeconds(60));
+        step(jdbc, failed, 1, "dev-worker", "failed", "pull_failed", "no space left on device\nthe log follows", "pulling");
         permission(FIRST_PERMISSION_ID, T1, 1002, "app_admin", "grant", "direct");
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2.plusSeconds(300));
-        plan(jdbc, 3, "pr-93-" + SHA, "running", "Tobias Wasner", 1003, T3, null);
+        changedPlan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2.plusSeconds(300));
+        UUID running = changedPlan(jdbc, 3, "pr-93-" + SHA, "running", "Tobias Wasner", 1003, T3, null);
+        step(jdbc, running, 1, "dev-worker", "running", null, null, "pulling");
 
         mvc.perform(get("/admin/audit-events").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())
@@ -137,11 +143,11 @@ class AuditEventsTest {
 
     @Test
     void aDeploymentTellsWhereItsBuildComesFrom() throws Exception {
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
-        plan(jdbc, 2, "pr-93-" + SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
-        plan(jdbc, 3, "1.0.2", "succeeded", "Tobias Wasner", 1003, T2, T2);
-        plan(jdbc, 4, "latest", "succeeded", "Tobias Wasner", 1003, T3, T3);
-        plan(jdbc, 5, "pr-93", "succeeded", "Tobias Wasner", 1003, T3.plusSeconds(1), T3.plusSeconds(1));
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
+        changedPlan(jdbc, 2, "pr-93-" + SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        changedPlan(jdbc, 3, "1.0.2", "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 4, "latest", "succeeded", "Tobias Wasner", 1003, T3, T3);
+        changedPlan(jdbc, 5, "pr-93", "succeeded", "Tobias Wasner", 1003, T3.plusSeconds(1), T3.plusSeconds(1));
 
         // The kind of the build, its pull request, and the commit, which only a build of a commit names.
         Map<String, String> builds = new LinkedHashMap<>();
@@ -179,9 +185,9 @@ class AuditEventsTest {
     @Test
     void aLongMessageIsCutToItsFirstLineAndTwoHundredCharacters() throws Exception {
         UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1);
-        step(jdbc, plan, 1, "worker-a", "failed", "internal_error", "x".repeat(500) + "\nsecond line");
+        step(jdbc, plan, 1, "worker-a", "failed", "internal_error", "x".repeat(500) + "\nsecond line", "swapping");
         UUID blank = plan(jdbc, 2, SHA, "failed", "Tobias Wasner", 1003, T2, T2);
-        step(jdbc, blank, 1, "worker-a", "failed", "internal_error", "  ");
+        step(jdbc, blank, 1, "worker-a", "failed", "internal_error", "  ", "swapping");
 
         JsonNode events = read("").get("events");
 
@@ -193,8 +199,10 @@ class AuditEventsTest {
 
     @Test
     void anAbandonedPlanNamesTheAdminAndNeedsNoFailedStep() throws Exception {
+        // The core got the new version, then the admin abandoned the plan before the worker started.
         UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1.plusSeconds(60));
-        step(jdbc, plan, 0, "dev-core", "cancelled", null, "Not started: the plan was abandoned by Casey Test.");
+        step(jdbc, plan, 0, "dev-core", "succeeded", null, "now running");
+        step(jdbc, plan, 1, "dev-worker", "cancelled", null, "Not started: the plan was abandoned by Casey Test.");
         abandon(jdbc, plan, "Casey Test");
 
         JsonNode deployment = read("").get("events").get(0).get("deployment");
@@ -252,12 +260,117 @@ class AuditEventsTest {
             .andExpect(jsonPath("$.events[0].actor.role").value("logos_admin"));
     }
 
+    // ------------------------------------------------------------------ which deployments are listed
+
+    /** One step of a case: how it ended and the phases that its deployer went through. */
+    private record Ended(String status, String failure, String... phases) {
+    }
+
+    private static Ended ended(String status, String failure, String... phases) {
+        return new Ended(status, failure, phases);
+    }
+
+    private static Arguments ending(String name, boolean listed, String planStatus, Ended... steps) {
+        return Arguments.of(name, listed, planStatus, List.of(steps));
+    }
+
+    /** The ways that a deployment can end, and whether the log lists it: only if a step changed something. */
+    static Stream<Arguments> endings() {
+        return Stream.of(
+            // Nothing changed: not listed.
+            ending("every step already ran the version", false, "succeeded",
+                ended("unchanged", null, "pulling", "draining", "swapping", "verifying", "done"),
+                ended("unchanged", null, "pulling", "draining", "done")),
+            ending("the pull of the core failed, so the workers never started", false, "failed",
+                ended("failed", "pull_failed", "pulling", "done"), ended("cancelled", null)),
+            ending("the core already ran the version and a worker could not pull", false, "failed",
+                ended("unchanged", null, "pulling", "swapping", "verifying", "done"),
+                ended("failed", "pull_failed", "pulling", "done")),
+            ending("the node never got its turn to drain", false, "failed",
+                ended("unchanged", null, "pulling", "swapping", "verifying", "done"),
+                ended("failed", "drain_blocked", "pulling", "draining", "done")),
+            ending("the node did not drain in time", false, "failed",
+                ended("failed", "drain_timeout", "pulling", "draining", "done")),
+            ending("the orchestrator stopped answering after the cordon", false, "failed",
+                ended("failed", "drain_unknown", "pulling", "draining", "done")),
+            ending("the manager gave up before the swap", false, "failed",
+                ended("failed", "internal_error", "pulling", "draining", "done")),
+            ending("the deployer went silent while it pulled", false, "failed",
+                ended("failed", "timed_out", "queued", "pulling")),
+            ending("the deployer never took the order", false, "failed", ended("failed", "timed_out")),
+            ending("the deployer refused the order", false, "failed", ended("failed", "rejected")),
+            ending("a deployment that still runs has changed nothing yet", false, "running",
+                ended("running", null, "pulling", "swapping")),
+            // Something changed: listed, whatever came after.
+            ending("the new version runs", true, "succeeded",
+                ended("succeeded", null, "pulling", "swapping", "verifying", "done")),
+            ending("the new version failed its checks and the previous one came back", true, "rolled_back",
+                ended("unchanged", null, "pulling", "swapping", "verifying", "done"),
+                ended("rolled_back", "verify_failed", "pulling", "draining", "swapping", "verifying", "rolling_back", "done")),
+            ending("the swap failed", true, "failed",
+                ended("failed", "swap_failed", "pulling", "draining", "swapping", "done")),
+            ending("the checks failed and there was no previous version", true, "failed",
+                ended("failed", "verify_failed", "swapping", "verifying", "done")),
+            ending("the rollback failed too", true, "failed",
+                ended("failed", "rollback_failed", "swapping", "verifying", "rolling_back", "done")),
+            ending("the manager gave up after the swap", true, "failed",
+                ended("failed", "internal_error", "pulling", "swapping", "done")),
+            ending("the deployer went silent while it checked the new version", true, "failed",
+                ended("failed", "timed_out", "pulling", "swapping", "verifying")),
+            ending("the core already ran the version and a worker got the new one", true, "succeeded",
+                ended("unchanged", null, "swapping", "verifying", "done"),
+                ended("succeeded", null, "swapping", "verifying", "done")),
+            ending("the core got the new version and a worker could not pull", true, "failed",
+                ended("succeeded", null, "swapping", "verifying", "done"),
+                ended("failed", "pull_failed", "pulling", "done")),
+            ending("a deployment that still runs after its core got the new version", true, "running",
+                ended("succeeded", null, "swapping", "verifying", "done"), ended("running", null, "pulling")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("endings")
+    void aDeploymentIsListedOnlyIfAStepChangedSomething(String name, boolean listed, String planStatus,
+                                                         List<Ended> steps) throws Exception {
+        UUID plan = plan(jdbc, 1, SHA, planStatus, "Tobias Wasner", 1003, T1,
+            "running".equals(planStatus) ? null : T1.plusSeconds(60));
+        int position = 0;
+        for (Ended ended : steps) {
+            step(jdbc, plan, position, "deployer-" + position, ended.status(), ended.failure(), "a message",
+                ended.phases());
+            position++;
+        }
+
+        assertThat(keys(read("?type=deployment"))).as(name).isEqualTo(listed ? List.of("d1") : List.of());
+    }
+
+    @Test
+    void aPlanThatWasAbandonedBeforeAnythingChangedIsNotListed() throws Exception {
+        UUID plan = plan(jdbc, 1, SHA, "failed", "Tobias Wasner", 1003, T1, T1.plusSeconds(60));
+        step(jdbc, plan, 0, "dev-core", "cancelled", null, "Not started: the plan was abandoned by Casey Test.");
+        abandon(jdbc, plan, "Casey Test");
+
+        assertThat(keys(read(""))).isEmpty();
+    }
+
+    @Test
+    void aDeploymentAppearsInTheLogWhenItsFirstStepChangedSomething() throws Exception {
+        UUID plan = plan(jdbc, 1, SHA, "running", "Tobias Wasner", 1003, T1, null);
+        step(jdbc, plan, 0, "dev-core", "running", null, null, "pulling", "swapping");
+        step(jdbc, plan, 1, "dev-worker", "waiting", null, null);
+        assertThat(keys(read(""))).isEmpty();
+
+        jdbc.update("UPDATE deployment_steps SET status = 'succeeded' WHERE plan_id = ? AND position = 0", plan);
+
+        assertThat(keys(read(""))).containsExactly("d1");
+        assertThat(read("").get("events").get(0).get("deployment").get("status").asText()).isEqualTo("running");
+    }
+
     // ------------------------------------------------------------------ filters
 
     @Test
     void theTypeKeepsOneKind() throws Exception {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
         assertThat(types(read("?type=deployment"))).containsExactly("deployment");
         assertThat(types(read("?type=permission"))).containsExactly("permission");
@@ -269,7 +382,7 @@ class AuditEventsTest {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T1.plusSeconds(1), 1003, "logos_admin", "grant", "direct", 3001, "provider",
             6001);
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
         // A deployment has no team, key, model or provider, so it matches none of them.
         assertThat(types(read("?team_id=2001"))).containsExactly("permission", "permission");
@@ -284,9 +397,9 @@ class AuditEventsTest {
     void theTimeRangeAppliesToAllKinds() throws Exception {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T3, 1003, "logos_admin", "revoke", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
-        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T0, T0);
+        changedPlan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
 
         // From is included, to is not.
         assertThat(keys(read("?from=" + T1 + "&to=" + T3))).containsExactly("d2", "p" + FIRST_PERMISSION_ID);
@@ -305,10 +418,15 @@ class AuditEventsTest {
         permission(FIRST_PERMISSION_ID, T1, 1003, "logos_admin", "grant", "direct");
         permission(FIRST_PERMISSION_ID + 1, T1, 1003, "logos_admin", "revoke", "direct");
         permission(FIRST_PERMISSION_ID + 2, T3, 1003, "logos_admin", "grant", "direct");
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
-        plan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
-        plan(jdbc, 4, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        changedPlan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 3, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        changedPlan(jdbc, 4, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        // Deployments that changed nothing are not in the log. They leave no gap in its pages, also at a shared time.
+        UUID quiet = plan(jdbc, 5, SHA, "succeeded", "Tobias Wasner", 1003, T3, T3);
+        step(jdbc, quiet, 0, "dev-core", "unchanged", null, "every service already runs this version");
+        UUID failedPull = plan(jdbc, 6, SHA, "failed", "Tobias Wasner", 1003, T2, T2);
+        step(jdbc, failedPull, 0, "dev-core", "failed", "pull_failed", "manifest unknown", "pulling");
         List<String> expected = List.of("p" + (FIRST_PERMISSION_ID + 2), "d4", "d3", "d2",
             "p" + (FIRST_PERMISSION_ID + 1), "p" + FIRST_PERMISSION_ID, "d1");
 
@@ -332,8 +450,8 @@ class AuditEventsTest {
 
     @Test
     void aPageThatEndsTheHistoryExactlyHasNoCursor() throws Exception {
-        plan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
-        plan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
+        changedPlan(jdbc, 1, SHA, "succeeded", "Tobias Wasner", 1003, T1, T1);
+        changedPlan(jdbc, 2, SHA, "succeeded", "Tobias Wasner", 1003, T2, T2);
 
         mvc.perform(get("/admin/audit-events?limit=2").with(TestJwt.logosAdmin()))
             .andExpect(status().isOk())

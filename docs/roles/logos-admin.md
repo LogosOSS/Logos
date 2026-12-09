@@ -986,7 +986,7 @@ The newest event is first.
 
 * **Permission changes.** A grant or a removal of a model, provider or alias for a team or an API key.
   Each entry shows the action, time, recorded names, IDs, actor and cause.
-* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments).
+* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments) and that changed something.
   Each entry shows the number, start time, image tag, admin and result.
 
 ![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
@@ -1008,7 +1008,25 @@ The URL keeps the filters when you share or bookmark the page.
 
 ### Deployments in the log
 
-Logos adds a deployment to the log when an admin clicks **Deploy**.
+Logos adds a deployment to the log only if it changed something.
+A deployment changed something if at least one deployer replaced a container, or tried to.
+The log lists these deployments:
+
+* A deployment that put a new version on a host.
+* A deployment that put a new version on a host and then rolled back to the previous version.
+* A deployment that failed after the swap began, for example because the new version did not pass the checks.
+
+The log does not list these deployments:
+
+* A deployment where every host already ran the version.
+* A deployment that stopped before the swap, for example because the host could not download the image,
+  the node did not drain, or the deployer sent no report while it downloaded the image.
+
+The page **Deployments** lists every deployment, also the ones that the log leaves out.
+A deployment that has several parts is in the log if one of its parts changed something.
+For example, the core got the new version and one worker could not download the image.
+A deployment enters the log when its first part has changed something.
+
 A deployment entry has these parts:
 
 | Column | Content |
@@ -1033,7 +1051,7 @@ A tag of any other form has no line.
 If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
 
 1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
-2. What failed and where, for example **Image pull failed · Docs core host**.
+2. What failed and where, for example **Verification failed · Docs Local Worker**.
    The second part is the name of the deployer that reported the failure.
 3. The first line of what that deployer said.
    The column shows 2 lines of the text.
@@ -1061,6 +1079,8 @@ The log has these limits:
 
 * The log lists only deployments that an admin started on the page **Deployments**.
   A GitHub workflow or the command `node-manager deploy` does not add an entry.
+* A deployment that changed nothing is not in the log.
+  It is only on the page **Deployments**.
 * Each environment lists only its own deployments.
   The Audit Log of Prod does not show the deployments of Dev or Test.
 * The page does not update itself.

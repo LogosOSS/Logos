@@ -8,9 +8,9 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * The Audit Log as the page reads it: the changes of permissions and the deployments, newest first. A permission change
- * is one row of the permission history. A deployment is one row too, at the time it started, and shows how it stands
- * now.
+ * The Audit Log as the page reads it: the changes of permissions and the deployments that changed something, newest
+ * first (see {@link DeploymentChanges}). A permission change is one row of the permission history. A deployment is one
+ * row too, at the time it started, and shows how it stands now.
  */
 public final class AuditEvents {
 

@@ -211,8 +211,8 @@ on `timestamp_request`, so they all count the same requests:
 Logos admins can open **Audit Log** in the navigation or use a team’s
 **View permission history** action on the Teams page. Both open the same page;
 the team action selects its team filter. The page lists the permission changes
-and the deployments of this environment in one history, newest first. Each
-environment lists only its own deployments. The old address
+and the deployments of this environment that changed something in one history,
+newest first. Each environment lists only its own deployments. The old address
 `/permission-audit-log` redirects to `/audit-log` and keeps the filters.
 The log records outcomes, so the page shows a deployment that has not ended as
 **No outcome yet**, not as **Running**.
@@ -271,6 +271,30 @@ part of its type:
 
 `POST /api/deployments/plans` writes the plan that the log lists. The plan keeps
 the name and the ID of the admin who started it.
+
+The log lists a plan only if it changed something (`DeploymentChanges`, one
+condition in the deployment query of `AuditEventService`). A plan changed
+something if at least one of its steps did:
+
+* a step that ended `succeeded` or `rolled_back` replaced a container;
+* a step that ended `failed` counts if its deployer reported the phase
+  `swapping`, `verifying` or `rolling_back`. The condition looks for these phases
+  in the `events` of the step, which keep the latest phases (the last 60 events).
+  So a swap that failed, a new version that failed its checks, a rollback that
+  failed, a manager that gave up after the swap and a deployer that went silent
+  there are listed;
+* a step that ended `unchanged` or `cancelled`, or `failed` before the swap (a
+  failed pull, a node that did not drain, an order that a deployer refused, a
+  deployer that went silent while it pulled or never took the order), did not.
+
+The condition reads the steps at every request. It needs no column and no
+migration, and it also applies to plans from before it existed. A plan that still
+runs is listed as soon as one step has changed something, and shows **No outcome
+yet** until all steps ended. A plan that changed nothing stays on the page
+Deployments (`GET /api/deployments/plans`). The rule lists a little too much rather
+than too little: a deployer does not report whether it replaced a container, so a
+swap that failed while the old container kept running, and a core that was
+already current but failed its health check, are listed.
 
 Only the Deployments page and its API create a plan. A deployment that the
 GitHub workflows or the command `node-manager deploy` start leaves no plan and

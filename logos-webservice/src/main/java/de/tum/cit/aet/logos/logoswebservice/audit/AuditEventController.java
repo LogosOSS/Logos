@@ -14,7 +14,8 @@ import org.springframework.web.server.ResponseStatusException;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
 
 /**
- * The Audit Log: the permission changes and the deployments in one history. It is read-only, and only for Logos admins.
+ * The Audit Log: the permission changes and the deployments that changed something, in one history. It is read-only,
+ * and only for Logos admins.
  * A deleted key or team stays visible through the names that were recorded with the change.
  */
 @RestController

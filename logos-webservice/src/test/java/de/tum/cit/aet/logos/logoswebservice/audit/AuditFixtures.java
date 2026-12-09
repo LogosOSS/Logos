@@ -2,7 +2,9 @@ package de.tum.cit.aet.logos.logoswebservice.audit;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -17,7 +19,10 @@ public final class AuditFixtures {
     private AuditFixtures() {
     }
 
-    /** A deployment that started at {@code at} and last changed then. At most one may be running. */
+    /**
+     * A deployment that started at {@code at} and last changed then, without steps. The log lists a deployment only if a
+     * step of it changed something, so such a plan is not listed until the test adds steps. At most one may be running.
+     */
     public static UUID plan(JdbcTemplate jdbc, long number, String tag, String status, String initiator, Integer initiatorId,
                      Instant at, Instant finishedAt) {
         UUID id = UUID.randomUUID();
@@ -30,13 +35,29 @@ public final class AuditFixtures {
         return id;
     }
 
-    /** A step of a plan, at its position. The first step is the core, the others are workers. */
+    /** A deployment like {@link #plan}, whose core got the new version: the log lists it. */
+    public static UUID changedPlan(JdbcTemplate jdbc, long number, String tag, String status, String initiator,
+                                   Integer initiatorId, Instant at, Instant finishedAt) {
+        UUID id = plan(jdbc, number, tag, status, initiator, initiatorId, at, finishedAt);
+        step(jdbc, id, 0, "dev-core", "succeeded", null, "now running");
+        return id;
+    }
+
+    /**
+     * A step of a plan, at its position. The first step is the core, the others are workers. {@code phases} are the
+     * phases that its deployer went through, as the events of the step hold them. A step that ended {@code failed} counts
+     * as a change only if it got as far as the swap.
+     */
     public static void step(JdbcTemplate jdbc, UUID plan, int position, String deployer, String status, String failure,
-                     String message) {
+                     String message, String... phases) {
+        String events = Arrays.stream(phases)
+            .map(phase -> "{\"at\":\"2026-12-01T10:00:00Z\",\"phase\":\"" + phase + "\",\"note\":\"\"}")
+            .collect(Collectors.joining(",", "[", "]"));
         jdbc.update("""
-            INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_name, status, failure, message)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            UUID.randomUUID(), plan, position, position == 0 ? "core" : "worker", deployer, status, failure, message);
+            INSERT INTO deployment_steps (id, plan_id, position, kind, deployer_name, status, failure, message, events)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS jsonb))""",
+            UUID.randomUUID(), plan, position, position == 0 ? "core" : "worker", deployer, status, failure, message,
+            events);
     }
 
     /** An admin abandoned the plan. */
