@@ -131,4 +131,5 @@
     <include file="liquibase/changelog/136_lane_displacements.xml"/>
     <include file="liquibase/changelog/137_lane_displacement_restored.xml"/>
     <include file="liquibase/changelog/138_lane_displacement_trim.xml"/>
+    <include file="liquibase/changelog/139_agent_session_trigger_title.xml"/>
 </databaseChangeLog>
