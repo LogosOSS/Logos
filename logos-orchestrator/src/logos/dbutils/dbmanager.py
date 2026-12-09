@@ -2058,6 +2058,8 @@ class DBManager:
         sql = """
             SELECT mp.model_name, mp.profile, mp.sync_revision, mp.calibration_key_hash,
                    mc.id AS cal_id, mc.calibration_key_hash AS cal_key_hash,
+                   mc.profile->>'config_fingerprint' AS cal_config_fingerprint,
+                   mc.calibration_key->>'vllm_version' AS cal_vllm_version,
                    mc.source_provider_id AS cal_source_provider_id,
                    mc.invalidated_at AS cal_invalidated_at, mc.calibrated_at AS cal_calibrated_at,
                    mp.config_fingerprint, mp.slice_gpu_count,

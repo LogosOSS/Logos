@@ -108,12 +108,15 @@ jobs:
         #     orphan rsync processes terminate the runner step on Ubuntu.
         #   - test_calibration.py: spawns real vLLM subprocesses.
         run: |
-          source ../logos-orchestrator/.venv/bin/activate
-          coverage run --source=logos_worker_node -m pytest -q --tb=short --timeout=30 \
-            --ignore=tests/test_model_cache.py \
-            --ignore=tests/test_calibration.py
-          coverage xml -o coverage.xml
-        working-directory: logos-workernode
+          source logos-orchestrator/.venv/bin/activate
+          export COVERAGE_RCFILE=.github/worker-coverage.ini
+          coverage run -m pytest -q --tb=short --timeout=30 \
+            --ignore=logos-workernode/tests/test_model_cache.py \
+            --ignore=logos-workernode/tests/test_calibration.py \
+            logos-workernode/tests
+          coverage run --append -m unittest discover -s logos-workernode/deploy/snapshot -v
+          coverage run --append -m unittest discover -s benchmarks/nvidia_startup -v
+          coverage xml -o logos-workernode/coverage.xml
 
       - name: Generate Coverage Report
         run: |

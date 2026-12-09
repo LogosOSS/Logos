@@ -125,3 +125,7 @@ NUM_SAMPLES=1000 SKIP_CALIBRATION=1 \
 Key env knobs (see `run_bench.sh`): `SCENARIOS`, `PATTERNS`, `NUM_SAMPLES`,
 `GSM8K_RPS`, `SEED`, `SKIP_PREPARE`, `SKIP_WARMUP`, `SKIP_CALIBRATION`, `SHELLY`
 (wall-power capture). Results + charts are written under `benchmark_results/`.
+
+## Single-engine startup pilot
+
+For a single-GPU comparison of native vLLM startup, level-1 sleep/wake, Kubernetes Snapshot restore and ModelExpress weight loading, use the [NVIDIA startup pilot](nvidia_startup/README.md). It measures each path through the first completed one-token response.

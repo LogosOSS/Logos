@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from unittest.mock import MagicMock
+
+import pytest
 
 from logos.capacity.calibration_orchestrator import CalibrationOrchestrator
 from logos.sdi.models import ModelProfile
@@ -39,6 +42,30 @@ def test_fresh_calibration_needs_nothing():
 
 def test_stale_calibration_is_recalibrated():
     assert _orch(_calibrated(True))._provider_has_uncalibrated_models(1) is True
+
+
+@pytest.mark.parametrize(
+    ("change", "needs_calibration"),
+    [
+        ({}, False),
+        ({"calibration_stale": True}, True),
+        ({"sleep_l1_transient_host_ram_mb": None}, True),
+        ({"kv_cache_to_max_model_len_pairs": []}, True),
+        ({"fixed_calibration_context": None}, True),
+        ({"fixed_calibration_context": 8192}, True),
+        ({"calibrated_kv_mb": 2048}, True),
+        ({"kv_cache_to_max_model_len_pairs": [{"kv_mb": 2048, "max_model_len": 32768}]}, True),
+    ],
+)
+def test_maintenance_checks_the_measurement_for_a_single_kv_budget(change, needs_calibration):
+    fixed = replace(
+        _calibrated(False),
+        min_kv_cache_mb=4096,
+        max_kv_cache_mb=4096,
+        calibrated_kv_mb=4096,
+        fixed_calibration_context=32768,
+    )
+    assert _orch(replace(fixed, **change))._provider_has_uncalibrated_models(1) is needs_calibration
 
 
 def test_stale_marker_survives_serialization():

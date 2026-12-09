@@ -33,6 +33,7 @@ except Exception:  # noqa: BLE001
 from logos_worker_node import perf_trace as worker_perf
 from logos_worker_node import prometheus_metrics as prom
 from logos_worker_node.asyncio_tasks import cancel_and_wait, finish_shielded
+from logos_worker_node.attached_engine import AttachedLaneManager
 from logos_worker_node.gpu_slice import calibration_gpu_slice, parse_gpu_indices
 from logos_worker_node.lane_manager import (
     NightlyGpuBudgetUnavailable,
@@ -66,9 +67,10 @@ from logos_worker_node.node_settings import (
 )
 from logos_worker_node.request_content import (
     MULTIPART_PAYLOAD_KEY,
-    MediaReferenceError,
+    InferenceRequestError,
     httpx_request_parts,
     validate_media_references,
+    validate_text_generation_input,
 )
 from logos_worker_node.runtime import build_runtime_status
 from logos_worker_node.vllm_compat import DEFAULT_VLLM
@@ -813,7 +815,6 @@ class LogosBridgeClient:
             return False
         self._last_runtime_signature = signature
         self._last_runtime_payload = payload
-        self._last_status_sent_at = datetime.now(timezone.utc)
         message: dict[str, Any] = {
             "type": "status",
             "worker_id": self.worker_id,
@@ -826,6 +827,7 @@ class LogosBridgeClient:
         if report and report != self._last_key_report:
             message["key_report"] = report
         await self._send_json(ws, message)
+        self._last_status_sent_at = datetime.now(timezone.utc)
         self._last_key_report = report
         return True
 
@@ -1138,6 +1140,13 @@ class LogosBridgeClient:
     async def _execute_command(self, action: str, params: dict[str, Any]) -> dict[str, Any]:
         lane_manager = self._app.state.lane_manager
 
+        if isinstance(lane_manager, AttachedLaneManager) and action in {
+            "start_calibration_session",
+            "run_compatibility_precheck",
+            "check_nightly_gpu_budget",
+        }:
+            return {"ok": False, "error": "The engine pod owns the GPU; use the GPU-owning worker for this probe"}
+
         slice_safe = action in {"add_lane", "wake_lane"} and bool(getattr(lane_manager, "calibration_gpu_subset", None))
         if action in _VRAM_GROWING_ACTIONS and self._calibration_session_is_live() and not slice_safe:
             # Last line of defence, at the resource itself. The server excludes
@@ -1296,6 +1305,18 @@ class LogosBridgeClient:
         current = self._app.state.config.logos.node_config_revision
         if config["revision"] <= current:
             return {"ok": True, "applied": False, "revision": current}
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            if config["revision"] <= manager.checked_model_revision:
+                return {"ok": manager.model_config_matches, "applied": False, "revision": current}
+            manager.checked_model_revision = config["revision"]
+            manager.model_config_matches = config["entries"] == self._cfg.node_entries
+            self._announce_calibrated_capabilities()
+            manager.mark_status_dirty()
+            if not manager.model_config_matches:
+                return {"ok": False, "error": "Model configuration changed; redeploy the engine pod"}
+            self._cfg.node_config_revision = config["revision"]
+            return {"ok": True, "applied": True, "revision": config["revision"]}
         if self._calibration_session_is_live():
             pending = self._pending_node_config
             if pending is None or config["revision"] > pending["revision"]:
@@ -1318,6 +1339,19 @@ class LogosBridgeClient:
         current = self._app.state.config.logos.node_settings_revision
         if config["revision"] <= current:
             return {"ok": True, "applied": False, "revision": current}
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            if config["revision"] <= manager.checked_settings_revision:
+                return {"ok": manager.node_settings_match, "applied": False, "revision": current}
+            manager.checked_settings_revision = config["revision"]
+            candidate = self._app.state.config.model_copy(deep=True)
+            manager.node_settings_match = not apply_node_settings(candidate, config["settings"], config["revision"])
+            self._announce_calibrated_capabilities()
+            manager.mark_status_dirty()
+            if not manager.node_settings_match:
+                return {"ok": False, "error": "Node settings changed; redeploy the engine pod"}
+            self._cfg.node_settings_revision = config["revision"]
+            return {"ok": True, "applied": True, "revision": config["revision"]}
         if self._calibration_session_is_live():
             pending = self._pending_node_settings
             if pending is None or config["revision"] > pending["revision"]:
@@ -1426,6 +1460,10 @@ class LogosBridgeClient:
         Models are only ever added here, mirroring the re-announce after a
         calibration; startup decides which models are left out.
         """
+        manager = getattr(self._app.state, "lane_manager", None)
+        if isinstance(manager, AttachedLaneManager):
+            self._cfg.capabilities_models = [manager.engine.lane_config.model] if manager.calibrated() else []
+            return
         model_profiles = self._app.state.model_profiles
         current = list(self._cfg.capabilities_models)
         for model_name in self._cfg.configured_models:
@@ -2210,6 +2248,13 @@ class LogosBridgeClient:
                 and profile.max_kv_cache_mb is not None
                 and profile.min_kv_cache_mb > 0
                 and profile.min_kv_cache_mb == profile.max_kv_cache_mb
+                and not (
+                    type(profile.fixed_calibration_context) is int
+                    and profile.fixed_calibration_context > 0
+                    and profile.calibrated_kv_mb == profile.min_kv_cache_mb
+                    and profile.kv_cache_to_max_model_len_pairs
+                    == [{"kv_mb": profile.calibrated_kv_mb, "max_model_len": profile.fixed_calibration_context}]
+                )
             )
             needs_calib = (
                 profile is None
@@ -2321,6 +2366,7 @@ class LogosBridgeClient:
                 _READY_TIMEOUT_S,
                 _plan_needs_gpu_pin,
                 calibrate_with_tp_escalation,
+                calibration_gpu_selector,
                 extract_revision_arg,
                 result_to_profile_dict,
             )
@@ -2354,7 +2400,9 @@ class LogosBridgeClient:
             if not metal:
                 for model_name in models:
                     plan = plan_by_model.get(model_name, {})
-                    pin = str(plan.get("gpu_devices") or "")
+                    pin = calibration_gpu_selector(plan)
+                    if pin and pin != plan.get("gpu_devices"):
+                        plan_by_model[model_name] = {**plan, "gpu_devices": pin}
                     overrides = plan.get("env_overrides") or {}
                     if overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID":
                         raise RuntimeError(f"Calibration GPU ordering is not confirmed for {model_name}")
@@ -2861,10 +2909,15 @@ class LogosBridgeClient:
             raise ValueError(f"Request path '/{endpoint}' is not allowed through the inference proxy")
         return f"http://127.0.0.1:{lane_status['port']}/{endpoint}"
 
-    def _validate_media(self, payload: dict[str, Any]) -> None:
+    def _validate_inference_request(self, payload: dict[str, Any], request_path: str | None) -> str | None:
         config = getattr(self._app.state, "config", None)
+        if getattr(config, "attached_rust_text", False) is True:
+            endpoint = validate_text_generation_input(payload, request_path)
+            validate_media_references(payload, text_only=True)
+            return endpoint
         domains = config.engines.vllm.allowed_media_domains if config is not None else ()
         validate_media_references(payload, domains)
+        return request_path
 
     async def _execute_infer_command(self, params: dict[str, Any]) -> dict[str, Any]:
         lane_manager = self._app.state.lane_manager
@@ -2874,8 +2927,8 @@ class LogosBridgeClient:
             raise ValueError("payload must be an object")
 
         try:
-            self._validate_media(payload)
-        except MediaReferenceError as exc:
+            request_path = self._validate_inference_request(payload, params.get("request_path"))
+        except InferenceRequestError as exc:
             return {"status_code": 400, "body": exc.error_body(), "headers": {"content-type": "application/json"}}
 
         tracer = worker_perf.begin()
@@ -2888,7 +2941,6 @@ class LogosBridgeClient:
             lane_status = (await lane_manager.acquire_lane_for_infer(lane_id)).model_dump(mode="json")
         try:
             with _perf_phase(tracer, "relay.prepare"):
-                request_path = params.get("request_path")
                 target_url = self._lane_target_url(lane_status, payload, request_path=request_path)
                 request_kwargs, request_headers = httpx_request_parts(payload)
             with _perf_phase(tracer, "relay.post"):
@@ -2962,8 +3014,8 @@ class LogosBridgeClient:
             return
 
         try:
-            self._validate_media(payload)
-        except MediaReferenceError as exc:
+            request_path = self._validate_inference_request(payload, params.get("request_path"))
+        except InferenceRequestError as exc:
             await self._send_json(
                 ws,
                 {
@@ -3002,7 +3054,6 @@ class LogosBridgeClient:
         upstream = None
         terminal_frame = None
         try:
-            request_path = params.get("request_path")
             target_url = self._lane_target_url(lane_status, payload, request_path=request_path)
             request_kwargs, request_headers = httpx_request_parts(payload)
             request = client.build_request(

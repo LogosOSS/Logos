@@ -277,7 +277,7 @@ async def build_runtime_status(app: FastAPI) -> WorkerRuntimeStatus:
     # conservative values until a real mlx probe succeeds.
     # A snapshot whose GPUs have all failed is kept as well: replacing it would
     # drop the fault list and report host memory as GPU capacity.
-    if devices.mode == "none" and not devices.gpu_faults:
+    if devices.mode == "none" and not devices.gpu_faults and not getattr(cfg, "attached_engine_port", None):
         devices = _build_derived_device_summary(lanes)
 
     capacity = CapacitySummary(
@@ -301,9 +301,14 @@ async def build_runtime_status(app: FastAPI) -> WorkerRuntimeStatus:
     # master orchestrator skips this worker.
     node_health_dict: dict | None = None
     try:
-        from logos_worker_node.node_health import evaluate_node_health  # noqa: PLC0415
+        from logos_worker_node.node_health import SensorResult, evaluate_node_health  # noqa: PLC0415
 
-        _nh = evaluate_node_health()
+        if getattr(cfg, "attached_engine_port", None):
+            engine_healthy = len(lanes) == 1 and lanes[0].runtime_state in {"loaded", "running", "sleeping"}
+            engine_status = SensorResult("ok") if engine_healthy else SensorResult("engine-unavailable")
+            _nh = evaluate_node_health(engine_probe=lambda: engine_status)
+        else:
+            _nh = evaluate_node_health()
         node_health_dict = _nh.to_dict()
         if not _nh.healthy:
             # Log loudly so the worker journal shows it too — the master
@@ -330,7 +335,10 @@ async def build_runtime_status(app: FastAPI) -> WorkerRuntimeStatus:
     configured = _configured_vllm_by_model(cfg)
     startup_gmu = _startup_gmu_by_model(cfg, profiles_registry, devices)
 
+    attached = isinstance(getattr(cfg, "attached_engine_port", None), int)
     return WorkerRuntimeStatus(
+        reserved_engine_lane_id=lanes[0].lane_id if attached and len(lanes) == 1 else None,
+        supports_benchmark_restart=not attached,
         supports_nightly_gpu_budget=_supports_nightly_gpu_budget(cfg.worker.gpu_devices, devices),
         worker_name=cfg.worker.name,
         worker_id=bridge.worker_id,

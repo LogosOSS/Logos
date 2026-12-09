@@ -18,11 +18,12 @@ from pydantic import ValidationError
 from logos_worker_node.config import _wire_kv_budget
 from logos_worker_node.model_profiles import PROFILE_OVERRIDE_KEYS, profile_override_errors
 from logos_worker_node.models import AppConfig, VllmConfig
+from logos_worker_node.profile_fingerprint import CALIBRATION_CONTEXT_KEY, CALIBRATION_KV_KEY, calibration_plan
 
 SYNC_NODE_CONFIG_ACTION = "sync_node_config"
 VALIDATE_NODE_CONFIG_ACTION = "validate_node_config"
 # Settings of the calibration plan that are neither engine nor profile keys.
-PLAN_ONLY_KEYS = frozenset({"model_kind"})
+PLAN_ONLY_KEYS = frozenset({"model_kind", CALIBRATION_KV_KEY, CALIBRATION_CONTEXT_KEY})
 LEGACY_NIGHTLY_CAPABILITIES = ("nightly_prefix_caching", "nightly_ngram")
 
 
@@ -163,6 +164,12 @@ def validation_errors(entries: list[dict[str, Any]]) -> list[str]:
         errors.extend(f"{name}: {message}" for message in profile_override_errors(profile_values))
         if "model_kind" in overrides and not isinstance(overrides["model_kind"], str):
             errors.append(f"{name}: model_kind: must be a string")
+        if CALIBRATION_KV_KEY in overrides or CALIBRATION_CONTEXT_KEY in overrides:
+            try:
+                pins = calibration_plan(overrides)
+                VllmConfig(kv_cache_memory_bytes=pins.get("kv_cache_memory_bytes", ""))
+            except ValueError as exc:
+                errors.append(f"{name}: calibration: {exc}")
         engine = {k: v for k, v in _mapping(entry.get("capability")).items() if k in fields}
         engine.update({k: v for k, v in overrides.items() if k in fields})
         try:

@@ -1,0 +1,14 @@
+# Merge with docker-compose.yml on each member of the private RDMA fabric.
+services:
+  logos-workernode:
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-workernode-modelexpress@${LOGOS_MODEL_EXPRESS_IMAGE_DIGEST:?set the published sha256 digest}
+    environment:
+      LOGOS_MODEL_EXPRESS_IMAGE_DIGEST: ${LOGOS_MODEL_EXPRESS_IMAGE_DIGEST:?set the published sha256 digest}
+      MX_WORKER_HOST: ${MX_WORKER_HOST:?set the locally bound private IPv4 address reachable by every peer}
+      UCX_NET_DEVICES: ${MX_UCX_NET_DEVICES:?set the RDMA device and port visible inside the worker}
+    cap_add:
+      - IPC_LOCK
+    devices:
+      - /dev/infiniband:/dev/infiniband
+    ports:
+      - "${MX_WORKER_HOST:?set the private IPv4 address}:${MX_PEER_PORT_RANGE:-22000-22127}:${MX_PEER_PORT_RANGE:-22000-22127}/tcp"

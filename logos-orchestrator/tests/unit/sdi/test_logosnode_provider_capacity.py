@@ -439,3 +439,15 @@ def test_an_unreachable_worker_forgets_its_loaded_models(monkeypatch):
     provider.refresh_data()
 
     assert provider._loaded_models == {}
+
+
+def test_reserved_engine_gpu_never_exposes_capacity_for_additional_lanes(monkeypatch):
+    _, provider = _facade_and_provider(monkeypatch, [])
+    monkeypatch.setattr(
+        provider._runtime_registry,
+        "peek_runtime_snapshot",
+        lambda _: {"runtime": {"reserved_engine_lane_id": "engine", "devices": {"mode": "none"}}},
+    )
+    capacity = provider.get_capacity_info()
+    assert capacity.available_vram_mb == capacity.total_vram_mb == 0
+    assert capacity.reserved_engine_lane_id == "engine"

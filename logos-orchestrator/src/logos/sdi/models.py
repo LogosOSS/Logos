@@ -129,6 +129,7 @@ class WorkerCapacity:
     available_vram_mb: int
     total_vram_mb: int
     loaded_models: List[str]
+    reserved_engine_lane_id: str | None = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -367,6 +368,7 @@ class ModelProfile:
     base_residency_mb: Optional[float] = None
     kv_budget_mb: Optional[float] = None
     calibrated_kv_mb: Optional[float] = None
+    fixed_calibration_context: Optional[int] = None
     calibration_stale: Optional[bool] = None
     calibration_unsupported: Optional[bool] = None
     # KV cache envelope discovered by calibration on the worker's hardware.

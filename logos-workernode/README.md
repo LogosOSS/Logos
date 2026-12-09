@@ -8,6 +8,10 @@ It does four things:
 - reports runtime/device/lane status so Logos can schedule against warm/cold capacity,
 - auto-calibrates model memory profiles (observed reservation, base residency, sleeping residual); Logos stores them centrally and hands them back on restart.
 
+For optional single-GPU weight transfers between two compatible NVIDIA workers, see [ModelExpress deployment and fallback](MODELEXPRESS.md).
+
+For a dedicated, pre-calibrated NVIDIA Kubernetes lane, the worker can attach to a restored vLLM engine. [Snapshot serving deployment](deploy/snapshot/README.md)
+
 ## Configuration split
 
 | Source | What | Managed by |

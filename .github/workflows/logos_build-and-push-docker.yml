@@ -36,6 +36,7 @@ jobs:
       contents: read
     outputs:
       build: ${{ steps.decision.outputs.build }}
+      previous-sha: ${{ steps.previous-build.outputs.head-sha }}
     steps:
       - name: Checkout pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,7 +81,11 @@ jobs:
                 job.conclusion === "success"
               );
 
-              if (successfulWorker) {
+              const successfulPeerWorker = jobs.some(job =>
+                job.name.startsWith("Build Logos Worker Node (ModelExpress) / build (") &&
+                job.conclusion === "success"
+              );
+              if (successfulWorker && successfulPeerWorker) {
                 core.setOutput("head-sha", run.head_sha);
                 return;
               }
@@ -96,7 +101,7 @@ jobs:
           CURRENT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PREVIOUS_SUCCESSFUL_SHA: ${{ steps.previous-build.outputs.head-sha }}
           ACTOR: ${{ github.actor }}
-          PULL_REQUEST_IMAGE: ghcr.io/logososs/logos-workernode-vllm:pr-${{ github.event.pull_request.number }}
+          PULL_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
 
@@ -130,6 +135,7 @@ jobs:
             logos-workernode/.dockerignore \
             logos-workernode/requirements.txt \
             logos-workernode/requirements.lock \
+            logos-workernode/requirements-modelexpress.lock \
             logos-workernode/logos_worker_node \
             logos-workernode/tools \
             ':(exclude,glob)logos-workernode/tools/**/*.md' \
@@ -138,13 +144,17 @@ jobs:
             # A skipped build still tags the pr-<number> image with the commit, so that image has to exist. A run that
             # published nothing, such as one of Dependabot, leaves none. Dependabot cannot publish, so it never
             # needs one.
-            if [ "$ACTOR" != "dependabot[bot]" ] && ! docker buildx imagetools inspect "$PULL_REQUEST_IMAGE" > /dev/null; then
-              echo "build=true" >> "$GITHUB_OUTPUT"
-              echo "Building worker: $PULL_REQUEST_IMAGE cannot be read, so there is nothing to tag."
-            else
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "Skipping worker: build inputs are unchanged since $PREVIOUS_SUCCESSFUL_SHA."
+            if [ "$ACTOR" != "dependabot[bot]" ]; then
+              for package in logos-workernode-vllm logos-workernode-modelexpress; do
+                source="ghcr.io/logososs/$package:pr-$PULL_NUMBER-$PREVIOUS_SUCCESSFUL_SHA"
+                if ! docker buildx imagetools inspect "$source" > /dev/null; then
+                  echo "build=true" >> "$GITHUB_OUTPUT"
+                  echo "Building worker: the previous $package image is unavailable."
+                  exit 0
+                fi
+              done
             fi
+            echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "Building worker: build inputs changed since $PREVIOUS_SUCCESSFUL_SHA."
@@ -389,10 +399,34 @@ jobs:
         GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}
       image: logos-workernode-vllm
 
+  build-workernode-modelexpress:
+    name: Build Logos Worker Node (ModelExpress)
+    needs: check-workernode-build
+    if: ${{ needs.check-workernode-build.outputs.build == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos') }}
+    uses: ./.github/workflows/logos_build-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      push: ${{ github.actor != 'dependabot[bot]' }}
+      context: ./logos-workernode
+      file: ./logos-workernode/Dockerfile
+      target: worker-modelexpress
+      # Reuse the ordinary worker's CUDA and vLLM layers. The default worker owns this cache.
+      cache: true
+      cache-scope: logos-workernode-vllm
+      cache-export: false
+      build-args: |
+        GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}
+      image: logos-workernode-modelexpress
+
   # A pull request build that skips the worker still has to publish the tag of its commit, because a deployment names a
   # commit for every image. The new tag points at the image of the last worker build of the pull request.
   tag-workernode-vllm:
-    name: Tag Logos Worker Node (vLLM)
+    name: Tag Logos Worker Node (${{ matrix.package }})
+    strategy:
+      matrix:
+        package: [logos-workernode-vllm, logos-workernode-modelexpress]
     needs: check-workernode-build
     if: ${{ needs.check-workernode-build.outputs.build == 'false' && github.event.pull_request.head.repo.full_name == 'LogosOSS/Logos' && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
@@ -411,13 +445,14 @@ jobs:
 
       - name: Tag the worker image of the pull request with this commit
         env:
-          IMAGE: ghcr.io/logososs/logos-workernode-vllm
+          IMAGE: ghcr.io/logososs/${{ matrix.package }}
+          PREVIOUS_SHA: ${{ needs.check-workernode-build.outputs.previous-sha }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           docker buildx imagetools create \
             --tag "$IMAGE:pr-$PULL_REQUEST-$HEAD_SHA" \
-            "$IMAGE:pr-$PULL_REQUEST"
+            "$IMAGE:pr-$PULL_REQUEST-$PREVIOUS_SHA"
 
   build-workernode-mlx:
     name: Build Logos Worker Node (MLX / Apple Silicon)
