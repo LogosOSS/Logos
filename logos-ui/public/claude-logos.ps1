@@ -433,8 +433,9 @@ try {
 # -- The model an unpinned session starts on --------------------------------------
 # The id Logos advertises to Claude Code (the Anthropic listing, where every id
 # carries the "claude-" prefix Claude Code needs to show it). LOGOS_DEFAULT_MODEL
-# wins when Logos lists it, by either spelling (the exact one first); otherwise the
-# first model a coding session can talk to - embedding, reranking, speech and image
+# wins when Logos lists it, by either spelling (the exact one first); next the model
+# a Logos admin marked as the recommended default ("logos_default": true); otherwise
+# the first model a coding session can talk to - embedding, reranking, speech and image
 # models are skipped, and so is a model whose advertised window cannot hold the
 # opening prompt plus the reply reservation, as long as a wider one is listed.
 #
@@ -454,6 +455,16 @@ if (-not $HasPinnedModel) {
             foreach ($candidate in @($LogosDefaultModel, "claude-$LogosDefaultModel")) {
                 if ($anthropicIds -ccontains $candidate) { $SessionDefaultModel = $candidate; break }
             }
+        }
+        if (-not $SessionDefaultModel) {
+            # The model a Logos admin marked as the recommended default, if this
+            # key can use it and its advertised window holds the opening prompt.
+            $neededForDefault = 13000 + $MaxOutputTokens + 3000 + 1024
+            $recommended = $anthropicListing.data | Where-Object {
+                $_.id -and $_.logos_default -eq $true -and
+                    ((Get-Window $_.max_input_tokens) -eq 0 -or (Get-Window $_.max_input_tokens) -ge $neededForDefault)
+            } | Select-Object -First 1
+            if ($recommended) { $SessionDefaultModel = "$($recommended.id)" }
         }
         if (-not $SessionDefaultModel) {
             # Embeddings, rerankers, speech and image generation cannot answer a

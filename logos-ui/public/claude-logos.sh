@@ -18,7 +18,8 @@
 # LOGOS_MODEL is optional. When set, every Claude Code model slot is pinned to it
 # (previous behaviour). When unset, Claude Code discovers Logos models via
 # GET /v1/models (Anthropic shape) and can switch with /model; the session starts on
-# LOGOS_DEFAULT_MODEL (or the first chat model Logos lists), and every model slot
+# LOGOS_DEFAULT_MODEL, else the model a Logos admin marked as the default, else the
+# first chat model Logos lists, and every model slot
 # Claude Code uses on its own — session titles, haiku/sonnet/opus aliases, subagents —
 # points at that Logos model too, so no request ever names a model Logos does not serve.
 #   claude-logos --install            install to ~/.local/bin (reads config from stdin)
@@ -522,7 +523,9 @@ for entry in data.get("data", []):
 # The model an unpinned session starts on, as the id Logos advertises to Claude
 # Code (the Anthropic listing, where every id carries the "claude-" prefix Claude
 # Code needs to show it). LOGOS_DEFAULT_MODEL wins when Logos lists it, by either
-# spelling (the exact one first); otherwise the first model a coding session can
+# spelling (the exact one first). Next comes the model a Logos admin marked as the
+# recommended default, which the listing carries as "logos_default": true, if the
+# key can use it and its window fits; otherwise the first model a coding session can
 # talk to — embedding, reranking, speech and image models are skipped, and so is
 # a model whose advertised window cannot hold the opening prompt plus the reply
 # reservation, as long as a wider one is listed. Prints nothing when Logos lists
@@ -582,6 +585,10 @@ def fits(entry):
     return window <= 0 or window >= needed
 
 
+recommended = next((m for m in entries if m.get("logos_default") is True and fits(m)), None)
+if recommended is not None:
+    print(recommended["id"])
+    sys.exit(0)
 chat = [m for m in entries if not not_chat.search(str(m["id"]))]
 chosen = next((m for m in chat if fits(m)), chat[0] if chat else None)
 if chosen is not None:

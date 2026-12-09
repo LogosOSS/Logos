@@ -7,6 +7,7 @@ $temp = Join-Path ([IO.Path]::GetTempPath()) ('logos-wrapper-' + [Guid]::NewGuid
 $originalConfigDir = $env:LOGOS_CONFIG_DIR
 $originalInstallDir = $env:LOGOS_INSTALL_DIR
 $originalAutoModeServer = $env:CLAUDE_CODE_AUTO_MODE_SERVER
+$stub = $null
 $env:LOGOS_CONFIG_DIR = Join-Path $temp 'config'
 $env:LOGOS_INSTALL_DIR = Join-Path $temp "install with spaces and ' quote"
 
@@ -61,6 +62,43 @@ try {
     # Code must send its own classifier request instead.
     Assert-Equal $env:CLAUDE_CODE_AUTO_MODE_SERVER '0' 'Auto mode still asks the server for its review'
 
+    # Without a pin, the session starts on the model that Logos marks as the
+    # recommended default, not on the first chat model of the listing.
+    $port = Get-Random -Minimum 20000 -Maximum 40000
+    $listing = '{"data":[' +
+        '{"type":"model","id":"claude-embedder","max_input_tokens":32768},' +
+        '{"type":"model","id":"claude-first-chat","max_input_tokens":262144},' +
+        '{"type":"model","id":"claude-coder","max_input_tokens":262144,"logos_default":true}' +
+        '],"has_more":false}'
+    $stub = Start-Job -ArgumentList $port, $listing -ScriptBlock {
+        param($port, $listing)
+        $listener = New-Object System.Net.HttpListener
+        $listener.Prefixes.Add("http://localhost:$port/")
+        $listener.Start()
+        while ($true) {
+            $context = $listener.GetContext()
+            if ($context.Request.Url.AbsolutePath -ne '/v1/models') { $context.Response.StatusCode = 404 }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($listing)
+            $context.Response.ContentType = 'application/json'
+            $context.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+            $context.Response.Close()
+        }
+    }
+    $ready = $false
+    for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "http://localhost:$port/v1/models" -TimeoutSec 2 | Out-Null
+            $ready = $true
+        } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $ready) { throw "The stub gateway did not start: $(Receive-Job $stub 2>&1 | Out-String)" }
+    & $wrapper -Install -LogosConfig "LOGOS_URL=http://localhost:$port`nLOGOS_KEY=replacement-key`n"
+    if ($LASTEXITCODE -ne 0) { throw "Installation for the unpinned check exited with $LASTEXITCODE" }
+    & $wrapper -Check
+    if ($LASTEXITCODE -ne 0) { throw "Unpinned check exited with $LASTEXITCODE" }
+    Assert-Equal $env:ANTHROPIC_MODEL 'claude-coder' 'The session does not start on the recommended default'
+    Assert-Equal $env:ANTHROPIC_DEFAULT_SONNET_MODEL 'claude-coder' 'The auto mode classifier does not use the recommended default'
+
     $revisionLine = (Select-String -LiteralPath $wrapper -Pattern '^\$ClaudeLogosVersion\s*=').LineNumber
     if (-not ($breakpoints | Where-Object { $_.Line -eq $revisionLine -and $_.HitCount -gt 0 })) {
         throw 'The coverage collector did not observe wrapper initialization'
@@ -88,6 +126,7 @@ try {
     Write-Host "PowerShell installation and reinstallation passed; coverage: $report"
 } finally {
     $breakpoints | Remove-PSBreakpoint
+    if ($stub) { Stop-Job $stub; Remove-Job $stub -Force }
     $env:LOGOS_CONFIG_DIR = $originalConfigDir
     $env:LOGOS_INSTALL_DIR = $originalInstallDir
     $env:CLAUDE_CODE_AUTO_MODE_SERVER = $originalAutoModeServer

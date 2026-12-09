@@ -319,6 +319,12 @@ FROM (VALUES
 WHERE models.name = v.name
   AND (models.profile_ratings IS NULL OR models.profile_ratings = '{}'::jsonb);
 
+-- The recommended default model that coding tools start on. Only set when no
+-- model carries the flag yet, so a shared database keeps its own default.
+UPDATE models SET recommended_default = true
+WHERE name = 'qwen-2.5-72b-instruct'
+  AND NOT EXISTS (SELECT 1 FROM models WHERE recommended_default);
+
 -- Retired demo model: created here, given usage below, then deleted at the
 -- end of the seed. The delete trigger stamps its name onto the usage rows,
 -- so the statistics page shows the usage as a trash-marked deleted-model

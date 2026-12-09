@@ -114,6 +114,7 @@ class _StubGateway:
                                     "id": f"claude-{m['id']}",
                                     "display_name": m["id"],
                                     "max_input_tokens": m.get("max_model_len"),
+                                    **({"logos_default": True} if m.get("logos_default") else {}),
                                 }
                                 for m in stub.models
                             ]
@@ -587,6 +588,37 @@ def test_unpinned_launch_ignores_a_default_logos_does_not_serve(mixed_gateway, t
     for slot in MODEL_SLOTS:
         assert launch["env"][slot] == "claude-openai/gpt-oss-120b", slot
     assert "LOGOS_DEFAULT_MODEL=claude-opus-5-5 is not served here" in launch["stderr"]
+
+
+@pytest.fixture
+def recommended_gateway() -> Iterator[_StubGateway]:
+    """A key whose listing marks the last model as the Logos admin's recommended default."""
+    stub = _StubGateway(
+        [
+            _model_entry("Qwen/Qwen3-Embedding-8B", 32768),
+            _model_entry("openai/gpt-oss-120b", 131072),
+            {**_model_entry(MODEL, WIDE_WINDOW), "logos_default": True},
+        ]
+    )
+    stub.start()
+    try:
+        yield stub
+    finally:
+        stub.stop()
+
+
+def test_unpinned_launch_starts_on_the_recommended_default(recommended_gateway, tmp_path, fake_claude):
+    """Listing order does not decide when Logos marks a default; every slot, the
+    auto mode classifier's included, follows it."""
+    launch = _unpinned_launch(recommended_gateway, tmp_path, fake_claude)
+    for slot in MODEL_SLOTS:
+        assert launch["env"][slot] == f"claude-{MODEL}", slot
+
+
+def test_configured_default_outranks_the_recommended_default(recommended_gateway, tmp_path, fake_claude):
+    launch = _unpinned_launch(recommended_gateway, tmp_path, fake_claude, LOGOS_DEFAULT_MODEL="openai/gpt-oss-120b")
+    for slot in MODEL_SLOTS:
+        assert launch["env"][slot] == "claude-openai/gpt-oss-120b", slot
 
 
 def _gateway_with(anthropic_ids: list[str]) -> _StubGateway:
