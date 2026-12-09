@@ -128,6 +128,39 @@ def test_reset_is_a_revision_bump_that_keeps_the_context_high_water_mark():
     assert {"base_residency_mb", "residency_source", "last_measured_at"} <= set(_RESET_PROFILE_COLUMNS)
 
 
+def test_a_deleted_model_leaves_the_configuration_and_the_profiles_of_every_node():
+    db = _db()
+    results = [
+        SimpleNamespace(fetchall=lambda: [SimpleNamespace(provider_id=7), SimpleNamespace(provider_id=3)]),
+        SimpleNamespace(),  # the revision bump
+        SimpleNamespace(fetchall=lambda: [SimpleNamespace(provider_id=9)]),  # nodes with a profile of the name
+        SimpleNamespace(fetchall=lambda: [SimpleNamespace(model_name="org/gone")]),  # the reset of node 9
+    ]
+    db.session.execute.side_effect = results
+
+    configured, reset = db.forget_deleted_model("org/gone")
+
+    assert configured == [3, 7]
+    assert reset == {9: ["org/gone"]}
+    source = inspect.getsource(DBManager.forget_deleted_model)
+    assert "DELETE FROM node_model_config WHERE model_name" in source
+    assert "config_revision = config_revision + 1" in source
+    assert db.session.execute.call_args_list[0].args[1] == {"name": "org/gone"}
+    assert db.session.execute.call_args_list[1].args[1] == {"pids": [3, 7]}
+    db.session.commit.assert_not_called()
+
+
+def test_a_model_no_node_knows_changes_nothing():
+    db = _db()
+    db.session.execute.side_effect = [
+        SimpleNamespace(fetchall=lambda: []),
+        SimpleNamespace(fetchall=lambda: []),
+    ]
+
+    assert db.forget_deleted_model("org/unknown") == ([], {})
+    assert db.session.execute.call_count == 2
+
+
 def test_reported_key_hashes_are_updated_in_one_statement():
     db = _db()
     db.update_reported_calibration_keys(7, {"a": "H1", "b": "H2"}, {"a": 2}, {"b": "F2"})
@@ -192,6 +225,7 @@ def test_the_profile_changes_leave_the_commit_to_the_caller():
         lambda db: db.adopt_shared_calibration_for_siblings(7, "a"),
         lambda db: db.clear_calibration_unsupported(7, "a"),
         lambda db: db.reset_model_profiles(7),
+        lambda db: db.forget_deleted_model("a"),
         lambda db: db.invalidate_model_calibration(1, "bad"),
         lambda db: db.reject_shared_calibration(7, "a", 1),
     )

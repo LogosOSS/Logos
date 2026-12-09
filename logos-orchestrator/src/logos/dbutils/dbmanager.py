@@ -2462,6 +2462,38 @@ class DBManager:
         rows = self.session.execute(text(sql + " RETURNING model_name"), params).fetchall()
         return [str(r.model_name) for r in rows]
 
+    def forget_deleted_model(self, model_name: str) -> Tuple[List[int], Dict[int, List[str]]]:
+        """Drop a model that left the catalog from every node's configuration and profiles.
+
+        The nodes keep the model by name, apart from the catalog, so deleting it there does not reach them.
+        Each node that stored a configuration for it loses that row and gets a new configuration revision, so the
+        worker takes the shorter list. The profiles of the name are emptied like a reset: a node's list shows a model
+        that holds a calibration. Calibrations shared between nodes stay.
+
+        Returns the nodes whose configuration changed, and the models whose profile was emptied per node.
+        The caller commits.
+        """
+        rows = self.session.execute(
+            text("DELETE FROM node_model_config WHERE model_name = :name RETURNING provider_id"),
+            {"name": model_name},
+        ).fetchall()
+        configured = sorted({int(row.provider_id) for row in rows})
+        if configured:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": configured},
+            )
+        profiled = self.session.execute(
+            text("SELECT DISTINCT provider_id FROM model_profiles WHERE model_name = :name"), {"name": model_name}
+        ).fetchall()
+        reset: Dict[int, List[str]] = {}
+        for provider_id in sorted(int(row.provider_id) for row in profiled):
+            reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
+        return configured, reset
+
     def get_node_config(self, provider_id: int) -> Dict[str, Any]:
         """A node's configured models in list order, with its revision.
 

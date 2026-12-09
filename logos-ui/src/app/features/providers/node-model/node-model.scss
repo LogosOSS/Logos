@@ -873,8 +873,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 20px;
-  margin-top: 14px;
-  padding-top: 14px;
+  margin-top: 12px;
+  padding-top: 12px;
   border-top: 1px solid rgb(var(--color-warning) / 0.3);
 }
 
@@ -931,8 +931,9 @@
   }
 }
 
-.approval-label {
+// Two classes: the page's `.banner span` would otherwise set the colour of the label.
+.banner--approval .approval-label {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
-  color: rgb(var(--color-typography-900));
+  color: rgb(var(--color-typography-0));
 }

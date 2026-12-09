@@ -74,6 +74,7 @@ from logos.dbutils.dbrequest import (
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
     LaneLockChangedRequest,
+    ModelDeletedRequest,
     RefreshPipelineRequest,
     ReleaseNodeMaintenanceRequest,
 )
@@ -108,13 +109,9 @@ from logos.model_profile_sync import ProfileDeliveryError, profile_sync
 from logos.node_config import SYNC_NODE_CONFIG_ACTION, VALIDATE_NODE_CONFIG_ACTION
 from logos.node_config_insights import benchmark_view, build_insights
 from logos.request_content import sanitized_payload_for_logging
-from logos.routers.logosnode import (
-    _load_node_config,
-    _load_node_settings,
-    clear_unsupported_in_db,
-    save_node_config,
-    save_node_settings,
-)
+from logos.routers.logosnode import _load_node_config, _load_node_settings
+from logos.routers.logosnode import _push_node_config as push_node_config
+from logos.routers.logosnode import clear_unsupported_in_db, save_node_config, save_node_settings
 
 logger = logging.getLogger("LogosLogger")
 
@@ -238,6 +235,37 @@ async def internal_lane_lock_changed(data: LaneLockChangedRequest, request: Requ
     else:
         _main._capacity_planner.apply_lane_lock(data.provider_id, data.lane_id, data.locked, data.revision)
     return {"status": "ok"}
+
+
+@router.post("/internal/model_deleted", tags=["admin"])
+async def internal_model_deleted(data: ModelDeletedRequest, request: Request):
+    """Take a model that left the catalog out of every node's list, and tell the workers.
+
+    Called by the application server after it committed the deletion. The stored configuration and profiles of
+    the name go, and each affected worker is sent the shorter list and the emptied profile.
+    """
+    _require_internal_secret(request, disabled_detail="Internal model deletion endpoint disabled")
+    name = data.model_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="model_name is required")
+
+    def _forget() -> tuple[list[int], dict[int, list[str]]]:
+        with DBManager() as db:
+            result = db.forget_deleted_model(name)
+            db.session.commit()
+            return result
+
+    configured, reset = await asyncio.to_thread(_forget)
+    for provider_id, models in reset.items():
+        for model in models:
+            profile_sync.write_cache.forget(provider_id, model)
+            profile_sync.recorded_calibrations.pop((provider_id, model), None)
+        if models:
+            await profile_sync.push_profiles(provider_id, models)
+    for provider_id in configured:
+        await push_node_config(provider_id)
+    logger.info("Model %s left the catalog: configuration of %d node(s) updated", name, len(configured))
+    return {"status": "ok", "nodes": configured}
 
 
 @router.post("/internal/refresh_pipeline", tags=["admin"])
