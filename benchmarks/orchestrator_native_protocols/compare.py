@@ -43,7 +43,7 @@ def summarize(rounds):
     return metrics, medians, failures
 
 
-def main():
+def main(workload=None, summarize_rounds=summarize):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("network", "db-container", "worker-image", "orchestrator-image"):
         parser.add_argument("--" + name, required=True)
@@ -97,7 +97,8 @@ def main():
         rounds = run(
             args,
             scratch,
-            workload=HERE
+            workload=workload
+            or HERE
             / (
                 "decision_client.py"
                 if args.decision
