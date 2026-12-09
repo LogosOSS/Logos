@@ -249,8 +249,13 @@ part of its type:
 
 * `permission`: `id`, team ID/name, scope (`team` or `api_key`) ID/name, target
   (`model` or `provider`) ID/name, `action` (`grant` or `revoke`), and `cause`
-  (`direct`, `cascade`, `migration`, or `repair`). The actor name is the current
-  name of the user. A change that Logos made itself has the role `system`.
+  (`direct`, `cascade`, `migration`, or `repair`). The actor name is the name that
+  the user had when the change was made. The change stores it
+  (`permission_audit_log.actor_name`), so it does not follow the user ID if a
+  configuration import gives that ID to another person, or if the user is deleted.
+  It is `null` if no name was recorded: a change of the system, or an old change of
+  a user who was already gone when the names were first stored. A change that Logos
+  made itself has no user and the role `system`.
 * `deployment`: `id`, `number`, `tag`, `commit`, `build`, `status` (`running`,
   `succeeded`, `failed` or `rolled_back`), `failure`, `failed_deployer`,
   `failure_message`, `abandoned_by` and `finished_at`.
@@ -335,10 +340,18 @@ does not remove or record revocations for those key grants.
 Postgres triggers record `INSERT`, `DELETE`, `UPDATE` (revoke old, grant new),
 and `TRUNCATE` on all four permission tables in the same transaction as the
 change. No-op updates and unchanged permission saves produce no entries.
-Application mutations set trusted transaction-local actor/cause metadata and
-flush Hibernate before changing it. Cascades record `system` with cause
-`cascade`; the initiating direct edit retains its user ID and role. The atomic
-provider-add endpoint records `repair`.
+Application mutations set trusted transaction-local actor (ID, role and name)
+and cause metadata and flush Hibernate before changing it. The name is read from
+`users` once, before the mutation runs, and the triggers store it as it is. They
+never read `users` themselves: a configuration import replaces the users before
+it changes the permission tables, so a lookup in a trigger would find the people
+of the export. Cascades record `system` with cause `cascade`; the initiating
+direct edit retains its user ID, role and name. The atomic provider-add endpoint
+records `repair`.
+
+A change from before the name was stored has the name that its user had when the
+column `actor_name` was added, or none if the user was already gone. That is all
+that is known of it.
 
 Future migrations using ordinary permission-table DML need no extra audit
 inserts: absent application context, triggers record `system` / `migration`.

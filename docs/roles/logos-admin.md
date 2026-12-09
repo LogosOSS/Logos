@@ -1090,6 +1090,9 @@ The log has these limits:
 
 If you delete a team or API key, its history remains available from **Audit Log**.
 The entries keep the names of teams, API keys, models and providers from the time of each change.
+An entry also keeps the name of the user who made the change.
+The name stays the same if you delete the user.
+It also stays the same if you restore an export that gives the ID of the user to another person.
 Deletion also records the removal of its permission grants.
 Alias grants appear with the alias name and the label **Alias**.
 If you remove an alias, then the log records the removal of its grants.

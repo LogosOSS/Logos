@@ -43,9 +43,10 @@ public final class AuditEvents {
     }
 
     /**
-     * Who did it. {@code userId} is the user at the time, who can be gone now; {@code name} is the name that Logos knows
-     * or knew of the user. A change that Logos made itself (a cascade, a migration) has no user and the role "system".
-     * A deployment records no role.
+     * Who did it. {@code userId} is the id of the user at the time, which can belong to someone else or to no one now;
+     * {@code name} is the name that the user had at the time, as recorded with the entry, or null if none was recorded.
+     * A change that Logos made itself (a cascade, a migration) has no user and the role "system". A deployment records
+     * no role.
      */
     public record Actor(@JsonProperty("user_id") Integer userId, String name, String role) {
     }

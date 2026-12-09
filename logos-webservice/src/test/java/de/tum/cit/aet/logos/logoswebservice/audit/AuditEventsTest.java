@@ -68,7 +68,6 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
     "DELETE FROM deployment_steps",
     "DELETE FROM deployment_plans",
     "DELETE FROM deployers",
-    "DELETE FROM users WHERE id = 1099",
 }, executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 @Sql(scripts = {"/sql/cleanup-configuration.sql", "/sql/cleanup-identity.sql"},
      executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
@@ -215,7 +214,7 @@ class AuditEventsTest {
     }
 
     @Test
-    void aPermissionChangeNamesItsUserAsTheApplicationDoes() throws Exception {
+    void aPermissionChangeCarriesTheNameOfItsUser() throws Exception {
         mvc.perform(put("/admin/teams/2001/model-permissions").with(TestJwt.adminUser())
                 .contentType("application/json").content("{\"model_ids\":[5001]}"))
             .andExpect(status().isOk());
@@ -228,7 +227,7 @@ class AuditEventsTest {
         assertThat(events.get(0).get("actor").get("user_id").isNull()).isTrue();
         assertThat(events.get(0).get("actor").get("name").isNull()).isTrue();
         assertThat(events.get(0).get("actor").get("role").asText()).isEqualTo("system");
-        // The request has updated the name of its user from the token, so the name is the one that the user has now.
+        // The request stored the name that its user had when it changed the permissions, first and last name.
         String name = jdbc.queryForObject("SELECT btrim(prename || ' ' || name) FROM users WHERE id = 1002",
             String.class);
         assertThat(events.get(1).get("actor").get("user_id").asInt()).isEqualTo(1002);
@@ -237,18 +236,7 @@ class AuditEventsTest {
     }
 
     @Test
-    void aUserWithoutANameShowsTheUserName() throws Exception {
-        jdbc.update("INSERT INTO users (id, username, prename, name, role) VALUES (1099, 'nameless', '', '', "
-            + "'app_developer')");
-        permission(FIRST_PERMISSION_ID, T1, 1099, "app_developer", "grant", "direct");
-
-        mvc.perform(get("/admin/audit-events").with(TestJwt.logosAdmin()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.events[0].actor.name").value("nameless"));
-    }
-
-    @Test
-    void aChangeOfAUserWhoIsGoneStaysInTheHistory() throws Exception {
+    void aChangeOfAUserWhoIsGoneKeepsTheNameOfTheUser() throws Exception {
         permission(FIRST_PERMISSION_ID, T1, 1005, "logos_admin", "grant", "direct");
         jdbc.update("DELETE FROM users WHERE id = 1005");
 
@@ -256,8 +244,24 @@ class AuditEventsTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.events.length()").value(1))
             .andExpect(jsonPath("$.events[0].actor.user_id").value(1005))
-            .andExpect(jsonPath("$.events[0].actor.name").value(nullValue()))
+            .andExpect(jsonPath("$.events[0].actor.name").value("Manual User"))
             .andExpect(jsonPath("$.events[0].actor.role").value("logos_admin"));
+    }
+
+    @Test
+    void aChangeShowsTheNameItWasStoredWithAndNeverTheNameOfTheUserWhoHasTheIdNow() throws Exception {
+        // The user 1002 is Admin User now. These changes were made by the person who had the id before, and by someone
+        // whose name was not recorded.
+        permission(FIRST_PERMISSION_ID, T1, 1002, "Former Admin", "app_admin", "grant", "direct", null, "model", 5001);
+        permission(FIRST_PERMISSION_ID + 1, T2, 1002, null, "app_admin", "grant", "direct", null, "model", 5002);
+
+        JsonNode events = read("").get("events");
+
+        assertThat(events).hasSize(2);
+        assertThat(events.get(0).get("actor").get("user_id").asInt()).isEqualTo(1002);
+        assertThat(events.get(0).get("actor").get("name").isNull()).isTrue();
+        assertThat(events.get(1).get("actor").get("user_id").asInt()).isEqualTo(1002);
+        assertThat(events.get(1).get("actor").get("name").asText()).isEqualTo("Former Admin");
     }
 
     // ------------------------------------------------------------------ which deployments are listed
@@ -512,6 +516,33 @@ class AuditEventsTest {
         assertThat(keys(read("?type=deployment"))).containsExactly("d1");
     }
 
+    @Test
+    void aConfigurationImportThatGivesIdsToOtherPeopleKeepsTheNamesOfThePermissionHistory() throws Exception {
+        // Admin User (1002) grants access before the import.
+        mvc.perform(put("/admin/teams/2001/model-permissions").with(TestJwt.adminUser())
+                .contentType("application/json").content("{\"model_ids\":[5001]}"))
+            .andExpect(status().isOk());
+        Map<String, Object> data = ExportImport.export(mvc, json);
+        String admin = displayName(user(data, 1002));
+        String importer = displayName(user(data, 1003));
+        // The import writes the users of the export with their ids. In this export, the ids of the admin and of the
+        // Logos admin who runs the import belong to other people.
+        rename(user(data, 1002), "Bob", "Replacement");
+        rename(user(data, 1003), "Carol", "Replacement");
+
+        ExportImport.importData(mvc, json, data);
+
+        assertThat(jdbc.queryForObject("SELECT prename || ' ' || name FROM users WHERE id = 1002", String.class))
+            .isEqualTo("Bob Replacement");
+        // The import revokes the grant and grants it again, as the Logos admin who ran it. The people who made the
+        // changes keep their names, and the people who have their ids now do not appear.
+        JsonNode events = read("?type=permission").get("events");
+        assertThat(events).hasSize(3);
+        assertThat(actorNames(events)).containsExactly(importer, importer, admin);
+        assertThat(events.get(0).get("actor").get("user_id").asInt()).isEqualTo(1003);
+        assertThat(events.get(2).get("actor").get("user_id").asInt()).isEqualTo(1002);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private JsonNode read(String query) throws Exception {
@@ -539,19 +570,59 @@ class AuditEventsTest {
         return keys;
     }
 
+    /** A change of the team test-team, stored with the name that its user has now, as the application stores it. */
     private void permission(long id, Instant at, Integer actor, String role, String action, String cause) {
         permission(id, at, actor, role, action, cause, null, "model", 5001);
     }
 
-    /** A change of the team test-team, or of one of its keys, to the model or provider that the target names. */
     private void permission(long id, Instant at, Integer actor, String role, String action, String cause,
                             Integer apiKeyId, String targetType, int targetId) {
+        permission(id, at, actor, currentName(actor), role, action, cause, apiKeyId, targetType, targetId);
+    }
+
+    /** A change of the team test-team, or of one of its keys, to the model or provider that the target names. */
+    private void permission(long id, Instant at, Integer actor, String actorName, String role, String action,
+                            String cause, Integer apiKeyId, String targetType, int targetId) {
         jdbc.update("""
-            INSERT INTO permission_audit_log (id, occurred_at, actor_user_id, actor_role, team_id, team_name, api_key_id,
-                scope_type, scope_id, scope_name, target_type, target_id, target_name, action, cause)
-            VALUES (?, ?, ?, ?, 2001, 'test-team', ?, ?, ?, ?, ?, ?, 'target', ?, ?)""",
-            id, Timestamp.from(at), actor, role, apiKeyId, apiKeyId == null ? "team" : "api_key",
+            INSERT INTO permission_audit_log (id, occurred_at, actor_user_id, actor_name, actor_role, team_id,
+                team_name, api_key_id, scope_type, scope_id, scope_name, target_type, target_id, target_name, action,
+                cause)
+            VALUES (?, ?, ?, ?, ?, 2001, 'test-team', ?, ?, ?, ?, ?, ?, 'target', ?, ?)""",
+            id, Timestamp.from(at), actor, actorName, role, apiKeyId, apiKeyId == null ? "team" : "api_key",
             apiKeyId == null ? 2001 : apiKeyId, apiKeyId == null ? "test-team" : "dev key", targetType, targetId,
             action, cause);
+    }
+
+    /** The name of a user as the application stores it with a change: first and last name, else the user name. */
+    private String currentName(Integer userId) {
+        if (userId == null) {
+            return null;
+        }
+        return jdbc.queryForList("""
+            SELECT COALESCE(NULLIF(btrim(concat_ws(' ', prename, name)), ''), username) FROM users WHERE id = ?""",
+            String.class, userId).stream().findFirst().orElse(null);
+    }
+
+    /** The row of a user in the data of an export. A test can change it before the import. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> user(Map<String, Object> data, int id) {
+        return ((List<Map<String, Object>>) data.get("users")).stream()
+            .filter(row -> ((Number) row.get("id")).intValue() == id).findFirst().orElseThrow();
+    }
+
+    private static void rename(Map<String, Object> user, String prename, String name) {
+        user.put("prename", prename);
+        user.put("name", name);
+    }
+
+    private static String displayName(Map<String, Object> user) {
+        String full = (user.get("prename") + " " + user.get("name")).strip();
+        return full.isEmpty() ? (String) user.get("username") : full;
+    }
+
+    private static List<String> actorNames(JsonNode events) {
+        List<String> names = new ArrayList<>();
+        events.forEach(event -> names.add(event.get("actor").get("name").asText()));
+        return names;
     }
 }

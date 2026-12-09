@@ -32,14 +32,15 @@ public class AuditEventService {
         .thenComparingInt(Row::rank)
         .thenComparing(Comparator.comparingLong(Row::id).reversed());
 
-    /** Names the user of a permission change as the rest of the application does: first and last name, else user name. */
+    /**
+     * The name of the user of a permission change is the one that the change stored. It is not read from {@code users}:
+     * a configuration import replaces the users and can give an id to another person.
+     */
     private static final String PERMISSION_SQL = """
-        SELECT a.id, a.occurred_at, a.actor_user_id, a.actor_role,
-               COALESCE(NULLIF(btrim(concat_ws(' ', u.prename, u.name)), ''), u.username) AS actor_name,
+        SELECT a.id, a.occurred_at, a.actor_user_id, a.actor_role, a.actor_name,
                a.team_id, a.team_name, a.api_key_id, a.scope_type, a.scope_id, a.scope_name,
                a.target_type, a.target_id, a.target_name, a.action, a.cause
         FROM permission_audit_log a
-        LEFT JOIN users u ON u.id = a.actor_user_id
         WHERE (CAST(:teamId AS integer) IS NULL OR a.team_id = :teamId)
           AND (CAST(:keyId AS integer) IS NULL OR a.api_key_id = :keyId)
           AND (CAST(:modelId AS integer) IS NULL OR (a.target_type = 'model' AND a.target_id = :modelId))

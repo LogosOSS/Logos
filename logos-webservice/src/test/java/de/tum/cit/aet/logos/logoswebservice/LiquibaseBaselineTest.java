@@ -358,6 +358,58 @@ class LiquibaseBaselineTest {
     }
 
     @Test
+    void migration135_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
+        String database = "actor_name_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
+        try (var releaseConnection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var connection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var release = new Liquibase("liquibase/changelog/master.xml", resources,
+                    new JdbcConnection(releaseConnection));
+                var change = new Liquibase("liquibase/changelog/135_permission_audit_actor_name.xml",
+                    resources, new JdbcConnection(connection))) {
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            String hasColumn = """
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'permission_audit_log' AND column_name = 'actor_name'""";
+            // Creating the second Liquibase object leaves a transaction with a snapshot open on this connection. The
+            // release migration would wait for it for ever in its first CREATE INDEX CONCURRENTLY.
+            connection.rollback();
+            release.update(new Contexts(), new LabelExpression());
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            // Changes of a user with a name, of a user without one, of a user who is gone, and of the system.
+            isolated.execute("""
+                INSERT INTO users (id, username, prename, name, role) VALUES
+                    (7, 'alice', 'Alice', 'Example', 'app_admin'), (8, 'nameless', '', '', 'app_developer');
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_role, scope_type, scope_id, target_type, target_id, action, cause) VALUES
+                    (7, 'app_admin', 'team', 1, 'model', 1, 'grant', 'direct'),
+                    (8, 'app_developer', 'team', 1, 'model', 2, 'grant', 'direct'),
+                    (99, 'app_admin', 'team', 1, 'model', 3, 'grant', 'direct'),
+                    (NULL, 'system', 'team', 1, 'model', 4, 'revoke', 'cascade')""");
+            connection.commit();
+
+            change.update(new Contexts(), new LabelExpression());
+            // A change has the name that its user has when the changelog runs; no user, no name.
+            assertThat(isolated.queryForList(
+                "SELECT actor_name FROM permission_audit_log ORDER BY target_id", String.class))
+                .containsExactly("Alice Example", "nameless", null, null);
+
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            assertThat(isolated.queryForObject("SELECT count(*) FROM permission_audit_log", Integer.class))
+                .isEqualTo(4);
+            assertThat(isolated.queryForObject(
+                "SELECT pg_get_functiondef('logos_record_permission_change(text,text,jsonb,text)'::regprocedure)",
+                String.class)).doesNotContain("actor_name", "actor_label");
+        } finally {
+            jdbc.execute("DROP DATABASE " + database + " WITH (FORCE)");
+        }
+    }
+
+    @Test
     void migration052_recommendationTierColumnsRenamedToSlo() {
         // Postgres rejects combining RENAME COLUMN operations in one
         // ALTER TABLE, so 052 issues one rename per statement; on a fresh
