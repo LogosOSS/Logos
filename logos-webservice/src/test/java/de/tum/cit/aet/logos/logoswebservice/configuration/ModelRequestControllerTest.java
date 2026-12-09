@@ -1617,6 +1617,25 @@ class ModelRequestControllerTest {
             .singleElement().matches(n -> n.read());
     }
 
+    @Test
+    void deleteRequestDataRemovesVotesAndKeepsTheLicenseRecord() throws Exception {
+        int id = seedTeamModelWithLicense("acme/served", "mit", 2001);
+        jdbc.update("INSERT INTO requested_model_votes (requested_model_id, user_id) VALUES (?, 1001), (?, 1002)", id, id);
+        jdbc.update("INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at) "
+            + "VALUES (?, NULL, 1003, now())", id);
+
+        int removed = requestedModelService.deleteRequestData(id);
+
+        assertThat(removed).isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM requested_model_votes WHERE requested_model_id = ?", Integer.class, id)).isZero();
+        // The registry row, its license data and the acceptance survive.
+        assertThat(jdbc.queryForObject(
+            "SELECT license_id FROM requested_models WHERE id = ?", String.class, id)).isEqualTo("mit");
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM model_license_approvals WHERE requested_model_id = ?", Integer.class, id)).isEqualTo(1);
+    }
+
     private int seedModelWithLicense(String name, String licenseId) {
         jdbc.update("INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date) "
             + "VALUES (?, false, ?, ?, now())",

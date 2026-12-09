@@ -475,6 +475,21 @@ public class RequestedModelService {
     }
 
     /**
+     * Remove the request data of a requested model while keeping its license
+     * record. Once a model is served by Logos the request is obsolete, but the
+     * license text, use policy and the acceptance rows stay as the audit trail
+     * of the agreement, so only the votes go: the registry row — which carries
+     * the license data and is what the acceptances point at — is retained.
+     *
+     * @return the number of votes removed
+     */
+    @Transactional
+    public int deleteRequestData(Integer requestedModelId) {
+        RequestedModel model = requireModel(requestedModelId);
+        return voteRepository.deleteByRequestedModelId(model.getId());
+    }
+
+    /**
      * The Hugging Face precheck gate for a submission. The normalized name is
      * the repository id; {@code reachable} and a decisive {@code model-gated}
      * rejection let the vote through — a gated repository can be pulled once
