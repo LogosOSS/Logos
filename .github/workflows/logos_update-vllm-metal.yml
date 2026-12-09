@@ -9,7 +9,10 @@ name: Logos - Update vllm-metal
 # applies to upstream's installer — if upstream reworded one of those lines, a
 # bumped pin would produce a half-patched installer, which is precisely what
 # the fail-loud patching exists to prevent. That case needs a human, so the
-# workflow fails instead of opening a PR.
+# workflow fails instead of opening a PR. A failing run also opens a tracking
+# issue, which a healthy run closes: a scheduled failure notifies nobody by
+# default, and this workflow's loudest failure mode needs a human precisely
+# because it cannot open a PR itself.
 
 on:
   workflow_dispatch:
@@ -30,6 +33,7 @@ concurrency:
 
 permissions:
   contents: write
+  issues: write
   pull-requests: write
 
 jobs:
@@ -240,18 +244,42 @@ jobs:
             *) VLLM_TAG="v$VERSION" ;;
           esac
           VLLM_VERSION="${VLLM_TAG#v}"
-          # vllm-metal can tag a release before the vLLM core release it
-          # builds on is published; retry on the next scheduled run then.
-          if ! gh api "repos/vllm-project/vllm/releases/tags/${VLLM_TAG}" --silent 2>/dev/null; then
+          # Resolve the vLLM release by tag OR name — the two are not always
+          # equal: vLLM published v0.33.0 on git tag v0.33.0rc3, and an
+          # exact-tag-only lookup read that as "not released yet" and skipped
+          # the update for weeks while the pin rotted. The wheel pattern below
+          # still keys off VLLM_VERSION from the commit file (the rc release's
+          # wheel is named vllm-0.33.0+cpu-...); only the download tag differs.
+          VLLM_DOWNLOAD_TAG="$VLLM_TAG"
+          if ! gh api "repos/vllm-project/vllm/releases/tags/${VLLM_DOWNLOAD_TAG}" --silent 2>/dev/null; then
+            # A failing lookup fails the step; an empty result means no release
+            # with this name exists among the recent ones — handled below.
+            VLLM_DOWNLOAD_TAG=$(gh api "repos/vllm-project/vllm/releases?per_page=100" \
+              | jq -r --arg t "$VLLM_TAG" \
+                  '[.[] | select(.name == $t) | .tag_name][0] // empty')
+          fi
+          if [ -z "$VLLM_DOWNLOAD_TAG" ]; then
+            # vllm-metal can tag a release before the vLLM core release it
+            # builds on is published; retry on the next scheduled run then.
+            # But only for a while: a metal release that has waited two weeks
+            # for a vLLM release that never appears is not a timing gap, and
+            # skipping silently is how a stuck update hides. Fail loudly —
+            # the tracking-issue step turns that into a visible issue.
+            PUBLISHED_AT=$(gh api "repos/${UPSTREAM}/releases/tags/${TAG}" --jq .published_at)
+            AGE_DAYS=$(( ($(date -u +%s) - $(date -u -d "$PUBLISHED_AT" +%s)) / 86400 ))
+            if [ "$AGE_DAYS" -gt 14 ]; then
+              echo "::error::vLLM ${VLLM_TAG} is still not released (by tag or name) ${AGE_DAYS} days after vllm-metal ${TAG} shipped — check the release lookup or the commit file."
+              exit 1
+            fi
             echo "::notice::vLLM ${VLLM_TAG} is not released yet; skipping the vllm-metal ${TAG} update."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          CORE_WHEEL=$(pick_release_wheel "vllm-project/vllm" "$VLLM_TAG" \
+          CORE_WHEEL=$(pick_release_wheel "vllm-project/vllm" "$VLLM_DOWNLOAD_TAG" \
             "^vllm-${VLLM_VERSION//./\\.}\\+cpu-.+-macosx_[0-9]+_[0-9]+_arm64\\.whl$" \
             "vLLM core")
           # GitHub release asset URLs encode '+' as %2B.
-          CORE_URL="https://github.com/vllm-project/vllm/releases/download/${VLLM_TAG}/${CORE_WHEEL/+/%2B}"
+          CORE_URL="https://github.com/vllm-project/vllm/releases/download/${VLLM_DOWNLOAD_TAG}/${CORE_WHEEL/+/%2B}"
           curl --proto =https -fsSL "$CORE_URL" -o "$work/$CORE_WHEEL"
 
           {
@@ -267,6 +295,7 @@ jobs:
           echo "installer_path=$work/install.sh" >> "$GITHUB_OUTPUT"
 
       - name: Verify the patch patterns still match
+        id: verify
         if: steps.check.outputs.needed == 'true' && steps.artifacts.outputs.ready != 'false'
         env:
           INSTALLER_PATH: ${{ steps.artifacts.outputs.installer_path }}
@@ -305,6 +334,9 @@ jobs:
               )
           print("\nAll four patch patterns match exactly once.")
           PY
+          # Only reached when every pattern matched — the healthy-run step at
+          # the end uses this to close the failure tracking issue.
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
       - name: Update the pins
         if: steps.check.outputs.needed == 'true' && steps.artifacts.outputs.ready != 'false'
@@ -447,4 +479,74 @@ jobs:
                 echo "Closing superseded update PR #$pr"
                 gh pr close "$pr" --delete-branch \
                   --comment "Superseded by $NEW_PR_URL — a newer vllm-metal release is available."
+              done
+
+      - name: Report the failure as a tracking issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # One open tracking issue per failure streak: a failing scheduled
+          # run notifies nobody by default, and this workflow's loudest
+          # failure mode needs a human precisely because it cannot open a PR
+          # itself. The healthy-run step below closes the issue; a later
+          # failure finds it still open and does not duplicate it.
+          marker='<!-- logos-vllm-metal-workflow-failure -->'
+          EXISTING=$(gh issue list --state open --limit 200 --json number,body \
+            | jq -r --arg marker "$marker" \
+                '[.[] | select((.body // "") | contains($marker))] | .[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            echo "Tracking issue #$EXISTING already covers this failure."
+            exit 0
+          fi
+          BODY_FILE="$(mktemp)"
+          {
+            printf '%s\n\n' "$marker"
+            printf 'The Logos - Update vllm-metal workflow cannot open an update PR by itself right now.\n\n'
+            printf 'Failing run: %s (event: %s)\n\n' "$RUN_URL" "$EVENT_NAME"
+            cat <<'GUIDE'
+          Two failure classes, both deliberate:
+
+          - **"Verify the patch patterns still match" failed:** upstream reworded
+            or removed a line `logos-workernode/scripts/install-macos.sh`
+            rewrites. Bump the pin by hand: download the four artifacts at the
+            target tag, recompute the SHA256s, and update the pins and the
+            patch patterns together (MACOS.md, "Version pinning", has the
+            steps).
+          - **"Fetch and checksum the pinned artifacts" failed:** the target
+            release's assets or layout changed (wheel tags, missing
+            `.github/vllm-release-tag.commit`, a vLLM release that never
+            appears). Check the release page and fix the workflow step.
+
+          A healthy run closes this issue automatically.
+          GUIDE
+          } > "$BODY_FILE"
+          gh issue create \
+            --title "The vllm-metal update workflow keeps failing — manual bump needed" \
+            --label "Devops" --label "Workernode" \
+            --body-file "$BODY_FILE"
+          rm -f "$BODY_FILE"
+
+      - name: Close the tracking issue when a run is healthy again
+        if: success() && (steps.verify.outputs.verified == 'true' || steps.check.outputs.needed == 'false')
+        env:
+          GH_TOKEN: ${{ secrets.LOGOS_VLLM_UPDATE_PAT || github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Only a run that proved the workflow healthy closes the issue: the
+          # pattern check ran and passed, or no update was needed at all. A
+          # run that merely skipped (the vLLM core release is not out yet)
+          # proves nothing — the issue must survive until the workflow
+          # demonstrably gets past the step that failed.
+          marker='<!-- logos-vllm-metal-workflow-failure -->'
+          gh issue list --state open --limit 200 --json number,body \
+            | jq -r --arg marker "$marker" \
+                '.[] | select((.body // "") | contains($marker)) | .number' \
+            | while read -r issue; do
+                echo "Closing tracking issue #$issue — a run is healthy again."
+                gh issue close "$issue" --comment "Resolved by a healthy run: $RUN_URL. A future failure opens a new tracking issue."
               done
