@@ -1,10 +1,18 @@
 """The core target: replace the services of the Logos compose project on a core host.
 
-A core deployment pulls the images of every service for the tag, lets Compose replace the services whose image or
-configuration changed, and checks that all services run and that Logos answers. There is no drain: the core has no node
-to cordon. There is no rollback either. The new webservice changes the database structure when it starts, so the
-previous version may not work with the data any more, and a rollback would hide that. A failed core deployment ends as
-``failed`` and a person decides: fix forward, or restore a backup.
+A core deployment pulls the images of every service for the tag, checks that the host has the source of every bind
+mount the new compose file needs, lets Compose replace the services whose image or configuration changed, and checks
+that all services run and that Logos answers. There is no drain: the core has no node to cordon.
+
+Before it changes anything, the deployment keeps the images that run under a local tag (``ROLLBACK_TAG``). If Compose
+fails to replace the services or the check fails, the deployment starts those images again with the compose file that
+ran before them and checks them the same way. It ends as ``rolled_back``, or as a failed rollback when the previous
+version does not come up either. The core is then never left without a running Logos by a release that does not start.
+
+A rollback is not a restore: the new webservice may already have changed the database structure when it started. Its
+migrations add to the structure, so the previous version usually runs on it, and its own check decides. A deployment
+that cannot roll back, because the images could not be kept or the compose file that ran before is unknown, ends as
+``failed`` as before, and a person decides: fix forward, or restore a backup.
 
 The manager that runs this sits outside the compose project it replaces. Otherwise the ``up`` would restart the manager
 in the middle of its own deployment.
@@ -15,9 +23,11 @@ from __future__ import annotations
 import logging
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from logos_node_manager.docker_ops import ProjectContainer, ProjectDocker
+from logos_node_manager.errors import DockerError
 from logos_node_manager.state import Deployment, FailureKind, Outcome, Phase
 
 if TYPE_CHECKING:
@@ -28,7 +38,7 @@ logger = logging.getLogger(__name__)
 # The saved log of failed services is limited, so the record stays small.
 MAX_LOG_CHARS = 6000
 NO_ROLLBACK = (
-    "The core has no automatic rollback: some services may run the new version and some the old one. "
+    "The core could not roll back automatically: some services may run the new version and some the old one. "
     "Fix the cause and deploy again, or restore a backup."
 )
 _HEALTH_PROBE_TIMEOUT_S = 10.0
@@ -44,7 +54,7 @@ def probe_url(url: str) -> bool:
 
 
 class CoreTarget:
-    can_roll_back = False
+    can_roll_back = True
     no_rollback = NO_ROLLBACK
 
     def __init__(
@@ -65,15 +75,52 @@ class CoreTarget:
     # ------------------------------------------------------------------ Steps
 
     def begin(self, deployment: Deployment) -> None:
-        """Note which containers run now, so that the check can tell the new ones from the old ones."""
+        """Note which containers run now and keep their images for a rollback. Nothing that runs changes.
+
+        The check tells the new containers from the old ones by these ids. This step runs again after a restart only
+        while the record is still queued, so the images it keeps are always the ones that ran before the deployment.
+        """
         containers = self.docker.project_containers()
         deployment.previous_container_ids = [container.info.id for container in containers]
         running = sum(1 for container in containers if container.info.running)
+        deployment.rollback_images_kept = False
+        if containers and self.can_roll_back:
+            try:
+                deployment.previous_tag = self.docker.keep_for_rollback(containers) or ""
+                deployment.rollback_images_kept = True
+            except DockerError as exc:
+                self.d.event(deployment, f"no rollback is possible for this deployment: {exc}")
+        self._settle_previous_compose(deployment)
         self.d.advance(
             deployment,
             Phase.PULLING,
             f"{running} of {len(containers)} container(s) run now; deploying tag {deployment.tag}",
         )
+
+    def _settle_previous_compose(self, deployment: Deployment) -> None:
+        """Find the compose file that ran before, unless the deployment already knows it.
+
+        The file the manager noted after the last good deployment comes first. A manager that did not note one yet
+        takes the file of the last good deployment on record. With compose files from the tag switched off, the host
+        file ran. When it stays unknown which file ran, the deployment cannot roll back.
+        """
+        compose = self.d.compose
+        if not deployment.rollback_images_kept or compose is None or not compose.enabled():
+            return
+        if deployment.previous_compose_file:
+            return
+        for record in reversed(self.d.store.all()):
+            if record.id == deployment.id or record.outcome not in (Outcome.SUCCEEDED, Outcome.UNCHANGED):
+                continue
+            if not record.compose_file:
+                # That deployment ran with the compose file of the host.
+                return
+            if Path(record.compose_file).is_file():
+                deployment.previous_compose_file = record.compose_file
+                return
+            break
+        deployment.rollback_images_kept = False
+        self.d.event(deployment, "no rollback is possible for this deployment: the compose file that ran is unknown")
 
     def pull(self, deployment: Deployment) -> None:
         result = self.docker.pull_project(deployment.tag)
@@ -83,6 +130,26 @@ class CoreTarget:
                 Outcome.FAILED,
                 FailureKind.PULL_FAILED,
                 f"docker compose pull failed: {result.tail()}. The running services were not touched.",
+            )
+            return
+        try:
+            missing = self.docker.missing_bind_sources(deployment.tag)
+        except DockerError as exc:
+            self.d.finish(
+                deployment,
+                Outcome.FAILED,
+                FailureKind.PULL_FAILED,
+                f"the bind mounts of tag {deployment.tag} could not be checked: {exc}. "
+                "The running services were not touched.",
+            )
+            return
+        if missing:
+            self.d.finish(
+                deployment,
+                Outcome.FAILED,
+                FailureKind.PULL_FAILED,
+                f"tag {deployment.tag} mounts paths that do not exist on this host: {', '.join(missing)}. "
+                "Create them and deploy again. The running services were not touched.",
             )
             return
         self.d.advance(deployment, Phase.DRAINING, f"pulled the images for tag {deployment.tag}")
@@ -111,6 +178,16 @@ class CoreTarget:
 
     def verify(self, deployment: Deployment) -> None:
         """Wait until every service runs, Logos answers, and all of it holds for the stability window."""
+        problem = self._wait_until_ready(deployment)
+        if problem:
+            self._fail(deployment, problem)
+        elif self._replaced_nothing(deployment):
+            self.d.finish(deployment, Outcome.UNCHANGED, message="every service already runs this version")
+        else:
+            self.d.finish(deployment, Outcome.SUCCEEDED, message=f"now running tag {deployment.tag}")
+
+    def _wait_until_ready(self, deployment: Deployment) -> str | None:
+        """Wait until the project is ready for the stability window. Returns what is wrong, or None when it is ready."""
         d = self.d
         settings = d.settings
         deadline = d.clock() + settings.core_verify_timeout_s
@@ -119,22 +196,16 @@ class CoreTarget:
             d.check_stop()
             problem, waiting = self._check(deployment)
             if problem:
-                self._fail(deployment, problem)
-                return
+                return problem
             if waiting is None:
                 now = d.clock()
                 ready_since = now if ready_since is None else ready_since
                 if now - ready_since >= settings.stability_window_s:
-                    if self._replaced_nothing(deployment):
-                        d.finish(deployment, Outcome.UNCHANGED, message="every service already runs this version")
-                    else:
-                        d.finish(deployment, Outcome.SUCCEEDED, message=f"now running tag {deployment.tag}")
-                    return
+                    return None
             else:
                 ready_since = None
                 if d.clock() >= deadline:
-                    self._fail(deployment, f"not ready after {int(settings.core_verify_timeout_s)} s: {waiting}")
-                    return
+                    return f"not ready after {int(settings.core_verify_timeout_s)} s: {waiting}"
                 d.progress(deployment, f"waiting: {waiting}")
             d.pause()
 
@@ -151,7 +222,8 @@ class CoreTarget:
 
         Containers that are new since the start of the deployment must not have restarted: the restart policy brings a
         crashing service back, so a count above zero means it crashed while it started. A container that was there
-        before keeps whatever count it had.
+        before keeps whatever count it had. A new container that reports ``unhealthy`` failed its own start. One that
+        was there before may only be slow for a moment: it is waited for, and fails the deployment at the time limit.
         """
         settings = self.d.settings
         before = set(deployment.previous_container_ids)
@@ -170,7 +242,7 @@ class CoreTarget:
                 problem = problem or f"{name} exited with code {info.exit_code}"
             elif fresh and (info.restarting or info.restart_count > 0):
                 problem = problem or f"{name} restarted {info.restart_count} time(s)"
-            elif info.health == "unhealthy":
+            elif fresh and info.health == "unhealthy":
                 problem = problem or f"the health check reports {name} as unhealthy"
             else:
                 continue
@@ -195,19 +267,47 @@ class CoreTarget:
         return None, "; ".join(waiting) if waiting else None
 
     def fail_over(self, deployment: Deployment, kind: FailureKind, reason: str) -> None:
-        """There is no previous version to restore: the deployment ends as failed."""
+        """Start the version that ran before, or end as failed when the deployment cannot roll back."""
         deployment.failure = kind
         deployment.message = reason
-        self.d.finish(deployment, Outcome.FAILED, kind, f"{reason}. {self.no_rollback}")
+        if not deployment.rollback_images_kept:
+            self.d.finish(deployment, Outcome.FAILED, kind, f"{reason}. {self.no_rollback}")
+            return
+        self.d.advance(deployment, Phase.ROLLING_BACK, f"{reason}; starting the version that ran before")
 
     def roll_back(self, deployment: Deployment) -> None:
-        """A core record never reaches the rollback phase. A record from elsewhere that does ends as failed."""
-        self.d.finish(
-            deployment,
-            Outcome.FAILED,
-            FailureKind.ROLLBACK_FAILED,
-            f"{deployment.message.rstrip('.')}. {self.no_rollback}" if deployment.message else self.no_rollback,
-        )
+        """Start the kept images with the compose file that ran before them, and check them like a new version.
+
+        Safe to repeat: Compose replaces only what differs from the previous version.
+        """
+        d = self.d
+        reason = deployment.message.rstrip(".") if deployment.message else "the deployment failed"
+        if not deployment.rollback_images_kept:
+            d.finish(deployment, Outcome.FAILED, FailureKind.ROLLBACK_FAILED, f"{reason}. {self.no_rollback}")
+            return
+        previous = Path(deployment.previous_compose_file) if deployment.previous_compose_file else None
+        if previous is not None and not previous.is_file():
+            d.finish(
+                deployment,
+                Outcome.FAILED,
+                FailureKind.ROLLBACK_FAILED,
+                f"{reason}. The compose file that ran before is gone: {previous}. {self.no_rollback}",
+            )
+            return
+        self.docker.use_compose(previous)
+        result = self.docker.up_project(self.docker.rollback_tag(deployment.previous_tag), self.docker.replicas())
+        problem = f"docker compose up failed: {result.tail()}" if not result.ok else self._wait_until_ready(deployment)
+        if problem:
+            deployment.failure_logs = deployment.failure_logs or self.capture_logs()
+            d.finish(
+                deployment,
+                Outcome.FAILED,
+                FailureKind.ROLLBACK_FAILED,
+                f"{reason}. The rollback failed too: {problem}. {self.no_rollback}",
+            )
+            return
+        version = f"tag {deployment.previous_tag}" if deployment.previous_tag else "the version that ran before"
+        d.finish(deployment, Outcome.ROLLED_BACK, deployment.failure, f"{reason}. Rolled back to {version}.")
 
     def before_finish(self, deployment: Deployment) -> None:
         """The core holds nothing that has to be given back."""

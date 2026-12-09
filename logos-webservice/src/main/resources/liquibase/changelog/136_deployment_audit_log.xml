@@ -14,7 +14,7 @@
          read of that column compares it with the id of a deployer that exists.
 
          The constraints are found by what they connect, not by name. -->
-    <changeSet id="134-deployment-history-keeps-its-rows" author="logos">
+    <changeSet id="136-deployment-history-keeps-its-rows" author="logos">
         <sql splitStatements="false"><![CDATA[
             DO $$
             DECLARE

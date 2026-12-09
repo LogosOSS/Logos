@@ -302,15 +302,14 @@ swap that failed while the old container kept running, and a core that was
 already current but failed its health check, are listed.
 
 Only the Deployments page and its API create a plan. A deployment that the
-GitHub workflows or the command `node-manager deploy` start leaves no plan and
-no entry in the log.
+command `node-manager deploy` starts leaves no plan and no entry in the log.
 
 The plans and their steps keep their rows when a configuration import replaces
-the data. Changelog 134 drops the foreign keys from `deployment_plans` to `users`
+the data. Changelog 136 drops the foreign keys from `deployment_plans` to `users`
 and from `deployment_steps` to `deployers`, because `TRUNCATE ... CASCADE` empties
 every table that references a truncated table, even through a nullable column. A
 deployer that the import removes leaves its steps with an ID that matches no row.
-The import still removes the deployer rows themselves, as it did before changelog 134.
+The import still removes the deployer rows themselves, as it did before changelog 136.
 The import also sets `initiator_user_id` to `NULL` in every plan: the export brings
 the users with their IDs, so after the import an ID can belong to another person.
 `initiator` keeps the name, so the log still names the admin, without an ID.

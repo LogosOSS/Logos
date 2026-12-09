@@ -10,7 +10,7 @@
         [class.status-dot--warn]="showRecoveryWarning" aria-hidden="true"></span>
       <span>
         @if (state(); as status) {
-          Nightly {{ status.enabled ? 'enabled' : 'disabled' }}
+          <span class="nightly__status-label">Auto benchmarks {{ status.enabled ? 'enabled' : 'disabled' }}</span>
           @if (showRecoveryWarning) { · Recovery pending }
         } @else {
           {{ error() ? 'Status unavailable' : 'Loading…' }}
@@ -37,7 +37,7 @@
         <div class="nightly__actions">
           @if (state()?.enabled) {
             <button type="button" (click)="requestDisable()" [disabled]="saving()" aria-haspopup="dialog">
-              Disable nightly runs
+              Disable automatic benchmarks
             </button>
           } @else {
             <button type="button" class="nightly__toggle" (click)="toggleNightly()" [disabled]="saving() || !!enableBlocker"
@@ -48,7 +48,7 @@
         </div>
       }
     </div>
-    @if (showRecoveryWarning) { <p role="alert">Worker recovery is pending. Nightly benchmarks are paused.</p> }
+    @if (showRecoveryWarning) { <p role="alert">Worker recovery is pending. Automatic benchmarks are paused.</p> }
     @if (enableBlocker; as reason) { <p class="nightly__summary" id="nightly-blocker-{{ pairId }}" role="status">{{ reason }}</p> }
     @if (error() && !confirming()) { <p role="alert">{{ error() }}</p> }
     @if (state(); as status) {
@@ -58,7 +58,7 @@
       <div class="nightly__workload">
         @if (automaticSource) {
           <strong>Request workload</strong>
-          <p class="nightly__summary">Latest {{ status.workload_policy?.request_count }} successful FULL requests from {{ status.workload_policy?.username }} each night.</p>
+          <p class="nightly__summary">Each scheduled session uses the latest {{ status.workload_policy?.request_count }} successful FULL requests from {{ status.workload_policy?.username }}.</p>
           @if (status.workload_policy?.error; as failure) { <p role="alert">{{ failure }}</p> }
         } @else {
           <strong>Request workload</strong>

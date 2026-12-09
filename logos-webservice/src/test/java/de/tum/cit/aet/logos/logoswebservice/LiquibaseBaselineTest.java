@@ -358,7 +358,7 @@ class LiquibaseBaselineTest {
     }
 
     @Test
-    void migration135_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
+    void migration137_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
         String database = "actor_name_" + UUID.randomUUID().toString().replace("-", "");
         jdbc.execute("CREATE DATABASE " + database);
         String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
@@ -367,7 +367,7 @@ class LiquibaseBaselineTest {
                 var resources = new ClassLoaderResourceAccessor();
                 var release = new Liquibase("liquibase/changelog/master.xml", resources,
                     new JdbcConnection(releaseConnection));
-                var change = new Liquibase("liquibase/changelog/135_permission_audit_actor_name.xml",
+                var change = new Liquibase("liquibase/changelog/137_permission_audit_actor_name.xml",
                     resources, new JdbcConnection(connection))) {
             var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
             String hasColumn = """

@@ -536,7 +536,7 @@
           @for (pair of benchmarkPairs(); track pair.model_provider_id) {
             @if (latestBenchmarkRun(pair.model_provider_id); as run) {
               @if ((isBenchmarkActive(run) || run.status === 'failed') &&
-                (performanceView() !== 'results' || pair.provider_type !== 'logosnode' ||
+                (performanceView() !== 'results' || (pair.provider_type !== 'logosnode' && !overviewWorkerMissing()) ||
                  (overviewPair()?.model_provider_id === pair.model_provider_id && !isBenchmarkWindowStop(run)))) {
                 <section class="benchmark-current-run" [attr.aria-label]="'Benchmark status on ' + pair.provider_name">
                   <div class="benchmark-current-run__content">
@@ -585,14 +585,14 @@
                   <app-nightly-benchmarks [pairId]="pair.model_provider_id" [providerName]="pair.provider_name"
                     [availability]="benchmarkAvailability().get(pair.model_provider_id)"
                     [selected]="overviewPair()?.model_provider_id === pair.model_provider_id"
-                    (selectionChange)="selectedOverviewPairId.set(pair.model_provider_id)" />
+                    (selectionChange)="selectOverviewWorker(pair.provider_id)" />
                 }
               </div>
               @if (selectedNightlyWorker(); as worker) {
                 @for (pairId of [worker.pairId]; track pairId) {
                   @let session = worker.state()?.optimizer?.nightly_session;
                   @if (session && session.rounds > 0) {
-                    <p class="nightly-outcome"><strong>Nightly · {{ session.date }}</strong> · {{ session.rounds }}
+                    <p class="nightly-outcome"><strong>Benchmark session · {{ session.date }}</strong> · {{ session.rounds }}
                       {{ session.rounds === 1 ? 'round' : 'rounds' }} · {{ session.successful_configurations }}
                       successful {{ session.successful_configurations === 1 ? 'measurement' : 'measurements' }}
                       @if (session.production_adoption; as adoption) { · Adopted #{{ adoption.benchmark_id }} }
@@ -615,16 +615,31 @@
             </section>
           }
           <section id="performance-deployment" class="deployment-overview" aria-label="Currently deployed">
-            <h3><i class="pi pi-server" aria-hidden="true"></i> Currently deployed</h3>
+            <header class="deployment-overview__header">
+              <h3><i class="pi pi-server" aria-hidden="true"></i> Currently deployed</h3>
+              @if (overviewPair()?.provider_id ?? overviewProviderId(); as providerId) {
+                <a class="btn-secondary" [routerLink]="['/providers', providerId, 'models']"
+                  [queryParams]="{ model: overviewPair()?.model_name ?? model.name, edit: true }">
+                  <i class="pi pi-pencil" aria-hidden="true"></i> Edit model settings
+                </a>
+              }
+            </header>
             @for (pair of deployedPairs(); track pair.model_provider_id) {
               @if (overviewPair()?.model_provider_id === pair.model_provider_id) {
                 <app-deployed-configuration [pairId]="pair.model_provider_id" [providerName]="pair.provider_name" [runs]="overviewTimelineRuns()" [visible]="performanceView() === 'results'" />
               }
-            } @empty { <p>No local worker configurations are available for this model.</p> }
+            }
+            @if (overviewWorkerMissing()) {
+              <p>Performance tracking is unavailable for this model on the selected worker.</p>
+            } @else if (!deployedPairs().length) {
+              <p>No local worker configurations are available for this model.</p>
+            }
           </section>
+          @if (!overviewWorkerMissing()) {
             <app-benchmark-results id="performance-timeline" [runs]="overviewTimelineRuns()" [workerName]="overviewPair()?.provider_name ?? null"
               [deployedBenchmarkIds]="deployedBenchmarkIds()" [lastAdoptionId]="deployedConfiguration()?.adoption()?.benchmark_id ?? null"
               [showHistory]="false" />
+          }
           </div>
           }
 
@@ -642,7 +657,7 @@
               message="Failed to load model performance."
             />
 
-          } @else if (performance().length === 0) {
+          } @else if (!overviewWorkerMissing() && performance().length === 0) {
 
             <div class="empty-state">
               <h2>No benchmark results available</h2>
@@ -651,10 +666,10 @@
             </div>
 
           }
-          @if (performance().length || linkedBenchmarkId() !== null) {
+          @if ((!overviewWorkerMissing() && performance().length) || linkedBenchmarkId() !== null) {
             <app-benchmark-results [runs]="performance()" [selectedRunId]="linkedBenchmarkId()" [lastAdoptionId]="linkedRunAdoptionId()" [showProgress]="false"
               [loading]="performanceLoading()" [loadError]="performanceError()"
-              [showHistory]="!performanceLoading() && !performanceError() && performance().length > 0"
+              [showHistory]="!overviewWorkerMissing() && !performanceLoading() && !performanceError() && performance().length > 0"
               (closeSelectedRun)="closeLinkedBenchmark()" />
           }
 
@@ -966,13 +981,13 @@
                 <div><dt>p50 / p95 / p100</dt><dd>Median, 95th percentile and slowest observation.</dd></div>
                 <div><dt>Reference</dt><dd>The saved run used to calculate the displayed change.</dd></div>
               </dl></section>
-              <section><h4>Parameters used in nightly testing</h4><dl class="glossary-grid">
+              <section><h4>Parameters used in automatic benchmarks</h4><dl class="glossary-grid">
                 <div><dt>Sequence limit</dt><dd>Concurrent sequences (<code>max_num_seqs</code>).</dd></div>
                 <div><dt>Batch token limit</dt><dd>Tokens processed per batch (<code>max_num_batched_tokens</code>).</dd></div>
                 <div><dt>Concurrency</dt><dd>Requests sent in parallel by the benchmark client.</dd></div>
                 <div><dt>TP / PP</dt><dd>Tensor and pipeline parallelism across GPUs.</dd></div>
                 <div><dt>Output limit</dt><dd>Maximum generated tokens. Request replay preserves each source request's limit.</dd></div>
-                <div><dt>Frozen workload</dt><dd>Identical saved inputs for the baseline and every variant in that night.</dd></div>
+                <div><dt>Frozen workload</dt><dd>Identical saved inputs for the baseline and every variant in the same round.</dd></div>
               </dl></section>
             </div>
             <details class="glossary-advanced"><summary>Runtime terms and other serving parameters</summary><dl class="glossary-grid">

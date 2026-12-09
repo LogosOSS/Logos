@@ -1791,3 +1791,181 @@ async def test_default_dataset_resumes_submitted_parameters_after_a_fresh_baseli
     scheduler.submit = submit
     assert await scheduler.run_schedule(31, MagicMock())
     assert measured == [{}, first if config_changed else second]
+
+
+@pytest.mark.parametrize(
+    "repeat_state", ["passing", "quality regression", "different serving", "worker moved", "midpoint only"]
+)
+async def test_frozen_near_miss_rechecks_two_arms_without_promotion(scheduler, monkeypatch, repeat_state):
+    from itertools import count
+
+    from logos.benchmarks.nightly import P95_RECHECK_RESULT
+
+    target, snapshot, lane = scheduler.target_lane(31)
+    target["model_id"] = 1
+    snapshot["session_id"] = "synthetic-session"
+    lane["occupied_gpu_devices"] = "0"
+    original = copy.deepcopy(lane["lane_config"]["vllm_config"])
+    workload = {"id": "a" * 64, "name": "Frozen", "request_count": 1, "provenance": "synthetic"}
+    scheduler.target_lane = lambda _: (target, snapshot, lane)
+    monkeypatch.setattr(module.workloads, "load", lambda *_: workload)
+    monkeypatch.setattr(module.store, "status", lambda _: {"enabled": True, "workload_id": workload["id"]})
+    monkeypatch.setattr(module, "TRIALS_PER_ROUND", 2 if repeat_state == "midpoint only" else 3)
+    monkeypatch.setattr(module, "monotonic", count(0, 10).__next__)
+    scheduler._remaining_seconds = lambda: 600
+    scheduler._next_trial = AsyncMock(return_value=({"max_num_seqs": 20}, "rule"))
+    evidence = []
+    monkeypatch.setattr(module.store, "save_p95_recheck", lambda _, row: evidence.append(copy.deepcopy(row)))
+    stored = module.store.round_measurements
+
+    def runs(pair, ids):
+        recorded = stored(pair, ids)
+        for run in recorded:
+            run["configuration"]["serving"] = original if run["id"] == 1 else {**original, "max_num_seqs": 20}
+            run["metrics"]["request_latency_ms"]["successful"]["percentiles"].update(
+                p50=500 if run["id"] == 1 else 450, p95=1000 if run["id"] == 1 else 1040
+            )
+        return recorded
+
+    monkeypatch.setattr(module.store, "round_measurements", runs)
+    calls = []
+
+    async def restore(recovery):
+        lane["lane_config"]["vllm_config"] = dict(original)
+
+    scheduler._restore_lane = AsyncMock(side_effect=restore)
+
+    async def submit(pair, settings):
+        assert settings.workload_id == workload["id"]
+        kind = module.NIGHTLY_JOB_KIND.get()
+        calls.append((kind, settings.serving_overrides.model_dump(exclude_none=True)))
+        job = len(calls)
+        lane["lane_config"]["vllm_config"] = module.apply_serving_overrides(original, settings.serving_overrides)
+        capture = P95_RECHECK_RESULT.get()
+
+        async def execute():
+            if capture is None:
+                return job
+            source = 1 if kind == "p95_recheck_baseline" else 2
+            capture.update(runs(pair, [source])[0])
+            capture["metrics"]["request_latency_ms"]["successful"]["percentiles"].update(
+                p50=520 if source == 1 else 440, p95=1020 if source == 1 else 1010
+            )
+            if repeat_state == "quality regression" and source == 2:
+                capture["metrics"]["replay_samples"][0]["finish_reason"] = "length"
+            if repeat_state == "different serving" and source == 1:
+                capture["configuration"]["serving"] = {**original, "kv_cache_dtype": "fp8"}
+            if repeat_state == "worker moved" and source == 1:
+                lane["occupied_gpu_devices"] = "1"
+            return None
+
+        return job, asyncio.create_task(execute())
+
+    scheduler.submit = submit
+    assert await scheduler.run_schedule(31, MagicMock())
+    _, state, report, _ = scheduler.saved[-1]
+    normal = [r for r in report if "benchmark_id" in r]
+    if repeat_state == "midpoint only":
+        assert state == "completed" and not evidence
+        assert calls == [("baseline", {}), ("trial", {"max_num_seqs": 20}), ("trial", {"max_num_seqs": 18})]
+        assert [r["selection_source"] for r in normal] == ["baseline", "rule", "refinement"]
+        assert normal[2]["baseline_id"] == 1
+        scheduler._next_trial.assert_awaited_once()
+        return
+    assert [r["benchmark_id"] for r in normal] == [1, 2]
+    assert not any(r["status"] == "adopted" for r in report)
+    assert [call.args[0] for call in module.store.record_comparison.call_args_list] == [1, 2]
+    assert [(kind, params) for kind, params in calls[:3]] == [
+        ("baseline", {}),
+        ("trial", {"max_num_seqs": 20}),
+        ("p95_recheck_baseline", {}),
+    ]
+    assert scheduler._restore_lane.await_count == 1
+    assert (evidence[-1]["baseline_id"], evidence[-1]["candidate_id"]) == (1, 2)
+    if repeat_state in ("different serving", "worker moved"):
+        assert len(calls) == 3 and evidence[-1]["status"] == "partial" and evidence[-1]["repeat_passed"] is None
+        assert state == ("interrupted_recovered" if repeat_state == "worker moved" else "completed")
+        assert "repeat_candidate" not in evidence[-1]
+        return
+    assert calls[3:] == [("p95_recheck_candidate", {"max_num_seqs": 20})]
+    assert evidence[-1]["status"] == "completed" and evidence[-1]["repeat_passed"] == (repeat_state == "passing")
+    assert evidence[-1]["repeat_baseline"] == {"job_id": 3, "median_latency_ms": 520, "p95_latency_ms": 1020}
+    assert evidence[-1]["repeat_candidate"] == {"job_id": 4, "median_latency_ms": 440, "p95_latency_ms": 1010}
+    assert evidence[-1]["baseline_median_spread_ms"] == 20
+    assert evidence[-1]["baseline_median_spread_percent"] == 4
+    assert evidence[-1]["baseline_p95_spread_ms"] == 20
+    assert evidence[-1]["baseline_p95_spread_percent"] == 2
+    assert evidence[-1]["repeat_issues"] == (
+        [] if repeat_state == "passing" else ["1 answers have a different or incomplete finish reason"]
+    )
+
+
+def test_p95_recheck_reserves_restoration_time_two_trial_credits_and_one_pair_per_window():
+    eligible = module.p95_recheck.can_repeat
+    same_round = {"worker_session": "held", "recheck_devices": "0"}
+    assert eligible(same_round, {"trial_jobs": [4]}, 3, 301, 100)
+    assert not eligible(same_round, {"trial_jobs": [4]}, 3, 300, 100)
+    assert not eligible(same_round, {"trial_jobs": [4, 5]}, 3, 301, 100)
+    assert not eligible(same_round, {"p95_recheck_for": 42}, 3, 301, 100)
+    assert not eligible({"worker_session": "held"}, {}, 3, 301, 100)
+    assert eligible({"baseline_key": "existing"}, {}, 3, 301, 100)
+
+
+async def test_p95_evidence_write_failure_cancels_the_dispatched_task_and_terminalizes_its_job(monkeypatch, scheduler):
+    async def execute():
+        pytest.fail("A failed evidence write must cancel the child before first dispatch")
+
+    task = asyncio.create_task(execute())
+    scheduler.submit = AsyncMock(return_value=(75, task))
+    monkeypatch.setattr(module.store, "save_p95_recheck", MagicMock(side_effect=RuntimeError("write interrupted")))
+    db = MagicMock()
+    monkeypatch.setattr(module.p95_recheck, "DBManager", lambda: nullcontext(db))
+    with pytest.raises(RuntimeError, match="write interrupted"):
+        await module.p95_recheck._measure(scheduler, 31, "baseline", None, {}, {})
+    assert task.cancelled()
+    db.cancel_model_benchmark_job.assert_called_once_with(75, "Diagnostic measurement cancelled")
+
+
+async def test_p95_time_budget_cancels_the_slow_arm_and_keeps_partial_evidence(scheduler, monkeypatch):
+    recheck = module.p95_recheck
+    capture = []
+    monkeypatch.setattr(module.store, "save_p95_recheck", lambda _, row: capture.append(copy.deepcopy(row)))
+    db = MagicMock()
+    monkeypatch.setattr(recheck, "DBManager", lambda: nullcontext(db))
+    scheduler._same_measurement_environment = AsyncMock(return_value=True)
+    scheduler._restore_lane = AsyncMock()
+    scheduler._remaining_seconds = lambda: 60
+    scheduler._check_window = MagicMock()
+    scheduler._require_lease = MagicMock()
+    task = asyncio.create_task(asyncio.sleep(60))
+    scheduler.submit = AsyncMock(return_value=(75, task))
+    workload = {"id": "a" * 64, "request_count": 1}
+    config = module.baseline_settings({}, workload)
+    search = {"series_key": "series", "workload_id": workload["id"]}
+    recovery = {"provider_id": 20, "vllm_config": {"max_num_seqs": 16}}
+    baseline, candidate = module.store.round_measurements(31, [1, 2])
+    assert not await recheck.repeat(
+        scheduler, 31, baseline, candidate, config, config, search, recovery, [], recovery["vllm_config"], 0.02
+    )
+    assert task.cancelled() and recovery["trial_jobs"] == [75]
+    assert capture[-1]["status"] == "partial" and capture[-1]["reason"] == "Diagnostic time budget expired"
+    assert capture[-1]["repeat_passed"] is None and "repeat_candidate" not in capture[-1]
+    db.cancel_model_benchmark_job.assert_called_once_with(75, "Diagnostic measurement cancelled")
+
+
+async def test_interrupted_recheck_queues_a_confirmed_restore_before_releasing_gpu(scheduler):
+    recovery = {
+        "provider_id": 20,
+        "model": "model",
+        "lane_id": "lane",
+        "model_scoped": True,
+        "gpu_budget": True,
+        "mutated": True,
+        "p95_recheck_in_flight": True,
+    }
+    scheduler._restore_lane = AsyncMock()
+    await module.NightlyScheduler.restore(scheduler, 31, recovery)
+    scheduler._restore_lane.assert_awaited_once_with(recovery, force_restart=True)
+    scheduler.registry.send_command.assert_awaited_once_with(
+        20, "release_nightly_gpu_budget", {"lane_id": "lane"}, timeout_seconds=30
+    )
