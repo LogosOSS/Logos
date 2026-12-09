@@ -54,7 +54,7 @@ $ErrorActionPreference = 'Stop'
 # Bump on every change installed copies should pick up. Keep in step with the same
 # constant in claude-logos.sh - the two wrappers are one tool with two front ends.
 # A monotonic integer, not a version string: the comparison cannot misread anything.
-$ClaudeLogosVersion = 8          # 2026-11-14
+$ClaudeLogosVersion = 9          # 2026-12-09
 
 $ConfigDir = if ($env:LOGOS_CONFIG_DIR) { $env:LOGOS_CONFIG_DIR }
              else { Join-Path $env:USERPROFILE '.config\claude-logos' }
@@ -668,6 +668,11 @@ $env:DISABLE_ERROR_REPORTING = '1'
 $env:DISABLE_AUTOUPDATER = '1'
 $env:DISABLE_FEEDBACK_COMMAND = '1'
 $env:ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
+# Auto mode would ask the API to review each action inside the model request, and
+# a Logos model never returns that verdict, so every reviewed action is refused.
+# 0 makes Claude Code send its own classifier request to a Logos model instead.
+# See claude-logos.sh.
+$env:CLAUDE_CODE_AUTO_MODE_SERVER = '0'
 
 # Everything the startup line prints, plus which key and effort are in play. It
 # deliberately makes no inference request: reading the model list already proves

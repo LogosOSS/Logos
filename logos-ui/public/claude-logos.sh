@@ -44,7 +44,7 @@ set -euo pipefail
 # version string: the comparison is a single `-gt` that cannot misread anything,
 # where sorting "1.10" against "1.9" needs care to get right. The date is here for
 # people; only the number is compared.
-CLAUDE_LOGOS_VERSION=8          # 2026-11-14
+CLAUDE_LOGOS_VERSION=9          # 2026-12-09
 
 CONFIG_DIR="${LOGOS_CONFIG_DIR:-$HOME/.config/claude-logos}"
 CONFIG_FILE="$CONFIG_DIR/config"
@@ -900,6 +900,17 @@ export DISABLE_ERROR_REPORTING=1
 export DISABLE_AUTOUPDATER=1
 export DISABLE_FEEDBACK_COMMAND=1
 export ENABLE_CLAUDEAI_MCP_SERVERS=false
+# Auto mode reviews each action Claude wants to run. Through a gateway, Claude Code
+# asks the API to do that review inside the model request itself (the
+# dangerous-tool-use anthropic-beta and the safeguards body field) and reads the
+# verdict from safeguard_results in the response. A Logos model answers without
+# that field. With feature-flag fetching off, which
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC above implies, Claude Code then has no
+# fallback: auto mode reports that it "can't check actions in this session" and
+# refuses every action that needs the review. Set to 0, Claude Code stops asking
+# the server and sends its own classifier request instead, to
+# ANTHROPIC_DEFAULT_SONNET_MODEL, which is a Logos model.
+export CLAUDE_CODE_AUTO_MODE_SERVER=0
 
 # ── --check ─────────────────────────────────────────────────────────────────────
 # Everything the startup line prints, plus which key and effort are in play. It

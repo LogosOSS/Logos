@@ -217,6 +217,7 @@ record = {
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_AUTO_MODE_SERVER",
         )
     },
 }
@@ -392,6 +393,10 @@ def test_launch_hands_claude_code_the_gateway_and_the_window(gateway, tmp_path, 
     assert env["ANTHROPIC_API_KEY"] is None
     assert env["ANTHROPIC_MODEL"] == MODEL
     assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    # A Logos model never returns the server-side auto mode verdict, and with
+    # feature-flag fetching off Claude Code would refuse every reviewed action
+    # instead of sending its own classifier request.
+    assert env["CLAUDE_CODE_AUTO_MODE_SERVER"] == "0"
 
     # Sized from the published window, minus the reply reservation and margin,
     # so it must be under the window and well above the fallback.
