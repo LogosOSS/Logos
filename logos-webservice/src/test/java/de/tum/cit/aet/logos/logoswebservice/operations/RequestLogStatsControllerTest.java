@@ -221,6 +221,41 @@ class RequestLogStatsControllerTest {
     }
 
     @Test
+    void scopeOptions_narrowByTheSelectedProviderSetAndCarryProviderTypes() throws Exception {
+        jdbc.update("INSERT INTO providers (id, name, base_url, provider_type, privacy_level, auth_name, auth_format) "
+            + "VALUES (6004, 'stats-local-provider', 'https://example.org', 'logosnode', 'LOCAL', "
+            + "'Authorization', 'Bearer {}')");
+        try {
+            jdbc.update("""
+                INSERT INTO log_entry (
+                    id, request_id, api_key_id, model_id, provider_id, user_id, team_id,
+                    result_status, timestamp_request
+                )
+                VALUES
+                    (9961, 'setopt-cloud', 3001, 5001, 6001, 1001, 2001, 'error', '2025-01-17T08:05:00Z'),
+                    (9962, 'setopt-local', 3001, 5001, 6004, 1002, 2002, 'error', '2025-01-17T08:10:00Z')
+                """);
+            var scope = new LinkedHashMap<String, Object>();
+            scope.put("start_date", "2025-01-17T08:00:00Z");
+            scope.put("end_date", "2025-01-17T09:00:00Z");
+
+            var all = postStatistics("/logosdb/request_log_scope_options", scope);
+            assertThat(all.at("/providers").toString()).contains("\"type\":\"cloud\"").contains("\"type\":\"logosnode\"");
+            assertThat(all.at("/teams").toString()).contains("\"id\":2001").contains("\"id\":2002");
+
+            scope.put("provider_ids", java.util.List.of(6004));
+            var local = postStatistics("/logosdb/request_log_scope_options", scope);
+            assertThat(local.at("/teams").toString()).contains("\"id\":2002").doesNotContain("\"id\":2001");
+            assertThat(local.at("/requesters").toString()).contains("\"id\":1002").doesNotContain("\"id\":1001");
+            // The picker itself keeps every provider, so the selection can still switch to one.
+            assertThat(local.at("/providers").toString()).contains("\"id\":6001").contains("\"id\":6004");
+        } finally {
+            jdbc.update("DELETE FROM log_entry WHERE id IN (9961, 9962)");
+            jdbc.update("DELETE FROM providers WHERE id = 6004");
+        }
+    }
+
+    @Test
     void latestRequests_showTheAliasTheCallerSent() throws Exception {
         try {
             jdbc.update("""

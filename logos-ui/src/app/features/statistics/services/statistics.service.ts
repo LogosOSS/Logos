@@ -204,6 +204,7 @@ export class StatisticsService {
       userId: number | null;
       providerId: number | null;
       providerType?: string | null;
+      providerIds?: number[];
       apiKeyId?: number | null;
       errorsOnly: boolean;
     },
@@ -215,6 +216,7 @@ export class StatisticsService {
       user_id: scope.userId,
       provider_id: scope.providerId,
       provider_type: scope.providerType ?? null,
+      provider_ids: scope.providerIds ?? [],
       api_key_id: scope.apiKeyId ?? null,
       errors_only: scope.errorsOnly || null,
     }));

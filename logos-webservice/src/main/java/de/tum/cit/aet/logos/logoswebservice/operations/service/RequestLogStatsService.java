@@ -17,6 +17,7 @@ import de.tum.cit.aet.logos.logoswebservice.operations.repository.LogEntryReposi
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ModelBreakdownProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ModelTimeSeriesProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.RequestLogTotalsProjection;
+import de.tum.cit.aet.logos.logoswebservice.operations.repository.ProviderOptionProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.ScopeOptionProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.StatusCountProjection;
 import de.tum.cit.aet.logos.logoswebservice.operations.repository.TimeSeriesProjection;
@@ -225,7 +226,7 @@ public class RequestLogStatsService {
 
     public Map<String, Object> getScopeOptions(String startDate, String endDate, Integer teamId,
                                                Integer userId, Integer providerId, boolean errorsOnly) {
-        return getScopeOptions(startDate, endDate, teamId, userId, providerId, null, null, errorsOnly);
+        return getScopeOptions(startDate, endDate, teamId, userId, providerId, null, null, errorsOnly, List.of());
     }
 
     /**
@@ -238,7 +239,8 @@ public class RequestLogStatsService {
      */
     public Map<String, Object> getScopeOptions(String startDate, String endDate, Integer teamId,
                                                Integer userId, Integer providerId, String providerType,
-                                               Integer apiKeyId, boolean errorsOnly) {
+                                               Integer apiKeyId, boolean errorsOnly,
+                                               List<Integer> providerIds) {
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         ZonedDateTime endDt = endDate != null ? ZonedDateTime.parse(endDate).withZoneSameInstant(ZoneOffset.UTC) : now;
         ZonedDateTime startDt = startDate != null
@@ -251,16 +253,29 @@ public class RequestLogStatsService {
         Timestamp endTs = Timestamp.from(endDt.toInstant());
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("teams", toScopeOptions(logEntryRepository.findTeamsWithTraffic(startTs, endTs, providerId, providerType, errorsOnly)));
+        payload.put("teams", toScopeOptions(logEntryRepository.findTeamsWithTraffic(startTs, endTs, providerId, providerType, errorsOnly,
+            providerIds.isEmpty(), queryIds(providerIds))));
         payload.put("requesters",
-            toScopeOptions(logEntryRepository.findRequestersWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly)));
-        payload.put("providers",
-            toScopeOptions(logEntryRepository.findProvidersWithTraffic(startTs, endTs, teamId, userId, apiKeyId, errorsOnly)));
+            toScopeOptions(logEntryRepository.findRequestersWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
+        payload.put("providers", logEntryRepository.findProvidersWithTraffic(startTs, endTs, teamId, userId, apiKeyId, errorsOnly)
+            .stream().map(RequestLogStatsService::toProviderScopeOptions).toList());
         payload.put("apiKeys",
-            toScopeOptions(logEntryRepository.findApiKeysWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly)));
+            toScopeOptions(logEntryRepository.findApiKeysWithTraffic(startTs, endTs, teamId, providerId, providerType, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
         payload.put("models",
-            toScopeOptions(logEntryRepository.findModelsWithTraffic(startTs, endTs, teamId, userId, providerId, providerType, apiKeyId, errorsOnly)));
+            toScopeOptions(logEntryRepository.findModelsWithTraffic(startTs, endTs, teamId, userId, providerId, providerType, apiKeyId, errorsOnly,
+                providerIds.isEmpty(), queryIds(providerIds))));
         return payload;
+    }
+
+    private static Map<String, Object> toProviderScopeOptions(ProviderOptionProjection p) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", p.getId());
+        m.put("label", p.getLabel());
+        m.put("requestCount", p.getRequestCount());
+        m.put("type", p.getType());
+        return m;
     }
 
     private static List<Map<String, Object>> toScopeOptions(List<ScopeOptionProjection> rows) {

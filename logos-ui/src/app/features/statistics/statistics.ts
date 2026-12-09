@@ -224,9 +224,10 @@ export class Statistics implements OnInit, OnDestroy {
   // not be a narrower truth — it would be no data at all.
   readonly filterUserId = signal<number | null>(null);
   readonly filterTeamId = signal<number | null>(null);
-  readonly filterProviderId = signal<number | null>(null);
-  /** 'logosnode' or 'cloud': every provider of one kind. Mutually exclusive with a single provider. */
-  readonly filterProviderType = signal<'logosnode' | 'cloud' | null>(null);
+  /** Selected provider ids as strings (the picker's value type); empty means every provider. */
+  readonly filterProviderIds = signal<string[]>([]);
+  /** The same selection as wire ids, for the feed and its paging. */
+  readonly providerFeedIds = computed(() => this.filterProviderIds().map(Number));
   readonly filterApiKeyId = signal<number | null>(null);
 
   // Every loadScopeOptions bumps this; a response that resolves for an older
@@ -239,8 +240,7 @@ export class Statistics implements OnInit, OnDestroy {
     () =>
       this.filterUserId() !== null ||
       this.filterTeamId() !== null ||
-      this.filterProviderId() !== null ||
-      this.filterProviderType() !== null ||
+      this.filterProviderIds().length > 0 ||
       this.filterApiKeyId() !== null,
   );
 
@@ -282,18 +282,36 @@ export class Statistics implements OnInit, OnDestroy {
     })),
   ]);
 
-  // The two provider kinds come first as whole groups; the individual entries
-  // stay the full list even under a group selection, so the picker can always
-  // switch to any provider directly instead of only back out of the group.
-  readonly providerFilterOptions = computed<AppSelectOption[]>(() => [
-    { value: '', label: 'All providers' },
-    { value: 'type:logosnode', label: 'All local providers' },
-    { value: 'type:cloud', label: 'All cloud providers' },
-    ...this.feedProviders().map((p) => ({
-      value: String(p.id),
-      label: `${p.label} (${p.requestCount.toLocaleString()})`,
-    })),
-  ]);
+  // Cloud first, then local; each group opens with an entry that checks its
+  // whole kind. The entries carry member ids only — the group rows are
+  // toggles, not selections.
+  readonly providerGroups = computed(() => {
+    const providers = this.feedProviders();
+    const local = providers.filter((p) => p.type === 'logosnode');
+    const cloud = providers.filter((p) => p.type !== 'logosnode');
+    return [
+      { group: 'group:cloud', label: 'All cloud providers', members: cloud },
+      { group: 'group:logosnode', label: 'All local providers', members: local },
+    ];
+  });
+
+  readonly providerFilterOptions = computed<AppSelectOption[]>(() =>
+    this.providerGroups().flatMap((g) => [
+      { value: g.group, label: g.label },
+      ...g.members.map((p) => ({
+        value: String(p.id),
+        label: `${p.label} (${p.requestCount.toLocaleString()})`,
+      })),
+    ]),
+  );
+
+  // A group row reads as checked once every member is selected; the picker
+  // shows it through extraChecked because the selection itself holds members.
+  readonly providerGroupChecked = computed(() =>
+    this.providerGroups()
+      .filter((g) => g.members.length > 0 && g.members.every((p) => this.filterProviderIds().includes(String(p.id))))
+      .map((g) => g.group),
+  );
 
   /**
    * Nobody in the selected team sent anything in this range, so the requester
@@ -317,13 +335,6 @@ export class Statistics implements OnInit, OnDestroy {
     return id === null ? '' : String(id);
   });
 
-  readonly selectedProviderValue = computed(() => {
-    const type = this.filterProviderType();
-    if (type !== null) return `type:${type}`;
-    const id = this.filterProviderId();
-    return id === null ? '' : String(id);
-  });
-
   /** What the active filter narrows to, for the label above the KPI strip. */
   readonly filterLabel = computed(() => {
     const parts: string[] = [];
@@ -339,25 +350,42 @@ export class Statistics implements OnInit, OnDestroy {
     if (apiKeyId !== null) {
       parts.push(this.feedApiKeys().find((k) => k.id === apiKeyId)?.label ?? `key ${apiKeyId}`);
     }
-    const providerId = this.filterProviderId();
-    if (providerId !== null) {
-      parts.push(
-        this.feedProviders().find((p) => p.id === providerId)?.label ?? `provider ${providerId}`,
-      );
-    }
-    const providerType = this.filterProviderType();
-    if (providerType !== null) {
-      parts.push(providerType === 'cloud' ? 'cloud providers' : 'local providers');
+    const providerLabel = this.providerSelectionLabel();
+    if (providerLabel !== null) {
+      parts.push(providerLabel);
     }
     return parts.join(' · ');
   });
+
+  /** A whole kind names itself; anything else names its size or its single entry. */
+  private providerSelectionLabel(): string | null {
+    const selected = this.filterProviderIds();
+    if (selected.length === 0) return null;
+    const same = (ids: string[]) =>
+      selected.length === ids.length && selected.every((id) => ids.includes(id));
+    for (const g of this.providerGroups()) {
+      const ids = g.members.map((p) => String(p.id));
+      if (ids.length > 0 && same(ids)) {
+        return g.group === 'group:cloud' ? 'cloud providers' : 'local providers';
+      }
+    }
+    if (selected.length === 1) {
+      return (
+        this.feedProviders().find((p) => String(p.id) === selected[0])?.label ??
+        `provider ${selected[0]}`
+      );
+    }
+    return `${selected.length} providers`;
+  }
 
   private currentScope() {
     return {
       userId: this.filterUserId(),
       teamId: this.filterTeamId(),
-      providerId: this.filterProviderId(),
-      providerType: this.filterProviderType(),
+      // The provider selection is a set and travels through set_feed_filters;
+      // the single-provider scope fields stay on the wire for other callers.
+      providerId: null,
+      providerType: null,
       apiKeyId: this.filterApiKeyId(),
       // The lifecycle selection travels with the model IDs through
       // set_feed_filters. Keep this older wire field for compatibility.
@@ -371,7 +399,7 @@ export class Statistics implements OnInit, OnDestroy {
   readonly feedStatus = signal<string | null>(null);
   readonly feedModelIds = signal<string[]>([]);
   readonly feedFilterActive = computed(() =>
-    this.feedStatus() !== null || this.feedModelIds().length > 0,
+    this.feedStatus() !== null || this.feedModelIds().length > 0 || this.filterProviderIds().length > 0,
   );
   readonly feedModelOptions = computed<AppSelectOption[]>(() => this.feedModels().map(model => ({
     value: String(model.id), label: `${model.label} (${model.requestCount.toLocaleString()})`,
@@ -384,7 +412,7 @@ export class Statistics implements OnInit, OnDestroy {
 
   private applyFeedFilters(): void {
     this.markRangeChanged();
-    this.statsWs.setFeedFilters(this.feedStatus(), this.feedModelIds().map(Number), []);
+    this.statsWs.setFeedFilters(this.feedStatus(), this.feedModelIds().map(Number), this.providerFeedIds());
   }
 
   readonly feedStatusOptions = computed<AppSelectOption[]>(() => [
@@ -1079,17 +1107,32 @@ export class Statistics implements OnInit, OnDestroy {
     void this.loadScopeOptions();
   }
 
-  setProviderFilter(value: string | null): void {
-    // The picker also offers the two provider kinds as whole groups ('type:…');
-    // a group and a single provider exclude each other.
-    const grouped = value?.startsWith('type:') ? value.slice('type:'.length) : null;
-    const nextType = grouped === 'logosnode' || grouped === 'cloud' ? grouped : null;
-    const id = value && !value.startsWith('type:') ? Number(value) : null;
-    const nextId = Number.isFinite(id as number) ? id : null;
-    if (nextType === this.filterProviderType() && nextId === this.filterProviderId()) return;
-    this.filterProviderType.set(nextType);
-    this.filterProviderId.set(nextId);
-    this.applyScope();
+  /**
+   * The picker emits raw checkbox toggles. Group rows are toggles over whole
+   * kinds: adding a group entry checks every member of that kind, and adding
+   * one while its members are all already checked clears the kind instead.
+   * The selection itself only ever holds member ids.
+   */
+  setProviderFilterValues(values: string[]): void {
+    const members = values.filter((value) => !value.startsWith('group:'));
+    // The selection never stores group entries, so any group value in the
+    // emit is a fresh click on that group row.
+    const addedGroup = values.find((value) => value.startsWith('group:'));
+    let next = members;
+    if (addedGroup) {
+      const group = this.providerGroups().find((g) => g.group === addedGroup);
+      const complete = group !== undefined
+        && group.members.length > 0
+        && group.members.every((p) => this.filterProviderIds().includes(String(p.id)));
+      const groupIds = group ? group.members.map((p) => String(p.id)) : [];
+      next = complete
+        ? members.filter((id) => !groupIds.includes(id))
+        : [...members, ...groupIds.filter((id) => !members.includes(id))];
+    }
+    const unique = [...new Set(next)];
+    if (unique.join(',') === this.filterProviderIds().join(',')) return;
+    this.filterProviderIds.set(unique);
+    this.applyFeedFilters();
     void this.loadScopeOptions();
   }
 
@@ -1100,14 +1143,13 @@ export class Statistics implements OnInit, OnDestroy {
    * panels it feeds (the KPI cards in particular) for no reason.
    */
   clearFilters(): void {
-    const scopeActive = this.filterActive();
+    const scopeActive =
+      this.filterUserId() !== null || this.filterTeamId() !== null || this.filterApiKeyId() !== null;
     const feedActive = this.feedFilterActive();
     if (!scopeActive && !feedActive) return;
     if (scopeActive) {
       this.filterUserId.set(null);
       this.filterTeamId.set(null);
-      this.filterProviderId.set(null);
-      this.filterProviderType.set(null);
       this.filterApiKeyId.set(null);
       this.applyScope();
       void this.loadScopeOptions();
@@ -1115,6 +1157,7 @@ export class Statistics implements OnInit, OnDestroy {
     if (feedActive) {
       this.feedStatus.set(null);
       this.feedModelIds.set([]);
+      this.filterProviderIds.set([]);
       this.applyFeedFilters();
     }
   }
@@ -1154,7 +1197,7 @@ export class Statistics implements OnInit, OnDestroy {
         teamId: scope.teamId,
         userId: scope.userId,
         providerId: scope.providerId,
-        providerType: scope.providerType,
+        providerIds: this.filterProviderIds().map(Number),
         apiKeyId: scope.apiKeyId,
         errorsOnly: scope.errorsOnly,
       });
@@ -1173,8 +1216,7 @@ export class Statistics implements OnInit, OnDestroy {
 
       // The model multi-select keeps ids that vanish from the new option list
       // after a range or team change — the trigger still says "N models" and
-      // those ids keep filtering while they cannot be unchecked. Prune like
-      // the single-value requester/provider scope below.
+      // those ids keep filtering while they cannot be unchecked.
       const modelIds = new Set(this.feedModels().map((m) => String(m.id)));
       const keptModels = this.feedModelIds().filter((id) => modelIds.has(id));
       if (keptModels.length !== this.feedModelIds().length) {
@@ -1191,10 +1233,15 @@ export class Statistics implements OnInit, OnDestroy {
         this.filterUserId.set(null);
         this.applyScope();
       }
-      const providerId = this.filterProviderId();
-      if (providerId !== null && !this.feedProviders().some((p) => p.id === providerId)) {
-        this.filterProviderId.set(null);
-        this.applyScope();
+      // The provider selection prunes the same way: a provider that left the
+      // range cannot keep filtering unseen.
+      const selectedProviders = this.filterProviderIds();
+      const keptProviders = selectedProviders.filter((id) =>
+        this.feedProviders().some((p) => String(p.id) === id),
+      );
+      if (keptProviders.length !== selectedProviders.length) {
+        this.filterProviderIds.set(keptProviders);
+        this.applyFeedFilters();
       }
       const apiKeyId = this.filterApiKeyId();
       if (apiKeyId !== null && !this.feedApiKeys().some((k) => k.id === apiKeyId)) {

@@ -72,13 +72,13 @@
           ariaLabel="Filter by requester"
           (valueChange)="setUserFilter($event)"
         />
-        <app-searchable-select
+        <app-multi-select
           class="stats-scope__select"
-          label="Providers"
+          label="providers"
           [options]="providerFilterOptions()"
-          [value]="selectedProviderValue()"
-          ariaLabel="Filter by provider"
-          (valueChange)="setProviderFilter($event)"
+          [values]="filterProviderIds()"
+          [extraChecked]="providerGroupChecked()"
+          (valuesChange)="setProviderFilterValues($event)"
         />
         <app-multi-select
           class="stats-scope__select"
@@ -250,8 +250,7 @@
           [pending]="requestsPending()"
           [filterUserId]="filterUserId()"
           [filterTeamId]="filterTeamId()"
-          [filterProviderId]="filterProviderId()"
-          [filterProviderType]="filterProviderType()"
+          [filterProviderIds]="providerFeedIds()"
           [filterApiKeyId]="filterApiKeyId()"
           [filterStatus]="feedStatus()"
           [filterModelIds]="feedModelIds()"

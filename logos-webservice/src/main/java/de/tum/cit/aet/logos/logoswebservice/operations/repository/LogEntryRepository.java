@@ -342,6 +342,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
           AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.team_id, t.name
         ORDER BY requestCount DESC
         """, nativeQuery = true)
@@ -350,7 +351,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("end") Timestamp end,
         @Param("providerId") Integer providerId,
         @Param("providerType") String providerType,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     /**
      * Requesters that actually sent something in the range, optionally only
@@ -378,6 +381,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
           AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.user_id, u.prename, u.name, u.username
         ORDER BY requestCount DESC
         """, nativeQuery = true)
@@ -387,7 +391,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
         @Param("providerType") String providerType,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     /**
      * Providers that actually served something in the range, optionally only
@@ -401,6 +407,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
     @Query(value = """
         SELECT le.provider_id AS id,
                COALESCE(p.name, 'Provider ' || le.provider_id) AS label,
+               p.provider_type::text AS type,
                COUNT(*) AS requestCount
         FROM log_entry le
         LEFT JOIN providers p ON p.id = le.provider_id
@@ -414,7 +421,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         GROUP BY le.provider_id, p.name
         ORDER BY requestCount DESC
         """, nativeQuery = true)
-    List<ScopeOptionProjection> findProvidersWithTraffic(
+    List<ProviderOptionProjection> findProvidersWithTraffic(
         @Param("start") Timestamp start,
         @Param("end") Timestamp end,
         @Param("teamId") Integer teamId,
@@ -450,6 +457,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
           AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.api_key_id, t.name, k.environment, k.name
         ORDER BY requestCount DESC, label
         """, nativeQuery = true)
@@ -459,7 +467,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
         @Param("providerType") String providerType,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     @Transactional(readOnly = true)
     @Query(value = """
@@ -478,6 +488,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.model_id, COALESCE(m.name, le.model_name, 'Model ' || le.model_id)
         ORDER BY requestCount DESC, label
         """, nativeQuery = true)
@@ -489,7 +500,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("providerId") Integer providerId,
         @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     @Transactional(readOnly = true)
     @Query(value = """

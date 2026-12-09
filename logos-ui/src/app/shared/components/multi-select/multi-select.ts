@@ -15,6 +15,12 @@ export class MultiSelectComponent {
   readonly values = input<string[]>([]);
   readonly label = input.required<string>();
   readonly valuesChange = output<string[]>();
+  /**
+   * Options shown as checked without being part of `values` — group entries
+   * whose members are all selected render checked through this, while the
+   * selection and the summary keep counting the real members.
+   */
+  readonly extraChecked = input<string[]>([]);
   readonly opened = signal(false);
   readonly query = signal('');
   readonly matches = computed(() => {
@@ -39,5 +45,9 @@ export class MultiSelectComponent {
     this.valuesChange.emit(
       values.includes(value) ? values.filter((item) => item !== value) : [...values, value],
     );
+  }
+
+  isChecked(value: string): boolean {
+    return this.values().includes(value) || this.extraChecked().includes(value);
   }
 }

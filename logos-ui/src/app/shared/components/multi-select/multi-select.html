@@ -51,7 +51,7 @@
         <label class="multi-select-option" [title]="option.label">
           <input
             type="checkbox"
-            [checked]="values().includes(option.value)"
+            [checked]="isChecked(option.value)"
             [disabled]="option.disabled ?? false"
             (change)="select(option.value)"
           />

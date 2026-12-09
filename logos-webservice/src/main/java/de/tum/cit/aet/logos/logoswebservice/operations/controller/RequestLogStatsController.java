@@ -123,7 +123,8 @@ public class RequestLogStatsController {
         boolean errorsOnly = Boolean.TRUE.equals(body.get("errors_only"));
         try {
             return ResponseEntity.ok(requestLogStatsService.getScopeOptions(
-                startDate, endDate, teamId, userId, providerId, providerType, apiKeyId, errorsOnly));
+                startDate, endDate, teamId, userId, providerId, providerType, apiKeyId, errorsOnly,
+                RequestLogService.readFeedIds(body, "provider_ids")));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }

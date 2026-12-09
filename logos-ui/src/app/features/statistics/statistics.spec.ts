@@ -531,61 +531,94 @@ describe('provider kind filter', () => {
     teams: [],
     requesters: [],
     providers: [
-      { id: 6001, label: 'Cloud Provider', requestCount: 300 },
-      { id: 6003, label: 'Local Worker', requestCount: 120 },
+      { id: 6001, label: 'Cloud Provider', requestCount: 300, type: 'cloud' },
+      { id: 6004, label: 'Second Cloud', requestCount: 10, type: 'cloud' },
+      { id: 6003, label: 'Local Worker', requestCount: 120, type: 'logosnode' },
+      { id: 6005, label: 'Second Local', requestCount: 8, type: 'logosnode' },
     ],
     models: [],
     apiKeys: [],
   });
 
-  it('offers the two provider kinds ahead of the individual providers', async () => {
+  it('lists the cloud group first, then its providers, then the local group', async () => {
     const page = await pageAt(vi.fn().mockResolvedValue(options()));
     fixture = page.fx;
     await Promise.resolve();
     expect(page.component.providerFilterOptions()).toEqual([
-      { value: '', label: 'All providers' },
-      { value: 'type:logosnode', label: 'All local providers' },
-      { value: 'type:cloud', label: 'All cloud providers' },
+      { value: 'group:cloud', label: 'All cloud providers' },
       { value: '6001', label: 'Cloud Provider (300)' },
+      { value: '6004', label: 'Second Cloud (10)' },
+      { value: 'group:logosnode', label: 'All local providers' },
       { value: '6003', label: 'Local Worker (120)' },
+      { value: '6005', label: 'Second Local (8)' },
     ]);
   });
 
-  it('narrows the page to one provider kind and swaps against a single provider', async () => {
+  it('checks a whole kind with its group entry and clears it again', async () => {
     const page = await pageAt(vi.fn().mockResolvedValue(options()));
     fixture = page.fx;
     await Promise.resolve();
 
-    page.component.setProviderFilter('type:cloud');
-    expect(page.ws.setScope).toHaveBeenLastCalledWith(
-      expect.objectContaining({ providerId: null, providerType: 'cloud' }),
-    );
-    expect(page.component.selectedProviderValue()).toBe('type:cloud');
+    // The picker emits raw checkbox toggles; a group row arrives as its value.
+    page.component.setProviderFilterValues(['group:cloud']);
+    expect(page.component.filterProviderIds()).toEqual(['6001', '6004']);
+    expect(page.ws.setFeedFilters).toHaveBeenLastCalledWith(null, [], [6001, 6004]);
+    expect(page.component.providerGroupChecked()).toEqual(['group:cloud']);
     expect(page.component.filterLabel()).toBe('cloud providers');
-    expect(page.component.filterActive()).toBe(true);
     expect(page.getScopeOptions).toHaveBeenLastCalledWith(
-      expect.any(String), expect.any(String), expect.objectContaining({ providerType: 'cloud' }),
+      expect.any(String), expect.any(String), expect.objectContaining({ providerIds: [6001, 6004] }),
     );
 
-    // A single provider replaces the kind selection.
-    page.component.setProviderFilter('6003');
-    expect(page.ws.setScope).toHaveBeenLastCalledWith(
-      expect.objectContaining({ providerId: 6003, providerType: null }),
-    );
-    expect(page.component.selectedProviderValue()).toBe('6003');
-    expect(page.component.filterLabel()).toBe('Local Worker');
+    // Clicking the group again, now that every member is checked, clears it.
+    page.component.setProviderFilterValues(['6001', '6004', 'group:cloud']);
+    expect(page.component.filterProviderIds()).toEqual([]);
+    expect(page.ws.setFeedFilters).toHaveBeenLastCalledWith(null, [], []);
+    expect(page.component.providerGroupChecked()).toEqual([]);
+    expect(page.component.filterLabel()).toBe('');
+  });
 
-    page.component.setProviderFilter('type:logosnode');
-    expect(page.ws.setScope).toHaveBeenLastCalledWith(
-      expect.objectContaining({ providerId: null, providerType: 'logosnode' }),
-    );
-    expect(page.component.filterLabel()).toBe('local providers');
+  it('mixes single providers across the kinds', async () => {
+    const page = await pageAt(vi.fn().mockResolvedValue(options()));
+    fixture = page.fx;
+    await Promise.resolve();
+
+    page.component.setProviderFilterValues(['6001']);
+    expect(page.component.filterLabel()).toBe('Cloud Provider');
+
+    page.component.setProviderFilterValues(['6001', '6003']);
+    expect(page.component.filterLabel()).toBe('2 providers');
+    expect(page.component.providerGroupChecked()).toEqual([]);
+    expect(page.component.filterActive()).toBe(true);
+
+    // A complete kind plus one extra member does not name the kind.
+    page.component.setProviderFilterValues(['6001', '6004', '6003']);
+    expect(page.component.filterLabel()).toBe('3 providers');
+    // The cloud kind is complete, the local one only partly.
+    expect(page.component.providerGroupChecked()).toEqual(['group:cloud']);
 
     page.component.clearFilters();
-    expect(page.ws.setScope).toHaveBeenLastCalledWith(
-      expect.objectContaining({ providerId: null, providerType: null }),
-    );
+    expect(page.component.filterProviderIds()).toEqual([]);
+    expect(page.ws.setFeedFilters).toHaveBeenLastCalledWith(null, [], []);
     expect(page.component.filterActive()).toBe(false);
+  });
+
+  it('prunes a selected provider the new range no longer holds', async () => {
+    let calls = 0;
+    const getScopeOptions = vi.fn(() =>
+      Promise.resolve(
+        calls++ === 0
+          ? options()
+          : { ...options(), providers: options().providers.filter((p) => p.id !== 6004) },
+      ),
+    );
+    const page = await pageAt(getScopeOptions);
+    fixture = page.fx;
+    await Promise.resolve();
+    page.component.setProviderFilterValues(['group:cloud']);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(page.component.filterProviderIds()).toEqual(['6001']);
+    expect(page.ws.setFeedFilters).toHaveBeenLastCalledWith(null, [], [6001]);
   });
 });
 
@@ -610,14 +643,13 @@ describe('selector placement on the requests tab', () => {
     // page scope ...
     expect(scope.querySelector('app-multi-select')).not.toBeNull();
     expect(scope.querySelector('select[aria-label="Filter requests by state"]')).not.toBeNull();
-    // ... team / requester / provider are searchable single-selects (not a
-    // second multi-select beside the feed), and outcomes are gone — only the
-    // feed state selector remains for lifecycle buckets ...
-    expect(scope.querySelectorAll('app-searchable-select')).toHaveLength(3);
+    // ... team / requester remain searchable single-selects; the provider
+    // picker is a multi-select next to the feed's model multi-select, and
+    // outcomes are gone — only the feed state selector remains for lifecycle
+    // buckets ...
+    expect(scope.querySelectorAll('app-searchable-select')).toHaveLength(2);
     expect(scope.querySelector('[aria-label="Filter by outcome"]')).toBeNull();
-    expect(
-      el.querySelectorAll('[aria-label^="Filter by provider"]'),
-    ).toHaveLength(1);
+    expect(scope.querySelectorAll('[aria-label="Filter requests by providers"]')).toHaveLength(1);
     // ... and the recent-requests panel carries no selectors of its own.
     const feedPanel = Array.from(el.querySelectorAll('app-stats-chart-panel')).find(
       (p) => p.textContent?.includes('Recent requests'),

@@ -328,7 +328,7 @@ public class TeamActivityService {
 
         List<Map<String, Object>> requesters = toScopeOptions(
             logEntryRepository.findRequestersWithTraffic(
-                since, Timestamp.from(Instant.now()), teamId, null, null, false));
+                since, Timestamp.from(Instant.now()), teamId, null, null, false, false, List.of()));
 
         // The newest rows of the window, bounded, are what the section ranks:
         // parsing the stored JSONB of every consented row of a busy window is
