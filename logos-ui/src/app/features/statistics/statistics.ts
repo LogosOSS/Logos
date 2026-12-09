@@ -1152,7 +1152,6 @@ export class Statistics implements OnInit, OnDestroy {
       this.filterTeamId.set(null);
       this.filterApiKeyId.set(null);
       this.applyScope();
-      void this.loadScopeOptions();
     }
     if (feedActive) {
       this.feedStatus.set(null);
@@ -1160,6 +1159,9 @@ export class Statistics implements OnInit, OnDestroy {
       this.filterProviderIds.set([]);
       this.applyFeedFilters();
     }
+    // The option lists narrow with the scope and the provider selection, so
+    // clearing either refreshes them once, after both selections are empty.
+    void this.loadScopeOptions();
   }
 
   /**

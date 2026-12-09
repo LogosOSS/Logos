@@ -600,6 +600,10 @@ describe('provider kind filter', () => {
     expect(page.component.filterProviderIds()).toEqual([]);
     expect(page.ws.setFeedFilters).toHaveBeenLastCalledWith(null, [], []);
     expect(page.component.filterActive()).toBe(false);
+    // The option lists come back un-narrowed by the cleared selection.
+    expect(page.getScopeOptions).toHaveBeenLastCalledWith(
+      expect.any(String), expect.any(String), expect.objectContaining({ providerIds: [] }),
+    );
   });
 
   it('prunes a selected provider the new range no longer holds', async () => {
