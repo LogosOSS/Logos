@@ -185,7 +185,9 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 			window = m.overall
 		}
 		data = append(data, anthropicModelEntry(id, display, window))
-		seen := map[string]bool{}
+		// Count the concrete id as seen so a colliding alias cannot produce a
+		// duplicate id, which would make the after_id cursor below repeat it.
+		seen := map[string]bool{strings.ToLower(id): true}
 		for _, alias := range m.aliases {
 			key := strings.ToLower(strings.TrimSpace(alias))
 			if seen[key] {

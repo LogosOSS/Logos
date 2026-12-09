@@ -264,3 +264,27 @@ func TestAnthropicCatalogListsModelAliases(t *testing.T) {
 		t.Errorf("alias window %v, want the model's minimum 4096", alias["max_input_tokens"])
 	}
 }
+
+// An alias that resolves to the same id the model is listed under must be
+// dropped, not appended twice: a duplicate id makes the after_id cursor hand
+// the same entry back on the next page.
+func TestAnthropicCatalogDeduplicatesCollidingAlias(t *testing.T) {
+	items := []catalogEntry{
+		{deployment: deployment{model: 1, name: "small", aliases: []string{"claude-small", "unique-alias"}}, cloud: true, minimum: 2048},
+	}
+	all := []deployment{items[0].deployment}
+	page := anthropicCatalog(items, all, url.Values{})
+	data := page["data"].([]map[string]any)
+	ids := make([]string, 0, len(data))
+	for _, entry := range data {
+		ids = append(ids, entry["id"].(string))
+	}
+	if len(ids) != 2 || ids[0] != "claude-small" || ids[1] != "unique-alias" {
+		t.Fatalf("ids %v, want [claude-small unique-alias] with the colliding alias deduplicated", ids)
+	}
+	next := anthropicCatalog(items, all, url.Values{"after_id": {"claude-small"}})
+	nextData := next["data"].([]map[string]any)
+	if len(nextData) != 1 || nextData[0]["id"] != "unique-alias" {
+		t.Fatalf("cursor after claude-small repeated an id: %v", nextData)
+	}
+}
