@@ -103,6 +103,10 @@
         <div class="pick-empty">No model aliases exist.</div>
       }
     </div>
+
+    @if (showModelRequests) {
+      <app-team-model-requests [teamId]="teamId" />
+    }
   }
 </div>
 

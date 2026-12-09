@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from logos_node_manager.docker_ops import ROLLBACK_TAG, ProjectContainer, ProjectDocker
+from logos_node_manager.docker_ops import ProjectContainer, ProjectDocker
 from logos_node_manager.errors import DockerError
 from logos_node_manager.state import Deployment, FailureKind, Outcome, Phase
 
@@ -222,7 +222,8 @@ class CoreTarget:
 
         Containers that are new since the start of the deployment must not have restarted: the restart policy brings a
         crashing service back, so a count above zero means it crashed while it started. A container that was there
-        before keeps whatever count it had.
+        before keeps whatever count it had. A new container that reports ``unhealthy`` failed its own start. One that
+        was there before may only be slow for a moment: it is waited for, and fails the deployment at the time limit.
         """
         settings = self.d.settings
         before = set(deployment.previous_container_ids)
@@ -241,7 +242,7 @@ class CoreTarget:
                 problem = problem or f"{name} exited with code {info.exit_code}"
             elif fresh and (info.restarting or info.restart_count > 0):
                 problem = problem or f"{name} restarted {info.restart_count} time(s)"
-            elif info.health == "unhealthy":
+            elif fresh and info.health == "unhealthy":
                 problem = problem or f"the health check reports {name} as unhealthy"
             else:
                 continue
@@ -294,7 +295,7 @@ class CoreTarget:
             )
             return
         self.docker.use_compose(previous)
-        result = self.docker.up_project(ROLLBACK_TAG, self.docker.replicas())
+        result = self.docker.up_project(self.docker.rollback_tag(deployment.previous_tag), self.docker.replicas())
         problem = f"docker compose up failed: {result.tail()}" if not result.ok else self._wait_until_ready(deployment)
         if problem:
             deployment.failure_logs = deployment.failure_logs or self.capture_logs()

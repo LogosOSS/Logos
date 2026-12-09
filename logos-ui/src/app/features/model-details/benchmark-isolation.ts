@@ -1,3 +1,4 @@
+import { canonicalJson } from '../../shared/utils/canonical-json';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { benchmarkConfigurationItems, servingConfigurationItems, isSavedRequestBenchmark } from './benchmark-configuration';
 
@@ -37,15 +38,6 @@ export function canCompare(run: ModelProviderBenchmark): boolean {
       || (settings['profile'] === 'synchronous' && parameterValue(run, 'max_concurrency') === 1));
 }
 
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
-  if (value !== null && typeof value === 'object') {
-    return '{' + Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, item]) => JSON.stringify(key) + ':' + canonical(item)).join(',') + '}';
-  }
-  return JSON.stringify(value) ?? 'null';
-}
-
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
@@ -61,7 +53,7 @@ function signature(run: ModelProviderBenchmark, parameter: ComparisonParameter |
       delete serving['max_num_batched_tokens'];
     }
     const nightly = record(run.configuration['nightly']);
-    return canonical({ provider: run.model_provider_id, model: run.model_id,
+    return canonicalJson({ provider: run.model_provider_id, model: run.model_id,
       workload: record(run.configuration['workload'])['id'], series: nightly['series_key'],
       engine: run.configuration['tool'], version: record(run.configuration['metadata'])['guidellm_version'],
       serving, benchmark: run.configuration['benchmark'] });
@@ -81,7 +73,7 @@ function signature(run: ModelProviderBenchmark, parameter: ComparisonParameter |
   const backend = record(spec['backend']);
   const serving = record(run.configuration['serving'] ?? run.configuration['serving_configuration'] ?? run.configuration['vllm']);
   // Compare request generation options too, but not per-job URLs, credentials or report paths.
-  return canonical({
+  return canonicalJson({
     provider: run.model_provider_id, model: run.model_id, settings,
     data: spec['data'], mapper: spec['data_column_mapper'], loader: spec['data_loader'],
     body: record(backend['extras'])['body'], seed: spec['seed'],
@@ -94,6 +86,27 @@ function signature(run: ModelProviderBenchmark, parameter: ComparisonParameter |
 /** Compare batching trials only when the captured workload and other settings match. */
 export function batchingSignature(run: ModelProviderBenchmark): string | null {
   return canCompare(run) ? signature(run, 'batching') : null;
+}
+
+/** Locate differing fields in the canonical comparison, without publishing arbitrary recorded values. */
+export function batchingSignatureChanges(before: string, after: string) {
+  const changes: { path: string[]; beforeRecorded: boolean; afterRecorded: boolean }[] = [];
+  function compare(left: unknown, right: unknown, path: string[]) {
+    if (JSON.stringify(left) === JSON.stringify(right)) return;
+    // Recognized benchmark settings are at most three levels deep. Keep other payloads opaque.
+    const previous = record(left), current = record(right);
+    const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
+    if (keys.size && path.length < 3) {
+      for (const key of keys) {
+        compare(Object.hasOwn(previous, key) ? previous[key] : undefined,
+          Object.hasOwn(current, key) ? current[key] : undefined, [...path, key]);
+      }
+    } else {
+      changes.push({ path, beforeRecorded: left !== undefined, afterRecorded: right !== undefined });
+    }
+  }
+  compare(JSON.parse(before), JSON.parse(after), []);
+  return changes;
 }
 
 export function isolatedRuns(runs: readonly ModelProviderBenchmark[], baseline: ModelProviderBenchmark,

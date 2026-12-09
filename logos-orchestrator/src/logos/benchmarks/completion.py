@@ -4,6 +4,21 @@ from logos.benchmarks.configuration import SPECULATIVE_LABELS
 from logos.benchmarks.optimization import SELECTION_POLICY, complete, eligible, median_latency, p95_latency, rate
 
 
+def _measured_trial_count(measured, report):
+    """Count distinct completed trial measurements, when every success in this round has a known role."""
+    measured_ids = {run["id"] for run in measured}
+    roles = {}
+    for item in report:
+        if item.get("status") != "success":
+            continue
+        benchmark_id, kind = item.get("benchmark_id"), item.get("kind")
+        if benchmark_id not in measured_ids or kind not in {"baseline", "trial", "confirmation"}:
+            return None
+        if roles.setdefault(benchmark_id, kind) != kind:
+            return None
+    return sum(role == "trial" for role in roles.values())
+
+
 def result(runs, report):
     """Keep the result from this round, independently of an older optimizer record."""
     successful = {item.get("benchmark_id") for item in report if item.get("status") == "success"}
@@ -61,8 +76,10 @@ def result(runs, report):
         for key, value in (nightly.get("parameters") or {}).items()
         if value != before.get(key)
     ]
+    trial_count = _measured_trial_count(measured, report)
     return {
         "benchmark_id": selected["id"],
+        **({"measured_trial_count": trial_count} if trial_count is not None else {}),
         "baseline_id": baseline_id,
         "baseline_throughput": rate(baseline) if baseline else None,
         "workload_id": configuration.get("workload", {}).get("id"),
@@ -91,11 +108,46 @@ def latency_comparison(payload):
     return ", ".join(parts)
 
 
+def _duration(milliseconds):
+    if 0 < milliseconds < 1:
+        return "<1 ms"
+    if milliseconds < 1000:
+        return f"{milliseconds:.0f} ms"
+    seconds = milliseconds / 1000
+    return (f"{seconds:.1f}".removesuffix(".0") if seconds < 100 else f"{seconds:.0f}") + " s"
+
+
+def _baseline_description(payload):
+    parts = [f"Round baseline #{payload['benchmark_id']}."]
+    if payload.get("selection_policy") == SELECTION_POLICY:
+        timings = [
+            f"{label} {_duration(payload[key])}"
+            for key, label in (("median_latency_ms", "Median"), ("p95_latency_ms", "p95"))
+            if payload.get(key) is not None
+        ]
+        if timings:
+            parts.append(", ".join(timings) + ".")
+        count = payload.get("measured_trial_count")
+        if count == 0:
+            parts.append("No trial completed in this round.")
+        elif count == 1:
+            parts.append("The measured trial did not qualify in this round.")
+        elif count is not None:
+            parts.append(f"None of the {count} measured trials qualified in this round.")
+        else:
+            parts.append("No qualifying trial was recorded in this round.")
+    elif payload.get("throughput") is not None:
+        parts.append(f"{payload['throughput']:.1f} tok/s.")
+    return " " + " ".join(parts)
+
+
 def description(payload):
     """Describe only captured changes, without inferring missing settings."""
     benchmark = payload.get("benchmark_id")
     if not benchmark:
         return ""
+    if benchmark == payload.get("baseline_id"):
+        return _baseline_description(payload)
     changes = []
     for item in payload.get("changes", []):
         parameter, before, after = item["parameter"], item["before"], item["after"]
@@ -118,7 +170,7 @@ def description(payload):
     elif (baseline := payload.get("baseline_throughput")) and (throughput := payload.get("throughput")):
         gain = (throughput / baseline - 1) * 100
         comparison = f" {throughput:.1f} tok/s ({gain:+.1f}% vs. the same-round baseline of {baseline:.1f} tok/s)."
-    return f" Benchmark #{benchmark}.{comparison} " + (change_summary + "." if changes else "No parameter changes.")
+    return f" Benchmark #{benchmark}.{comparison}" + (f" {change_summary}." if changes else "")
 
 
 def status_description(status):

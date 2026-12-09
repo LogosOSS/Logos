@@ -10,7 +10,7 @@
          reference identifies the event by id; this is what a person reads
          on the Agents page, so that a session is recognisable whatever
          workspace it happens to run in. -->
-    <changeSet id="134-agent-session-trigger-title" author="LogosOSS">
+    <changeSet id="136-agent-session-trigger-title" author="LogosOSS">
         <sql>ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS trigger_title TEXT;</sql>
         <rollback>
             <sql>ALTER TABLE agent_sessions DROP COLUMN IF EXISTS trigger_title;</sql>

@@ -83,6 +83,9 @@ details { @include disclosure.section; }
 .selection-results > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; }
 .selection-results dt { display: flex; align-items: baseline; gap: 8px; }
 .selection-results dd { margin: 0; }
+.selection-measurements { flex-basis: 100%; }
+.selection-measurements dl { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.selection-measurements dd { font-weight: 600; }
 .selection-results small { color: rgb(var(--color-typography-500)); font-size: .75rem; margin-inline-start: 4px; }
 .excluded-runs { margin-top: 8px; }
 .exclusions { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }

@@ -1,3 +1,5 @@
+import { benchmarkDurationPair, formatBenchmarkDuration } from '../utils/benchmark-duration';
+
 /** The stored model list of a logosnode and what Logos knows about each model. */
 
 export interface NodeConfigEntry {
@@ -61,13 +63,16 @@ export interface BenchmarkSelectionMetrics {
 
 /** Present the recorded selection metric for this policy, including earlier throughput-based runs. */
 export function selectionMetric(result: BenchmarkSelectionMetrics, compare = false): string {
-  const latency = result.selection_policy === RESPONSE_TIME_POLICY;
-  const measured = latency ? result.median_latency_ms : result.throughput;
-  const baseline = latency ? result.baseline_median_latency_ms : result.baseline_throughput;
-  if (measured == null) return 'Measurement unavailable';
-  const format = (value: number) => latency ? (value / 1000).toLocaleString('en', { maximumFractionDigits: 3 }) : value.toFixed(1);
-  const from = compare && baseline != null ? format(baseline) + ' → ' : '';
-  return from + format(measured) + (latency ? ' s median' : ' tok/s');
+  if (result.selection_policy === RESPONSE_TIME_POLICY) {
+    if (result.median_latency_ms == null) return 'Measurement unavailable';
+    const duration = compare && result.baseline_median_latency_ms != null
+      ? benchmarkDurationPair(result.baseline_median_latency_ms, result.median_latency_ms).join(' → ')
+      : formatBenchmarkDuration(result.median_latency_ms);
+    return `${duration} median`;
+  }
+  if (result.throughput == null) return 'Measurement unavailable';
+  const from = compare && result.baseline_throughput != null ? `${result.baseline_throughput.toFixed(1)} → ` : '';
+  return `${from}${result.throughput.toFixed(1)} tok/s`;
 }
 
 export interface BenchmarkResult extends BenchmarkSelectionMetrics {
@@ -85,6 +90,14 @@ export interface BenchmarkInsight {
   /** Serving settings of the lane that runs now. */
   current: Record<string, unknown>;
   eligible_for_comparison: boolean;
+}
+
+export interface NodeDeploymentReplica {
+  lane_id: string | null;
+  configuration: Record<string, unknown>;
+  resolved_kv_cache_dtype?: string;
+  /** The GPU indexes the lane occupies, e.g. "0,1". Older orchestrators omit it. */
+  occupied_gpu_devices?: string;
 }
 
 export interface NodeModelInsight {
@@ -111,6 +124,8 @@ export interface NodeModelInsight {
   expected?: (Record<string, unknown> & { kv_min_mb?: number }) | null;
   /** The settings besides the placement that a lane of the model runs with now. */
   running_settings?: Record<string, unknown> | null;
+  /** Current serving lanes. Older orchestrators omit this report. */
+  deployment?: { status: string; replicas: NodeDeploymentReplica[] };
   calibration: CalibrationInsight;
   benchmark: BenchmarkInsight | null;
   /** The worker calibrates (for the whole node, not this model alone). */

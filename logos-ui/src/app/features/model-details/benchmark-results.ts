@@ -1,10 +1,12 @@
-import { afterNextRender, inject, Injector, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { afterNextRender, inject, Injector, LOCALE_ID, ChangeDetectionStrategy, Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
+import { DatePipe, DecimalPipe, formatNumber } from '@angular/common';
 import { RouterLink } from '@angular/router';
+import { benchmarkDurationPair, formatBenchmarkDuration, formatBenchmarkIssue } from '../../shared/utils/benchmark-duration';
 import { ModelProviderBenchmark } from '../../shared/models/provider.model';
 import { ModalFormComponent } from '../../shared/components/modal/modal-form/modal-form';
 import { benchmarkConfigurationItems, benchmarkDatasetLabel, servingConfigurationItems } from './benchmark-configuration';
 import { comparisonValue } from './benchmark-comparison';
+import { BenchmarkChangeButton } from './benchmark-change-button';
 import { benchmarkProgress, recordConfiguration } from './benchmark-progress';
 import { batchingSignature } from './benchmark-isolation';
 import { benchmarkResultRow, SavedNightlyComparison } from './benchmark-result-row';
@@ -14,7 +16,7 @@ type ResultColumn = 'runId' | 'measuredFrom' | 'before' | 'after' | 'delta';
 @Component({
   selector: 'app-benchmark-results',
   standalone: true,
-  imports: [DatePipe, DecimalPipe, ModalFormComponent, RouterLink],
+  imports: [DatePipe, DecimalPipe, ModalFormComponent, RouterLink, BenchmarkChangeButton],
   templateUrl: './benchmark-results.html',
   styleUrl: './benchmark-results.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -27,6 +29,7 @@ export class BenchmarkResults {
   readonly deployedBenchmarkIds = input<ReadonlySet<number>>(new Set<number>());
   readonly lastAdoptionId = input<number | null>(null);
   private readonly injector = inject(Injector);
+  private readonly locale = inject(LOCALE_ID);
   readonly selectedRunId = input<number | null>(null);
   readonly loading = input(false);
   readonly loadError = input(false);
@@ -42,15 +45,31 @@ export class BenchmarkResults {
         return candidate.model_provider_id === row.run.model_provider_id && replay?.confirms_benchmark_id === row.run.id
           && replay.baseline_id === row.baselineId;
       }) : undefined;
-    return { ...row, confirmationId: confirmation?.id };
+    const formatRate = (rate: number | null) => rate === null ? '—' : formatNumber(rate, this.locale, '1.1-1');
+    const metrics = row.metrics.map(metric => {
+      const [before, after] = metric.duration ? benchmarkDurationPair(metric.before, metric.after)
+        : [formatRate(metric.before), formatRate(metric.after)];
+      return { label: metric.label, before, after, change: metric.change };
+    });
+    const variants = row.isBaseline ? this.rows().filter(trial => trial.baselineId === row.runId
+      && trial.isNightlyTrial && !trial.isConfirmation && !trial.confirmsId
+      && trial.run.model_provider_id === row.run.model_provider_id).sort((a, b) => a.runId - b.runId) : [];
+    const repeat = row.recheck;
+    const repeatMedian = benchmarkDurationPair(repeat?.repeat_baseline?.median_latency_ms, repeat?.repeat_candidate?.median_latency_ms);
+    const repeatP95 = benchmarkDurationPair(repeat?.repeat_baseline?.p95_latency_ms, repeat?.repeat_candidate?.p95_latency_ms);
+    return { ...row, metrics, variants, confirmationId: confirmation?.id, repeatMedian, repeatP95,
+      medianSpread: formatBenchmarkDuration(repeat?.baseline_median_spread_ms),
+      p95Spread: formatBenchmarkDuration(repeat?.baseline_p95_spread_ms),
+      repeatIssues: repeat?.repeat_issues?.map(formatBenchmarkIssue),
+    };
   });
   private readonly timelineScroll = viewChild<ElementRef<HTMLElement>>('timelineScroll');
-  readonly progress = computed(() => benchmarkProgress(this.runs()));
+  readonly progress = computed(() => benchmarkProgress(this.runs(), this.locale));
   readonly progressKey = signal('');
   readonly deploymentGroups = computed(() => {
     const ids = this.deployedBenchmarkIds();
     return new Map(this.progress().flatMap(group => {
-      const deployed = group.points.find(point => ids.has(point.run.id));
+      const deployed = group.points.filter(point => ids.has(point.run.id)).at(-1);
       return deployed ? [[group.key, deployed] as const] : [];
     }));
   });
@@ -77,6 +96,7 @@ export class BenchmarkResults {
     if (this.expandedTimeline() === chart.key) return chart.points;
     return chart.points.slice(-this.timelineLimit);
   });
+  readonly visibleSettingsChanges = computed(() => this.timelineRuns().some(point => point.settingsChange));
   readonly showAll = signal(false);
   readonly sort = signal<{ key: ResultColumn; direction: 'ascending' | 'descending' } | null>(null);
   readonly columns: readonly { key: ResultColumn; label: string }[] = [
