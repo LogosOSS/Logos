@@ -15,11 +15,13 @@ import (
 	_ "time/tzdata"
 
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/inference"
 	"logos.local/orchestrator/worker"
 )
 
 type API struct {
 	manualState
+	Inference     *inference.API
 	DatasetClient *http.Client
 	DB            *sql.DB
 	Registry      *worker.Registry
@@ -30,10 +32,12 @@ type API struct {
 const base = "/internal/model_benchmarks/nightly/"
 
 func (a *API) Routes(m *http.ServeMux) {
+	a.manualRoutes(m)
 	for path, handler := range map[string]http.HandlerFunc{
+		base + "status": a.status, base + "overview": a.overview,
 		"/internal/maintenance/recovery/release": a.releaseRecovery,
 		base + "window/status":                   a.windowStatus, base + "window": a.setWindow, base + "workloads": a.workloads, base + "configure": a.configure,
-		"/internal/model_benchmarks/limits":          a.manualLimits,
+
 		"/internal/model_benchmarks/datasets/search": a.searchDatasets, "/internal/model_benchmarks/datasets/metadata": a.datasetMetadata,
 	} {
 		m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {

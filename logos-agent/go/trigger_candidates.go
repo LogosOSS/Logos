@@ -38,7 +38,7 @@ func (p *gitPoll) candidates(ctx context.Context, since time.Time, house string)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, triggerCandidate{ref: fmt.Sprintf("issue-%d", n), kind: "issue", workspace: queueWorkspaceName("issue", n, issue.Title), task: task, reaction: fmt.Sprintf("%s/issues/%d", p.api, n), reply: fmt.Sprintf("issue:%d", n), urgency: urgency})
+		out = append(out, triggerCandidate{ref: fmt.Sprintf("issue-%d", n), kind: "issue", title: issue.Title, workspace: queueWorkspaceName("issue", n, issue.Title), task: task, reaction: fmt.Sprintf("%s/issues/%d", p.api, n), reply: fmt.Sprintf("issue:%d", n), urgency: urgency})
 	}
 	pulls, _, err := p.g.list(ctx, p.api+"/pulls", url.Values{"state": {"open"}, "sort": {"updated"}, "direction": {"desc"}})
 	if err != nil {
@@ -82,7 +82,7 @@ func (p *gitPoll) candidates(ctx context.Context, since time.Time, house string)
 		}
 		review := newestReview(reviews)
 		item := pr.item
-		entry := triggerCandidate{branch: pr.branch, workspace: queueWorkspaceName("pr", n, item.Title), reaction: fmt.Sprintf("%s/issues/%d", p.api, n)}
+		entry := triggerCandidate{title: item.Title, branch: pr.branch, workspace: queueWorkspaceName("pr", n, item.Title), reaction: fmt.Sprintf("%s/issues/%d", p.api, n)}
 		fields := taskFields{Number: n, Title: item.Title, Branch: pr.branch}
 		if review != nil {
 			comments, partial, err := p.g.list(ctx, fmt.Sprintf("%s/reviews/%d/comments", path, review.ID), nil)
@@ -151,7 +151,7 @@ func (p *gitPoll) candidates(ctx context.Context, since time.Time, house string)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, triggerCandidate{ref: ref, kind: "review-request", noPush: true, readRef: fmt.Sprintf("refs/pull/%d/head", n), workspace: queueWorkspaceName("pr", n, title), task: task, reaction: fmt.Sprintf("%s/issues/%d", p.api, n), reply: fmt.Sprintf("issue:%d", n), urgency: priorityOf("review", item.Labels)})
+		out = append(out, triggerCandidate{ref: ref, kind: "review-request", title: title, noPush: true, readRef: fmt.Sprintf("refs/pull/%d/head", n), workspace: queueWorkspaceName("pr", n, title), task: task, reaction: fmt.Sprintf("%s/issues/%d", p.api, n), reply: fmt.Sprintf("issue:%d", n), urgency: priorityOf("review", item.Labels)})
 	}
 	extra, err := p.threads(ctx, since, responsible, consumed, house)
 	return append(out, extra...), err
@@ -295,7 +295,7 @@ func (p *gitPoll) threads(ctx context.Context, since time.Time, responsible map[
 		data := threadFields(n, title, comments, other)
 		data.Branch = branch
 		tpl := "thread_issue"
-		c := triggerCandidate{ref: ref, kind: "comment", branch: branch, noPush: branch == "", reply: reply, reaction: reaction, urgency: priorityOf("comment", pr.item.Labels)}
+		c := triggerCandidate{ref: ref, kind: "comment", title: title, branch: branch, noPush: branch == "", reply: reply, reaction: reaction, urgency: priorityOf("comment", pr.item.Labels)}
 		if item != nil {
 			tpl = "thread_pull"
 			c.workspace = queueWorkspaceName("pr", n, title)

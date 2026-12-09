@@ -9,19 +9,19 @@ import (
 	"time"
 )
 
-var recoveryReads = map[string]bool{"analysis_checkout_key": true, "sessions_owing_a_replacement": true, "assigned_pin_permitted": true, "get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
+var recoveryReads = map[string]bool{"analysis_checkout_key": true, "fleet_configuration_key": true, "sessions_owing_a_replacement": true, "assigned_pin_permitted": true, "get_session": true, "sessions_in_status": true, "sessions_awaiting_checks": true, "sandbox_permissions": true, "disposable_workspaces": true, "published_checkout_fork": true}
 
 func (d database) recoveryRead(ctx context.Context, worker, op string, args map[string]any) (json.RawMessage, error) {
 	var stmt string
 	var values []any
 	var missing error
 	switch op {
-	case "analysis_checkout_key":
+	case "analysis_checkout_key", "fleet_configuration_key":
 		id, ok := intArg(args["session_id"])
 		if !ok || len(args) != 1 {
 			return nil, errArguments
 		}
-		return d.checkoutKey(ctx, worker, id)
+		return d.checkoutKey(ctx, worker, id, op == "fleet_configuration_key")
 	case "assigned_pin_permitted":
 		id, ok := intArg(args["session_id"])
 		if !ok || len(args) != 1 {
@@ -163,6 +163,22 @@ func managedWorkspace(ctx context.Context, tx *sql.Tx, worker string, call worke
 	}
 	if !owns {
 		return nil, 0, errWorkspaceOwner
+	}
+	if call.operation == "rename_workspace" {
+		name, ok := args["name"].(string)
+		if !ok || len(args) != 2 {
+			return nil, 0, errArguments
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE agent_workspaces w SET name=$2 WHERE id=$1 AND w.name<>$2
+			AND NOT EXISTS (SELECT FROM agent_workspaces other WHERE other.name=$2 AND other.id<>w.id)`, id, name)
+		if err != nil {
+			return nil, 0, err
+		}
+		count, err := result.RowsAffected()
+		if count > 0 {
+			return json.RawMessage("true"), 0, err
+		}
+		return json.RawMessage("false"), 0, err
 	}
 	if call.operation == "set_workspace_base_branch" {
 		branch, ok := args["base_branch"].(string)

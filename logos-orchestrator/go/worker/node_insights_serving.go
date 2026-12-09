@@ -81,7 +81,9 @@ func publicSpec(raw string) string {
 	}
 	return "custom"
 }
-func cleanServing(v any) any {
+
+// RedactServing removes credentials from published benchmark settings and reports.
+func RedactServing(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		result := make(map[string]any, len(v))
@@ -90,13 +92,13 @@ func cleanServing(v any) any {
 			if slices.Contains([]string{"api_key", "apikey", "authorization", "password", "secret", "token"}, n) || slices.ContainsFunc([]string{"-api-key", "_api_key", "-authorization", "_authorization", "-secret", "_secret", "-token", "_token"}, func(s string) bool { return strings.HasSuffix(n, s) }) {
 				continue
 			}
-			result[k] = cleanServing(x)
+			result[k] = RedactServing(x)
 		}
 		return result
 	case []any:
 		out := make([]any, len(v))
 		for i, x := range v {
-			out[i] = cleanServing(x)
+			out[i] = RedactServing(x)
 		}
 		return out
 	}
@@ -180,5 +182,5 @@ func PublicServingSettings(lane map[string]any) map[string]any {
 	if cmd := lane["command"]; cmd != nil && cmd != "" {
 		out["command"] = cmd
 	}
-	return cleanServing(out).(map[string]any)
+	return RedactServing(out).(map[string]any)
 }

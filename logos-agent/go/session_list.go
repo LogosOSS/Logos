@@ -32,7 +32,7 @@ WITH selected AS MATERIALIZED (
    coalesce(s.tokens_out,0) AS tokens_out,coalesce(s.cost_usd,0)::double precision AS cost_usd,
    s.memory_mb,s.memory_override_mb,s.memory_peak_bytes,s.subagent_count,s.progress_percent,
    s.progress_active_s,s.progress_reported_at,s.active_seconds,s.active_since,s.trigger_kind,
-   s.trigger_ref,s.repo_slug,t.name AS team_name,s.priority,s.priority_reason,s.environment_notes,
+   s.trigger_ref,s.trigger_title,s.repo_slug,t.name AS team_name,s.priority,s.priority_reason,s.environment_notes,
    (SELECT count(*) FROM agent_events e WHERE e.session_id=s.id AND e.kind='screenshot') AS screenshot_count
  FROM agent_sessions s JOIN agent_workspaces w ON w.id=s.workspace_id
  LEFT JOIN team_repositories tr ON tr.id=s.team_repository_id LEFT JOIN teams t ON t.id=tr.team_id

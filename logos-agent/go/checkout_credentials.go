@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -52,12 +53,29 @@ func decryptCheckout(encoded string) (string, bool) {
 	}
 	return string(plain), true
 }
-func (d database) checkoutKey(ctx context.Context, worker string, id int64) (json.RawMessage, error) {
+func (d database) checkoutKey(ctx context.Context, worker string, id int64, fleet bool) (json.RawMessage, error) {
 	var encrypted *string
-	err := d.QueryRowContext(ctx, `SELECT (SELECT c.encrypted_private_key FROM team_repository_credentials c JOIN team_repositories link ON link.id=c.team_repository_id
- WHERE c.team_repository_id=s.team_repository_id AND lower(link.repo_slug)=lower(s.repo_slug)
- AND s.status='starting' AND s.trigger_kind='analysis' AND s.no_push AND coalesce(s.repo_slug,'')<>'' AND c.revoked_at IS NULL AND coalesce(c.encrypted_private_key,'')<>'' LIMIT 1)
- FROM agent_sessions s WHERE s.id=$1 AND s.worker_id=$2`, id, worker).Scan(&encrypted)
+	kind := "analysis"
+	var team *int64
+	if fleet {
+		kind = "security-fleet"
+		if id, err := strconv.ParseInt(os.Getenv("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID"), 10, 64); err == nil && id > 0 {
+			team = &id
+		}
+	}
+	err := d.QueryRowContext(ctx, `
+		SELECT (
+			SELECT c.encrypted_private_key
+			FROM team_repository_credentials c JOIN team_repositories link ON link.id=c.team_repository_id
+			WHERE link.id=s.team_repository_id AND lower(link.repo_slug)=lower(s.repo_slug)
+			  AND s.status='starting' AND s.no_push AND s.trigger_kind=$3
+			  AND ($3='analysis' OR (link.team_id=$4 AND NOT EXISTS (
+				  SELECT 1 FROM team_repositories other WHERE other.team_id=$4 AND other.id<>link.id
+			  )))
+			  AND coalesce(s.repo_slug,'')<>'' AND c.revoked_at IS NULL
+			  AND coalesce(c.encrypted_private_key,'')<>'' LIMIT 1
+		)
+		FROM agent_sessions s WHERE s.id=$1 AND s.worker_id=$2`, id, worker, kind, team).Scan(&encrypted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotAssigned
 	}

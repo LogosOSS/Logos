@@ -16,10 +16,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	_ "github.com/lib/pq"
+	"logos.local/orchestrator/apidocs"
 	"logos.local/orchestrator/batchapi"
 	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/classification"
@@ -29,6 +31,7 @@ import (
 	"logos.local/orchestrator/inference"
 	"logos.local/orchestrator/inferencejobs"
 	"logos.local/orchestrator/monitoring"
+	"logos.local/orchestrator/nightly"
 	"logos.local/orchestrator/profiles"
 	"logos.local/orchestrator/protocols"
 	"logos.local/orchestrator/worker"
@@ -109,6 +112,7 @@ func run(ctx context.Context) error {
 	api.Registry.ShareProfiles = api.ShareProfiles
 	api.Registry.Capabilities = pg
 	api.Registry.ColdGuards = pg
+	api.Registry.CalibrationDB = db
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {
 		key   string
@@ -130,6 +134,9 @@ func run(ctx context.Context) error {
 		api.AllowInsecure = true
 	}
 	mux := http.NewServeMux()
+	if err := apidocs.Routes(mux, os.Getenv("LOGOS_DOCS_ENABLED"), os.Getenv("LOGOS_DOMAIN")); err != nil {
+		return err
+	}
 	api.Routes(mux)
 	rpm, err := number("LOGOS_PUBLIC_ENDPOINT_RPM", 60, 0)
 	if err != nil {
@@ -139,7 +146,9 @@ func run(ctx context.Context) error {
 	health.Routes(mux)
 	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
 	scheduler.Routes(mux)
-	(worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret}).Routes(mux)
+	benchmarks := &nightly.API{DB: db, Registry: api.Registry, Secret: health.Secret}
+	benchmarks.Routes(mux)
+	(worker.Operations{Registry: api.Registry, Store: pg, Secret: health.Secret, BenchmarkInsights: benchmarks.BenchmarkInsights}).Routes(mux)
 	diagnostics := worker.Diagnostics{Registry: api.Registry, Store: pg, Secret: health.Secret}
 	diagnostics.Routes(mux)
 	contexts := worker.ContextWindows{Registry: api.Registry, Store: pg, Secret: health.Secret}
@@ -205,6 +214,7 @@ func run(ctx context.Context) error {
 	defer encoder.Close()
 	infer.Classifier = &classification.LiveCatalog{DB: db, Encoder: encoder}
 	infer.Gateway = upstream
+	benchmarks.Inference = &infer
 	infer.Routes(mux)
 	jobs := inferencejobs.New(db, auth, identity.Postgres{DB: db}, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
 	jobs.Routes(mux)
@@ -217,9 +227,18 @@ func run(ctx context.Context) error {
 	server := &http.Server{Addr: configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"), Handler: protocols.CanonicalPublicPaths(live.Tagged(mux)), ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	jobCtx, stopJobs := context.WithCancel(ctx)
-	jobsDone := make(chan struct{})
-	go func() { defer close(jobsDone); jobs.Run(jobCtx) }()
-	defer func() { stopJobs(); <-jobsDone }()
+	var background sync.WaitGroup
+	background.Go(func() { jobs.Run(jobCtx) })
+	background.Go(func() { benchmarks.Run(jobCtx) })
+	defer func() {
+		stopJobs()
+		end, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		if err := benchmarks.Shutdown(end); err != nil {
+			log.Printf("benchmark shutdown: %v", err)
+		}
+		background.Wait()
+	}()
 	result := make(chan error, 1)
 	go func() { result <- server.ListenAndServe() }()
 	select {

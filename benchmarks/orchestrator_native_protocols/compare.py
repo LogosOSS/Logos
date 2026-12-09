@@ -109,7 +109,7 @@ def main():
             path.relative_to(scratch / "harness").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted((scratch / "harness").rglob("*.py"))
         }
-    metrics, medians, failures = summarize(rounds)
+    metrics, medians, failures = summarize_rounds(rounds)
     if args.structured and any(r["arm"] == "go" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
         failures.append("unstreamed job did not return its score")
     args.output.mkdir(parents=True, exist_ok=True)

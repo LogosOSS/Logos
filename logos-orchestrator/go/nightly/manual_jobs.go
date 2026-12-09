@@ -8,14 +8,24 @@ import (
 )
 
 type manualState struct {
-	mu   sync.Mutex
-	jobs map[int64]*manualJob
+	stopping bool
+	mu       sync.Mutex
+	jobs     map[int64]*manualJob
+}
+
+type benchmarkTarget struct {
+	target
+	ProviderName, Endpoint, Credential string
 }
 
 type manualJob struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	hold   *worker.BenchmarkReservation
+	progress *sampleProgress
+	baseline data
+	ctx      context.Context
+	target   benchmarkTarget
+	cancel   context.CancelFunc
+	done     chan struct{}
+	hold     *worker.BenchmarkReservation
 }
 
 func (a *API) activeManualJob(id int64) bool {

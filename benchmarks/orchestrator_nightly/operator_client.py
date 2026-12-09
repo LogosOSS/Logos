@@ -47,7 +47,8 @@ def run(args):
         logged.raise_for_status()
         for _ in range(100):
             cur.execute(
-                "SELECT id FROM log_entry WHERE id>%s AND privacy_level='FULL' AND result_status='success' AND timestamp_response IS NOT NULL ORDER BY id",
+                "SELECT id FROM log_entry WHERE id>%s AND privacy_level='FULL' AND result_status='success' "
+                "AND timestamp_response IS NOT NULL ORDER BY id",
                 (start,),
             )
             found = cur.fetchall()

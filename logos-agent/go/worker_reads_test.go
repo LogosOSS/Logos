@@ -55,7 +55,7 @@ func testWorkerReadSQL(t *testing.T, d database) {
 	INSERT INTO agent_workspaces VALUES(12,'space');
 	INSERT INTO agent_controls(id,mode) VALUES(1,'paused');
 	ALTER TABLE agent_sessions ADD COLUMN workspace_id int DEFAULT 12, ADD COLUMN inference_provider_id int,
-	ADD COLUMN memory_mb int, ADD COLUMN trigger_ref text, ADD COLUMN branch_name text, ADD COLUMN reply_target text;
+	ADD COLUMN memory_mb int, ADD COLUMN trigger_ref text, ADD COLUMN trigger_title text, ADD COLUMN branch_name text, ADD COLUMN reply_target text;
 	UPDATE agent_sessions SET trigger_ref='task',branch_name='main',memory_mb=1024,reply_target='target' WHERE id=1;
 	INSERT INTO agent_sessions(id,worker_id,status,workspace_id) VALUES(3,'other','running',21)`)
 	if err != nil {

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/bits"
@@ -97,15 +98,22 @@ func calibrationParams(skip, models []string) map[string]any {
 	}
 	return p
 }
-func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool) {
-	var in struct {
-		Provider *int64 `json:"provider_id"`
-		Model    string `json:"model"`
+
+type calibrationInput struct {
+	Provider *int64 `json:"provider_id"`
+	Model    string `json:"model"`
+}
+
+func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, path string) {
+	var in calibrationInput
+	if o.read(w, q, &in) {
+		o.runCalibration(w, q, path, in)
 	}
-	if !o.read(w, q, &in) {
-		return
-	}
-	if in.Provider == nil {
+}
+func (o Operations) runCalibration(w http.ResponseWriter, q *http.Request, path string, in calibrationInput) {
+	start := path != "stop_calibration"
+	retry := path == "retry_calibration"
+	if in.Provider == nil || retry && strings.TrimSpace(in.Model) == "" {
 		writeJSON(w, 422, map[string]string{"detail": "Invalid provider ID"})
 		return
 	}
@@ -143,6 +151,13 @@ func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool
 		info = r.calibrationInfoLocked(s)
 	}
 	r.mu.Unlock()
+	var cleared *bool
+	answer := func(code int, body map[string]any) {
+		if cleared != nil {
+			body["verdict_cleared"] = *cleared
+		}
+		writeJSON(w, code, body)
+	}
 	var models []string
 	var params map[string]any
 	action := "stop_calibration_session"
@@ -154,8 +169,30 @@ func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool
 		models = info.needing
 		var selected []string
 		if in.Model != "" {
-			if reason := info.whyNot(in.Model); reason != "" {
-				writeJSON(w, 200, map[string]any{"message": reason, "count": 0, "models": []string{}})
+			reason := info.whyNot(in.Model)
+			if retry && slices.Contains(info.models, in.Model) {
+				did, err := o.Store.ClearUnsupported(q.Context(), s.Provider, in.Model)
+				if err != nil {
+					opError(w, 503, "Profile database unavailable")
+					return
+				}
+				if !did && !info.profiles[in.Model].Unsupported {
+					opError(w, 404, in.Model+" is not marked unsupported on this worker")
+					return
+				}
+				cleared = &did
+				r.forgetProfileDigest(s.Provider)
+				if err = o.deliverRetryProfile(q.Context(), s, in.Model); err != nil {
+					answer(503, map[string]any{"error": fmt.Sprintf("The worker did not confirm the cleared verdict (%s). Retry the calibration again.", err)})
+					return
+				}
+				reason = ""
+				if slices.Contains(info.skip, in.Model) {
+					reason = in.Model + " needs more memory than this node is known to have, so it cannot be calibrated here."
+				}
+			}
+			if reason != "" {
+				answer(200, map[string]any{"message": reason, "count": 0, "models": []string{}})
 				return
 			}
 			selected = []string{in.Model}
@@ -169,15 +206,15 @@ func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool
 	}
 	f, e := o.workerCommand(q.Context(), s, action, params, 30*time.Second)
 	if e != nil {
-		opError(w, 503, "Worker not connected")
+		answer(503, map[string]any{"error": "Worker not connected"})
 		return
 	}
 	if !f.Success {
-		opError(w, 409, f.Error)
+		answer(409, map[string]any{"error": f.Error})
 		return
 	}
 	if start {
-		writeJSON(w, 200, map[string]any{"message": fmt.Sprintf("Calibration session started on %s (%d candidate model(s))", name, len(models)), "models": models, "count": len(models)})
+		answer(200, map[string]any{"message": fmt.Sprintf("Calibration session started on %s (%d candidate model(s))", name, len(models)), "models": models, "count": len(models)})
 		return
 	}
 	var out struct {
@@ -194,6 +231,33 @@ func (o Operations) calibrate(w http.ResponseWriter, q *http.Request, start bool
 		msg = fmt.Sprintf("Calibration session on %s cancelled (was calibrating %s)", name, model)
 	}
 	writeJSON(w, 200, map[string]any{"message": msg, "was_active": out.Was, "current_model": out.Model})
+}
+
+// A revision rejects obsolete worker echoes even when an earlier delivery failed.
+func (p Postgres) ClearUnsupported(ctx context.Context, id int64, model string) (bool, error) {
+	revision, err := p.ClearUnsupportedRevision(ctx, id, model)
+	return revision != nil, err
+}
+func (o Operations) deliverRetryProfile(ctx context.Context, s *session, model string) error {
+	r := o.Registry
+	r.mu.Lock()
+	supports := s.actions["sync_model_profiles"]
+	r.mu.Unlock()
+	if !supports {
+		return errors.New("the worker does not accept profiles from Logos")
+	}
+	if r.Profiles == nil {
+		return errors.New("profile database unavailable")
+	}
+	rows, err := r.Profiles.Load(ctx, s.Provider, []string{model})
+	if err != nil {
+		return err
+	}
+	f, err := o.workerCommand(ctx, s, "sync_model_profiles", map[string]any{"profiles": rows}, 30*time.Second)
+	if err == nil && !f.Success {
+		return errors.New(f.Error)
+	}
+	return err
 }
 
 type calibrationWindow struct {
@@ -261,6 +325,20 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 	}
 	ids := slices.Sorted(maps.Keys(r.sessions))
 	r.mu.Unlock()
+	if r.CalibrationDB != nil {
+		claims, err := loadCalibrationClaims(ctx, r.CalibrationDB)
+		if err != nil {
+			return true, err
+		}
+		c.owned = map[int64]*session{}
+		for _, claim := range claims {
+			if claim.Automatic {
+				if s, _ := r.sessionCalibration(claim.Provider); s != nil {
+					c.owned[claim.Provider] = s
+				}
+			}
+		}
+	}
 	if !inWindow {
 		for id, s := range c.owned {
 			call, stop := context.WithTimeout(ctx, 30*time.Second)
@@ -303,11 +381,11 @@ func (r *Registry) CalibrationTick(ctx context.Context, inWindow bool, limit int
 			continue
 		}
 		call, stop := context.WithTimeout(ctx, 30*time.Second)
-		frame, e := r.commandGuarded(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
+		frame, e := r.calibrationCommand(call, id, "start_calibration_session", calibrationParams(info.skip, nil), s, func() bool {
 			return !r.cordonedLocked(id) && !r.benchmarkHeldLocked(id, "", "") && !s.calibrating && s.cold == nil && s.residency.action == nil && !calibrationBusy(s)
-		})
+		}, true, limit)
 		stop()
-		if e == nil {
+		if e == nil && frame.Reason != "maintenance_busy" {
 			c.attempted[id] = true
 			if frame.Success {
 				c.owned[id] = s

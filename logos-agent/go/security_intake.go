@@ -64,7 +64,11 @@ func (s *secTransaction) inventory(body secMap) any {
 		sameContainers := reflect.DeepEqual(incoming, stored)
 		v := secPick(h, "key", "kind", "display_name", "groups", "inventory_ref", "coverage", "coverage_reason")
 		v["source"] = src
-		v["facts"] = secPick(h, "os", "kernel", "packages", "docker")
+		facts := secPick(h, "os", "kernel", "packages", "docker")
+		if h["firewall"] != nil {
+			facts["firewall"] = h["firewall"]
+		}
+		v["facts"] = facts
 		changed := !sameContainers || prev == nil || prev["removed_at"] != nil
 		for k, value := range v {
 			if !reflect.DeepEqual(prev[k], value) {
@@ -90,7 +94,7 @@ func (s *secTransaction) inventory(body secMap) any {
 		}
 		s.exec(sqlClearContainers, v)
 		for _, c := range incoming {
-			s.exec(sqlSaveContainer, secMerge(c, secMap{"host_key": key, "repo_digests": secJSON(c["repo_digests"])}))
+			s.exec(sqlSaveContainer, secMerge(c, secMap{"host_key": key, "repo_digests": secJSON(c["repo_digests"]), "published_ports": secNullableJSON(c["published_ports"]), "networks": secNullableJSON(c["networks"])}))
 		}
 	}
 	var removed int64

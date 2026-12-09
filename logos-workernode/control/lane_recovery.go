@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -37,18 +39,17 @@ func (e *laneEngine) recordLivenessLocked(l *managedLane, next laneObservation, 
 func (e *laneEngine) recoverLanes(ctx context.Context, now time.Time) {
 	e.mu.Lock()
 	lanes := make([]*managedLane, 0, len(e.lanes))
-	requestReboot := false
+	requestReboot := e.cfg.Worker.AutoReboot && !e.rebootRequested && supportsGPUHostReboot(runtime.GOOS, os.Getenv("LOGOS_WORKER_BACKEND")) && !e.calibrating && e.reserved == nil && len(e.nightly) == 0 && exhaustedGPU(e.lanes)
+	if requestReboot {
+		e.rebootRequested = true
+		e.mu.Unlock()
+		e.requestStuckReboot(ctx)
+		return
+	}
 	grace := durationEnv("LOGOS_STUCK_DURATION_SECONDS", 180*time.Second)
 	for _, id := range e.order {
 		l := e.lanes[id]
-		if l != nil && l.stuckVRAM && l.transition == "" {
-			if e.cfg.Worker.AutoReboot && !e.rebootRequested && l.state == "error" {
-				requestReboot = true
-				e.rebootRequested = true
-			}
-			continue
-		}
-		if l == nil || l.transition != "" || l.fatal || l.recoveryAttempts >= 5 || now.Before(l.retryAfter) {
+		if l == nil || l.transition != "" || l.stuckVRAM || l.fatal || l.recoveryAttempts >= 5 || now.Before(l.retryAfter) {
 			continue
 		}
 		if err := e.allowedLocked(l.config, false); err != nil {
@@ -64,10 +65,6 @@ func (e *laneEngine) recoverLanes(ctx context.Context, now time.Time) {
 		}
 	}
 	e.mu.Unlock()
-	if requestReboot {
-		e.requestStuckReboot(ctx)
-		return
-	}
 	for _, l := range lanes {
 		err := e.stop(l)
 		if err == nil {
@@ -102,22 +99,33 @@ func (e *laneEngine) recoveryLoop(ctx context.Context) {
 	}
 }
 
-// All vLLM lanes drain before notifying the host watchdog. The sentinel also
-// works in container deployments without sudo or a host init process.
+func supportsGPUHostReboot(goos, backend string) bool {
+	return goos == "linux" && !strings.EqualFold(strings.TrimSpace(backend), "metal")
+}
+
+// Only failed, unrecoverable processes count toward a host reboot. A live
+// sibling, a lane still restarting or a new resident vetoes the request.
+func exhaustedGPU(lanes map[string]*managedLane) bool {
+	stuck := false
+	for _, l := range lanes {
+		if l == nil || l.transition != "" || (l.state != "error" && l.state != "stopped") || (l.process != nil && l.exitCode == nil) ||
+			!l.stuckVRAM && !l.fatal && l.recoveryAttempts < 5 {
+			return false
+		}
+		stuck = stuck || l.stuckVRAM
+	}
+	return stuck
+}
+
 func (e *laneEngine) requestStuckReboot(ctx context.Context) {
 	e.mu.Lock()
+	if !e.cfg.Worker.AutoReboot || !supportsGPUHostReboot(runtime.GOOS, os.Getenv("LOGOS_WORKER_BACKEND")) || !e.rebootRequested || e.calibrating || e.reserved != nil || len(e.nightly) > 0 || !exhaustedGPU(e.lanes) {
+		e.rebootRequested = false
+		e.mu.Unlock()
+		return
+	}
 	path := e.cfg.Worker.RebootSentinel
-	var active []*managedLane
-	for _, l := range e.lanes {
-		if l.process != nil && l.exitCode == nil {
-			l.transition = "stopping"
-			active = append(active, l)
-		}
-	}
 	e.mu.Unlock()
-	for _, l := range active {
-		_ = e.stop(l)
-	}
 	err := notifyStuckReboot(ctx, path, func(ctx context.Context) error {
 		return exec.CommandContext(ctx, "/usr/bin/sudo", "-n", "/usr/sbin/reboot").Run()
 	})

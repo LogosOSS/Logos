@@ -90,6 +90,9 @@ func (e *laneEngine) blockedLocked(id string, nightly bool) []int {
 }
 
 func (e *laneEngine) allowedLocked(c lane.Config, nightly bool) error {
+	if e.rebootRequested {
+		return budgetError("worker requested a host reboot for stuck GPU memory")
+	}
 	id := c.LaneID()
 	sel := launchGPUs(c)
 	if nightly && (e.calibrating || e.reserved != nil) {

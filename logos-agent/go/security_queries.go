@@ -105,7 +105,7 @@ const sqlLockInventoryHosts = `SELECT key, source, kind, display_name, groups, i
                                    facts, removed_at FROM security_fleet_hosts WHERE key = ANY(:keys)
                             ORDER BY key FOR UPDATE`
 
-const sqlSelectInventoryContainers = `SELECT host_key, name, image_id, image_ref, repo_digests, compose_project, compose_service
+const sqlSelectInventoryContainers = `SELECT host_key, name, image_id, image_ref, repo_digests, compose_project, compose_service,published_ports,networks
                             FROM security_fleet_containers WHERE host_key = ANY(:keys)`
 
 const sqlSaveInventoryHost = `INSERT INTO security_fleet_hosts (key, source, kind, display_name, groups, inventory_ref,
@@ -122,9 +122,9 @@ const sqlSaveInventoryHost = `INSERT INTO security_fleet_hosts (key, source, kin
 const sqlClearContainers = `DELETE FROM security_fleet_containers WHERE host_key = :key`
 
 const sqlSaveContainer = `INSERT INTO security_fleet_containers (host_key, name, image_id, image_ref, repo_digests,
-                                compose_project, compose_service)
+                                compose_project, compose_service,published_ports,networks)
                             VALUES (:host_key, :name, :image_id, :image_ref, CAST(:repo_digests AS jsonb),
-                                :compose_project, :compose_service)`
+                                :compose_project, :compose_service,CAST(:published_ports AS jsonb),CAST(:networks AS jsonb))`
 
 const sqlRemoveMissingHosts = `UPDATE security_fleet_hosts SET removed_at = now(), updated_at = now()
                             WHERE source = :source AND removed_at IS NULL AND NOT (key = ANY(:keys))`
@@ -201,15 +201,15 @@ const sqlFindSubjects = `WITH ` + secPresent + `
             AS w(advisory_id, package, installed_version) ON w.advisory_id = p.advisory_id AND w.package = p.package
                             AND w.installed_version = p.installed_version`
 
-const sqlFindImageHosts = `SELECT c.image_id, c.name, c.image_ref, c.compose_project, c.compose_service,
+const sqlFindImageHosts = `SELECT c.image_id, c.name, c.image_ref, c.compose_project, c.compose_service,c.published_ports,c.networks,
                                 h.key, h.kind, h.groups, h.facts->'os'->>'id' AS os_id,
-    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel
+    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel,h.facts->'firewall' AS firewall
                          FROM security_fleet_containers c
                          JOIN security_fleet_hosts h ON h.key = c.host_key AND h.removed_at IS NULL
                          WHERE c.image_id = ANY(:images)`
 
 const sqlFindHostFacts = `SELECT h.key, h.kind, h.groups, h.facts->'os'->>'id' AS os_id,
-    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel FROM security_fleet_hosts h WHERE h.key = ANY(:hosts)`
+    h.facts->'os'->>'version_id' AS os_version_id, h.facts->>'kernel' AS kernel,h.facts->'firewall' AS firewall FROM security_fleet_hosts h WHERE h.key = ANY(:hosts)`
 
 const sqlFindExploited = `SELECT advisory_id FROM security_incidents WHERE known_exploited AND advisory_id = ANY(:ids)`
 

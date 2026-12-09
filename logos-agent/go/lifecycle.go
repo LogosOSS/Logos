@@ -160,7 +160,7 @@ func executeWrite(ctx context.Context, tx *sql.Tx, worker string, call workerWri
 	if call.operation == "set_agent_inference_grant" || call.operation == "clear_agent_inference_client_tag" {
 		return grantMutation(ctx, tx, worker, call)
 	}
-	if call.operation == "archive_workspace" || call.operation == "set_workspace_base_branch" {
+	if call.operation == "rename_workspace" || call.operation == "archive_workspace" || call.operation == "set_workspace_base_branch" {
 		return managedWorkspace(ctx, tx, worker, call)
 	}
 	if call.operation == "submit_analysis" {

@@ -36,7 +36,7 @@ func (r *Registry) ReserveBenchmark(provider int64, sessionID, model string, own
 		if s.benchmark != parent || parent.owner >= 0 || owner <= 0 || parent.model != "*" && parent.model != model {
 			return nil, ErrBenchmarkOwner
 		}
-	} else if s.benchmark != nil {
+	} else if s.benchmark != nil || r.journalHeldLocked(provider, model, "", owner) {
 		return nil, ErrBenchmarkBusy
 	}
 	hold := &BenchmarkReservation{r: r, s: s, owner: owner, model: model, parent: parent}
@@ -71,6 +71,9 @@ func (b *BenchmarkReservation) Release() {
 }
 
 func (r *Registry) benchmarkHeldLocked(provider int64, model, lane string) bool {
+	if r.journalHeldLocked(provider, model, lane, 0) {
+		return true
+	}
 	s := r.sessions[provider]
 	if s == nil {
 		return false
@@ -121,6 +124,12 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 			return ErrBenchmarkOwner
 		}
 		busy := s.bookedModels[b.model] > 0 || b.model == "*" && len(s.bookedModels) > 0
+		if p := s.cold; p != nil && (b.model == "*" || p.model == b.model || b.lane != "" && p.lane == b.lane) {
+			busy = true
+		}
+		if p := s.residency.action; p != nil && (b.model == "*" || p.model == b.model || p.target == b.model || b.lane != "" && p.lane == b.lane) {
+			busy = true
+		}
 		for _, lane := range s.warm.lanes {
 			if (b.model == "*" || lane.model == b.model) && (lane.running > 0 || lane.waiting > 0) {
 				busy = true
@@ -143,4 +152,16 @@ func (b *BenchmarkReservation) WaitDrained(ctx context.Context) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// BoundCommand sends to the originally reserved socket even if an identically
+// named replacement registers between validation and dispatch.
+func (b *BenchmarkReservation) BoundCommand(ctx context.Context, action string, params map[string]any) (Frame, error) {
+	return b.r.commandGuarded(ctx, b.s.Provider, action, params, b.s, func() bool { return b.s.benchmark == b && !b.s.calibrating && !b.r.cordonedLocked(b.s.Provider) })
+}
+
+func (b *BenchmarkReservation) Lane() string {
+	b.r.mu.Lock()
+	defer b.r.mu.Unlock()
+	return b.lane
 }

@@ -101,6 +101,10 @@ func TestSecurityFleetPostgres(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	host := secMap{"key": " Fleet01 ", "kind": "vm", "display_name": "Fleet 01", "coverage": "ok", "packages": secMap{"demo": "1.0"}, "containers": []any{secMap{"name": "demo", "image_id": digest, "image_ref": "demo:v1"}}}
+	host["firewall"] = secMap{"active": true, "rules": []any{secMap{"action": "allow", "source": "192.0.2.21/24", "port": "443"}, secMap{"action": "deny", "port": "443"}}}
+	carrier := host["containers"].([]any)[0].(secMap)
+	carrier["networks"] = []string{"z", "mesh", "mesh"}
+	carrier["published_ports"] = []any{secMap{"container_port": 80, "host_port": 443, "host_ip": "::1"}}
 	inventory := secMap{"source": "fixture", "observed_at": now, "complete": true, "hosts": []any{host}, "images": []any{secMap{"image_id": digest, "scan": "scanned"}}}
 	if post("/security/inventory", inventory, 200)["added"] != 1.0 || post("/security/inventory", inventory, 200)["unchanged"] != true {
 		t.Fatal("inventory replay")
@@ -146,6 +150,69 @@ func TestSecurityFleetPostgres(t *testing.T) {
 	}
 	request("GET", "/security/fleet/hosts/unknown", nil, 404)
 	syncPairs()
+	notesPath := "/security/fleet/notes"
+	fact := secMap{"image": "index.docker.io/demo:v2", "fact": "This fixture only publishes its service on the loopback interface."}
+	saved := post(notesPath, fact, 201)
+	if saved["image"] != "docker.io/library/demo" || len(secStrings(saved["hosts"])) != 1 {
+		t.Fatal(saved)
+	}
+	route := fmt.Sprintf("%s/%.0f", notesPath, saved["id"])
+	if listed := request("GET", notesPath, nil, 200); len(secList(listed)) != 1 {
+		t.Fatal(listed)
+	}
+	pair := secPair{"CVE-2025-0001", "demo", "1.0"}
+	ev, err := d.secDo(ctx, func(s *secTransaction) any { return s.evidence([]secPair{pair}, nil)[pair] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := secObj(ev)
+	notes := evidenceNotes(evidence)
+	if len(notes) != 1 || len(secStrings(notes[0]["hosts"])) != 1 {
+		t.Fatal(notes)
+	}
+	for _, sub := range evidence["subjects"].([]secMap) {
+		for _, h := range sub["hosts"].([]secMap) {
+			fw := secObj(h["firewall"])
+			rules := secDocs(fw["rules"])
+			if len(rules) != 2 || rules[0]["source"] != "192.0.2.0/24" {
+				t.Fatal(fw)
+			}
+			if sub["kind"] == "image" {
+				c := h["containers"].([]secMap)[0]
+				nets := c["networks"].([]secMap)
+				if len(nets) != 2 || nets[0]["name"] != "mesh" || len(secDocs(c["published_ports"])) != 1 {
+					t.Fatal(c)
+				}
+			}
+		}
+	}
+	original := secFingerprint(evidence)
+	fact["image"] = "other:latest"
+	updated := secObj(request("PUT", route, fact, 200))
+	if len(secList(updated["hosts"])) != 0 {
+		t.Fatal(updated)
+	}
+	var fingerprint string
+	if err = d.QueryRow("SELECT evidence_fingerprint FROM security_fleet_assessments WHERE advisory_id=$1", pair[0]).Scan(&fingerprint); err != nil || fingerprint == original {
+		t.Fatal(fingerprint, err)
+	}
+	request("DELETE", route, nil, 200)
+	request("DELETE", route, nil, 404)
+	// Four 4000-byte facts exhaust this specific host's budget. A rejected
+	// write must roll back, independently scoped hosts remain writable.
+	noteByHost := secMap{"host": "fleet01", "fact": strings.Repeat("ü", 2000)}
+	for range 4 {
+		post(notesPath, noteByHost, 201)
+	}
+	post(notesPath, secMap{"host": "fleet01", "fact": strings.Repeat("x", 20)}, 409)
+	post(notesPath, secMap{"host": "unreported", "fact": strings.Repeat("x", 20)}, 201)
+	if listed := request("GET", notesPath, nil, 200); len(secList(listed)) != 5 {
+		t.Fatal(listed)
+	}
+	for _, row := range secDocs(request("GET", notesPath, nil, 200)) {
+		request("DELETE", fmt.Sprintf("%s/%.0f", notesPath, row["id"]), nil, 200)
+	}
+
 	var id int64
 	if e := d.QueryRow("SELECT id FROM security_fleet_assessments").Scan(&id); e != nil {
 		t.Fatal(e)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 
 	"regexp"
 	"strconv"
@@ -124,7 +125,9 @@ func run(parent context.Context, c settings.Config) error {
 	wg.Go(func() { e.ramLoop(ctx) })
 	poll := sec(e.cfg.Worker.Poll)
 	wg.Go(func() { e.gpu.Run(ctx, poll) })
-	wg.Go(func() { e.watchdog(ctx) })
+	if supportsGPUHostReboot(runtime.GOOS, os.Getenv("LOGOS_WORKER_BACKEND")) {
+		wg.Go(func() { e.watchdog(ctx) })
+	}
 	wg.Go(func() { e.recoveryLoop(ctx) })
 	e.mu.Lock()
 	e.enqueueModelsLocked(e.cfg.Logos.Configured)

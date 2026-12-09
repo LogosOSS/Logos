@@ -71,3 +71,23 @@ func TestLaneReportsConcurrencyFromEngine(t *testing.T) {
 		t.Fatal(r.parallel.Load())
 	}
 }
+
+func TestHostRebootRequiresLinuxCUDAAndEveryLaneExhausted(t *testing.T) {
+	for _, c := range []struct {
+		os, backend string
+		allow       bool
+	}{{"darwin", "cuda", false}, {"darwin", "", false}, {"linux", "metal", false}, {"linux", "CUDA", true}, {"linux", "", true}} {
+		if supportsGPUHostReboot(c.os, c.backend) != c.allow {
+			t.Fatal(c)
+		}
+	}
+	stuck := &managedLane{state: "error", stuckVRAM: true}
+	for _, l := range []*managedLane{{state: "loaded"}, {state: "error", recoveryAttempts: 4}, {state: "stopped", transition: "recovering", fatal: true}} {
+		if exhaustedGPU(map[string]*managedLane{"failed": stuck, "other": l}) {
+			t.Fatal("healthy or recoverable sibling did not veto host reboot")
+		}
+	}
+	if !exhaustedGPU(map[string]*managedLane{"failed": stuck, "spent": {state: "error", recoveryAttempts: 5}}) || exhaustedGPU(map[string]*managedLane{"spent": {state: "error", recoveryAttempts: 5}}) {
+		t.Fatal("host recovery requires a confirmed stuck allocation")
+	}
+}

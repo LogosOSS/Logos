@@ -78,13 +78,14 @@ func (a *API) statusRow(ctx context.Context, id int64) (data, error) {
 		return nil, err
 	}
 	var out data
-	err = json.Unmarshal(raw, &out)
+	err = decode(raw, &out)
 	return out, err
 }
 func (a *API) loadSnapshot(ctx context.Context, id string, model int64) (snapshot, []data, error) {
 	var s snapshot
 	var raw []byte
-	err := a.DB.QueryRowContext(ctx, `SELECT id,name,model_id,model_name,provenance,request_count,requests FROM benchmark_workloads WHERE id=$1 AND model_id=$2`, id, model).Scan(&s.ID, &s.Name, &s.Model, &s.ModelName, &s.Provenance, &s.Count, &raw)
+	var created time.Time
+	err := a.DB.QueryRowContext(ctx, `SELECT id,name,model_id,model_name,provenance,request_count,requests,created_at FROM benchmark_workloads WHERE id=$1 AND model_id=$2`, id, model).Scan(&s.ID, &s.Name, &s.Model, &s.ModelName, &s.Provenance, &s.Count, &raw, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, nil, bad("Request snapshot is unavailable for this model")
 	}
@@ -104,6 +105,7 @@ func (a *API) loadSnapshot(ctx context.Context, id string, model int64) (snapsho
 	if len(requests) != s.Count {
 		return s, nil, bad("Request snapshot count does not match")
 	}
+	s.Created = isoTime(created)
 	return s, requests, nil
 }
 

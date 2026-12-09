@@ -20,3 +20,12 @@ From the repository root, build the candidate using the Agent Core Dockerfile an
 docker build -t agent-security:go -f logos-agent/go/Dockerfile logos-agent/go
 python3 benchmarks/agent_security/replay.py --baseline "$PYTHON_IMAGE" --candidate agent-security:go --out /tmp/agent-security-results
 ```
+
+## Fleet exposure and standing facts
+
+The extended workload uses the Python application from `dd5b07aa1`, which introduced host firewall, port and network inventories and scoped operator notes. Its Python dependency manifest and lock match the earlier reference image. Each run seeds 16 synthetic hosts and 17 notes. All requests validate their responses, including the resolved host scope. Four clients list the notes, update individual host notes and create and delete image-scoped notes. A single client submits strictly increasing inventory observations, checking that the normalized exposure data stays unchanged.
+
+```sh
+python3 benchmarks/agent_security/replay.py --standing-facts --baseline "$PYTHON_IMAGE" \
+  --baseline-revision dd5b07aa1 --candidate agent-security:go --out /tmp/agent-security-notes
+```

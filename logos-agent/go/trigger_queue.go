@@ -65,9 +65,9 @@ func queueWorkspaceName(kind string, number int64, title string) string {
 }
 
 type triggerCandidate struct {
-	kind, ref, workspace, branch, readRef, reply, reaction, task string
-	urgency                                                      triggerUrgency
-	noPush, deferred                                             bool
+	kind, ref, title, workspace, branch, readRef, reply, reaction, task string
+	urgency                                                             triggerUrgency
+	noPush, deferred                                                    bool
 }
 
 func (d database) codingRepositories(ctx context.Context) ([]codingRepository, error) {
@@ -293,8 +293,8 @@ func (d database) queueTrigger(ctx context.Context, r codingRepository, c trigge
 		return 0, err
 	}
 	var session int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO agent_sessions(workspace_id,task,model,status,created_by,open_pull_request,deploy_to_dev,screenshot_paths,no_push,trigger_kind,trigger_ref,branch_name,reply_target,reaction_target,priority,priority_reason,repo_url,repo_slug,team_repository_id,verification_command,repo_base_branch,inference_provider_id,inference_model_id,inference_base_url)
-	 VALUES($1,$2,$3,'queued','logos-agent (trigger)',$4,false,'[]',$5,$6,$7,nullif($8,''),nullif($9,''),nullif($10,''),$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`, id, c.task, now.Model, c.kind == "issue", c.noPush, c.kind, c.ref, c.branch, c.reply, c.reaction, c.urgency.value, c.urgency.reason, r.URL, slug, r.ID, r.Verify, branch, now.ProviderID, now.ModelID, now.base).Scan(&session)
+	err = tx.QueryRowContext(ctx, `INSERT INTO agent_sessions(workspace_id,task,model,status,created_by,open_pull_request,deploy_to_dev,screenshot_paths,no_push,trigger_kind,trigger_ref,branch_name,reply_target,reaction_target,priority,priority_reason,repo_url,repo_slug,team_repository_id,verification_command,repo_base_branch,inference_provider_id,inference_model_id,inference_base_url,trigger_title)
+	 VALUES($1,$2,$3,'queued','logos-agent (trigger)',$4,false,'[]',$5,$6,$7,nullif($8,''),nullif($9,''),nullif($10,''),$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,nullif($21,'')) RETURNING id`, id, c.task, now.Model, c.kind == "issue", c.noPush, c.kind, c.ref, c.branch, c.reply, c.reaction, c.urgency.value, c.urgency.reason, r.URL, slug, r.ID, r.Verify, branch, now.ProviderID, now.ModelID, now.base, c.title).Scan(&session)
 	if err != nil {
 		return 0, err
 	}

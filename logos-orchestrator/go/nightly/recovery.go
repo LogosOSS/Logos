@@ -3,8 +3,8 @@ package nightly
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
+	"logos.local/orchestrator/maintenancelease"
 	"net/http"
 	"reflect"
 	"slices"
@@ -16,11 +16,12 @@ import (
 	"logos.local/orchestrator/worker"
 )
 
-const clusterLockID = 125500301
+const clusterLockID = maintenancelease.ClusterLockID
 
 type rotationState struct {
-	mu    sync.Mutex
-	holds map[int64]*worker.BenchmarkReservation
+	probed map[int64]observation
+	mu     sync.Mutex
+	holds  map[int64]*worker.BenchmarkReservation
 }
 
 func (a *API) releaseHold(pair int64) {
@@ -31,48 +32,19 @@ func (a *API) releaseHold(pair int64) {
 	if h != nil {
 		h.Release()
 	}
+	if a.Registry != nil {
+		a.Registry.SetBenchmarkJournal(pair, worker.JournalHold{})
+	}
 }
 
-// A lock belongs to a single PostgreSQL session. Returning a connection with an
-// uncertain unlock to the shared pool would let the next claimant inherit it.
-func (a *API) withAdvisory(ctx context.Context, acquire, release string, args []any, fn func(*sql.Conn) error) (bool, error) {
-	conn, err := a.DB.Conn(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer conn.Close()
-	var held bool
-	if err = conn.QueryRowContext(ctx, acquire, args...).Scan(&held); err != nil || !held {
-		return false, err
-	}
-	defer func() {
-		clean, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		var unlocked bool
-		if e := conn.QueryRowContext(clean, release, args...).Scan(&unlocked); e != nil || !unlocked {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
-	return true, fn(conn)
-}
 func (a *API) withCluster(ctx context.Context, shared bool, fn func(*sql.Conn) error) (bool, error) {
-	acquire, release := "SELECT pg_try_advisory_lock($1::bigint)", "SELECT pg_advisory_unlock($1::bigint)"
-	if shared {
-		acquire, release = "SELECT pg_try_advisory_lock_shared($1::bigint)", "SELECT pg_advisory_unlock_shared($1::bigint)"
-	}
-	return a.withAdvisory(ctx, acquire, release, []any{clusterLockID}, fn)
+	return maintenancelease.WithCluster(ctx, a.DB, shared, fn)
 }
 func (a *API) withPair(ctx context.Context, pair int64, fn func(*sql.Conn) error) (bool, error) {
-	return a.withAdvisory(ctx, "SELECT pg_try_advisory_lock($1::int,$2::int)", "SELECT pg_advisory_unlock($1::int,$2::int)", []any{clusterLockID, pair}, fn)
+	return maintenancelease.WithPair(ctx, a.DB, pair, fn)
 }
 func leaseHeld(ctx context.Context, conn *sql.Conn, pair int64) bool {
-	var held bool
-	class, obj, subID := int64(0), int64(clusterLockID), 1
-	if pair != 0 {
-		class, obj, subID = clusterLockID, pair, 2
-	}
-	e := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND classid=$1::oid AND objid=$2::oid AND objsubid=$3 AND granted)`, class, obj, subID).Scan(&held)
-	return e == nil && held
+	return maintenancelease.Held(ctx, conn, pair)
 }
 func journalJob(ctx context.Context, tx *sql.Tx, pair, job int64, kind string) error {
 	res, e := tx.ExecContext(ctx, `UPDATE nightly_benchmarks SET recovery=jsonb_set(CASE WHEN $2='trial'
