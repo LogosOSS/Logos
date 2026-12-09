@@ -340,7 +340,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND le.request_id IS NOT NULL AND NOT logos_stats_is_internal_benchmark(le)
           AND le.team_id IS NOT NULL
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.team_id, t.name
         ORDER BY requestCount DESC
         """, nativeQuery = true)
@@ -348,7 +350,10 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("start") Timestamp start,
         @Param("end") Timestamp end,
         @Param("providerId") Integer providerId,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("providerType") String providerType,
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     /**
      * Requesters that actually sent something in the range, optionally only
@@ -374,7 +379,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND le.user_id IS NOT NULL
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.user_id, u.prename, u.name, u.username
         ORDER BY requestCount DESC
         """, nativeQuery = true)
@@ -383,7 +390,10 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("end") Timestamp end,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("providerType") String providerType,
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     /**
      * Providers that actually served something in the range, optionally only
@@ -397,6 +407,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
     @Query(value = """
         SELECT le.provider_id AS id,
                COALESCE(p.name, 'Provider ' || le.provider_id) AS label,
+               p.provider_type::text AS type,
                COUNT(*) AS requestCount
         FROM log_entry le
         LEFT JOIN providers p ON p.id = le.provider_id
@@ -407,10 +418,10 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
-        GROUP BY le.provider_id, p.name
+        GROUP BY le.provider_id, p.name, p.provider_type
         ORDER BY requestCount DESC
         """, nativeQuery = true)
-    List<ScopeOptionProjection> findProvidersWithTraffic(
+    List<ProviderOptionProjection> findProvidersWithTraffic(
         @Param("start") Timestamp start,
         @Param("end") Timestamp end,
         @Param("teamId") Integer teamId,
@@ -444,7 +455,9 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND k.key_type::text <> 'developer'
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.api_key_id, t.name, k.environment, k.name
         ORDER BY requestCount DESC, label
         """, nativeQuery = true)
@@ -453,7 +466,10 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("end") Timestamp end,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("providerType") String providerType,
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     @Transactional(readOnly = true)
     @Query(value = """
@@ -469,8 +485,10 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
+          AND (:allScopeProviders = TRUE OR le.provider_id IN (:scopeProviderIds))
         GROUP BY le.model_id, COALESCE(m.name, le.model_name, 'Model ' || le.model_id)
         ORDER BY requestCount DESC, label
         """, nativeQuery = true)
@@ -480,8 +498,11 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("teamId") Integer teamId,
         @Param("userId") Integer userId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
-        @Param("errorsOnly") Boolean errorsOnly);
+        @Param("errorsOnly") Boolean errorsOnly,
+        @Param("allScopeProviders") boolean allScopeProviders,
+        @Param("scopeProviderIds") List<Integer> scopeProviderIds);
 
     @Transactional(readOnly = true)
     @Query(value = """
@@ -571,6 +592,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (:allModels = TRUE OR le.model_id IN (:modelIds))
           AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -604,6 +626,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("errorsOnly") Boolean errorsOnly,
         @Param("allModels") boolean allModels,
@@ -646,6 +669,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (:allModels = TRUE OR le.model_id IN (:modelIds))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
@@ -656,6 +680,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -679,6 +704,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -691,6 +717,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
           AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+          AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (:allModels = TRUE OR le.model_id IN (:modelIds))
           AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -707,6 +734,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("errorsOnly") Boolean errorsOnly,
         @Param("allModels") boolean allModels,
@@ -1134,6 +1162,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -1170,6 +1199,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1205,6 +1235,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -1227,6 +1258,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -1240,6 +1272,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1257,6 +1290,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -1284,6 +1318,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -1310,6 +1345,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1339,6 +1375,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -1401,6 +1438,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1458,6 +1496,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -1490,6 +1529,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -1510,6 +1550,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1549,6 +1590,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,
@@ -1572,6 +1614,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR s.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR s.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR s.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR s.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (:allModels = TRUE OR s.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR s.provider_id IN (:providerIds))
               AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR s.result_status IN ('error', 'timeout'))
@@ -1585,6 +1628,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
               AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
               AND (CAST(:teamId AS INTEGER) IS NULL OR le.team_id = CAST(:teamId AS INTEGER))
               AND (CAST(:providerId AS INTEGER) IS NULL OR le.provider_id = CAST(:providerId AS INTEGER))
+              AND (CAST(:providerType AS TEXT) IS NULL OR le.provider_id IN (SELECT id FROM providers WHERE provider_type::text = CAST(:providerType AS TEXT)))
               AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
               AND (:allModels = TRUE OR le.model_id IN (:modelIds))
               AND (:allProviders = TRUE OR le.provider_id IN (:providerIds))
@@ -1607,6 +1651,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
         @Param("userId") Integer userId,
         @Param("teamId") Integer teamId,
         @Param("providerId") Integer providerId,
+        @Param("providerType") String providerType,
         @Param("apiKeyId") Integer apiKeyId,
         @Param("allModels") boolean allModels,
         @Param("modelIds") List<Integer> modelIds,

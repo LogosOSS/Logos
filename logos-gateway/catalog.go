@@ -166,6 +166,10 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 	return true
 }
 
+func anthropicModelEntry(id, display string, window any) map[string]any {
+	return map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil}
+}
+
 func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) map[string]any {
 	data := make([]map[string]any, 0, len(items))
 	for _, m := range items {
@@ -187,9 +191,22 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 		} else if m.overall > 0 {
 			window = m.overall
 		}
-		data = append(data, map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil})
+		data = append(data, anthropicModelEntry(id, display, window))
 		if m.recommended {
 			data[len(data)-1]["logos_default"] = true
+		}
+		// Count the concrete id as seen so a colliding alias cannot produce a
+		// duplicate id, which would make the after_id cursor below repeat it.
+		seen := map[string]bool{strings.ToLower(id): true}
+		for _, alias := range m.aliases {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
+				data = append(data, anthropicModelEntry(alias, alias, window))
+			}
 		}
 	}
 	if after := query.Get("after_id"); after != "" {
