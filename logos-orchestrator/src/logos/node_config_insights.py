@@ -332,7 +332,7 @@ def build_insights(
                     profiles.get(name), calibrated_at.get(name), (gpu_slices or {}).get(name)
                 ),
                 "benchmark": benchmarks.get(name),
-                "calibrating": calibrating and name == calibrating_model,
+                "calibrating": calibrating and calibrating_model in (None, name),
             }
         )
     return {

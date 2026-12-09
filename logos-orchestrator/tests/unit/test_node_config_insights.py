@@ -412,6 +412,11 @@ def test_a_calibrating_worker_flags_no_other_model():
     assert [m["calibrating"] for m in result["models"]] == [False]
 
 
+def test_a_start_not_yet_confirmed_by_the_worker_flags_every_model():
+    result = _insights(None, calibrating=True, calibrating_model=None, profiles={})
+    assert [m["calibrating"] for m in result["models"]] == [True]
+
+
 def test_every_measured_tensor_parallel_size_is_listed_and_the_lanes_one_is_active():
     profile = {
         "residency_source": "calibrated",
