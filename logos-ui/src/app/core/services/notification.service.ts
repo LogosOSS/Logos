@@ -16,7 +16,8 @@ export type NotificationType =
   | 'model_access_requested'
   | 'gated_model_requested'
   | 'benchmark_result_ready'
-  | 'calibration_failed';
+  | 'calibration_failed'
+  | 'trust_remote_code_required';
 
 /** One inbox item, as `GET /me/notifications` and the socket push render it. */
 export interface AppNotification {
@@ -65,6 +66,7 @@ export const NOTIFICATION_TYPE_META: Record<string, NotificationTypeMeta> = {
   team_model_license_review: { label: 'License review', icon: 'pi-file', tone: 'primary' },
   benchmark_result_ready: { label: 'Benchmark', icon: 'pi-chart-bar', tone: 'primary' },
   calibration_failed: { label: 'Calibration failed', icon: 'pi-exclamation-triangle', tone: 'error' },
+  trust_remote_code_required: { label: 'Approval needed', icon: 'pi-shield', tone: 'warning' },
 };
 
 const FALLBACK_META: NotificationTypeMeta = { label: 'Notification', icon: 'pi-bell', tone: 'primary' };

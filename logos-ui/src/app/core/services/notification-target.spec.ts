@@ -206,3 +206,22 @@ describe('Nightly notification previews', () => {
     expect(notificationPreview(item({ status: 'failed', reason: ' ', interruption_reason: 'Connection lost' })).summary).toBe('Connection lost');
   });
 });
+
+
+describe('Remote-code approval notifications', () => {
+  const notice = (payload: unknown) => ({ type: 'trust_remote_code_required', payload } as AppNotification);
+
+  it('opens the model page of the worker that waits for the approval', () => {
+    expect(notificationTarget(notice({ provider_id: 7, model: 'acme/custom' }))).toEqual({
+      commands: ['/providers', 7, 'models'],
+      queryParams: { model: 'acme/custom' },
+      label: 'Review model',
+    });
+  });
+
+  it('offers no link when the payload does not name a worker and a model', () => {
+    expect(notificationTarget(notice({ model: 'acme/custom' }))).toBeNull();
+    expect(notificationTarget(notice({ provider_id: 7 }))).toBeNull();
+    expect(notificationTarget(notice(null))).toBeNull();
+  });
+});

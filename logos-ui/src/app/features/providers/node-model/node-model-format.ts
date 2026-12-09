@@ -87,6 +87,23 @@ export function flagValueOf(args: readonly unknown[] | null | undefined, flag: s
   return value;
 }
 
+/** The flag that lets vLLM run the custom modeling code of a repository. */
+export const TRUST_REMOTE_CODE_FLAG = '--trust-remote-code';
+
+/** Whether the lines of extra arguments carry the flag on a line of its own, the spelling the worker reads. */
+export function hasBareFlag(lines: string, flag: string): boolean {
+  return lines.split('\n').some((line) => line.trim() === flag);
+}
+
+/** The extra arguments as lines of text with the flag on a line of its own, or without any spelling of it. */
+export function withBareFlag(lines: string, flag: string, on: boolean): string {
+  const kept = lines
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && line !== flag && !line.startsWith(flag + '='));
+  return (on ? [...kept, flag] : kept).join('\n');
+}
+
 /** The extra arguments as lines of text, with the flag set to the value last and no other copy of it. */
 export function withFlag(lines: string, flag: string, value: number | string): string {
   const kept: string[] = [];

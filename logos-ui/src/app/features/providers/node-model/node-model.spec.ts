@@ -1281,6 +1281,65 @@ describe('NodeModel', () => {
     });
   });
 
+  describe('approving custom model code', () => {
+    const waiting = () =>
+      insights([
+        insight({
+          row: false,
+          configured: false,
+          model_id: 9,
+          calibration: { status: 'unsupported', reason: 'requires-trust-remote-code', results: [] },
+        }),
+      ]);
+    const approval = (root: HTMLElement) => root.querySelector<HTMLInputElement>('.approval input[role="switch"]');
+
+    it('asks for the approval instead of offering a retry', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+
+      expect(root.textContent).toContain('Custom model code needs your approval');
+      expect(approval(root)!.checked).toBe(false);
+      expect(root.textContent).not.toContain('Retry calibration');
+    });
+
+    it('does not show the approval for another reason', async () => {
+      service['getNodeInsights'].mockResolvedValue(
+        insights([
+          insight({
+            row: false,
+            configured: false,
+            calibration: { status: 'unsupported', reason: 'unsupported-architecture', results: [] },
+          }),
+        ]),
+      );
+
+      expect(approval(await create())).toBeNull();
+    });
+
+    it('puts the flag on a line of its own in the arguments of this model only, and takes it out again', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      const page = fixture.componentInstance;
+
+      approval(root)!.click();
+      fixture.detectChanges();
+
+      expect(page.editing()).toBe(true);
+      expect(page.adv()!.values['extra_args'].split('\n')).toContain('--trust-remote-code');
+      expect(page.remoteCodeAllowed()).toBe(true);
+
+      page.setRemoteCode(false);
+      expect(page.adv()!.values['extra_args'].split('\n')).not.toContain('--trust-remote-code');
+      expect(page.remoteCodeAllowed()).toBe(false);
+    });
+
+    it('is switched off while the worker is offline', async () => {
+      service['getNodeInsights'].mockResolvedValue({ ...waiting(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+
+      expect(approval(await create())!.disabled).toBe(true);
+    });
+  });
+
   describe('several measured tensor-parallel sizes', () => {
     const twoSizes = () => {
       const base = insight();

@@ -829,3 +829,27 @@
 }
 
 :host-context([data-theme="dark"]) .lane { --lane-diff-text: rgb(var(--color-warning)); }
+
+.approval {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  cursor: pointer;
+
+  input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+  }
+
+  span {
+    color: rgb(var(--color-typography-900));
+    font-weight: var(--font-weight-semibold);
+  }
+}
+
+.approval-hint {
+  display: block;
+  margin-top: 4px;
+}

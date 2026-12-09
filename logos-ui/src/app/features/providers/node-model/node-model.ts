@@ -48,6 +48,7 @@ import {
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
+  hasBareFlag,
   describePlacement,
   describeRecommendation,
   entrySettings,
@@ -58,6 +59,8 @@ import {
   mbToGb,
   placementFigures,
   storedSettings,
+  TRUST_REMOTE_CODE_FLAG,
+  withBareFlag,
   withFlag,
 } from './node-model-format';
 
@@ -345,6 +348,19 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  /** The worker stopped the calibration because vLLM needs the custom code of this model, which only an admin allows. */
+  readonly remoteCodeRequired = computed(
+    () => this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code',
+  );
+  /** Whether the model's own arguments allow custom code: the draft while editing, the stored ones otherwise. */
+  readonly remoteCodeAllowed = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return hasBareFlag(draft.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG);
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
+  });
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -724,6 +740,14 @@ export class NodeModel implements OnInit {
 
   gpuUsedPct(gpu: NodeGpuInsight): number {
     return gpu.total_mb ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100) : 0;
+  }
+
+  /** The switch of the approval: it edits the arguments of this model only; saving the settings applies it. */
+  setRemoteCode(allowed: boolean): void {
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withBareFlag(this.adv()?.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG, allowed));
   }
 
   setAdv(key: string, value: string): void {

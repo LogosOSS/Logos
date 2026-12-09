@@ -10,9 +10,11 @@ import {
   formatGb,
   formatSeconds,
   formatTokens,
+  hasBareFlag,
   kvToGb,
   mbToGb,
   storedSettings,
+  withBareFlag,
   withFlag,
 } from './node-model-format';
 
@@ -108,5 +110,19 @@ describe('the batch flags of an entry', () => {
       'TP 1 · 64 parallel requests · 4096 batched tokens',
     );
     expect(describeRecommendation({ max_num_seqs: 64 })).toBe('64 parallel requests');
+  });
+
+  it('sets a flag without a value on a line of its own and removes every spelling of it', () => {
+    expect(withBareFlag('--foo', '--trust-remote-code', true)).toBe('--foo\n--trust-remote-code');
+    expect(withBareFlag('--trust-remote-code\n--trust-remote-code', '--trust-remote-code', true)).toBe('--trust-remote-code');
+    expect(withBareFlag('--trust-remote-code=true\n--foo', '--trust-remote-code', true)).toBe('--foo\n--trust-remote-code');
+    expect(withBareFlag('--foo\n--trust-remote-code', '--trust-remote-code', false)).toBe('--foo');
+    expect(withBareFlag('', '--trust-remote-code', false)).toBe('');
+  });
+
+  it('reads a flag only when it stands on a line of its own', () => {
+    expect(hasBareFlag('--foo\n  --trust-remote-code ', '--trust-remote-code')).toBe(true);
+    expect(hasBareFlag('--trust-remote-code=true', '--trust-remote-code')).toBe(false);
+    expect(hasBareFlag('', '--trust-remote-code')).toBe(false);
   });
 });
