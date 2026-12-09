@@ -197,6 +197,7 @@ def test_search_records_only_attempted_trials_in_the_round():
         "reference_id": None,
         "adaptive_baseline": {"max_num_seqs": 16},
         "attempted": [{}, {"max_num_seqs": 8}],
+        "refinements": {"max_num_seqs": 24, "max_num_batched_tokens": 1536},
     }
     report = [
         {"configuration": 1, "status": "success", "benchmark_id": 10, "kind": "baseline"},
@@ -206,6 +207,7 @@ def test_search_records_only_attempted_trials_in_the_round():
     state = optimizer.select_state(search, [baseline], report)
     assert state["attempted_parameters"] == [{}, {"max_num_seqs": 8}, {"max_num_seqs": 24}]
     assert state["adaptive_baseline"] == {"max_num_seqs": 16}
+    assert state["refinements"] == {"max_num_batched_tokens": 1536}
 
 
 def adoption_report():
@@ -352,3 +354,22 @@ def test_invalid_replay_id_cannot_identify_a_matched_request(source_id):
     for run in (baseline, candidate):
         run["metrics"]["replay_samples"][0]["source_log_id"] = source_id
     assert not optimizer.eligible(candidate, baseline)
+
+
+@pytest.mark.parametrize(
+    ("p95", "median", "reason", "borderline"),
+    [
+        (1000, 400, "stop", False),
+        (1001, 400, "stop", True),
+        (1050, 400, "stop", True),
+        (1050.1, 400, "stop", False),
+        (1020, 500, "stop", False),
+        (1020, 400, "length", False),
+    ],
+)
+def test_borderline_tail_requires_a_faster_median_and_all_other_checks(p95, median, reason, borderline):
+    baseline, candidate = measured(1, 40), measured(2, 45, median=median)
+    candidate["metrics"]["request_latency_ms"]["successful"]["percentiles"]["p95"] = p95
+    candidate["metrics"]["replay_samples"][0]["finish_reason"] = reason
+    assert optimizer.borderline_p95(candidate, baseline) is borderline
+    assert optimizer.eligible(candidate, baseline) is (p95 == 1000)

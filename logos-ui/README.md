@@ -2,30 +2,22 @@
 
 Angular web application for Logos. Dependency versions are in `package.json`.
 
-## Nightly benchmarks in Model Details
+## Automatic benchmarks in Model Details
 
-The [illustrated admin walkthrough](../docs/roles/logos-admin.md#nightly-benchmarks)
-shows how to opt a model and worker into nightly benchmarks.
+Under **Models → Model Details → Performance → Overview**, select a worker and open
+**Edit schedule** to choose a workload. Select **Enable automatic benchmarks** to
+add the pair to the rotation. Select **Disable automatic benchmarks** and confirm
+with **Disable** to remove it. Disabling an active round restores the worker.
 
-Under **Models → Model Details → Performance → Overview → Automatic benchmarks**, select a worker,
-choose a request workload and select **Enable automatic benchmarks**. Select **Disable nightly runs**
-and confirm with **Disable** to remove the pair from rotation. Disabling an active round restores the worker.
+**Statistics → Maintenance** sets the daily window for automatic calibration and
+benchmarks. The **Maintenance window** link under **Edit schedule** opens that
+setting. The rotation prioritizes pairs with the oldest attempts, starting with
+pairs that have never run. Worker availability and the time remaining in the
+window determine which pairs run.
 
-**Statistics → Maintenance** shows the typical hourly request load and sets one daily window
-for automatic calibration and all enabled benchmark pairs.
-The **Maintenance window** link on each worker opens that setting.
-
-The rotation selects up to two enabled pairs per night, with never-tested pairs
-first and the oldest previous attempt next. Selection is not a guarantee that
-every enabled pair runs tonight: worker availability and time limits still apply.
-
-The dataset selector and question previews below the card belong to the manual
-benchmark editor. Changing that editor does not change the fixed nightly
-workload. **Latest nightly results** shows configuration outcomes and retries;
-successful measurements also appear in the existing performance comparison.
-
-See the [nightly benchmark guide](../docs/admin/nightly-benchmarks.md)
-for the fixed workload, time limits, recovery and deployment requirements.
+See the [illustrated admin walkthrough](../docs/roles/logos-admin.md#nightly-benchmarks)
+and the [benchmark guide](../docs/admin/nightly-benchmarks.md) for scheduling,
+workloads and recovery.
 
 ## Development server
 

@@ -313,6 +313,19 @@ This example worker supplies telemetry for **Docs Local Worker** and
 the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
 The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
+To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the documentation container:
+
+```bash
+docker exec -i -e LOGOS_DOCS_LATENCY_RECHECK=true doks-orchestrator python - < docs/seed/request-workload-example.py
+```
+
+The first candidate has a higher p95. Its repeat passes the checks against the repeat baseline.
+For the completed notification and its linked variants, add the optional example after the workload seed:
+
+```bash
+docker exec -i doks-orchestrator python - < docs/seed/baseline-notification.py
+```
+
 These are not GPU measurements.
 It answers runtime queries and rejects inference and lane changes. Authentication, schedule changes,
 parameter plans and dataset previews use the local application services.
@@ -372,9 +385,13 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Workers**, **Currently deployed** and **Timeline** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-timeline-settings.png` | `tobias.wasner` | **Timeline** — open the info icon above a measurement settings change | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#nightly-benchmarks` |
 | `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-latency-recheck.png` | `tobias.wasner` | **Latency recheck** in the candidate dialog after the optional workload seed | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-saved-requests.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — manual benchmark with a saved request dataset | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-frozen-batch.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — frozen request batch plan and fixed settings | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-status.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — illustrative running batch status with progress and stop action | `roles/logos-admin.md#model-benchmarks` |
@@ -399,11 +416,11 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-worker-key-created.png` | `tobias.wasner` | **Worker key rotated** with a disposable example key | `roles/logos-admin.md#provision-a-worker-key` |
 | `logos-admin-node-models.png` | `tobias.wasner` | `/providers` — the documentation worker expanded: **Node models** list, **Node settings** and **Connect model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-view.png` | `tobias.wasner` | `/providers/:id/models?model=llama-3.1-8b-instruct` — the model page in view mode | `roles/logos-admin.md` |
-| `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit configuration**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
+| `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit model settings**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-lane-report.png` | `tobias.wasner` | Configured model with a row expanded under **Running lanes** | `roles/logos-admin.md` |
-| `logos-admin-node-model-field-help.png` | `tobias.wasner` | **Edit configuration → All engine settings** filtered to **Speculative decoding** | `roles/logos-admin.md#edit-the-configuration-of-a-model` |
-| `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
+| `logos-admin-node-model-field-help.png` | `tobias.wasner` | **Edit model settings → All engine settings** filtered to **Speculative decoding** | `roles/logos-admin.md#edit-the-configuration-of-a-model` |
+| `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit model settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
 | `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog, **Model** list open with the search `qwen4`; the capture adds example catalog models to the answer of `get_models` | `roles/logos-admin.md` |
 | `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
@@ -411,7 +428,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
 | `logos-admin-team-management.png` | `tobias.wasner` | `/team-management` | `roles/logos-admin.md` |
-| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` | `roles/logos-admin.md#permission-audit` |
+| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` — **Audit Log** | `roles/logos-admin.md#audit-log` |
 | `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, EU processing and a searched owner selected | `roles/logos-admin.md#team-privacy` |
 | `logos-admin-security-incidents.png` | `tobias.wasner` | `/agents/security` — all statuses; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-repositories.png` | `tobias.wasner` | `/agents/security` — Monitored repositories expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
@@ -438,7 +455,8 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |

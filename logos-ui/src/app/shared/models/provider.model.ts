@@ -109,6 +109,7 @@ export interface GuideLlmStatusDistributionSummary {
 }
 
 export interface GuideLlmMetrics {
+  coding_quality?: { passed_cases: number; total_cases: number; checked_requests: number };
   request_totals: {
     successful: number;
     incomplete: number;

@@ -14,6 +14,7 @@ import pytest
 # The standalone adapter deliberately does not initialize the Logos application.
 sys.path.insert(0, str(Path(__file__).parents[3] / "src/logos/benchmarks"))
 engine = importlib.import_module("guidellm_requests")
+quality = importlib.import_module("coding_quality")
 
 
 def chat_events(reason="stop", tokens=12):
@@ -59,6 +60,18 @@ def server():
                 if self.path.endswith("/messages")
                 else chat_events(reason="length" if self.path.startswith("/reject/") else "stop")
             )
+            if self.path.startswith("/grading/"):
+                answer = (
+                    "SELECT id FROM events WHERE tenant_id=:tenant AND project_id=:project "
+                    "AND (created_at,id)<(:time,:id) ORDER BY created_at DESC,id DESC LIMIT :limit"
+                    if body["messages"][-1]["content"] == quality.PROMPTS[quality.CURSOR]
+                    else (
+                        "SELECT part_number,byte_size,sha256 FROM upload_parts "
+                        "WHERE session_id=:session ORDER BY sha256"
+                    )
+                )
+                events[0]["choices"][0]["delta"] = {"reasoning_content": "private reasoning", "content": answer[:8]}
+                events[1]["choices"][0]["delta"]["content"] = answer[8:]
             for event in events:
                 self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
                 self.wfile.flush()
@@ -145,21 +158,67 @@ async def test_guidellm_measures_complete_frozen_requests_and_all_latency_metric
 
 
 @pytest.mark.asyncio
+async def test_guidellm_scores_only_checked_sql_answers_after_the_measured_replay(server):
+    target, _ = server
+    prompts = [quality.PROMPTS[quality.CURSOR], "Ordinary coding question", quality.PROMPTS[quality.PARTS]]
+    snapshot = {
+        "id": "b" * 64,
+        "provenance": "synthetic",
+        "request_count": 3,
+        "requests": [
+            {"source_log_id": i, "body": {"messages": [{"role": "user", "content": prompt}]}}
+            for i, prompt in enumerate(prompts, start=1)
+        ],
+    }
+    report = await engine.measure_frozen_requests(
+        snapshot=snapshot,
+        target=target + "/grading",
+        model="test-model",
+        api_key=None,
+        request_headers={},
+        concurrency=2,
+    )
+    metrics = report["benchmarks"][0]["metrics"]
+    first, ordinary, last = metrics["replay_samples"]
+    assert first["coding_check"] == {"task": quality.CURSOR, "cases": [True, True, True]}
+    assert "coding_check" not in ordinary
+    assert last["coding_check"] == {"task": quality.PARTS, "cases": [False, True, True]}
+    assert metrics["coding_quality"] == {"checked_requests": 2, "passed_cases": 5, "total_cases": 6}
+    serialized = json.dumps(report)
+    assert "SELECT" not in serialized and "private reasoning" not in serialized
+
+
+@pytest.mark.asyncio
 async def test_guidellm_measures_all_fifty_contextual_coding_requests(server):
     target, received = server
-    corpus = json.loads(Path(engine.__file__).with_name("dev_coding_workload.json").read_text(encoding="utf-8"))
+    requests = [
+        {
+            "source_log_id": i,
+            "body": {
+                "messages": [
+                    {"role": "user", "content": f"Write a function that returns {i}."},
+                    {"role": "assistant", "content": f"def value(): return {i}"},
+                    {"role": "user", "content": "Add a test."},
+                ],
+                "seed": i,
+                "temperature": 0.2,
+                "repetition_penalty": 1.05,
+            },
+        }
+        for i in range(1, 51)
+    ]
     snapshot = {
         "id": "a" * 64,
         "request_count": 50,
-        "requests": [{"source_log_id": row["id"], "body": row["body"]} for row in corpus],
+        "requests": copy.deepcopy(requests),
     }
     report = await engine.measure_frozen_requests(
         snapshot=snapshot, target=target, model="test-model", api_key=None, request_headers={}, concurrency=4
     )
     assert len(received) == 50
     by_seed = {body["seed"]: body for _, body, _ in received}
-    for row in corpus:
-        assert by_seed[row["id"]] == {
+    for row in requests:
+        assert by_seed[row["source_log_id"]] == {
             **row["body"],
             "model": "test-model",
             "stream": True,

@@ -126,16 +126,17 @@
                 <p class="detail-note"><i class="pi pi-chart-line" aria-hidden="true"></i><span>{{ row.comparisonNote }} · {{ measurement() ? 'Saved measurement' : 'Historical measurement · environment unverified' }}</span></p>
               }
               <dl class="selection-results">
-                @if (selection()?.best_observed; as best) {
+                @for (best of bestResults(); track best.label) {
                   <div>
-                    <dt><i class="pi pi-trophy" aria-hidden="true"></i> Best measured result</dt>
-                    <dd>#{{ best.benchmark_id }} · {{ selectionMetric(best) }} @if (best.issues.length) { <small>Excluded</small> }</dd>
-                  </div>
-                }
-                @if (selection()?.best_eligible; as best) {
-                  <div>
-                    <dt><i class="pi pi-check-circle" aria-hidden="true"></i> Best passing result</dt>
-                    <dd>#{{ best.benchmark_id }} · {{ selectionMetric(best) }}</dd>
+                    <dt><i class="pi {{ best.icon }}" aria-hidden="true"></i> {{ best.label }}</dt>
+                    <dd>#{{ best.id }} @if (best.excluded) { <small>Excluded</small> }</dd>
+                    <dd class="selection-measurements">
+                      <dl>
+                        @for (metric of best.metrics; track metric.label) {
+                          <div><dt>{{ metric.label }}</dt><dd>{{ metric.value }}</dd></div>
+                        }
+                      </dl>
+                    </dd>
                   </div>
                 }
                 @if (result()) {
@@ -166,7 +167,7 @@
                     </p>
                     @if (comparison.issues.length) {
                       <ul class="exclusion__reasons">
-                        @for (issue of comparison.issues; track $index) { <li>{{ issue }}</li> }
+                        @for (issue of comparison.issues; track $index) { <li>{{ formatSelectionIssue(issue) }}</li> }
                       </ul>
                     }
                     @if (comparison.length_mismatches) {

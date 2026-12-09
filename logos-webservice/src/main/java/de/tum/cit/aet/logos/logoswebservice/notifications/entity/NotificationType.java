@@ -30,6 +30,19 @@ public enum NotificationType {
     model_access_requested,
     /** A gated model was requested (audience: Logos admin). */
     gated_model_requested,
+    /**
+     * A non-gated model was requested and its license awaits the Logos
+     * admin's acceptance (audience: Logos admin) — only while the deployment
+     * requires that acceptance.
+     */
+    model_license_review,
+    /**
+     * A model's license awaits the requesting team's app-admin acceptance
+     * (audience: the team's app admins). Published when the deployment does
+     * not require the Logos admin first, and after the Logos admin's
+     * acceptance when it does.
+     */
+    team_model_license_review,
     /** Benchmark results are ready for review (audience: Logos admin). */
     benchmark_result_ready,
     /** A calibration run failed (audience: Logos admin). */

@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import json
 from contextlib import nullcontext
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -33,13 +34,16 @@ from logos.benchmarks.nightly import (
 from logos.logosnode_registry import LogosNodeCommandError
 
 
-async def test_saved_requests_use_guidellm_and_persist_only_the_safe_summary(monkeypatch):
+@pytest.mark.parametrize("role", [None, "p95_recheck_baseline", "p95_recheck_candidate"])
+async def test_saved_requests_use_guidellm_and_persist_only_the_safe_summary(monkeypatch, role):
     runner = importlib.import_module("logos.benchmarks.guidellm_runner")
     dbmanager = importlib.import_module("logos.dbutils.dbmanager")
     workloads = importlib.import_module("logos.benchmarks.workloads")
     from logos.benchmarks.configuration import BenchmarkSettings
 
-    inserted = []
+    inserted, updates, capture = [], [], {}
+    monkeypatch.setattr(runner, "NIGHTLY_JOB_KIND", ContextVar("test_job_kind", default=role))
+    monkeypatch.setattr(runner, "P95_RECHECK_RESULT", ContextVar("test_shadow", default=capture))
     snapshot = {
         "id": "a" * 64,
         "name": "Saved requests",
@@ -66,7 +70,7 @@ async def test_saved_requests_use_guidellm_and_persist_only_the_safe_summary(mon
             return False
 
         def update_job_status(self, *args, **kwargs):
-            pass
+            updates.append((args, kwargs))
 
         def insert_model_provider_benchmark(self, **summary):
             inserted.append(summary)
@@ -121,6 +125,17 @@ async def test_saved_requests_use_guidellm_and_persist_only_the_safe_summary(mon
         serving_configuration_getter=lambda: {"max_num_seqs": 10},
         settings=BenchmarkSettings(workload_id=snapshot["id"], profile="concurrent", concurrency=4),
     )
+    if role:
+        assert result is None and not inserted
+        assert capture["configuration"]["serving"] == {"max_num_seqs": 10}
+        assert updates[-1][1]["result_payload"] == {
+            "stage": "completed",
+            "diagnostic": role,
+            "workload_id": snapshot["id"],
+            "median_latency_ms": None,
+            "p95_latency_ms": None,
+        }
+        return
     assert result == 42
     assert inserted[0]["configuration"]["tool"] == "guidellm"
     assert inserted[0]["configuration"]["serving"] == {"max_num_seqs": 10}

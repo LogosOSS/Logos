@@ -66,6 +66,7 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
   display: grid;
   gap: 8px;
   &:empty { display: none; }
+  a { color: rgb(var(--color-text-accent)); text-decoration: underline; }
 }
 .comparison-metrics {
   font-variant-numeric: tabular-nums;
@@ -177,11 +178,37 @@ td span, td small { display: block; margin-top: .25rem; overflow-wrap: anywhere;
 .timeline-run--baseline .timeline-dot { background: rgb(var(--color-surface-0)); }
 .timeline-run--deployed { --marker: var(--deployment-marker); }
 .timeline-run--deployed .timeline-dot { outline: 2px solid var(--marker); outline-offset: 2px; }
+.timeline-chart--changes {
+  --plot-headroom: 3.8rem;
+  // Leave room for the hit target when the first visible run starts a new group.
+  .timeline-plot { padding-inline-start: 1rem; }
+}
+.timeline-settings-boundary {
+  position: relative;
+  &::before {
+    content: ''; position: absolute; inset-inline-start: 0; inset-block: calc(1.6rem - var(--plot-headroom)) 0;
+    border-inline-start: 1px dashed var(--axis-color); pointer-events: none;
+  }
+}
+.timeline-change-marker {
+  position: absolute; inset-block-start: calc(-1 * var(--plot-headroom)); inset-inline-start: -1rem;
+  display: grid; width: 2rem; height: 2rem; place-items: center;
+  border: 0; border-radius: .25rem; background: transparent; color: rgb(var(--color-text-accent)); cursor: pointer;
+  &:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+}
+.timeline-changes { margin-top: .75rem; font-size: .875rem; }
+.timeline-changes summary { cursor: pointer; }
+.timeline-change {
+  display: block; margin-top: .5rem; border: 0; border-radius: .25rem; padding: .3rem 0;
+  background: transparent; color: rgb(var(--color-text-accent)); font: inherit; font-size: .875rem; text-align: start; cursor: pointer;
+  &:hover { text-decoration: underline; }
+  i { margin-inline-end: .25rem; }
+}
 .timeline-axis-title { margin: .75rem 0 0; text-align: center; }
 .timeline-toggle {
   border: 0; padding: 12px 0; background: transparent; color: rgb(var(--color-primary-600)); font: inherit; cursor: pointer;
 }
-.timeline-run:focus-visible, .timeline-deployment:focus-visible, .timeline-toggle:focus-visible, .timeline-dataset:focus-visible {
+.timeline-change:focus-visible, .timeline-run:focus-visible, .timeline-deployment:focus-visible, .timeline-toggle:focus-visible, .timeline-dataset:focus-visible {
   outline: 2px solid rgb(var(--color-primary-500)); outline-offset: 2px;
 }
 .timeline-policy {
