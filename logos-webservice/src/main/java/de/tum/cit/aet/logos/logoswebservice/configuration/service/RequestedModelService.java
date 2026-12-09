@@ -37,7 +37,9 @@ import de.tum.cit.aet.logos.logoswebservice.configuration.repository.ModelReposi
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelVoteRepository;
 import de.tum.cit.aet.logos.logoswebservice.identity.entity.Role;
+import de.tum.cit.aet.logos.logoswebservice.identity.entity.Team;
 import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamMemberRepository;
+import de.tum.cit.aet.logos.logoswebservice.identity.repository.TeamRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.dto.NotificationTargetDTO;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
 import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
@@ -161,6 +163,7 @@ public class RequestedModelService {
     private final ModelRepository modelRepository;
     private final ModelAliasRepository modelAliasRepository;
     private final TeamMemberRepository teamMemberRepository;
+    private final TeamRepository teamRepository;
     private final ModelLicenseApprovalRepository licenseApprovalRepository;
     private final OrchestratorHfReachabilityClient hfReachabilityClient;
     private final OrchestratorHfLicenseClient hfLicenseClient;
@@ -178,6 +181,7 @@ public class RequestedModelService {
                                  ModelRepository modelRepository,
                                  ModelAliasRepository modelAliasRepository,
                                  TeamMemberRepository teamMemberRepository,
+                                 TeamRepository teamRepository,
                                  ModelLicenseApprovalRepository licenseApprovalRepository,
                                  OrchestratorHfReachabilityClient hfReachabilityClient,
                                  OrchestratorHfLicenseClient hfLicenseClient,
@@ -190,6 +194,7 @@ public class RequestedModelService {
         this.modelRepository = modelRepository;
         this.modelAliasRepository = modelAliasRepository;
         this.teamMemberRepository = teamMemberRepository;
+        this.teamRepository = teamRepository;
         this.licenseApprovalRepository = licenseApprovalRepository;
         this.hfReachabilityClient = hfReachabilityClient;
         this.hfLicenseClient = hfLicenseClient;
@@ -891,10 +896,14 @@ public class RequestedModelService {
         if (owners.isEmpty()) {
             return;
         }
+        String teamName = teamRepository.findById(teamId).map(Team::getName).orElse(null);
+        String body = teamName == null
+            ? "Review and accept the license of " + modelName + " for your team."
+            : "Review and accept the license of " + modelName + " for your team " + teamName + ".";
         notificationService.publish(
             NotificationType.team_model_license_review,
             "License review requested",
-            "Accept the license of " + modelName + " for your team.",
+            body,
             Map.of("model", modelName, "team_id", teamId),
             owners.stream().map(NotificationTargetDTO::user).toList());
     }
