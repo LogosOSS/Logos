@@ -19,6 +19,19 @@ export function notificationTarget(item: AppNotification) {
       ? { commands: ['/billing'], queryParams: {}, label: 'View billing' }
       : { commands: ['/models', model, 'details'], queryParams: { tab: 'prices' }, label: 'View prices' };
   }
+  if (item.type === 'model_license_review') {
+    return { commands: ['/models'], queryParams: { tab: 'requests' }, label: 'Review license' };
+  }
+  if (item.type === 'team_model_license_review') {
+    const payload = (item.payload ?? {}) as Record<string, unknown>;
+    const team = identifier(payload['team_id']);
+    return {
+      commands: team === null ? ['/teams'] : ['/teams', team],
+      // Land on the Models tab, where the team accepts the license.
+      queryParams: { tab: 'models' },
+      label: 'Review license',
+    };
+  }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;
   const model = identifier(payload['model_id']);

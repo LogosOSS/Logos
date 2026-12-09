@@ -41,6 +41,51 @@ export interface ModelRequestsResponse {
   require_admin_license_approval: boolean;
 }
 
+/**
+ * A requested model as the requesting team's Models tab reports it: the
+ * registry row id, the model name, how many users have voted for it, whether
+ * the repository is gated, and the license state. `license_approved` is the
+ * team's own app-admin acceptance; `admin_license_approved` the Logos
+ * admin's global one — while the deployment requires it, the team's
+ * acceptance comes after it, so the waiting state is shown until it exists.
+ */
+export interface TeamModelRequest {
+  id: number;
+  name: string;
+  request_count: number;
+  is_gated: boolean | null;
+  license_status: LicenseStatus;
+  /** The team's own app-admin acceptance of the model's license. */
+  license_approved: boolean;
+  /** The Logos admin's global acceptance of the model's license. */
+  admin_license_approved: boolean;
+}
+
+/**
+ * The requesting team's model requests as the webservice reports them: the
+ * models the team asked for first, and whether the Logos admin still records
+ * the license acceptances (true while unset) — i.e. whether the team's
+ * acceptance comes after the global one or is the only one.
+ */
+export interface TeamModelRequestsResponse {
+  models: TeamModelRequest[];
+  require_admin_license_approval: boolean;
+}
+
+/** The stored license as the team's acceptance dialog renders it. */
+export interface TeamModelLicense {
+  status: LicenseStatus;
+  license_id: string | null;
+  license_text: string | null;
+  use_policy_file: string | null;
+  use_policy_text: string | null;
+  /** The team's own app-admin acceptance. */
+  approved: boolean;
+  approved_at: string | null;
+  /** The Logos admin's global acceptance (must exist first while required). */
+  admin_approved: boolean;
+}
+
 /** The stored license of a requested model, as the acceptance dialog renders it. */
 export interface ModelLicense {
   status: LicenseStatus;
@@ -112,6 +157,43 @@ export class ModelRequestService {
   approveLicense(modelId: number): Promise<ModelLicense> {
     return firstValueFrom(
       this.http.post<ModelLicense>('/api/logosdb/approve_model_license', { model_id: modelId }),
+    );
+}
+
+  /** The models the team asked for first — the ones its app admin accepts. */
+  listTeamRequests(teamId: number): Promise<TeamModelRequestsResponse> {
+    return firstValueFrom(
+      this.http.post<TeamModelRequestsResponse>('/api/logosdb/get_team_model_requests', {
+        team_id: teamId,
+      }),
+    );
+  }
+
+  /**
+   * The model's license — state, SPDX id and text, the team's acceptance and
+   * the Logos admin's — for the team's acceptance dialog.
+   */
+  getTeamLicense(teamId: number, modelId: number): Promise<TeamModelLicense> {
+    return firstValueFrom(
+      this.http.post<TeamModelLicense>('/api/logosdb/get_team_model_license', {
+        team_id: teamId,
+        model_id: modelId,
+      }),
+    );
+  }
+
+  /**
+   * Record the team's app-admin acceptance of the model's license. Only a
+   * non-gated model whose license is available can be accepted (400
+   * otherwise), and — while the deployment requires it — only after the
+   * Logos admin's acceptance exists; accepting again refreshes who and when.
+   */
+  approveTeamLicense(teamId: number, modelId: number): Promise<TeamModelLicense> {
+    return firstValueFrom(
+      this.http.post<TeamModelLicense>('/api/logosdb/approve_team_model_license', {
+        team_id: teamId,
+        model_id: modelId,
+      }),
     );
   }
 }

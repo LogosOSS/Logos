@@ -427,7 +427,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
 | `logos-admin-team-management.png` | `tobias.wasner` | `/team-management` | `roles/logos-admin.md` |
-| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` | `roles/logos-admin.md#permission-audit` |
+| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` — **Audit Log** | `roles/logos-admin.md#audit-log` |
 | `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, EU processing and a searched owner selected | `roles/logos-admin.md#team-privacy` |
 | `logos-admin-security-incidents.png` | `tobias.wasner` | `/agents/security` — all statuses; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-repositories.png` | `tobias.wasner` | `/agents/security` — Monitored repositories expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
@@ -454,7 +454,8 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
 | `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) | `roles/app-admin.md#alias-grants` |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
 | `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |

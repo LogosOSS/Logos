@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,7 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationRea
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationRecipient;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.NotificationType;
 import de.tum.cit.aet.logos.logoswebservice.notifications.entity.RecipientKind;
+import de.tum.cit.aet.logos.logoswebservice.notifications.realtime.NotificationEvent;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationReadRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRecipientRepository;
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRepository;
@@ -52,6 +54,7 @@ public class NotificationService {
     private final NotificationChannelRegistry channelRegistry;
     private final ObjectMapper objectMapper;
     private final NotificationMapper mapper;
+    private final ApplicationEventPublisher events;
 
     public NotificationService(
         NotificationRepository notifications,
@@ -59,13 +62,15 @@ public class NotificationService {
         NotificationRecipientRepository recipients,
         NotificationChannelRegistry channelRegistry,
         ObjectMapper objectMapper,
-        NotificationMapper mapper) {
+        NotificationMapper mapper,
+        ApplicationEventPublisher events) {
         this.notifications = notifications;
         this.reads = reads;
         this.recipients = recipients;
         this.channelRegistry = channelRegistry;
         this.objectMapper = objectMapper;
         this.mapper = mapper;
+        this.events = events;
     }
 
     /**
@@ -192,6 +197,81 @@ public class NotificationService {
     @Transactional
     public void markAllRead(Integer userId, String role) {
         reads.insertAllAddressed(userId, role);
+    }
+
+    /**
+     * Close the still-open gated-model request notifications for a model once
+     * its repository is readable again. The task is role-bound: closing it
+     * resolves it for every admin — including ones who were offline — not only
+     * the one whose action cleared the gate, so the closed rows are pushed to
+     * the connected sockets as read.
+     *
+     * @return the number of notifications closed
+     */
+    /**
+     * Mark the Logos-admin license-review notices for a model read once the
+     * global acceptance is recorded: the task is done, so the other admins no
+     * longer need to act.
+     */
+    @Transactional
+    public void resolveModelLicenseReviews(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        markLicenseReviewsResolved(notifications.findModelLicenseReviews(modelName));
+    }
+
+    /**
+     * Mark the team license-review notices for a model of one team read once an
+     * app admin recorded the team's acceptance: the task is done for the rest
+     * of the team's app admins, including those who were offline.
+     */
+    @Transactional
+    public void resolveTeamLicenseReviews(String modelName, Integer teamId) {
+        if (modelName == null || modelName.isBlank() || teamId == null) {
+            return;
+        }
+        markLicenseReviewsResolved(notifications.findTeamLicenseReviews(modelName, teamId));
+    }
+
+    /**
+     * Resolve every open license-review notice for a model, both scopes, e.g.
+     * when the last vote is withdrawn and the requested-model row goes away:
+     * the notices stay in the inbox history but stop asking anyone.
+     */
+    @Transactional
+    public void resolveLicenseReviewsForModel(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        markLicenseReviewsResolved(notifications.findOpenLicenseReviewsForModel(modelName));
+    }
+
+    /** Persist the shared completion and push the read state to connected inboxes. */
+    private void markLicenseReviewsResolved(List<Notification> open) {
+        for (Notification n : open) {
+            n.markResolved();
+            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+        if (!open.isEmpty()) {
+            notifications.flush();
+        }
+    }
+
+    @Transactional
+    public int resolveGatedRequests(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return 0;
+        }
+        List<Notification> open = notifications.findOpenGatedRequests(modelName);
+        for (Notification n : open) {
+            n.closeGatedRequest();
+            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+        if (!open.isEmpty()) {
+            notifications.flush();
+        }
+        return open.size();
     }
 
     /**

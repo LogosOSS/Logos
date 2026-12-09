@@ -120,6 +120,27 @@ describe('Gated model notification destinations', () => {
   });
 });
 
+describe('License review notification destinations', () => {
+  it('sends the Logos admin to the model-request listing', () => {
+    const target = notificationTarget({ type: 'model_license_review', payload: { model: 'a/b' } } as AppNotification);
+    expect(target?.commands).toEqual(['/models']);
+    expect(target?.queryParams.tab).toBe('requests');
+    expect(target?.label).toBe('Review license');
+  });
+  it('sends a team app admin to the team, on its Models tab', () => {
+    const target = notificationTarget(
+      { type: 'team_model_license_review', payload: { model: 'a/b', team_id: 7 } } as AppNotification);
+    expect(target?.commands).toEqual(['/teams', 7]);
+    expect(target?.queryParams).toEqual({ tab: 'models' });
+    expect(target?.label).toBe('Review license');
+  });
+  it('falls back to the team list when no team was captured', () => {
+    const target = notificationTarget(
+      { type: 'team_model_license_review', payload: { model: 'a/b' } } as AppNotification);
+    expect(target?.commands).toEqual(['/teams']);
+  });
+});
+
 it('explains recovery in historical notifications without changing their destination', () => {
   const item = { type: 'benchmark_result_ready', body: 'Worker: 3 successful configurations. Status: interrupted_recovered.', payload: { model_id: 1, benchmark_id: 127 } } as AppNotification;
   expect(notificationBody(item)).toContain('Benchmark interrupted; worker configuration recovered.');

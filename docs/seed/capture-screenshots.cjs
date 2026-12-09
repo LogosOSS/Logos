@@ -1309,7 +1309,20 @@ const SHOTS = [
   { file: "roles/team-detail-models.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Models");
     await p.getByText("local-default", { exact: true }).waitFor();
+    // The team's model requests render below the model list; wait for the seed's
+    // open request so the full page shows a filled section, not the empty state.
+    await p.getByText("logos-docs/example-vision", { exact: true }).waitFor();
   } },
+  {
+    file: "roles/team-detail-models-requests-license.png",
+    user: APP_ADMIN,
+    go: async (p, ids) => {
+      await teamTab(p, ids, "Models");
+      await p.getByRole("button", { name: /^License agreement for logos-docs\/example-vision/ }).click();
+      await p.getByText("Example use policy for the vision model.", { exact: true }).waitFor();
+    },
+    after: (p) => button(p, "Cancel").click(),
+  },
   { file: "roles/team-detail-activity.png", user: APP_ADMIN, full: true, go: async (p, ids) => {
     await teamTab(p, ids, "Activity");
     await p.getByRole("button", { name: /^Filter by requester/ }).click();

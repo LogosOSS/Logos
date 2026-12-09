@@ -41,7 +41,8 @@ public class RequestedModel {
      * (or filled in on a row that predates the column) and never overwritten
      * — later votes from other teams count toward the total, they just do
      * not change who requested first. The team's app admin is the one who
-     * accepts a gated model's license agreement.
+     * accepts a non-gated model's license agreement (gated models stay with
+     * the Logos admin).
      */
     private Integer firstRequestingTeam;
 

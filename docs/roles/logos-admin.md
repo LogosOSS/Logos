@@ -1018,13 +1018,13 @@ Clear the option to remove automatic access. Manually granted models keep their 
 
 ![Team detail — Providers](/img/roles/team-detail-providers.png)
 
-## Permission Audit
+## Audit Log
 
-Only Logos Admins can open **Permission Audit** in the sidebar.
+Only Logos Admins can open **Audit Log** in the sidebar.
 The page shows model and provider permission changes for teams and API keys.
 Each entry shows the action, time, recorded names, IDs, actor and cause.
 
-1. Open **Permission Audit** to see changes across all teams.
+1. Open **Audit Log** to see changes across all teams.
 2. Enter a team, API key, model or provider ID to limit the results.
 3. Enter a local time range if necessary.
 4. Select **Apply filters**.
@@ -1037,7 +1037,7 @@ The URL keeps the filters when you share or bookmark the page.
 
 ![Permission audit log](/img/roles/logos-admin-permission-audit.png)
 
-If you delete a team or API key, its history remains available from **Permission Audit**.
+If you delete a team or API key, its history remains available from **Audit Log**.
 The entries keep the names and IDs from the time of each change.
 Deletion also records the removal of its permission grants.
 Alias grants appear with the alias name and the label **Alias**.
