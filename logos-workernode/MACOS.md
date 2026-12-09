@@ -605,7 +605,12 @@ operator-managed custom venvs, and a routine release is not a new
 requirement — raise it by hand when something actually stops working below
 a version. If a patch pattern no
 longer matches, it fails loudly instead of opening a PR that would produce a
-half-patched installer — that case needs a human.
+half-patched installer — that case needs a human. Because a failing scheduled
+run notifies nobody by default, a failing run also opens a tracking issue,
+which the next healthy run closes — the workflow cannot fail silently. The
+vLLM core release resolves by name *or* tag (vLLM published v0.33.0 on git
+tag `v0.33.0rc3`), and a vllm-metal release whose vLLM release stays
+unresolvable for two weeks fails instead of skipping forever.
 
 To do it by hand, the same steps apply: download those four artifacts from the
 target tag, compute the SHA256s, update `VLLM_METAL_REF` **and all checksums**
