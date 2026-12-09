@@ -326,9 +326,11 @@ public class TeamActivityService {
                 .map(TeamActivityService::toKeyUsage)
                 .toList();
 
+        // No scope filter: the true flag opens the predicate, and the sentinel
+        // id keeps the unused IN list syntactically valid.
         List<Map<String, Object>> requesters = toScopeOptions(
             logEntryRepository.findRequestersWithTraffic(
-                since, Timestamp.from(Instant.now()), teamId, null, null, false, false, List.of()));
+                since, Timestamp.from(Instant.now()), teamId, null, null, false, true, List.of(-1)));
 
         // The newest rows of the window, bounded, are what the section ranks:
         // parsing the stored JSONB of every consented row of a busy window is
