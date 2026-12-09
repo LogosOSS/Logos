@@ -66,6 +66,7 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
                  OR n.type NOT IN (cloud_billing_fallback, cloud_billing_unknown))
                 AND (n.eventKey IS NULL OR n.eventKey <> concat('webservice:gated-resolved:', cast(n.id as string))
                  OR n.type <> gated_model_requested)
+                AND n.resolved = false
                 AND NOT EXISTS (
                 SELECT 1 FROM NotificationRead rd
                 WHERE rd.notificationId = n.id AND rd.userId = :userId))
@@ -85,22 +86,33 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
         """, nativeQuery = true)
     List<Notification> findOpenGatedRequests(@Param("model") String model);
 
-    /** The license-review notices for a model awaiting the Logos admin. */
+    /** The open license-review notices for a model awaiting the Logos admin. */
     @Query(value = """
         SELECT n.* FROM notifications n
         WHERE n.type = 'model_license_review'
           AND lower(n.payload->>'model') = lower(:model)
+          AND n.resolved = false
         """, nativeQuery = true)
     List<Notification> findModelLicenseReviews(@Param("model") String model);
 
-    /** The team license-review notices for a model of one team. */
+    /** The open team license-review notices for a model of one team. */
     @Query(value = """
         SELECT n.* FROM notifications n
         WHERE n.type = 'team_model_license_review'
           AND lower(n.payload->>'model') = lower(:model)
           AND (n.payload->>'team_id')::int = :teamId
+          AND n.resolved = false
         """, nativeQuery = true)
     List<Notification> findTeamLicenseReviews(@Param("model") String model, @Param("teamId") Integer teamId);
+
+    /** Every open license-review notice for a model, both scopes. */
+    @Query(value = """
+        SELECT n.* FROM notifications n
+        WHERE n.type IN ('model_license_review', 'team_model_license_review')
+          AND lower(n.payload->>'model') = lower(:model)
+          AND n.resolved = false
+        """, nativeQuery = true)
+    List<Notification> findOpenLicenseReviewsForModel(@Param("model") String model);
 
     @Query("SELECT DISTINCT n FROM Notification n WHERE " + RECIPIENT_MATCH
         + " AND " + UNREAD_FILTER

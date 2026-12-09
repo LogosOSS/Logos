@@ -30,26 +30,6 @@ public interface NotificationReadRepository extends JpaRepository<NotificationRe
     int insertIfAbsent(@Param("notificationId") Long notificationId, @Param("userId") Integer userId);
 
     /**
-     * Mark a notification read for every user or role recipient at once, so a
-     * task completed by one recipient stops asking the rest — including those
-     * who were offline when it was completed. Team recipients are left to the
-     * per-user and mark-all paths.
-     *
-     * @return the number of read markers added
-     */
-    @Modifying
-    @Query(value = """
-        INSERT INTO notification_reads (notification_id, user_id, read_at)
-        SELECT :notificationId, u.id, now()
-        FROM notification_recipients r
-        JOIN users u ON ( (r.recipient_kind = 'user' AND u.id = r.recipient_id)
-                       OR (r.recipient_kind = 'role' AND u.role = r.recipient_role) )
-        WHERE r.notification_id = :notificationId AND u.is_active
-        ON CONFLICT (notification_id, user_id) DO NOTHING
-        """, nativeQuery = true)
-    int insertForUserAndRoleRecipients(@Param("notificationId") Long notificationId);
-
-    /**
      * Mark every notification addressed to the user read in one statement:
      * directly, through the role, or through a team the user is a member of.
      * Only unread rows are inserted; ON CONFLICT covers a concurrent read.
@@ -65,6 +45,7 @@ public interface NotificationReadRepository extends JpaRepository<NotificationRe
                OR n.type NOT IN ('cloud_billing_fallback', 'cloud_billing_unknown'))
           AND (n.event_key IS DISTINCT FROM ('webservice:gated-resolved:' || n.id)
                OR n.type <> 'gated_model_requested')
+          AND resolved = false
           AND NOT EXISTS (
                 SELECT 1 FROM notification_reads rd
                 WHERE rd.notification_id = n.id AND rd.user_id = :userId)

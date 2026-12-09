@@ -1,5 +1,6 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -42,6 +43,9 @@ import de.tum.cit.aet.logos.logoswebservice.TestJwt;
 import de.tum.cit.aet.logos.logoswebservice.configuration.repository.RequestedModelRepository;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelHfRechecker;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.RequestedModelService;
+import de.tum.cit.aet.logos.logoswebservice.notifications.dto.NotificationResponseDTO;
+import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationService;
+import org.springframework.data.domain.PageRequest;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfLicenseClient;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfLicenseClient.HfLicenseResult;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorHfReachabilityClient;
@@ -73,6 +77,7 @@ class ModelRequestControllerTest {
     @Autowired RequestedModelHfRechecker hfStatusRechecker;
     @Autowired RequestedModelService requestedModelService;
     @Autowired RequestedModelRepository requestedModelRepository;
+    @Autowired NotificationService notificationService;
     @Autowired PlatformTransactionManager transactionManager;
     @MockitoBean JwtDecoder jwtDecoder;
     @MockitoBean OrchestratorHfReachabilityClient hfReachabilityClient;
@@ -1424,10 +1429,10 @@ class ModelRequestControllerTest {
                 + "WHERE n.type = 'team_model_license_review' AND n.payload->>'model' = 'openai/gpt-5' "
                 + "AND r.recipient_kind = 'user'", Integer.class);
         assertThat(ownerTargets).isEqualTo(2);
-        // The admins' review is read once one of them accepted.
-        Integer readAdmins = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, reviewId);
-        assertThat(readAdmins).isEqualTo(1);
+        // The admins' review is resolved once one of them accepted, for all of
+        // them — not just the one who acted.
+        assertThat(jdbc.queryForObject(
+            "SELECT resolved FROM notifications WHERE id = ?", Boolean.class, reviewId)).isTrue();
     }
 
     @Test
@@ -1448,10 +1453,11 @@ class ModelRequestControllerTest {
                 .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
            .andExpect(status().isOk());
 
-        // Both owners are read now, so the other app admin is not asked twice.
-        Integer readOwners = jdbc.queryForObject(
-            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, teamReviewId);
-        assertThat(readOwners).isEqualTo(2);
+        // The other owner — who did not accept — sees the notice as read, so
+        // the team is not asked twice.
+        var mine = notificationService.listMine(1001, "app_admin", List.of(2001), false, PageRequest.of(0, 50));
+        assertThat(mine.getContent()).filteredOn(n -> n.id().equals(teamReviewId))
+            .singleElement().matches(n -> n.read());
     }
 
     @Test
@@ -1549,6 +1555,66 @@ class ModelRequestControllerTest {
                 + "AND payload->>'model' = 'acme/unflag-team' "
                 + "AND (event_key IS NULL OR event_key NOT LIKE 'webservice:gated-resolved:%')",
             Integer.class)).isZero();
+    }
+
+    @Test
+    void withdrawingTheLastVoteResolvesTheLicenseReviewAndKeepsTheHistory() throws Exception {
+        voteFor("openai/gpt-5", TestJwt.testUser());
+        Long reviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Long.class);
+
+        mvc.perform(post("/logosdb/remove_model_request")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"name\": \"openai/gpt-5\"}"))
+           .andExpect(status().isOk());
+
+        // The requested-model row is gone; the notice stays in the history but resolved.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM requested_models WHERE name = 'openai/gpt-5'", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+            "SELECT resolved FROM notifications WHERE id = ?", Boolean.class, reviewId)).isTrue();
+    }
+
+    @Test
+    void repeatedGlobalAcceptanceAfterTeamAcceptanceDoesNotReAskTheTeam() throws Exception {
+        int id = voteFor("openai/gpt-5", TestJwt.testUser());
+        mvc.perform(post("/logosdb/approve_model_license").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/approve_team_model_license").with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"team_id\": 2001, \"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+        // A second global acceptance must not publish another team review.
+        mvc.perform(post("/logosdb/approve_model_license").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notifications WHERE type = 'team_model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void aUserPromotedAfterAcceptanceSeesTheResolvedReviewAsRead() throws Exception {
+        int id = voteFor("openai/gpt-5", TestJwt.testUser());
+        Long reviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'model_license_review' "
+                + "AND payload->>'model' = 'openai/gpt-5'", Long.class);
+        mvc.perform(post("/logosdb/approve_model_license").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"model_id\": " + id + "}"))
+           .andExpect(status().isOk());
+        // Promoted into the addressed role only after the acceptance.
+        jdbc.update("INSERT INTO users (id, username, prename, name, role, email) "
+            + "VALUES (1998, 'lateadmin', '', '', 'logos_admin', 'lateadmin@test.com')");
+
+        var unread = notificationService.listMine(1998, "logos_admin", List.of(), true, PageRequest.of(0, 50));
+        assertThat(unread.getContent()).extracting(NotificationResponseDTO::id).doesNotContain(reviewId);
+        var all = notificationService.listMine(1998, "logos_admin", List.of(), false, PageRequest.of(0, 50));
+        assertThat(all.getContent()).filteredOn(n -> n.id().equals(reviewId))
+            .singleElement().matches(n -> n.read());
     }
 
     private int seedModelWithLicense(String name, String licenseId) {

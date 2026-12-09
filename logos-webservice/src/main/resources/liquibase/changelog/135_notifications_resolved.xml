@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/135_notifications_resolved.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- notifications.resolved: a persisted, shared completion marker.
+
+         Resolving a notice by inserting per-user read markers only covers the
+         recipients that existed at resolve time; a user promoted into the
+         addressed role afterwards would still see a completed task as unread.
+         The flag is part of the notification row, so the inbox and the unread
+         queries treat a resolved notice as read for everyone addressed to it,
+         whenever they join. -->
+    <changeSet id="135-notifications-resolved" author="maltebai">
+        <addColumn tableName="notifications">
+            <column name="resolved" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+        <rollback>
+            <dropColumn tableName="notifications" columnName="resolved"/>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

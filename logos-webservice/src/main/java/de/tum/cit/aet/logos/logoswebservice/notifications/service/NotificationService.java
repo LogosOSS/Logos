@@ -218,10 +218,7 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank()) {
             return;
         }
-        for (Notification n : notifications.findModelLicenseReviews(modelName)) {
-            reads.insertForUserAndRoleRecipients(n.getId());
-            events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
-        }
+        markLicenseReviewsResolved(notifications.findModelLicenseReviews(modelName));
     }
 
     /**
@@ -234,9 +231,30 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank() || teamId == null) {
             return;
         }
-        for (Notification n : notifications.findTeamLicenseReviews(modelName, teamId)) {
-            reads.insertForUserAndRoleRecipients(n.getId());
+        markLicenseReviewsResolved(notifications.findTeamLicenseReviews(modelName, teamId));
+    }
+
+    /**
+     * Resolve every open license-review notice for a model, both scopes, e.g.
+     * when the last vote is withdrawn and the requested-model row goes away:
+     * the notices stay in the inbox history but stop asking anyone.
+     */
+    @Transactional
+    public void resolveLicenseReviewsForModel(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return;
+        }
+        markLicenseReviewsResolved(notifications.findOpenLicenseReviewsForModel(modelName));
+    }
+
+    /** Persist the shared completion and push the read state to connected inboxes. */
+    private void markLicenseReviewsResolved(List<Notification> open) {
+        for (Notification n : open) {
+            n.markResolved();
             events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));
+        }
+        if (!open.isEmpty()) {
+            notifications.flush();
         }
     }
 

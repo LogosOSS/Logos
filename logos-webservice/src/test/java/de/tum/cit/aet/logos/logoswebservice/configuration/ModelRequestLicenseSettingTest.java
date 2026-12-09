@@ -109,6 +109,34 @@ class ModelRequestLicenseSettingTest {
     }
 
     @Test
+    void withdrawingTheLastVoteResolvesTheTeamLicenseReview() throws Exception {
+        Mockito.when(hfReachabilityClient.check("acme/undo-team"))
+            .thenReturn(new HfReachabilityResult(HfReachabilityResult.STATUS_REACHABLE, null, null));
+        Mockito.when(hfLicenseClient.fetch("acme/undo-team"))
+            .thenReturn(new OrchestratorHfLicenseClient.HfLicenseResult(
+                "apache-2.0", "LICENSE.md", "License text of acme/undo-team", null, null, null));
+        mvc.perform(post("/logosdb/add_model_request")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"name\": \"acme/undo-team\", \"team_id\": 2001}"))
+           .andExpect(status().isOk());
+        Long reviewId = jdbc.queryForObject(
+            "SELECT id FROM notifications WHERE type = 'team_model_license_review' "
+                + "AND payload->>'model' = 'acme/undo-team'", Long.class);
+
+        mvc.perform(post("/logosdb/remove_model_request")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"name\": \"acme/undo-team\"}"))
+           .andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM requested_models WHERE name = 'acme/undo-team'", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+            "SELECT resolved FROM notifications WHERE id = ?", Boolean.class, reviewId)).isTrue();
+    }
+
+    @Test
     void approveLicense_isRefusedForANonGatedModel() throws Exception {
         int id = seedModelWithLicense("acme/licensed", "apache-2.0", false);
 

@@ -457,7 +457,10 @@ public class RequestedModelService {
             .ifPresent(voteRepository::delete);
         if (voteRepository.countByRequestedModelId(model.getId()) == 0) {
             // The row goes, and with it its license acceptance (the foreign
-            // key cascades), so the response reports the row as it was.
+            // key cascades), so the response reports the row as it was. The
+            // license-review notices outlive the row but stop asking: resolve
+            // them while the model is still readable, history preserved.
+            notificationService.resolveLicenseReviewsForModel(model.getName());
             requestedModelRepository.delete(model);
             return new RequestedModelResponse(
                 model.getId(), model.getName(), 0, false, model.getIsGated(), model.getFirstRequestingTeam(),
@@ -691,6 +694,9 @@ public class RequestedModelService {
     public ModelLicenseResponse approveLicense(Integer modelId, Integer userId) {
         requireUser(userId);
         RequestedModel model = requireModel(modelId);
+        // Hold the model's lock across the team-acceptance check and the
+        // publication below, so a concurrent team acceptance is seen.
+        requestedModelRepository.lockRequestedModel(modelId);
         if (!requireAdminLicenseApproval && !Boolean.TRUE.equals(model.getIsGated())) {
             throw new IllegalArgumentException(
                 "The license agreement of a non-gated model is not accepted in Logos — it is "
@@ -713,8 +719,12 @@ public class RequestedModelService {
             // The global acceptance is recorded: the admins' review is done, and
             // the requesting team's app admins can now accept for the team.
             notificationService.resolveModelLicenseReviews(model.getName());
-            if (model.getFirstRequestingTeam() != null) {
-                publishTeamLicenseReview(model.getName(), model.getFirstRequestingTeam());
+            Integer teamId = model.getFirstRequestingTeam();
+            // A repeated acceptance must not re-ask a team that already
+            // accepted; the check and the publication share the model lock.
+            if (teamId != null
+                && !licenseApprovalRepository.existsByRequestedModelIdAndTeamId(modelId, teamId)) {
+                publishTeamLicenseReview(model.getName(), teamId);
             }
         }
         return license(modelId);

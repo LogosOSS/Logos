@@ -57,6 +57,14 @@ public class Notification {
     @Column(nullable = false)
     private Instant createdAt;
 
+    /**
+     * Persisted shared completion: set once the task the notice announced is
+     * done. Unlike per-user read markers it covers everyone addressed to the
+     * notice, including recipients who join the audience afterwards.
+     */
+    @Column(nullable = false)
+    private boolean resolved;
+
     /** Closing an incident frees the group key so a later settlement can start a new delivery. */
     public void closeBillingIncident() {
         eventKey = RESOLVED_BILLING_KEY + id;
@@ -84,8 +92,16 @@ public class Notification {
 
     /** Whether any condition that produced this notification has been resolved. */
     public boolean isResolved() {
-        return isResolvedBillingNotice() || isResolvedGatedRequest();
+        return resolved || isResolvedBillingNotice() || isResolvedGatedRequest();
     }
+
+    /** Mark the notice resolved for every recipient it is addressed to. */
+    public void markResolved() {
+        resolved = true;
+    }
+
+    public boolean getResolved() { return resolved; }
+    public void setResolved(boolean resolved) { this.resolved = resolved; }
 
     public Long getId() { return id; }
     public NotificationType getType() { return type; }

@@ -127,4 +127,5 @@
     <include file="liquibase/changelog/132_auth_cache_invalidation.xml"/>
     <include file="liquibase/changelog/133_model_alias_history.xml"/>
     <include file="liquibase/changelog/134_model_license_approvals_user_set_null.xml"/>
+    <include file="liquibase/changelog/135_notifications_resolved.xml"/>
 </databaseChangeLog>
