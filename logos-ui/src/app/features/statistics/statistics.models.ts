@@ -402,4 +402,6 @@ export interface FeedFilterOption {
   id: number;
   label: string;
   requestCount: number;
+  /** Provider kind ('logosnode' or 'cloud'); absent for lists that are not providers. */
+  type?: string;
 }

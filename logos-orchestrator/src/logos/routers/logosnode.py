@@ -62,6 +62,7 @@ from logos.node_config import (
     conflict_warnings,
     entry_errors,
     error_items,
+    keep_stored_number_forms,
     name_errors,
 )
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
@@ -1212,6 +1213,7 @@ async def save_node_config(
         stored = await asyncio.to_thread(_load_node_config, provider_id)
         if stored is None:
             return admin_error_response(404, f"Provider {provider_id} not found")
+        rows = keep_stored_number_forms(rows, stored["entries"])
         withdrawn = await asyncio.to_thread(_carry_remote_code, provider_id, rows, stored["entries"])
         refusal = await _worker_refusal(provider_id, rows)
         if refusal is not None:
