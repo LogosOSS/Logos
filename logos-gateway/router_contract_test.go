@@ -235,3 +235,32 @@ func TestCatalogCursorContextWindowsAndPrefixCollision(t *testing.T) {
 		t.Fatalf("end cursor: %v", page)
 	}
 }
+
+// The Anthropic listing has to expose model aliases the same way the OpenAI one
+// does, or a Claude Code client that discovers models through GET /v1/models can
+// never see or select a logical name such as local-most-powerful.
+func TestAnthropicCatalogListsModelAliases(t *testing.T) {
+	items := []catalogEntry{
+		{deployment: deployment{model: 1, name: "big-model", aliases: []string{"local-most-powerful"}}, cloud: true, minimum: 4096, overall: 8192},
+	}
+	page := anthropicCatalog(items, []deployment{items[0].deployment}, url.Values{})
+	data := page["data"].([]map[string]any)
+	if len(data) != 2 {
+		t.Fatalf("want the concrete model and its alias, got %d: %v", len(data), data)
+	}
+	var alias map[string]any
+	for _, entry := range data {
+		if entry["id"] == "local-most-powerful" {
+			alias = entry
+		}
+	}
+	if alias == nil {
+		t.Fatalf("alias not listed under its own name: %v", data)
+	}
+	if alias["display_name"] != "local-most-powerful" {
+		t.Errorf("alias display_name %v, want the alias itself", alias["display_name"])
+	}
+	if alias["max_input_tokens"] != 4096 {
+		t.Errorf("alias window %v, want the model's minimum 4096", alias["max_input_tokens"])
+	}
+}
