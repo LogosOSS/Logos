@@ -307,7 +307,7 @@ Select **Stop benchmark** to cancel the active batch.
 
 **Stopped · benchmark window ended** means fewer than half of the test's requests completed successfully before the scheduled end.
 In **Overview**, expand the last attempt to see its completed request count. The nightly summary shows the result across rounds.
-The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **Benchmark runs**.
+The unfinished test does not produce a completed measurement. Earlier completed measurements remain in **All benchmark runs**.
 Expand **View stop details & configuration** to read the technical reason.
 This stop alone does not confirm that the worker is ready. Actual worker errors remain errors.
 
@@ -317,8 +317,8 @@ The [Model Benchmarks guide](../admin/model-benchmarks.md) explains the confirma
 
 The **Performance → Overview** section shows **Workers**, **Currently deployed** and **Timeline**.
 Select **Benchmarks** for manual runs, **Request measurements** for request times, or **Analysis** for comparisons.
-Expand **Benchmark runs** to read saved runs grouped by dataset.
-Without a nightly series, expand **Benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
+Expand **All benchmark runs** to read saved runs grouped by dataset.
+Without a nightly series, expand **All benchmark runs** to find **Highest recorded throughput** for each provider's latest captured workload.
 Older workloads are not ranked against it. Unknown controls do not establish a comparison.
 Manual benchmarks do not apply these parameters automatically. Nightly runs with saved request datasets can apply verified improvements.
 
@@ -353,7 +353,7 @@ Select **Last adoption** when available to find the last confirmed adoption if t
 Each trial shows its change from the baseline of its round, if available.
 Select a run to open the benchmark dialog with its settings and any reason for exclusion.
 Select **Show all** to open the full timeline at its newest run. Scroll left to see older runs.
-Expand **What does Logos check?** to see how Logos selects a trial.
+Under the timeline, **What does Logos check?** summarizes the three adoption checks.
 Every matched request must complete with the expected finish reason. An output length difference above 20% raises a warning.
 Automatic adoption requires a lower median response time and a p95 at or below the measured baseline for that worker and model.
 The confirmation run must meet both latency limits. Output throughput is a separate measurement.
@@ -363,7 +363,7 @@ Compare the two baseline measurements and the repeated candidate. The original a
 
 ![Latency recheck with repeated response times and the measured difference between baseline runs](../static/img/roles/logos-admin-benchmark-latency-recheck.png)
 
-Expand **Benchmark runs** to see the latest 5 results per dataset.
+Expand **All benchmark runs** to see the latest 5 results per dataset.
 A baseline shows its own throughput and 0% change. Missing comparisons show why the baseline is unavailable. Select **Show all** to read older results.
 Select **Before**, **After** or **Change** to sort all results from highest to lowest.
 Select the same column again to reverse the order. Missing values stay at the end.
@@ -397,7 +397,7 @@ Select **Edit model settings** to open the model editor for the selected worker.
 Open a row under **Running lanes** to compare the live values with the saved configuration.
 Select **View performance** to return to the same worker's overview and timeline.
 
-Expand **Benchmark history** to inspect measurements and previous adoption decisions.
+**Benchmark history** shows the measurement. **Run comparison** shows the best measured, best passing and last adopted runs when available.
 **Best measured result** and **Best passing result** show median response time and output tokens per second.
 The first value is the one Logos used to select the run.
 Select a run in **Timeline** to compare its parameters with the round baseline.
@@ -407,7 +407,7 @@ A fresh comparison must verify a historical candidate before automatic adoption.
 
 ![Worker runtime settings with benchmark history expanded](../static/img/roles/logos-admin-deployed-configuration.png)
 
-The reported settings are visible on desktop and mobile. Benchmark history starts closed.
+The reported settings and benchmark history are visible on desktop and mobile. Warnings and exclusions start closed.
 **Analysis** opens with **Compare parameter values** expanded. Select the **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time, with a dashed reference line and measured changes. Select **Prefix caching** or **N-gram decoding** when those settings have comparable results.
 Only matching workloads and other captured settings enter the comparison.
@@ -467,7 +467,7 @@ The dataset keeps its original freeze date across runs. Its content hash remains
 Logos sends one notification after the last round of each scheduled run.
 The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
 Select **View benchmark** with its number to open the benchmark dialog.
-The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
+The **All benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
 
 ![Benchmark notification with a link to its captured measurement](../static/img/roles/logos-admin-benchmark-notification.png)

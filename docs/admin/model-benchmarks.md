@@ -72,9 +72,9 @@ The open overview updates the worker report automatically.
 The chart shows the dataset, requests per run and concurrency. Select a trial to compare it with its baseline.
 Select **Benchmarks** to configure a manual run.
 Select **Request measurements** for production request times, or **Analysis** for comparisons and saved configurations.
-Expand **Overview → Benchmark runs** for the history. Active jobs remain visible in every section.
+Expand **Overview → All benchmark runs** for the history. Active jobs remain visible in every section.
 Each saved dataset has one timeline. Select the info icon above a dashed line to compare the saved settings of the two adjacent runs.
-Select a run in **Timeline** or **Benchmark runs** to open its details in a dialog.
+Select a run in **Timeline** or **All benchmark runs** to open its details in a dialog.
 
 The screenshots show the local application with example data, navigation and complete page content.
 They demonstrate the interface, not a live benchmark measurement.
@@ -141,7 +141,7 @@ Worker disconnects and orchestrator restarts stop the job. Batches do not resume
 
 ## Read the Comparison Charts
 
-Expand **Performance → Benchmark runs** to see runs, changed parameters, measurement times and throughput.
+Expand **Performance → All benchmark runs** to see runs, changed parameters, measurement times and throughput.
 Open **Performance → Analysis → Compare parameter values**.
 Select a **Reference run**, **Parameter** and **Metric**.
 The chart shows one parameter at a time. Select the sequence limit, batch token limit, tensor parallelism, concurrent requests, prefix caching or N-gram decoding.
@@ -159,7 +159,7 @@ A result must be successful and complete, with the required configuration metada
 If a result is absent, check its completion state and recorded configuration.
 Saved request workloads require the same workload identity and captured environment.
 
-**Benchmark runs** lists changed parameters, measurement times and output throughput.
+**All benchmark runs** lists changed parameters, measurement times and output throughput.
 **Before** uses the production baseline from the same nightly round.
 Expand **Inspect saved runs** for the saved benchmark and serving settings.
 

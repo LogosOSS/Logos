@@ -44,7 +44,7 @@ export class BenchmarkRunFailure {
       const progress = typeof completed === 'number' && typeof total === 'number'
         ? `${completed} of ${total} requests`
         : 'Fewer than half of the requests';
-      return `${progress} completed successfully before the window ended. Completed measurements remain available in Benchmark runs.`;
+      return `${progress} completed successfully before the window ended. Completed measurements remain available in All benchmark runs.`;
     }
     const message = this.run().result.failure?.details || this.run().error_message || 'Benchmark failed.';
     const cause = message.match(/Cause: ([\s\S]*?)(?: Recent logs:|$)/)?.[1];

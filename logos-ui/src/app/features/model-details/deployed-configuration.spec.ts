@@ -233,8 +233,8 @@ describe('Deployment status on Overview', () => {
     expect(active.closest('details')).toBeNull();
     expect(content.textContent).not.toContain('128');
     expect(content.querySelector('time')?.dateTime).toBe('2026-12-01T10:00:00Z');
-    expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
-    expect(content.querySelector('[aria-label="Benchmark measurement"]')?.closest('details')?.open).toBe(false);
+    expect(content.querySelector('.deployment-details > h4')?.textContent).toBe('Benchmark history');
+    expect(content.querySelector('[aria-label="Benchmark measurement"]')?.closest('details')).toBeNull();
 
     fixture.componentInstance.state.update(state => ({ ...state!,
       deployment: { ...deployment, maintenance: true, configuration: variant.configuration['serving'] as Record<string, unknown> },
@@ -327,8 +327,12 @@ describe('Deployment status on Overview', () => {
     await Promise.resolve();
     fixture.detectChanges();
     const content: HTMLElement = fixture.nativeElement;
-    expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
-    expect(content.querySelector<HTMLDetailsElement>('.excluded-runs')?.open).toBe(false);
+    expect(content.querySelector('.deployment-details > h4')?.textContent).toBe('Benchmark history');
+    const warnings = content.querySelector<HTMLButtonElement>('.excluded-runs button')!;
+    expect(warnings.getAttribute('aria-expanded')).toBe('false');
+    warnings.click();
+    fixture.detectChanges();
+    expect(warnings.getAttribute('aria-expanded')).toBe('true');
     expect(content.querySelectorAll('.exclusion')).toHaveLength(2);
     const measurements = Array.from(content.querySelectorAll('.selection-measurements'), group =>
       Array.from(group.querySelectorAll('dl > div'), row =>

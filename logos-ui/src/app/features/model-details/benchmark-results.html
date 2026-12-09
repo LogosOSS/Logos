@@ -199,8 +199,8 @@
     } @else {
       <p class="results-note" role="status">No comparable completed rounds{{ workerName() ? ' on ' + workerName() : '' }} yet. A complete baseline and matching workload are required.</p>
     }
-    <details class="timeline-policy">
-      <summary>What does Logos check?</summary>
+    <section class="timeline-policy" aria-label="What does Logos check?">
+      <h4>What does Logos check?</h4>
       <ul class="timeline-policy__checks" role="list">
         <li>
           <i class="pi pi-sync" aria-hidden="true"></i>
@@ -208,95 +208,96 @@
         </li>
         <li>
           <i class="pi pi-shield" aria-hidden="true"></i>
-          <div><strong>Complete responses</strong><p>All requests must succeed. Saved requests must match their baseline finish reasons. An answer length change over 20% triggers a warning. For workloads with coding checks, every test case passed by the baseline must also pass.</p></div>
+          <div><strong>Complete responses</strong><p>Requests succeed, saved finish reasons match, and passing coding tests stay green. Length changes over 20% trigger a warning.</p></div>
         </li>
         <li>
           <i class="pi pi-chart-line" aria-hidden="true"></i>
-          <div><strong>Faster responses</strong><p>Median end-to-end response time must fall. The 95th-percentile response time (p95) must stay at or below baseline.</p></div>
+          <div><strong>Faster responses</strong><p>Median response time falls and p95 stays at or below baseline.</p></div>
         </li>
       </ul>
-      <p class="timeline-policy__adoption">Logos reports throughput separately. Automatic adoption requires the trial and its confirmation to pass against the same baseline.</p>
-    </details>
+      <p class="timeline-policy__adoption">Both the trial and its confirmation must pass against the same baseline for automatic adoption.</p>
+    </section>
   </section>
 }
 @if (showHistory()) {
-<details class="run-history">
-  <summary>
-    <h3><i class="pi pi-history" aria-hidden="true"></i> Benchmark runs</h3>
-    <small>{{ rows().length }} results · output tok/s</small>
-  </summary>
-  @if (!activeProgress() && topRuns().length) {
-    <section class="top-configurations" aria-label="Top configurations so far">
-      <h3>Highest recorded throughput</h3>
-      <p class="results-note">Latest captured workload per provider.</p>
-      @for (top of topRuns(); track top.run.model_provider_id) {
-        <article class="top-configuration">
-          <div class="results-heading">
-            <div><strong>{{ top.run.provider_name }}</strong><small>Run #{{ top.run.id }} · {{ top.run.recorded_at | date:'dd MMM yyyy, HH:mm Z' }}</small></div>
-            <strong class="top-configuration__rate">{{ top.rate | number:'1.1-1' }} <small>tok/s</small></strong>
-          </div>
-          <p class="results-note">{{ datasetLabel(top.run) }} · {{ top.run.sample_size }} requests
-            @for (setting of top.workload; track setting.key) {
-              @if (setting.captured && (setting.key === 'profile' || setting.key === 'max_concurrency' || setting.key === 'max_output_tokens')) { · {{ setting.label }}: {{ setting.value }} }
-            }
-          </p>
-          <div class="top-configuration__parameters">
-            @for (parameter of top.parameters; track parameter.key) {
-              @if (parameter.captured && ['max_num_seqs', 'max_num_batched_tokens', 'tensor_parallel_size', 'kv_cache_dtype'].includes(parameter.key)) { <span>{{ parameter.label }} <strong>{{ parameter.value }}</strong></span> }
-            }
-          </div>
-          <details>
-            <summary>Measured configuration</summary>
-            <div class="top-configuration__details">
-              <div><h4>Benchmark settings</h4><dl>@for (item of top.workload; track item.key) { <dt>{{ item.label }}</dt><dd>{{ item.value }}</dd> }</dl></div>
-              <div><h4>Serving parameters</h4><dl>@for (item of top.parameters; track item.key) { <dt>{{ item.label }}</dt><dd>{{ item.value }}</dd> }</dl></div>
+<tumaet-ui-accordion class="run-history">
+  <tumaet-ui-accordion-panel class="collapsible-section" headingLevel="3">
+    <span tumAetUiAccordionHeader class="run-history__heading">
+      <strong>All benchmark runs</strong>
+      <small>{{ rows().length }} results · output tok/s</small>
+    </span>
+    @if (!activeProgress() && topRuns().length) {
+      <section class="top-configurations" aria-label="Top configurations so far">
+        <h3>Highest recorded throughput</h3>
+        <p class="results-note">Latest captured workload per provider.</p>
+        @for (top of topRuns(); track top.run.model_provider_id) {
+          <article class="top-configuration">
+            <div class="results-heading">
+              <div><strong>{{ top.run.provider_name }}</strong><small>Run #{{ top.run.id }} · {{ top.run.recorded_at | date:'dd MMM yyyy, HH:mm Z' }}</small></div>
+              <strong class="top-configuration__rate">{{ top.rate | number:'1.1-1' }} <small>tok/s</small></strong>
             </div>
-          </details>
-        </article>
-      }
-    </section>
-  }
-  <p class="results-note">Runs with a recorded baseline show their change from that baseline. Starting measurements show 0% change.</p>
-  <table>
-    <thead><tr>
-      @for (column of columns; track column.key) {
-        @if (column.key === 'measuredFrom') { <th>Changed parameters</th> }
-        <th class="sortable" [attr.aria-sort]="sort()?.key === column.key ? sort()!.direction : 'none'">
-          <button type="button" (click)="sortBy(column.key)">{{ column.label }} <span aria-hidden="true">{{ sort()?.key === column.key ? (sort()!.direction === 'ascending' ? '↑' : '↓') : '↕' }}</span></button>
-        </th>
-      }
-    </tr></thead>
-    @for (group of datasetGroups(); track group.key) {
-    <tbody [attr.aria-label]="group.label">
-      <tr class="dataset-heading"><th scope="rowgroup" colspan="6">{{ group.label }} <small>{{ group.rows.length }} {{ group.rows.length === 1 ? 'run' : 'runs' }}</small></th></tr>
-      @for (row of group.visible; track row.run.id) {
-        <tr>
-          <td data-label="Run">
-            <strong><a class="benchmark-run-link" [routerLink]="['/models', row.run.model_id, 'details']"
-              [queryParams]="{ tab: 'performance', benchmark: row.run.id }" queryParamsHandling="merge" [preserveFragment]="true"
-              aria-haspopup="dialog">#{{ row.run.id }}</a> · {{ row.kind }}</strong>
-            <small>{{ row.run.provider_name }}</small>
-          </td>
-          <td data-label="Changed parameters">
-            @if (row.isBaseline || row.currentSettings) { Current settings }
-            @else { @for (change of row.changes; track change) { <span>{{ change }}</span> } @empty { — } }
-          </td>
-          <td data-label="Measured from → to" class="dates">
-            <span>{{ (row.measurement?.started_at | date:'dd MMM yyyy, HH:mm:ss.SSS Z') ?? '—' }}</span>
-            <span>→ {{ (row.measurement?.ended_at | date:'dd MMM yyyy, HH:mm:ss.SSS Z') ?? '—' }}</span>
-            @if (!row.measurement?.ended_at) { <small>Recorded {{ row.run.recorded_at | date:'dd MMM yyyy, HH:mm:ss Z' }}</small> }
-          </td>
-          <td data-label="Before (tok/s)" class="numeric">{{ row.before === null ? '—' : (row.before | number:'1.1-1') }}</td>
-          <td data-label="After (tok/s)" class="numeric"><strong>{{ row.after === null ? '—' : (row.after | number:'1.1-1') }}</strong></td>
-          <td data-label="Change" class="numeric">{{ row.delta === null ? '—' : ((row.delta > 0 ? '+' : '') + (row.delta | number:'1.1-1') + '%') }}<small>{{ row.comparisonNote }}</small></td>
-        </tr>
-      }
-    </tbody>
+            <p class="results-note">{{ datasetLabel(top.run) }} · {{ top.run.sample_size }} requests
+              @for (setting of top.workload; track setting.key) {
+                @if (setting.captured && (setting.key === 'profile' || setting.key === 'max_concurrency' || setting.key === 'max_output_tokens')) { · {{ setting.label }}: {{ setting.value }} }
+              }
+            </p>
+            <div class="top-configuration__parameters">
+              @for (parameter of top.parameters; track parameter.key) {
+                @if (parameter.captured && ['max_num_seqs', 'max_num_batched_tokens', 'tensor_parallel_size', 'kv_cache_dtype'].includes(parameter.key)) { <span>{{ parameter.label }} <strong>{{ parameter.value }}</strong></span> }
+              }
+            </div>
+            <details>
+              <summary>Measured configuration</summary>
+              <div class="top-configuration__details">
+                <div><h4>Benchmark settings</h4><dl>@for (item of top.workload; track item.key) { <dt>{{ item.label }}</dt><dd>{{ item.value }}</dd> }</dl></div>
+                <div><h4>Serving parameters</h4><dl>@for (item of top.parameters; track item.key) { <dt>{{ item.label }}</dt><dd>{{ item.value }}</dd> }</dl></div>
+              </div>
+            </details>
+          </article>
+        }
+      </section>
     }
-  </table>
-  @if (hasMore()) {
-    <button type="button" class="btn-secondary results-more" (click)="showAll.set(!showAll())">{{ showAll() ? 'Show fewer' : 'Show all ' + rows().length + ' runs' }}</button>
-  }
-</details>
-
+    <p class="results-note">Runs with a recorded baseline show their change from that baseline. Starting measurements show 0% change.</p>
+    <table>
+      <thead><tr>
+        @for (column of columns; track column.key) {
+          @if (column.key === 'measuredFrom') { <th>Changed parameters</th> }
+          <th class="sortable" [attr.aria-sort]="sort()?.key === column.key ? sort()!.direction : 'none'">
+            <button type="button" (click)="sortBy(column.key)">{{ column.label }} <span aria-hidden="true">{{ sort()?.key === column.key ? (sort()!.direction === 'ascending' ? '↑' : '↓') : '↕' }}</span></button>
+          </th>
+        }
+      </tr></thead>
+      @for (group of datasetGroups(); track group.key) {
+      <tbody [attr.aria-label]="group.label">
+        <tr class="dataset-heading"><th scope="rowgroup" colspan="6">{{ group.label }} <small>{{ group.rows.length }} {{ group.rows.length === 1 ? 'run' : 'runs' }}</small></th></tr>
+        @for (row of group.visible; track row.run.id) {
+          <tr>
+            <td data-label="Run">
+              <strong><a class="benchmark-run-link" [routerLink]="['/models', row.run.model_id, 'details']"
+                [queryParams]="{ tab: 'performance', benchmark: row.run.id }" queryParamsHandling="merge" [preserveFragment]="true"
+                aria-haspopup="dialog">#{{ row.run.id }}</a> · {{ row.kind }}</strong>
+              <small>{{ row.run.provider_name }}</small>
+            </td>
+            <td data-label="Changed parameters">
+              @if (row.isBaseline || row.currentSettings) { Current settings }
+              @else { @for (change of row.changes; track change) { <span>{{ change }}</span> } @empty { — } }
+            </td>
+            <td data-label="Measured from → to" class="dates">
+              <span>{{ (row.measurement?.started_at | date:'dd MMM yyyy, HH:mm:ss.SSS Z') ?? '—' }}</span>
+              <span>→ {{ (row.measurement?.ended_at | date:'dd MMM yyyy, HH:mm:ss.SSS Z') ?? '—' }}</span>
+              @if (!row.measurement?.ended_at) { <small>Recorded {{ row.run.recorded_at | date:'dd MMM yyyy, HH:mm:ss Z' }}</small> }
+            </td>
+            <td data-label="Before (tok/s)" class="numeric">{{ row.before === null ? '—' : (row.before | number:'1.1-1') }}</td>
+            <td data-label="After (tok/s)" class="numeric"><strong>{{ row.after === null ? '—' : (row.after | number:'1.1-1') }}</strong></td>
+            <td data-label="Change" class="numeric">{{ row.delta === null ? '—' : ((row.delta > 0 ? '+' : '') + (row.delta | number:'1.1-1') + '%') }}<small>{{ row.comparisonNote }}</small></td>
+          </tr>
+        }
+      </tbody>
+      }
+    </table>
+    @if (hasMore()) {
+      <button type="button" class="btn-secondary results-more" (click)="showAll.set(!showAll())">{{ showAll() ? 'Show fewer' : 'Show all ' + rows().length + ' runs' }}</button>
+    }
+  </tumaet-ui-accordion-panel>
+</tumaet-ui-accordion>
 }

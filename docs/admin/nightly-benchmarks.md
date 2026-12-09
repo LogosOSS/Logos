@@ -59,10 +59,10 @@ For the original payload, check the receiving provider’s request logs if its l
 
 ## Results
 
-**Benchmark runs** shows the run, model, changed parameters, measurement times and output throughput.
+**All benchmark runs** shows the run, model, changed parameters, measurement times and output throughput.
 Nightly trials link to the measured production baseline for that worker, model and maintenance window.
 **Before** shows this baseline. **After** shows the measured result. **Change** shows the percentage difference.
-The **Benchmark runs** table groups measurements by dataset identity and shows each saved dataset name.
+The **All benchmark runs** table groups measurements by dataset identity and shows each saved dataset name.
 Runs from different comparison references remain together when they use the same frozen dataset.
 Select **Run**, **Measured from → to**, **Before**, **After** or **Change** to sort within each dataset.
 Each sort control cycles through the initial order, ascending order and descending order.
@@ -303,7 +303,7 @@ Select **Show all** to open the full timeline at the newest run. Scroll left to 
 If the live settings cannot be matched, select **Last adoption** to find the last confirmed adoption in its timeline.
 Each saved workload has one timeline. Measurements can span worker releases.
 Select the info icon at a dashed line to see which settings changed since the previous run.
-Expand **What does Logos check?** for the nightly adoption checks and their response time limits.
+The timeline lists the nightly adoption checks and response time limits under **What does Logos check?**.
 **Currently deployed** shows the worker's latest runtime report for the selected model.
 Check the worker state and the time of its report.
 The open overview updates the worker report automatically. A stale report triggers a new request to the worker.
@@ -314,7 +314,7 @@ A sleeping or stopped lane can still report its configuration.
 If the model has no active lane, then the card shows any explicit settings the worker reports for it.
 During a benchmark or recovery, the card identifies temporary settings.
 
-Expand **Benchmark history** to inspect saved results and past adoption decisions.
+**Benchmark history** shows saved results and past adoption decisions on the overview.
 Select a trial in **Timeline** to compare its parameters with the round baseline.
 Open **Warnings and exclusions** to see a length warning or the reason Logos excluded a run.
 **Answer length changes** shows the baseline and trial token counts for each answer more than 20% shorter or longer. Request numbers follow the saved dataset order.
