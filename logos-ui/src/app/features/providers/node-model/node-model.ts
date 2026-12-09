@@ -17,7 +17,6 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { ModalConfirmComponent } from '../../../shared/components/modal/modal-confirm/modal-confirm';
 import { combineLatest } from 'rxjs';
 
-import { StatisticsService } from '../../statistics/services/statistics.service';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
@@ -77,7 +76,6 @@ const CONTEXT_MIN = 1024;
 })
 export class NodeModel implements OnInit {
   private readonly service = inject(ProviderManagementService);
-  private readonly statistics = inject(StatisticsService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -858,7 +856,7 @@ export class NodeModel implements OnInit {
     }
   }
 
-  /** Stops a running lane and starts the model again from the stored configuration. The admin confirmed first. */
+  /** Restarts a running lane in place from the stored configuration. The admin confirmed first. */
   async reloadLane(): Promise<void> {
     const laneId = this.reloadAsk();
     this.reloadAsk.set(null);
@@ -867,29 +865,24 @@ export class NodeModel implements OnInit {
       return;
     }
     const page = this.pageKey();
-    const model = this.modelName();
     this.reloadingLane.set(laneId);
     this.notice.set(null);
-    let stopped = false;
     try {
-      await this.statistics.unloadLane(id, laneId);
-      stopped = true;
-      await this.statistics.addLane(id, model);
+      const result = await this.service.restartLane(id, laneId);
       if (page === this.pageKey()) {
-        this.notice.set({
-          title: 'Lane restarting',
-          text: 'The lane was stopped and starts again with the saved configuration. It appears here once it reports its values.',
-        });
+        this.notice.set(
+          result.restarting
+            ? {
+                title: 'Lane restarting',
+                text: 'The lane starts again with the saved configuration. Reload the page once it has started to see its values.',
+              }
+            : { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' },
+        );
       }
     } catch (e) {
       if (page === this.pageKey()) {
         const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
-        this.notice.set({
-          title: stopped ? 'Lane stopped, restart failed' : 'Lane not restarted',
-          text: stopped
-            ? `The lane was stopped, but starting it again failed. ${reason} Load the model again from the statistics page.`
-            : `The lane keeps running. ${reason}`,
-        });
+        this.notice.set({ title: 'Lane not restarted', text: reason });
       }
     } finally {
       if (page === this.pageKey()) {

@@ -365,6 +365,11 @@ class InternalLaneLoadStatusRequest(BaseModel):
     model: str
 
 
+class InternalRestartLaneRequest(BaseModel):
+    provider_id: int
+    lane_id: str
+
+
 class InternalSleepLaneRequest(BaseModel):
     provider_id: int
     lane_id: str

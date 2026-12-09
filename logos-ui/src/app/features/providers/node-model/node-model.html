@@ -899,9 +899,9 @@
   [visible]="reloadAsk() !== null"
   (visibleChange)="$event || reloadAsk.set(null)"
   title="Restart this lane with the configuration?"
-  message="The lane stops and the model starts again with the saved configuration. Requests running on this lane are interrupted, and the model is unavailable on it until the start has finished."
+  message="The lane restarts with the saved configuration and keeps its GPUs and lock. It takes no new requests meanwhile, waits up to 30 seconds for running requests to finish, and is not restarted if they do not. The model is unavailable on it until the start has finished."
   icon="pi-refresh"
-  confirmLabel="Stop and restart"
+  confirmLabel="Restart lane"
   (confirmed)="reloadLane()"
 />
 

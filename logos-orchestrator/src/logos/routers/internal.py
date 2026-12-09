@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import secrets
+import time
 from dataclasses import asdict
 from typing import Any, Dict, List
 
@@ -70,6 +71,7 @@ from logos.dbutils.dbrequest import (
     InternalReleaseCalibrationClaimRequest,
     InternalReleaseRecoveryRequest,
     InternalRetryCalibrationRequest,
+    InternalRestartLaneRequest,
     InternalSleepLaneRequest,
     InternalStopCalibrationRequest,
     InternalWakeLaneRequest,
@@ -1652,6 +1654,112 @@ async def internal_logosnode_sleep_lane(data: InternalSleepLaneRequest, request:
         action="sleep_lane",
         params={"lane_id": data.lane_id, "level": 1, "mode": "wait"},
     )
+
+
+# A restart answers within this budget; a longer start goes on in the background.
+_LANE_RESTART_ANSWER_S = 100.0
+# How long a lane taken out of the rotation may take to finish its requests.
+_LANE_RESTART_IDLE_WAIT_S = 30.0
+_LANE_RESTART_COMMAND_S = 900
+_restarting_lanes: set[tuple[int, str]] = set()
+
+
+def _snapshot_lane(provider_id: int, lane_id: str) -> dict | None:
+    snap = _main._logosnode_registry.peek_runtime_snapshot(provider_id)
+    lanes = ((snap or {}).get("runtime") or {}).get("lanes") or []
+    return next((item for item in lanes if isinstance(item, dict) and str(item.get("lane_id", "")) == lane_id), None)
+
+
+async def _restart_lane_from_config(provider_id: int, lane_id: str) -> dict:
+    """Take the lane out of the rotation, wait until it is idle, and restart it from the node config.
+
+    The planner's hold keeps routing away for the whole restart, also when the
+    caller stopped waiting for the answer.
+    """
+    planner = _main._capacity_planner
+    planner._hold_lane_cold(provider_id, lane_id)
+    try:
+        deadline = time.monotonic() + _LANE_RESTART_IDLE_WAIT_S
+        while True:
+            lane = _snapshot_lane(provider_id, lane_id)
+            if lane is None:
+                raise HTTPException(status_code=404, detail=f"Lane '{lane_id}' not found on this worker")
+            busy = int(lane.get("active_requests", 0) or 0)
+            if busy == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Lane '{lane_id}' still serves {busy} request(s). It was not restarted.",
+                )
+            await asyncio.sleep(1.0)
+        try:
+            return await _main._logosnode_registry.send_command(
+                provider_id,
+                action="reconfigure_lane",
+                params={
+                    "lane_id": lane_id,
+                    "updates": {},
+                    "require_idle": True,
+                    "force_restart": True,
+                    "from_node_config": True,
+                },
+                timeout_seconds=_LANE_RESTART_COMMAND_S,
+            )
+        except LogosNodeOfflineError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LogosNodeCommandError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        planner._release_lane_cold(provider_id, lane_id)
+        _restarting_lanes.discard((provider_id, lane_id))
+
+
+@router.post("/internal/logosnode/lanes/restart", tags=["admin"])
+async def internal_logosnode_restart_lane(data: InternalRestartLaneRequest, request: Request):
+    """Restart a lane in place from the stored node configuration, called by Spring after JWT validation.
+
+    The lane keeps its id, GPUs, lock and place in the planner's records.
+    Everything that makes a restart wrong is refused before the lane is
+    touched: a benchmark reservation, a calibration, a cordoned worker or a
+    lane that does not drain. A start that takes longer than the answer
+    budget is answered 202 and finishes in the background.
+    """
+    _require_internal_secret(request)
+    registry = _main._logosnode_registry
+    snap = registry.peek_runtime_snapshot(data.provider_id)
+    if snap is None:
+        return admin_error_response(503, "Worker not connected")
+    if not snap.get("first_status_received"):
+        return admin_error_response(503, "Worker has not sent its first status yet")
+    if _snapshot_lane(data.provider_id, data.lane_id) is None:
+        return admin_error_response(404, f"Lane '{data.lane_id}' not found on this worker")
+    if _main._capacity_planner is None:
+        raise HTTPException(status_code=503, detail="Capacity planner not ready")
+    if benchmark_reservations.is_nightly_reserved(data.provider_id) or (
+        benchmark_reservations.owner(data.provider_id, "*") is not None
+    ):
+        return admin_error_response(409, "Worker is reserved for benchmarks. The lane was not restarted.")
+    if registry.is_calibrating(data.provider_id):
+        return admin_error_response(409, "Worker is calibrating. The lane was not restarted.")
+    if registry.is_cordoned(data.provider_id):
+        return admin_error_response(409, "Worker is cordoned for maintenance. The lane was not restarted.")
+    key = (data.provider_id, data.lane_id)
+    if key in _restarting_lanes:
+        return admin_error_response(409, f"Lane '{data.lane_id}' is already restarting.")
+    _restarting_lanes.add(key)
+    task = asyncio.create_task(_restart_lane_from_config(data.provider_id, data.lane_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    # An outcome nobody waits for any more is only logged.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        result = await asyncio.wait_for(asyncio.shield(task), timeout=_LANE_RESTART_ANSWER_S)
+    except asyncio.TimeoutError:
+        return JSONResponse(status_code=202, content={"ok": True, "restarting": True, "lane_id": data.lane_id})
+    except HTTPException as exc:
+        return admin_error_response(exc.status_code, str(exc.detail))
+    return JSONResponse(status_code=200, content={"ok": True, "restarted": True, "lane": result})
 
 
 @router.post("/internal/logosnode/lanes/drain", tags=["admin"])

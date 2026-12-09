@@ -3,7 +3,6 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { BehaviorSubject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { StatisticsService } from '../../statistics/services/statistics.service';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { NodeConfig, NodeInsights, NodeModelInsight } from '../../../shared/models/node-config.model';
 import { CALIBRATION_POLL_MS, NodeModel } from './node-model';
@@ -65,7 +64,6 @@ const config: NodeConfig = {
 describe('NodeModel', () => {
   let fixture: ComponentFixture<NodeModel>;
   let service: Record<string, ReturnType<typeof vi.fn>>;
-  let statistics: Record<string, ReturnType<typeof vi.fn>>;
   let query: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
   const create = async (model: string | null = 'org/a'): Promise<HTMLElement> => {
@@ -75,7 +73,6 @@ describe('NodeModel', () => {
       providers: [
         provideRouter([]),
         { provide: ProviderManagementService, useValue: service },
-        { provide: StatisticsService, useValue: statistics },
         {
           provide: ActivatedRoute,
           useValue: { paramMap: new BehaviorSubject(convertToParamMap({ providerId: '4' })), queryParamMap: query },
@@ -97,7 +94,6 @@ describe('NodeModel', () => {
 
   beforeEach(() => {
     TestBed.resetTestingModule();
-    statistics = { unloadLane: vi.fn().mockResolvedValue({}), addLane: vi.fn().mockResolvedValue({}) };
     service = {
       getNodeConfig: vi.fn().mockResolvedValue(config),
       getNodeInsights: vi.fn().mockResolvedValue(insights([insight()])),
@@ -105,6 +101,7 @@ describe('NodeModel', () => {
       replaceNodeConfig: vi.fn().mockResolvedValue({ provider_id: 4, config_revision: 4 }),
       calibrateModel: vi.fn().mockResolvedValue({ count: 1, message: 'started' }),
       stopCalibration: vi.fn().mockResolvedValue({ was_active: true, current_model: 'org/a' }),
+      restartLane: vi.fn().mockResolvedValue({ restarted: true }),
     };
   });
 
@@ -130,7 +127,7 @@ describe('NodeModel', () => {
     expect(root.querySelectorAll('.model-links a')).toHaveLength(1);
   });
 
-  it('stops a differing lane and starts the model again after the admin confirms', async () => {
+  it('restarts a differing lane in place after the admin confirms', async () => {
     service['getNodeInsights'].mockResolvedValue(insights([insight({
       configured: false,
       deployment: { status: 'active', replicas: [
@@ -143,12 +140,28 @@ describe('NodeModel', () => {
     button.click();
     fixture.detectChanges();
     expect(fixture.componentInstance.reloadAsk()).toBe('a');
-    expect(statistics['unloadLane']).not.toHaveBeenCalled();
+    expect(service['restartLane']).not.toHaveBeenCalled();
 
     await fixture.componentInstance.reloadLane();
-    expect(statistics['unloadLane']).toHaveBeenCalledWith(4, 'a');
-    expect(statistics['addLane']).toHaveBeenCalledWith(4, 'org/a');
-    expect(fixture.componentInstance.notice()?.title).toBe('Lane restarting');
+    expect(service['restartLane']).toHaveBeenCalledWith(4, 'a');
+    expect(fixture.componentInstance.notice()?.title).toBe('Lane restarted');
+  });
+
+  it('says why a lane was not restarted and keeps the page usable', async () => {
+    service['restartLane'].mockRejectedValue({ status: 409, error: { error: 'Worker is calibrating. The lane was not restarted.' } });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    fixture.componentInstance.reloadAsk.set('a');
+
+    await fixture.componentInstance.reloadLane();
+
+    expect(fixture.componentInstance.notice()).toEqual({ title: 'Lane not restarted', text: 'Worker is calibrating. The lane was not restarted.' });
+    expect(fixture.componentInstance.reloadingLane()).toBeNull();
   });
 
   it('shows no restart button for a lane that matches the configuration', async () => {
