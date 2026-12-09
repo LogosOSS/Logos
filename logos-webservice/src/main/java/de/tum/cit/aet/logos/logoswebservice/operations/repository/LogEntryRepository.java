@@ -418,7 +418,7 @@ public interface LogEntryRepository extends JpaRepository<LogEntry, Integer> {
           AND (CAST(:userId AS INTEGER) IS NULL OR le.user_id = CAST(:userId AS INTEGER))
           AND (CAST(:apiKeyId AS INTEGER) IS NULL OR le.api_key_id = CAST(:apiKeyId AS INTEGER))
           AND (CAST(:errorsOnly AS BOOLEAN) IS NOT TRUE OR le.result_status IN ('error', 'timeout'))
-        GROUP BY le.provider_id, p.name
+        GROUP BY le.provider_id, p.name, p.provider_type
         ORDER BY requestCount DESC
         """, nativeQuery = true)
     List<ProviderOptionProjection> findProvidersWithTraffic(
