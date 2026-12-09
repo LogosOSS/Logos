@@ -1175,6 +1175,9 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,
