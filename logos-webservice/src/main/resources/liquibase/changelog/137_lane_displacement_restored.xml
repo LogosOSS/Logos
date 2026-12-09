@@ -3,7 +3,7 @@
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
     <!-- A lane that is loaded again but still has to be put back to sleep. -->
-    <changeSet id="135-lane-displacement-restored" author="LogosOSS">
+    <changeSet id="137-lane-displacement-restored" author="LogosOSS">
         <preConditions onFail="MARK_RAN">
             <not><columnExists tableName="lane_displacements" columnName="restored"/></not>
         </preConditions>

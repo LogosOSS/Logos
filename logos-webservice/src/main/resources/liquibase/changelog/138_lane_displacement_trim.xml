@@ -5,7 +5,7 @@
     <!-- A lane that does not come back is tried again until an operator unloads
          it. The orchestrator no longer records a status, a last error or a
          notification time for it. -->
-    <changeSet id="136-lane-displacement-trim" author="LogosOSS">
+    <changeSet id="138-lane-displacement-trim" author="LogosOSS">
         <sql>
             ALTER TABLE lane_displacements
                 DROP COLUMN IF EXISTS status,
