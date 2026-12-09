@@ -649,7 +649,7 @@ the commands in [Updating](#updating). On a worker host, use the command in
 ## Nightly Benchmarks
 
 To retain a fixed Dev workload, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty.
-To freeze 50 recent requests on Prod, set this variable to the exact Prod username.
+To randomly sample 100 of the latest 2,000 qualifying requests before the first nightly benchmark on Prod, set this variable to the exact Prod username.
 See [deployment-specific request sources](admin/nightly-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
 

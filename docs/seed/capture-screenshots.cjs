@@ -1240,11 +1240,11 @@ const SHOTS = [
         const status = await response.json();
         await route.fulfill({ response, json: {
           ...status,
-          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 50, ready: true },
+          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 100, ready: true },
         } });
       });
       await nightlyView(p, ids, true);
-      await p.getByText(/Each scheduled session uses the latest \d+ successful FULL requests/).waitFor();
+      await p.getByText(/Nightly benchmarks share \d+ successful FULL requests/).waitFor();
     },
     after: async (p) => {
       await p.unroute(NIGHTLY_SCHEDULE);

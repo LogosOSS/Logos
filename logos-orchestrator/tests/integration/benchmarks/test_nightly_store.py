@@ -88,6 +88,7 @@ def database(monkeypatch):
             "100_nightly_rotation_window.xml",
             "101_nightly_window_revision.xml",
             "123_global_maintenance_window.xml",
+            "136_nightly_request_sample_size.xml",
         ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
@@ -421,14 +422,14 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
                 "timestamp_request, timestamp_response) "
                 "SELECT i, 11, 1, 'FULL', 'success', "
                 '\'{"messages":[{"role":"user","content":"Synthetic example"}]}\'::jsonb, :cutoff, :cutoff '
-                "FROM generate_series(1, 50) i"
+                "FROM generate_series(1, 100) i"
             ),
             {"cutoff": cutoff},
         )
-    assert recent_requests.policy(now)["cutoff"] == cutoff
-    assert recent_requests.freeze(now)["cutoff"] == cutoff
+    assert recent_requests.policy(now)["cutoff"] is None
+    assert recent_requests.freeze(now)["cutoff"] == now
     workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
-    assert workload["request_count"] == 50
+    assert workload["request_count"] == 100
     assert recent_requests.policy(now)["ready"] is True
     assert recent_requests.freeze(default.bounds(now)[0]) is None
 

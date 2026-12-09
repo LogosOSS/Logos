@@ -111,7 +111,6 @@ class NightlyScheduler:
             await asyncio.sleep(15)
 
     async def _cycle(self):
-        recent_requests.freeze(local_now(), include_requests=False)
         store.finalize_continuations(local_now())
         await store.deliver_completion_events()
         claims = []

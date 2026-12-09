@@ -499,7 +499,7 @@ Other models on the same worker continue to serve requests.
 
 Some deployments select a user instead of a fixed dataset.
 **Request workload** shows the configured number of successful FULL requests and the username.
-All configurations use the same selection for that night.
+Before the first benchmark of the night, Logos samples 100 of the user's latest 2,000 qualifying requests. All configurations use that sample.
 The dataset controls are unavailable because the deployment setting controls this source.
 The worker shows a selection error if too few requests qualify.
 See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.

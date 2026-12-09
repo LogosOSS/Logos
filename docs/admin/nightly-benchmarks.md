@@ -214,11 +214,10 @@ Use the username from the Prod user record. Do not use a display name or a user 
 Set this variable in the `.env` file of the Prod core host.
 The setting applies to all enabled nightly schedules in that deployment.
 The orchestrator reads its own configured database. It does not connect Dev to Prod.
-Deploy migration 069, the orchestrator and the user interface together.
+Deploy migration 136, the orchestrator and the user interface together.
 
-Logos stores 1 source selection for the day before calibration or the first Nightly round, whichever comes first.
-The cutoff is the start of the shared maintenance window, 05:00 Europe/Berlin by default. Once Logos freezes the day’s selection, later edits to the window keep that selection and its original cutoff.
-The selection contains the latest 50 successful FULL requests with stored inputs.
+Immediately before the first Nightly benchmark measures its baseline, Logos takes the latest 2,000 successful FULL requests with stored inputs and randomly selects 100 distinct requests. If 100 to 1,999 requests qualify, Logos samples from all of them.
+The cutoff is the time of selection. Later edits to the maintenance window keep the same sample and cutoff for the day.
 Both request arrival and completion must occur at or before the cutoff.
 The recorded `log_entry.user_id` must match exactly 1 user with the configured username.
 Shared keys without an individual recorded caller cannot establish this identity.
@@ -227,13 +226,13 @@ The order is request arrival, newest first. The request ID resolves equal arriva
 The source model does not restrict selection. All tested models use the same selected inputs.
 
 The scheduler selects a trial after each measurement.
-Every configuration uses all 50 saved requests with 4 concurrent requests.
+Every configuration uses all 100 saved requests with 4 concurrent requests.
 No request is replaced during a plan or after an application restart.
 Source-log deletion does not remove the saved inputs.
 New requests after the cutoff wait for the next night.
 The source selection persists separately from each model's workload hash.
 
-If fewer than 50 requests qualify, then the night has no request dataset.
+If fewer than 100 requests qualify, then the night has no request dataset.
 Unsupported request formats or a snapshot above 5 MB also block the selection.
 Chat Completions and native Messages requests can enter the selection.
 Messages replay retains the system prompt, thinking controls and client-side tool history.
