@@ -6,6 +6,7 @@ $wrapper = Join-Path $repo 'logos-ui/public/claude-logos.ps1'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('logos-wrapper-' + [Guid]::NewGuid())
 $originalConfigDir = $env:LOGOS_CONFIG_DIR
 $originalInstallDir = $env:LOGOS_INSTALL_DIR
+$originalAutoModeServer = $env:CLAUDE_CODE_AUTO_MODE_SERVER
 $env:LOGOS_CONFIG_DIR = Join-Path $temp 'config'
 $env:LOGOS_INSTALL_DIR = Join-Path $temp "install with spaces and ' quote"
 
@@ -50,6 +51,16 @@ try {
         throw 'Reinstallation retained an obsolete model'
     }
 
+    # -Check runs the whole environment setup that a launch hands to Claude Code.
+    # An unreachable gateway only adds a note, so no server is needed here.
+    & $wrapper -Install -LogosConfig "LOGOS_URL=http://127.0.0.1:9`nLOGOS_MODEL=test-model`nLOGOS_KEY=replacement-key`n"
+    if ($LASTEXITCODE -ne 0) { throw "Installation for the check exited with $LASTEXITCODE" }
+    & $wrapper -Check
+    if ($LASTEXITCODE -ne 0) { throw "Check exited with $LASTEXITCODE" }
+    # A Logos model never returns the server-side auto mode verdict, so Claude
+    # Code must send its own classifier request instead.
+    Assert-Equal $env:CLAUDE_CODE_AUTO_MODE_SERVER '0' 'Auto mode still asks the server for its review'
+
     $revisionLine = (Select-String -LiteralPath $wrapper -Pattern '^\$ClaudeLogosVersion\s*=').LineNumber
     if (-not ($breakpoints | Where-Object { $_.Line -eq $revisionLine -and $_.HitCount -gt 0 })) {
         throw 'The coverage collector did not observe wrapper initialization'
@@ -79,5 +90,6 @@ try {
     $breakpoints | Remove-PSBreakpoint
     $env:LOGOS_CONFIG_DIR = $originalConfigDir
     $env:LOGOS_INSTALL_DIR = $originalInstallDir
+    $env:CLAUDE_CODE_AUTO_MODE_SERVER = $originalAutoModeServer
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
