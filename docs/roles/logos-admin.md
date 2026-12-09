@@ -1108,12 +1108,12 @@ The page has these parts, from top to bottom:
 
 Select a session to read **Agent messages** as the agent works. **Agent** identifies
 the parent. **Subagent** and a short identifier distinguish child messages.
-Short messages are visible inline. Select a long message preview to expand
-its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
+Short messages appear in full. A long message shows its sender and opening text beside a chevron.
+Select anywhere on that row, or focus it and press Enter or Space, to read its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
 and runner output, including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
-![Expanded agent session with parent and child messages and an open diagnostic log](/img/roles/logos-admin-agents-messages.png)
+![Agent session with short messages, an expanded subagent message and the open diagnostic log](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
 Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.

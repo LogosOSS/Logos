@@ -1,12 +1,13 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { AgentMessage } from '../../shared/models/agent.model';
 
 @Component({
   selector: 'app-session-messages',
   templateUrl: './session-messages.html',
   styleUrl: './session-messages.scss',
-  imports: [NgTemplateOutlet],
+  imports: [NgTemplateOutlet, TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SessionMessagesComponent {
@@ -23,7 +24,7 @@ export class SessionMessagesComponent {
         blocks,
         label: message.actor === 'main' ? 'Agent' : 'Subagent · ' + message.actor.slice(6),
         compact: message.text.length > 440 || message.text.split('\n').length > 8,
-        preview,
+        preview: preview.length > 100 ? preview.slice(0, 100).trimEnd() + '…' : preview,
       };
     }),
   );

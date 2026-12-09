@@ -277,17 +277,31 @@ describe('Agents', () => {
   it('keeps long messages compact and expandable without discarding their body', async () => {
     const session = makeSession({ status: 'running' });
     agentService.sessions = [session];
-    vi.spyOn(agentService, 'getMessages').mockResolvedValue({ messages: [{
-      id: 'long', actor: 'main', truncated: false, text: 'Proving the estimate. '.repeat(30) + '\n\nFinal detail.',
-    }], omitted: 0 });
+    const source = {
+      id: 'long', actor: 'child-abcd1234', truncated: false, text: 'Proving the estimate. '.repeat(30) + '\n\nFinal detail.',
+    };
+    const read = vi.spyOn(agentService, 'getMessages').mockResolvedValue({ messages: [source], omitted: 0 });
     await component.refresh();
     await component.select(session);
     fixture.detectChanges();
-    const details = fixture.nativeElement.querySelector('.agent-message details') as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-    expect(details.querySelector('summary')?.textContent).toContain('Proving the estimate');
-    details.open = true;
-    expect(details.querySelectorAll('p')[1].textContent).toBe('Final detail.');
+    const root = fixture.nativeElement as HTMLElement;
+    const toggle = root.querySelector<HTMLButtonElement>('.agent-message button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('Subagent · abcd1234');
+    expect(toggle.textContent).toContain('Proving the estimate');
+    toggle.click();
+    fixture.detectChanges();
+    const region = root.querySelector<HTMLElement>('.agent-message [role="region"]')!;
+    expect(region.id).toBe(toggle.getAttribute('aria-controls'));
+    expect(region.textContent).toContain('Final detail.');
+    read.mockResolvedValue({ messages: [{ ...source, text: source.text + '\n\nNew detail.' }], omitted: 0 });
+    await component.refresh();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(region.textContent).toContain('New detail.');
+    toggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('queues one manual RAM override and rejects invalid values', async () => {

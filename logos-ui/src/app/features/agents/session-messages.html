@@ -1,14 +1,16 @@
 <div class="agent-messages" role="log" aria-label="Agent messages">
   @for (message of messages(); track message.id) {
-    <article class="agent-message">
+    <article class="agent-message" [class.compact]="message.compact">
       @if (message.compact) {
-        <details>
-          <summary>
-            <strong>{{ message.label }}</strong>
-            <span class="message-preview">{{ message.preview }}</span>
-          </summary>
-          <ng-container [ngTemplateOutlet]="body" />
-        </details>
+        <tumaet-ui-accordion>
+          <tumaet-ui-accordion-panel class="collapsible-section" headingLevel="4">
+            <span tumAetUiAccordionHeader class="message-heading">
+              <strong>{{ message.label }}</strong>
+              <span class="message-preview">{{ message.preview }}</span>
+            </span>
+            <ng-container [ngTemplateOutlet]="body" />
+          </tumaet-ui-accordion-panel>
+        </tumaet-ui-accordion>
       } @else {
         <header>{{ message.label }}</header>
         <ng-container [ngTemplateOutlet]="body" />

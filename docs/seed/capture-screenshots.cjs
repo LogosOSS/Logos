@@ -984,7 +984,8 @@ const SHOTS = [
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
       await session.locator(".agent-message code").waitFor();
-      await session.locator(".agent-message summary").waitFor();
+      await session.getByRole("button", { name: /Subagent.*The slow-runner comparison/ }).click();
+      await session.getByRole("region", { name: /Subagent.*The slow-runner comparison/ }).waitFor();
       await session.getByRole("button", { name: "Diagnostic log", exact: true }).click();
     },
   },
