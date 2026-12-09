@@ -350,6 +350,8 @@ class CapacityPlanner:
         # Writes locks' restore records, all or none: a list of (provider_id,
         # lane_id, revision, record) -> whether every lock still held its revision.
         self._lane_restore_writer = lane_restore_writer
+        # Journal of lanes a calibration stopped; set by the application.
+        self.lane_restore = None
         self._lane_idle_since: dict[tuple[int, str], float] = {}
         # Simple removes scheduling strategy, while ledgers, placement, pinned KV,
         # failure cooldowns and tenure retain the same correctness guarantees.
@@ -1026,6 +1028,12 @@ class CapacityPlanner:
         """Loads for recorded lanes the worker does not report, then sleeps for those put back that slept."""
         pending = self._restore_sleep_pending()
         busy = self._claimed_load_lane_ids(provider_id)
+        journal = getattr(self, "lane_restore", None)
+
+        def journaled(lane_id: str) -> bool:
+            """The calibration journal brings this lane back: one owner, so the planner does not."""
+            return journal is not None and journal.owns(provider_id, lane_id)
+
         actions: List[CapacityPlanAction] = []
         planned: set[str] = set()
         worker = self._facade.get_provider_name(provider_id) or provider_id
@@ -1042,14 +1050,18 @@ class CapacityPlanner:
                     continue
                 if lane_id in present and (provider_id, lane_id) not in pending:
                     continue  # back and asleep, or awake for good
-                if lane_id not in present and self._lane_is_in_load_failure_cooldown(provider_id, lane_id):
+                if (
+                    lane_id not in present
+                    and not journaled(lane_id)
+                    and self._lane_is_in_load_failure_cooldown(provider_id, lane_id)
+                ):
                     continue  # its load failed: do not hold the awake lanes back for it
                 gpus = self._parse_restore_gpus(entry)
                 unsettled_gpus = None if gpus is None or unsettled_gpus is None else unsettled_gpus | gpus
         for lock_id, new_record in sorted(records, key=lambda item: item[0] != WORKER_LOCK_ID):
             missing = sorted(missing_lanes(new_record, present), key=lambda item: not item[1].get("sleeping"))
             for lane_id, entry in missing:
-                if lane_id in planned or lane_id in busy:
+                if lane_id in planned or lane_id in busy or journaled(lane_id):
                     continue
                 lane_config = dict(entry["lane_config"])
                 model_name = str(lane_config["model"])
@@ -1115,7 +1127,10 @@ class CapacityPlanner:
         lane_config = entry.get("lane_config") or {}
         overrides = (lane_config.get("vllm_config") or {}).get("env_overrides") or {}
         raw = str(lane_config.get("gpu_devices") or "").replace(" ", "")
-        if "CUDA_VISIBLE_DEVICES" in overrides or raw.lower() in {"", "all"}:
+        remapped = (
+            "CUDA_VISIBLE_DEVICES" in overrides or overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID"
+        )
+        if remapped or raw.lower() in {"", "all"}:
             return None
         return {int(part) for part in raw.split(",") if part.isdigit()}
 
@@ -1178,6 +1193,11 @@ class CapacityPlanner:
         for pid, lane_id, attempt in [key for key in self._unsettled_refusals() if key[0] == int(provider_id)]:
             await self.unload_refused(pid, lane_id, attempt)
 
+    def _restoring_gpu_claims(self) -> dict[int, set[int]]:
+        """GPUs of locked lanes a calibration stopped; no load takes them."""
+        restore = getattr(self, "lane_restore", None)
+        return restore.reserved_gpus() if restore is not None else {}
+
     async def forget_restored_lane(self, provider_id: int, lane_id: str) -> float:
         """Mark a lane an operator unloads on purpose: it is not put back.
 
@@ -1187,6 +1207,7 @@ class CapacityPlanner:
         no longer reports it. Raises RestoreRecordError when a record could
         not be updated: the caller must not unload then, or the lane would be
         put back. Returns the attempt, which names this unload to unload_refused.
+        The calibration journal entry goes after the record is written.
         """
         self._restore_sleep_pending().discard((int(provider_id), lane_id))
         attempt = time.time()
@@ -1206,6 +1227,17 @@ class CapacityPlanner:
                 f"Lane {lane_id} is recorded to be restored after a restart, and the record could not "
                 "be updated; it was not unloaded. Try again."
             )
+        restore = getattr(self, "lane_restore", None)
+        if restore is not None:
+            # Like the mark: the journal cleanup runs to its end, and an unload that
+            # does not go out (cancelled or failed) clears its mark again.
+            cleanup = asyncio.ensure_future(asyncio.to_thread(restore.forget, int(provider_id), lane_id))
+            try:
+                await asyncio.shield(cleanup)
+            except BaseException:
+                await asyncio.gather(cleanup, return_exceptions=True)
+                await asyncio.shield(self.unload_refused(provider_id, lane_id, attempt))
+                raise
         return attempt
 
     async def _set_unloading(
@@ -1626,7 +1658,7 @@ class CapacityPlanner:
         # keyed by provider. Demand, capability-seed, and replication passes
         # share this so later free-VRAM speculation cannot treat the pre-plan
         # snapshot as still available on those devices.
-        cycle_claimed_gpus_by_provider: dict[int, set[int]] = {}
+        cycle_claimed_gpus_by_provider = self._restoring_gpu_claims()
 
         provider_ids = list(self._facade.provider_ids())
         # Sort providers by current queue pressure so the worker most under

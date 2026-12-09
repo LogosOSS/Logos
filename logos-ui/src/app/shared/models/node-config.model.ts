@@ -128,7 +128,7 @@ export interface NodeModelInsight {
   deployment?: { status: string; replicas: NodeDeploymentReplica[] };
   calibration: CalibrationInsight;
   benchmark: BenchmarkInsight | null;
-  /** The worker calibrates (for the whole node, not this model alone). */
+  /** The worker calibrates this model right now. */
   calibrating: boolean;
 }
 
@@ -143,6 +143,8 @@ export interface NodeInsights {
   provider_id: number;
   worker: {
     online: boolean;
+    /** The worker runs a calibration, of whichever model. */
+    calibrating: boolean;
     supports_actions: Record<string, boolean>;
     config_revision: number;
   };
