@@ -188,32 +188,22 @@
     }
 
     @if (remoteCodeRequired()) {
-      <div class="banner" role="status">
-        <i class="pi pi-shield" aria-hidden="true"></i>
+      <div class="banner banner--approval" role="status">
         <div>
           <b>Custom model code needs your approval</b>
-          <span>
-            This model ships its own modeling code, which vLLM runs only with <code>--trust-remote-code</code>.
-            Logos never allows that by itself. Allow it only for a repository you trust: its code runs on
-            {{ providerName() }}.
-          </span>
-          <label class="approval">
-            <input
-              type="checkbox"
-              role="switch"
-              [checked]="remoteCodeAllowed()"
-              [disabled]="!canEditSettings() || saving()"
-              (change)="setRemoteCode($any($event.target).checked)"
-            />
-            <span>Allow custom code for this model</span>
-          </label>
-          <span class="approval-hint">
-            @if (editing()) {
-              Save the settings to apply it; Logos then lets {{ providerName() }} calibrate the model again.
-            } @else {
-              Switching it on opens the settings; save them to apply it.
-            }
-          </span>
+          <p class="approval-text">This model requires <code>--trust-remote-code</code></p>
+          <div class="approval-row">
+            <label class="approval">
+              <input
+                type="checkbox"
+                role="switch"
+                [checked]="remoteCodeAllowed()"
+                [disabled]="!canEditSettings() || saving()"
+                (change)="setRemoteCode($any($event.target).checked)"
+              />
+              <span class="approval-label">Allow custom code for this model</span>
+            </label>
+          </div>
         </div>
       </div>
     }
