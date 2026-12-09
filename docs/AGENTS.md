@@ -408,7 +408,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
 | `logos-admin-team-management.png` | `tobias.wasner` | `/team-management` | `roles/logos-admin.md` |
-| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` — **Audit Log**, with the license-acceptances table | `roles/logos-admin.md#audit-log` |
+| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` — **Audit Log** | `roles/logos-admin.md#audit-log` |
 | `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, EU processing and a searched owner selected | `roles/logos-admin.md#team-privacy` |
 | `logos-admin-security-incidents.png` | `tobias.wasner` | `/agents/security` — all statuses; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-repositories.png` | `tobias.wasner` | `/agents/security` — Monitored repositories expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |

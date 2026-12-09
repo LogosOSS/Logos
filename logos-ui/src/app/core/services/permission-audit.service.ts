@@ -2,7 +2,6 @@ import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
-  LicenseAcceptanceRow,
   PermissionAuditEntry,
   PermissionAuditFilters,
 } from '../../shared/models/permission-audit.model';
@@ -18,10 +17,5 @@ export class PermissionAuditService {
     }
     if (beforeId !== undefined) params = params.set('before_id', beforeId);
     return firstValueFrom(this.http.get<PermissionAuditEntry[]>('/api/admin/permission-audit-log', { params }));
-  }
-
-  /** The license acceptances (texts, scope, actor, date) for the license section. */
-  listLicenses(): Promise<LicenseAcceptanceRow[]> {
-    return firstValueFrom(this.http.get<LicenseAcceptanceRow[]>('/api/admin/audit-log/licenses'));
   }
 }

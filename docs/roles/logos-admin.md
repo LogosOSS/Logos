@@ -981,10 +981,6 @@ Clear the option to remove automatic access. Manually granted models keep their 
 Only Logos Admins can open **Audit Log** in the sidebar.
 The page shows model and provider permission changes for teams and API keys.
 Each entry shows the action, time, recorded names, IDs, actor and cause.
-Below the changes, the **License acceptances** table lists every requested model
-whose license agreement was accepted, with the license id, who accepted it in
-which scope (Logos admin or team) and when. Select **View license** to read the
-license and use-policy text.
 
 1. Open **Audit Log** to see changes across all teams.
 2. Enter a team, API key, model or provider ID to limit the results.

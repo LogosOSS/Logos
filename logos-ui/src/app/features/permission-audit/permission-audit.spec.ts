@@ -4,10 +4,7 @@ import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
 import { PermissionAudit } from './permission-audit';
 import { PermissionAuditService } from '../../core/services/permission-audit.service';
-import {
-  LicenseAcceptanceRow,
-  PermissionAuditEntry,
-} from '../../shared/models/permission-audit.model';
+import { PermissionAuditEntry } from '../../shared/models/permission-audit.model';
 import { routes } from '../../app.routes';
 import { MENU_ITEMS } from '../../shared/constants/nav-items';
 import { roleGuard } from '../../core/auth/guards/role.guard';
@@ -20,37 +17,20 @@ function entry(id: number): PermissionAuditEntry {
     action: 'revoke', cause: 'cascade' };
 }
 
-function licenseRow(overrides: Partial<LicenseAcceptanceRow> = {}): LicenseAcceptanceRow {
-  return {
-    requested_model_id: 1, model_name: 'logos-docs/example', is_gated: false,
-    license_id: 'apache-2.0', license_text: 'Apache License 2.0', use_policy_file: null,
-    use_policy_text: null, license_fetched_date: '2026-11-01T00:00:00Z',
-    approvals: [{ scope: 'global', team_id: null, team_name: null, user_id: 8, username: 'admin',
-      approved_at: '2026-11-02T00:00:00Z' }],
-    ...overrides,
-  };
-}
-
 describe('PermissionAudit', () => {
   let list: ReturnType<typeof vi.fn>;
-  let listLicenses: ReturnType<typeof vi.fn>;
   let params: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
   let navigate: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     list = vi.fn().mockResolvedValue([]);
-    listLicenses = vi.fn().mockResolvedValue([]);
     params = new BehaviorSubject(convertToParamMap({}));
     navigate = vi.fn().mockResolvedValue(false);
     TestBed.configureTestingModule({ imports: [PermissionAudit], providers: [
-      { provide: PermissionAuditService, useValue: { list, listLicenses } },
+      { provide: PermissionAuditService, useValue: { list } },
       { provide: ActivatedRoute, useValue: { queryParamMap: params } },
       { provide: Router, useValue: { navigate } },
     ] });
-  });
-
-  afterEach(() => {
-    document.querySelector('cdk-overlay-container')?.remove();
   });
 
   async function create() {
@@ -197,39 +177,6 @@ describe('PermissionAudit', () => {
     expect(list).toHaveBeenLastCalledWith({}, undefined, 26);
   });
 
-  it('lists license acceptances and opens the license text and acceptances', async () => {
-    listLicenses.mockResolvedValue([licenseRow()]);
-    const fixture = await create();
-    expect(listLicenses).toHaveBeenCalled();
-    const text = fixture.nativeElement.textContent;
-    expect(text).toContain('License acceptances');
-    expect(text).toContain('logos-docs/example');
-    expect(text).toContain('apache-2.0');
-
-    const buttons = [...fixture.nativeElement.querySelectorAll('button')] as HTMLButtonElement[];
-    buttons.find(b => b.textContent?.trim() === 'View license')!.click();
-    fixture.detectChanges();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(document.body.textContent).toContain('Apache License 2.0');
-    expect(document.body.textContent).toContain('Logos admin');
-
-    const dialogButtons = [...document.body.querySelectorAll('button')] as HTMLButtonElement[];
-    dialogButtons.find(b => b.textContent?.trim() === 'Close')!.click();
-    fixture.detectChanges();
-    expect(fixture.componentInstance.licenseTarget()).toBeNull();
-  });
-
-  it('shows an empty license state when no agreement was accepted', async () => {
-    const fixture = await create();
-    expect(fixture.nativeElement.textContent).toContain('No license agreements have been accepted yet.');
-  });
-
-  it('reports a failed license load without breaking the permission history', async () => {
-    listLicenses.mockRejectedValue(new Error('offline'));
-    const fixture = await create();
-    expect(fixture.nativeElement.textContent).toContain('Could not load license acceptances.');
-  });
 });
 
 describe('Permission audit access', () => {
