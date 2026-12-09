@@ -128,5 +128,5 @@
     <include file="liquibase/changelog/133_model_alias_history.xml"/>
     <include file="liquibase/changelog/134_model_license_approvals_user_set_null.xml"/>
     <include file="liquibase/changelog/135_notifications_resolved.xml"/>
-    <include file="liquibase/changelog/136_nightly_request_sample_size.xml"/>
+    <include file="liquibase/changelog/136_automatic_benchmark_request_sample_size.xml"/>
 </databaseChangeLog>
