@@ -95,6 +95,13 @@ class _FakeRegistry:
     def calibrating_model(self, provider_id):
         return "org/a"
 
+    def is_provider_online(self, provider_id):
+        return self.connected
+
+    async def inspect_runtime_snapshot(self, provider_id, *, refresh):
+        assert not refresh
+        return self.peek_runtime_snapshot(provider_id)
+
     def supports_action(self, provider_id, action):
         return action in self.actions
 

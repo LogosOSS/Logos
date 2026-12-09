@@ -8,7 +8,15 @@ from dataclasses import replace
 import pytest
 from test_docker_ops import FakeRunner, failed, inspect_json, ok
 
-from logos_node_manager.docker_ops import ONE_OFF_LABEL, PROJECT_LABEL, SERVICE_LABEL, ProjectDocker
+from logos_node_manager.docker_ops import (
+    ONE_OFF_LABEL,
+    PROJECT_LABEL,
+    ROLLBACK_TAG,
+    SERVICE_LABEL,
+    ContainerInfo,
+    ProjectContainer,
+    ProjectDocker,
+)
 from logos_node_manager.errors import DockerError
 
 
@@ -153,3 +161,190 @@ def test_prune_and_single_pull_use_plain_docker(settings):
 
     assert runner.calls[0][0] == ("docker", "image", "prune", "-af")
     assert runner.calls[1][0] == ("docker", "pull", "registry.example/worker:v2")
+
+
+# ---------------------------------------------------------------------- Rollback and checks
+
+
+def ran(service: str, image_ref: str, image_id: str) -> ProjectContainer:
+    info = ContainerInfo(
+        id=f"{service}-1",
+        image_id=image_id,
+        image_ref=image_ref,
+        status="running",
+        running=True,
+        restarting=False,
+        exit_code=0,
+        restart_count=0,
+        health=None,
+    )
+    return ProjectContainer(service, info)
+
+
+def test_the_images_that_run_are_kept_under_the_rollback_tag(settings):
+    docker, runner = project_with(settings, ok(), ok(), ok())
+    containers = [
+        ran("logos-orchestrator", "registry.example/logos/logos-orchestrator:v1", "sha256:orch"),
+        ran("logos-webservice", "registry.example/logos/logos-webservice:v1", "sha256:web"),
+        ran("logos-webservice", "registry.example/logos/logos-webservice:v1", "sha256:web"),
+        ran("logos-db", "postgres", "sha256:db"),
+    ]
+
+    assert docker.keep_for_rollback(containers) == "v1"
+    assert [call[0] for call in runner.calls] == [
+        ("docker", "tag", "sha256:orch", f"registry.example/logos/logos-orchestrator:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:web", f"registry.example/logos/logos-webservice:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:db", f"postgres:{ROLLBACK_TAG}"),
+    ]
+
+
+def test_a_project_that_a_rollback_started_names_no_version(settings):
+    # The Logos images run under the rollback tag; the proxy and the cache keep tags that name no release.
+    docker, runner = project_with(settings, ok(), ok(), ok(), ok())
+    containers = [
+        ran("logos-orchestrator", f"registry.example/logos/logos-orchestrator:{ROLLBACK_TAG}", "sha256:orch"),
+        ran("logos-webservice", f"registry.example/logos/logos-webservice:{ROLLBACK_TAG}", "sha256:web"),
+        ran("traefik", "traefik:v3.8.0", "sha256:proxy"),
+        ran("valkey", f"valkey/valkey:9.2.1-alpine@sha256:{'a' * 64}", "sha256:cache"),
+    ]
+
+    assert docker.keep_for_rollback(containers) is None
+    assert [call[0] for call in runner.calls] == [
+        ("docker", "tag", "sha256:orch", f"registry.example/logos/logos-orchestrator:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:web", f"registry.example/logos/logos-webservice:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:proxy", f"traefik:{ROLLBACK_TAG}"),
+        ("docker", "tag", "sha256:cache", f"valkey/valkey:{ROLLBACK_TAG}"),
+    ]
+
+
+def test_an_image_that_cannot_be_kept_is_an_error(settings):
+    docker, _ = project_with(settings, failed("no space left on device"))
+
+    with pytest.raises(DockerError, match="could not be kept for a rollback: no space left on device"):
+        docker.keep_for_rollback([ran("logos-orchestrator", "logos-orchestrator:v1", "sha256:orch")])
+
+
+def test_a_rollback_uses_the_tag_that_ran_while_it_names_the_kept_images(settings):
+    docker, runner = project_with(
+        settings,
+        ok("logos-orchestrator:node-manager-rollback\nproxy:3\n"),
+        ok("sha256:orch\n"),
+        ok("sha256:proxy\n"),
+        ok("logos-orchestrator:v1\nproxy:3\n"),
+        ok("sha256:orch\n"),
+        ok("sha256:proxy\n"),
+    )
+
+    assert docker.rollback_tag("v1") == "v1"
+    argv, _, env = runner.calls[0]
+    assert argv[-2:] == ("config", "--images")
+    assert env["IMAGE_TAG"] == ROLLBACK_TAG
+    assert runner.calls[3][2]["IMAGE_TAG"] == "v1"
+
+
+@pytest.mark.parametrize(
+    "image_of_the_tag",
+    [
+        # The tag has moved on to another image since.
+        ok("sha256:newer\n"),
+        # The image of the tag is gone from the host.
+        failed("Error response from daemon: No such image: logos-orchestrator:latest"),
+    ],
+)
+def test_a_rollback_uses_the_rollback_tag_when_the_tag_that_ran_names_other_images(settings, image_of_the_tag):
+    docker, _ = project_with(
+        settings,
+        ok("logos-orchestrator:node-manager-rollback\n"),
+        ok("sha256:orch\n"),
+        ok("logos-orchestrator:latest\n"),
+        image_of_the_tag,
+    )
+
+    assert docker.rollback_tag("latest") == ROLLBACK_TAG
+
+
+def test_a_rollback_uses_the_rollback_tag_when_no_tag_ran_or_the_images_cannot_be_named(settings):
+    docker, runner = project_with(settings)
+    assert docker.rollback_tag("") == ROLLBACK_TAG
+    assert not runner.calls
+
+    docker, _ = project_with(settings, failed("invalid compose file"))
+    assert docker.rollback_tag("v1") == ROLLBACK_TAG
+
+
+def config_with(*volumes: dict, image: str = "registry.example/logos/logos-agent:v2") -> str:
+    return json.dumps({"services": {"logos-agent": {"image": image, "volumes": list(volumes)}}})
+
+
+def strict_bind(source: str) -> dict:
+    return {"type": "bind", "source": source, "target": "/run/secrets", "bind": {"create_host_path": False}}
+
+
+def test_only_binds_that_docker_will_not_create_are_checked(settings):
+    config = config_with(
+        {"type": "bind", "source": "/opt/logos/short", "target": "/s", "bind": {}},
+        {"type": "bind", "source": "/opt/logos/long", "target": "/l"},
+        {"type": "volume", "source": "data", "target": "/data"},
+        strict_bind("/opt/logos/identities"),
+    )
+    docker, runner = project_with(settings, ok(config), ok(), ok())
+
+    assert docker.missing_bind_sources("v2") == []
+    config_call, create, remove = runner.calls
+    assert config_call[0][-3:] == ("config", "--format", "json")
+    assert "v2" in config_call[2].values()
+    argv = create[0]
+    assert argv[:4] == ("docker", "create", "--pull", "never")
+    assert "type=bind,source=/opt/logos/identities,target=/node-manager-bind-check,readonly" in argv
+    assert argv[-2:] == ("registry.example/logos/logos-agent:v2", "true")
+    name = argv[argv.index("--name") + 1]
+    assert remove[0] == ("docker", "rm", "-f", name)
+
+
+def test_a_bind_source_that_docker_refuses_is_reported(settings):
+    refused = failed(
+        'Error response from daemon: invalid mount config for type "bind": '
+        "bind source path does not exist: /opt/logos/identities"
+    )
+    docker, runner = project_with(settings, ok(config_with(strict_bind("/opt/logos/identities"))), refused)
+
+    assert docker.missing_bind_sources("v2") == ["logos-agent: /opt/logos/identities"]
+    assert len(runner.calls) == 2
+
+
+def test_a_bind_source_is_checked_once_for_every_service(settings):
+    config = json.dumps(
+        {
+            "services": {
+                "a": {"image": "a:v2", "volumes": [strict_bind("/opt/x")]},
+                "b": {"image": "b:v2", "volumes": [strict_bind("/opt/x")]},
+            }
+        }
+    )
+    docker, runner = project_with(settings, ok(config), failed("bind source path does not exist: /opt/x"))
+
+    assert docker.missing_bind_sources("v2") == ["a: /opt/x", "b: /opt/x"]
+    assert len(runner.calls) == 2
+
+
+def test_a_bind_of_an_image_that_is_not_on_the_host_is_not_held_against_the_deployment(settings):
+    docker, _ = project_with(
+        settings, ok(config_with(strict_bind("/opt/x"))), failed("Error: No such image: logos-agent:v2")
+    )
+
+    assert docker.missing_bind_sources("v2") == []
+
+
+def test_a_bind_check_that_fails_otherwise_is_an_error(settings):
+    docker, _ = project_with(settings, ok(config_with(strict_bind("/opt/x"))), failed("permission denied"))
+
+    with pytest.raises(DockerError, match="could not be checked: permission denied"):
+        docker.missing_bind_sources("v2")
+
+
+@pytest.mark.parametrize("answer", [failed("variable is not set"), ok("not json")])
+def test_a_config_that_cannot_be_read_is_an_error(settings, answer):
+    docker, _ = project_with(settings, answer)
+
+    with pytest.raises(DockerError):
+        docker.missing_bind_sources("v2")

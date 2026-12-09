@@ -270,6 +270,23 @@ applies at once.
 
 ![Team detail — Models with the Aliases section](/img/roles/team-detail-models.png)
 
+#### Model Requests
+
+The **Model requests** section at the bottom of the Models tab (above) lists
+the models this team asked for first. The team's app admin accepts their
+license agreements here; the Logos admin does not.
+
+Select the icon under **License agreement** to open the agreement.
+Read the license and the use policy if the repository provides one.
+If you accept the terms, select the checkbox and then **Save**.
+
+![Model requests — license agreement](/img/roles/team-detail-models-requests-license.png)
+
+The icon shows the agreement's state: a check once it is accepted, a × for an
+agreement you can accept now, a clock while the Logos admin's acceptance is
+still pending, and a warning for a gated model.
+The Logos admin handles access and the license of a gated model.
+
 ### Activity
 
 This tab shows the live queue state of the team, the recent request log, the

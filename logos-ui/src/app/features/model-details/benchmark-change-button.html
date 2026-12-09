@@ -1,0 +1,31 @@
+<ng-content />
+@if (opened()) {
+  <ng-template cdkConnectedOverlay [cdkConnectedOverlayOrigin]="trigger" [cdkConnectedOverlayOpen]="true"
+    [cdkConnectedOverlayHasBackdrop]="true" cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+    [cdkConnectedOverlayPush]="true" [cdkConnectedOverlayViewportMargin]="12"
+    (backdropClick)="close()" (overlayKeydown)="$event.key === 'Escape' && opened.set(false)" (detach)="opened.set(false)">
+    <section class="change-popover" role="dialog" aria-label="Measurement settings change" aria-modal="true"
+      cdkTrapFocus [cdkTrapFocusAutoCapture]="true">
+      <header>
+        <h4>Measurement settings change</h4>
+        <button type="button" class="timeline-change-close" aria-label="Close settings change" cdkFocusInitial (click)="close()">
+          <i class="pi pi-times" aria-hidden="true"></i>
+        </button>
+      </header>
+      <div class="change-values">
+        <table>
+          <thead><tr><th scope="col">Setting</th><th scope="col">Before @if (point().previousRunId !== null) { · #{{ point().previousRunId }} }</th><th scope="col">After · #{{ point().run.id }}</th></tr></thead>
+          @for (section of sections(); track section.label) {
+            <tbody [attr.aria-label]="section.label">
+              @if (sections().length > 1) { <tr><th class="change-section" scope="rowgroup" colspan="3">{{ section.label }}</th></tr> }
+              @for (change of section.rows; track $index) {
+                <tr><th scope="row">{{ change.label }}</th><td>{{ change.before }}</td><td>{{ change.after }}</td></tr>
+              }
+            </tbody>
+          }
+        </table>
+      </div>
+      <button type="button" class="timeline-change-jump" (click)="revealRun()">Show #{{ point().run.id }} in timeline</button>
+    </section>
+  </ng-template>
+}

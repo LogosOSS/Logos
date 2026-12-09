@@ -226,6 +226,44 @@ def test_the_settings_a_lane_runs_with_besides_the_placement_are_listed():
     }
 
 
+def test_node_model_reports_serving_replicas_separately_and_keeps_configured_only_models():
+    def lane(lane_id, tp, state="running"):
+        return {
+            "lane_id": lane_id,
+            "model": "org/a",
+            "runtime_state": state,
+            "lane_config": {"vllm_config": {"tensor_parallel_size": tp}},
+        }
+
+    snapshot = {
+        "configured_models": ["org/a", "org/b"],
+        "runtime": {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "lanes": [lane("lane-a", 1), lane("lane-b", 2), lane("lane-c", 4, "stopped")],
+        },
+    }
+    active, idle = build_insights(
+        provider_id=1,
+        config={"revision": 1, "entries": []},
+        sources={},
+        profiles={},
+        calibrated_at={},
+        snapshot=snapshot,
+        supports={},
+        calibrating=False,
+        benchmarks={},
+    )["models"]
+
+    assert active["deployment"] == {
+        "status": "active",
+        "replicas": [
+            {"lane_id": "lane-a", "configuration": {"tensor_parallel_size": 1}},
+            {"lane_id": "lane-b", "configuration": {"tensor_parallel_size": 2}},
+        ],
+    }
+    assert idle["deployment"] == {"status": "configured", "replicas": []}
+
+
 def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibration():
     calibrated = {
         "residency_source": "calibrated",

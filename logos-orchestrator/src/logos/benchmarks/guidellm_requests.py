@@ -22,6 +22,12 @@ from guidellm.schemas.backends import OpenAIHTTPBackendArgs
 from guidellm.schemas.benchmark.profiles import ConcurrentProfileArgs
 from guidellm.schemas.scheduler import ConstraintArgs
 
+# This file is also the standalone entry point of the GuideLLM subprocess.
+if __package__:
+    from .coding_quality import check_answer, workload_checks
+else:
+    from coding_quality import check_answer, workload_checks
+
 FAILURE_REASONS = {
     "inference_error": "the stream reported an inference error",
     "stream_incomplete": "the stream ended without its terminal event",
@@ -212,6 +218,7 @@ class FrozenHTTPBackend(OpenAIHTTPBackend):
 async def measure_frozen_requests(*, snapshot, target, model, api_key, request_headers, concurrency, seed=42):
     """GuideLLM owns execution, cancellation, timings and statistical aggregation."""
     sources = snapshot["requests"]
+    checks = workload_checks(snapshot)
     if len(sources) != snapshot["request_count"] or len({source["source_log_id"] for source in sources}) != len(
         sources
     ):
@@ -248,9 +255,11 @@ async def measure_frozen_requests(*, snapshot, target, model, api_key, request_h
         metrics = benchmark.metrics.model_dump(mode="json")
         samples = []
         for stat in benchmark.requests.successful:
+            task = checks.get(str(stat.response_metrics["source_log_id"]))
             samples.append(
                 {
                     **stat.response_metrics,
+                    **({"coding_check": check_answer(task, stat.output)} if task else {}),
                     "output_tokens": stat.output_tokens,
                     "ttft_ms": stat.time_to_first_token_ms,
                     "latency_ms": stat.request_latency * 1000,
@@ -262,6 +271,13 @@ async def measure_frozen_requests(*, snapshot, target, model, api_key, request_h
             raise RuntimeError(incomplete_measurement(benchmark, snapshot["request_count"], len(samples)))
         samples.sort(key=lambda row: order[row["source_log_id"]])
         metrics["replay_samples"] = samples
+        if checks:
+            outcomes = [result for row in samples if "coding_check" in row for result in row["coding_check"]["cases"]]
+            metrics["coding_quality"] = {
+                "checked_requests": len(checks),
+                "passed_cases": sum(outcomes),
+                "total_cases": len(outcomes),
+            }
         metrics["aggregate_output_tokens_per_second"] = metrics["output_tokens_per_second"]["successful"]["mean"]
         latency = metrics["request_latency"]["successful"]
         metrics["request_latency_ms"] = {

@@ -1,7 +1,10 @@
 import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
-import { PermissionAuditEntry, PermissionAuditFilters } from '../../shared/models/permission-audit.model';
+import {
+  PermissionAuditEntry,
+  PermissionAuditFilters,
+} from '../../shared/models/permission-audit.model';
 
 @Injectable({ providedIn: 'root' })
 export class PermissionAuditService {

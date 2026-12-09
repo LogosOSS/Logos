@@ -10,7 +10,7 @@ from starlette.requests import Request
 
 from logos.benchmarks import adaptive_plan, nightly_proposer
 from logos.benchmarks import nightly_store as store
-from logos.benchmarks import optimization, recent_requests, workloads
+from logos.benchmarks import optimization, p95_recheck, recent_requests, workloads
 from logos.benchmarks.configuration import ServingOverrides
 from logos.benchmarks.guidellm_runner import apply_serving_overrides, lane_is_serving, lane_serving_configuration
 from logos.benchmarks.lane_restorer import LaneRestorer, lane_is_ready, lane_not_found
@@ -244,7 +244,7 @@ class NightlyScheduler:
             if removed:
                 self.registry.update_desired_lane_remove(provider_id, recovery["lane_id"])
         elif recovery.get("mutated", True) and recovery.get("benchmark_lane_mutated", True):
-            await self._restore_lane(recovery)
+            await self._restore_lane(recovery, force_restart=bool(recovery.get("p95_recheck_in_flight")))
         for lane_config in recovery.get("slept_lanes", []):
             await self._restore_slept_lane(provider_id, lane_config)
         for lane_config in recovery.get("removed_lanes", []):
@@ -720,15 +720,17 @@ class NightlyScheduler:
         search["attempted"] = [{}]
         if search["state"].get("adaptive_baseline") == original:
             search["attempted"].extend(search["state"].get("attempted_parameters", []))
+            search["refinements"] = dict(search["state"].get("refinements", {}))
         search["adaptive_baseline"] = original
         search["worker_session"] = snapshot.get("session_id")
+        search["recheck_devices"] = lane.get("occupied_gpu_devices")
         search["baseline_key"] = optimization.baseline_key(
             schedule, search, baseline_settings({}, workload), recovery, snapshot, lane
         )
         search["baseline_id"] = (optimizer.get("nightly_session") or {}).get("baseline_id")
         return workload, search
 
-    async def _same_measurement_environment(self, pair_id, search, settings, recovery, expected_vllm):
+    async def _same_measurement_environment(self, pair_id, search, settings, recovery, expected_vllm, *, recheck=False):
         if not search:
             return True
         pid = recovery["provider_id"]
@@ -737,7 +739,17 @@ class NightlyScheduler:
         if session and snapshot.get("session_id") != session:
             return False
         key = search.get("baseline_key")
-        if not key:
+        if not key and not recheck:
+            # Unknown or changing placement rules out diagnostics; an ordinary trial keeps its original policy.
+            if devices := search.get("recheck_devices"):
+                lanes = (snapshot.get("runtime") or {}).get("lanes") or []
+                if not any(
+                    lane.get("lane_id") == recovery["lane_id"]
+                    and lane.get("model") == recovery["model"]
+                    and lane.get("occupied_gpu_devices") == devices
+                    for lane in lanes
+                ):
+                    search["recheck_devices"] = None
             return True
         try:
             runtime = await self.registry.send_command(pid, "get_runtime", {}, timeout_seconds=30)
@@ -755,6 +767,13 @@ class NightlyScheduler:
         )
         if lane is None or lane.get("lane_config") != {**recovery["lane_config"], "vllm_config": expected_vllm}:
             return False
+        if not key:
+            # The pinned lane and worker session survive this round; cross-round reuse requires the full key.
+            return bool(
+                session
+                and search.get("recheck_devices")
+                and lane.get("occupied_gpu_devices") == search["recheck_devices"]
+            )
         return key == optimization.baseline_key(
             store.status(pair_id), search, settings, recovery, {"runtime": runtime}, lane
         )
@@ -820,9 +839,17 @@ class NightlyScheduler:
                 if search and can_adopt and self._remaining_seconds() <= 2 * measurement_seconds:
                     # Even a winning trial still needs a second measurement for confirmation.
                     break
-                parameters, source = await self._next_trial(
-                    pid, tuning, limits, choices, attempted, leading, observations
+                refinement = (
+                    adaptive_plan.next_refinement(search.get("refinements", {}), attempted, limits)
+                    if search and not leading
+                    else None
                 )
+                if refinement:
+                    parameters, source = refinement, "refinement"
+                else:
+                    parameters, source = await self._next_trial(
+                        pid, tuning, limits, choices, attempted, leading, observations
+                    )
                 if parameters is None and search and can_adopt and leading:
                     exhausted = True
                     confirming = True
@@ -960,6 +987,27 @@ class NightlyScheduler:
             observation = _observation(
                 run, parameters, outcome["status"], baseline=index == 0, eligible=not index or eligible
             )
+            if search and kind == "trial" and outcome["status"] == "success" and run and not eligible:
+                if optimization.borderline_p95(run, baseline):
+                    observation["p95_near_miss"] = True
+                    search.setdefault("refinements", {}).update(adaptive_plan.midpoint(tuning, parameters))
+                    if not leading and p95_recheck.can_repeat(
+                        search, recovery, trial_limit, self._remaining_seconds(), measurement_seconds
+                    ):
+                        if not await p95_recheck.repeat(
+                            self,
+                            pair_id,
+                            baseline,
+                            run,
+                            settings,
+                            baseline_settings_for_round,
+                            search,
+                            recovery,
+                            report,
+                            expected_vllm,
+                            measurement_seconds,
+                        ):
+                            return state, True, measurement_seconds
             observations.append(observation)
             if eligible and (leading is None or observation["median_latency_ms"] < leading["median_latency_ms"]):
                 leading = {**observation, "benchmark_id": result}
@@ -1059,6 +1107,8 @@ class NightlyScheduler:
             while True:
                 schedule = self._check_window(pair_id)
                 session = (schedule.get("optimizer") or {}).get("nightly_session") or {}
+                if previous_recheck := session.get("p95_recheck_for"):
+                    recovery["p95_recheck_for"] = previous_recheck
                 remaining = session.get("trial_budget", TRIALS_PER_ROUND) - session.get("trials_used", 0)
                 if remaining <= 0:
                     break

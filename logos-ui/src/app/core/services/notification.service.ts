@@ -61,6 +61,8 @@ export const NOTIFICATION_TYPE_META: Record<string, NotificationTypeMeta> = {
   new_models_available: { label: 'New models', icon: 'pi-sparkles', tone: 'primary' },
   model_access_requested: { label: 'Access request', icon: 'pi-key', tone: 'primary' },
   gated_model_requested: { label: 'Gated model', icon: 'pi-exclamation-triangle', tone: 'warning' },
+  model_license_review: { label: 'License review', icon: 'pi-file', tone: 'primary' },
+  team_model_license_review: { label: 'License review', icon: 'pi-file', tone: 'primary' },
   benchmark_result_ready: { label: 'Benchmark', icon: 'pi-chart-bar', tone: 'primary' },
   calibration_failed: { label: 'Calibration failed', icon: 'pi-exclamation-triangle', tone: 'error' },
 };

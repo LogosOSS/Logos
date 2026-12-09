@@ -176,6 +176,7 @@ describe('PermissionAudit', () => {
     await fixture.whenStable();
     expect(list).toHaveBeenLastCalledWith({}, undefined, 26);
   });
+
 });
 
 describe('Permission audit access', () => {

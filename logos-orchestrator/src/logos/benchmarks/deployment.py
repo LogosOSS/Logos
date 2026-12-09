@@ -13,6 +13,11 @@ def _replica_report(lane):
     dtype = metrics.get("resolved_kv_cache_dtype") if isinstance(metrics, dict) else None
     if isinstance(dtype, str) and dtype != "auto" and dtype in REPORTED_CACHE_DTYPES:
         report["resolved_kv_cache_dtype"] = dtype
+    # The GPUs the lane occupies, not its selector. Kept beside the configuration so that
+    # it neither enters the comparison of replicas nor a benchmark's serving settings.
+    occupied = lane.get("occupied_gpu_devices")
+    if isinstance(occupied, str) and occupied.strip():
+        report["occupied_gpu_devices"] = occupied.strip()
     return report
 
 

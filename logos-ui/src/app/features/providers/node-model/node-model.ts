@@ -20,6 +20,7 @@ import { combineLatest } from 'rxjs';
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
 import { CalibrationResult, NodeConfig, NodeConfigEntry, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
+import { laneView, liveLaneMessage, servingComparison } from './node-model-serving';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -253,6 +254,27 @@ export class NodeModel implements OnInit {
   readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
+  readonly deployment = computed(() => this.insight()?.deployment);
+  readonly reportedLanes = computed(() => {
+    const deployment = this.deployment();
+    if (deployment) return deployment.replicas;
+    const insight = this.insight();
+    if (!this.workerOnline() || !(insight?.running || insight?.running_settings)) return [];
+    return [{ lane_id: null, configuration: { ...insight.running_settings, ...insight.running } }];
+  });
+  readonly reportMessage = computed(() => liveLaneMessage(this.deployment()?.status ?? (this.workerOnline() ? 'waiting' : 'offline')));
+  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
+  readonly laneReports = computed(() => this.reportedLanes().map((lane, index) => ({
+    name: lane.lane_id ?? `Replica ${index + 1}`,
+    view: laneView(this.comparison(), index, lane),
+  })));
+  readonly differingLanes = computed(() => this.laneReports().filter(lane => lane.view.differs).length);
+
+  /** True when one of the last `count` values of a lane row, the ones that drop out first, differs from the configuration. */
+  hiddenDiffers(summary: { differs: boolean }[], count: number): boolean {
+    return summary.slice(-count).some(value => value.differs);
+  }
+
   readonly runningFigures = computed(() => placementFigures(this.insight()?.running));
 
   /** What the worker will choose when the model is loaded, as figures; from the calibration. */
@@ -481,12 +503,14 @@ export class NodeModel implements OnInit {
         }
         this.providerId.set(id);
         this.modelName.set(model);
+        this.editRequested = query.get('edit') === 'true';
         void this.load();
       });
   }
 
   /** The latest request for the page data; an answer to an older one is dropped. */
   private loadToken = 0;
+  private editRequested = false;
 
   /** The model this page shows; an action that finishes for another one leaves the page alone. */
   private pageKey(): string {
@@ -530,10 +554,15 @@ export class NodeModel implements OnInit {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
       }
+      return;
     } finally {
       if (token === this.loadToken) {
         this.loading.set(false);
       }
+    }
+    if (this.editRequested) {
+      this.editRequested = false;
+      this.startEdit();
     }
   }
 
@@ -866,7 +895,7 @@ export class NodeModel implements OnInit {
     if (calibration?.status === 'calibrated') {
       this.notice.set({
         title: 'Calibration finished',
-        text: `${name} is calibrated. Choose TP, KV cache and context under Edit configuration.`,
+        text: `${name} is calibrated. Choose TP, KV cache and context under Edit model settings.`,
       });
     } else if (calibration?.status === 'unsupported') {
       this.notice.set({

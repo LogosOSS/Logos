@@ -16,6 +16,9 @@ public interface ModelLicenseApprovalRepository extends JpaRepository<ModelLicen
     /** The Logos admin's global acceptance for a model (the row with no team). */
     Optional<ModelLicenseApproval> findByRequestedModelIdAndTeamIdIsNull(Integer requestedModelId);
 
+    /** That team's app-admin acceptance for a model (the row with the team). */
+    Optional<ModelLicenseApproval> findByRequestedModelIdAndTeamId(Integer requestedModelId, Integer teamId);
+
     /**
      * Record the global acceptance of a model when the recheck finds a
      * previously gated repository readable again: accepting the repository's
@@ -41,6 +44,9 @@ public interface ModelLicenseApprovalRepository extends JpaRepository<ModelLicen
 
     /** Whether the Logos admin's global acceptance for a model exists. */
     boolean existsByRequestedModelIdAndTeamIdIsNull(Integer requestedModelId);
+
+    /** Whether that team's app-admin acceptance for a model exists. */
+    boolean existsByRequestedModelIdAndTeamId(Integer requestedModelId, Integer teamId);
 
     /** Every acceptance for a model, global and team-level. */
     List<ModelLicenseApproval> findByRequestedModelId(Integer requestedModelId);

@@ -317,9 +317,9 @@ describe('Deployment status on Overview', () => {
     fixture.detectChanges();
     const http = TestBed.inject(HttpTestingController);
     const eligible = { benchmark_id: 3, baseline_id: 1, throughput: 29, issues: [], selection_policy: 'end_to_end_latency_v1',
-      median_latency_ms: 720, length_mismatches: 1 };
+      median_latency_ms: 52916, length_mismatches: 1 };
     const excluded = { benchmark_id: 2, baseline_id: 1, throughput: 31,
-      issues: ['4 answer lengths differ by more than 20% from baseline', 'p95 increased'], length_mismatches: 4 };
+      issues: ['4 answer lengths differ by more than 20% from baseline', 'p95 request latency increased from 64876 to 115228 ms'], length_mismatches: 4 };
     http.expectOne('/api/logosdb/model_benchmarks/nightly/status').flush({
       deployment,
       selection: { best_observed: excluded, best_eligible: eligible, comparisons: [excluded, eligible] },
@@ -330,10 +330,18 @@ describe('Deployment status on Overview', () => {
     expect(content.querySelector<HTMLDetailsElement>('.deployment-details')?.open).toBe(false);
     expect(content.querySelector<HTMLDetailsElement>('.excluded-runs')?.open).toBe(false);
     expect(content.querySelectorAll('.exclusion')).toHaveLength(2);
-    expect(content.querySelector('.selection-results')?.textContent).toContain('0.72 s median');
+    const measurements = Array.from(content.querySelectorAll('.selection-measurements'), group =>
+      Array.from(group.querySelectorAll('dl > div'), row =>
+        [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent]));
+    expect(measurements).toEqual([
+      [['Output', '31.0 tok/s'], ['Median response time', '—']],
+      [['Median response time', '52.9 s'], ['Output', '29.0 tok/s']],
+    ]);
     expect(content.querySelectorAll('.answer-length-details')).toHaveLength(2);
     expect(content.querySelectorAll('.exclusion')[1].querySelector('.exclusion__reasons')).toBeNull();
-    expect(Array.from(content.querySelectorAll('.exclusion__reasons li'), reason => reason.textContent?.trim())).toEqual(excluded.issues);
+    expect(Array.from(content.querySelectorAll('.exclusion__reasons li'), reason => reason.textContent?.trim())).toEqual([
+      excluded.issues[0], 'p95 request latency increased from 64.9 s to 115 s',
+    ]);
     const details = content.querySelector<HTMLDetailsElement>('.answer-length-details')!;
     expect(details.open).toBe(false);
     http.expectNone(request => request.body.length_comparison_id !== undefined);
@@ -481,6 +489,11 @@ describe('Manual deployment comparison', () => {
     manual.metrics.aggregate_output_tokens_per_second = 31;
     expect(deployedResult(manual, [baseline, manual])).toMatchObject({ startingBaseline: true, before: 29, baselineId: 1 });
     expect(deployedResult(manual, [baseline, manual]).delta).toBeCloseTo(6.89655);
+    const later = { ...baseline, id: 3, configuration: { ...baseline.configuration,
+      nightly: { baseline_id: 3 }, measurement: { ended_at: '2026-11-03T00:00:00Z' },
+      serving: { ...deployment.configuration, max_model_len: 15360 },
+    } };
+    expect(deployedResult(manual, [later, manual, baseline])).toMatchObject({ startingBaseline: true, baselineId: 1 });
     expect(deployedResult(manual, [manual])).toMatchObject({ startingBaseline: false, before: null });
     manual.configuration['workload'] = { id: 'other', request_count: 1 };
     expect(deployedResult(manual, [baseline, manual])).toMatchObject({ startingBaseline: false, before: null });

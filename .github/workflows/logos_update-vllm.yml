@@ -64,6 +64,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           BRANCH: ${{ steps.version.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           # The pin may carry extras (vllm[audio]==vX.Y.Z). Capture only the
           # version: matching the extras as part of it would make the pin never
@@ -83,6 +84,45 @@ jobs:
               echo "PyPI v$VERSION is older than the pinned wheel — nothing to do."
               echo "needed=false" >> "$GITHUB_OUTPUT"
               exit 0
+            fi
+            # The version number alone does not show that the release holds
+            # the wheel's code. vLLM releases from a branch cut at the first
+            # release candidate, so a wheel built from main after that cut
+            # (0.35.0rc1.dev243+g<commit>) has commits that v0.35.0 lacks, and
+            # pull requests carried on top (.pr<number>) may never be merged.
+            # Replace such a wheel only by a release whose tag contains its
+            # build commit and every pull request it carries, merged or
+            # cherry-picked; anything else stays a manual decision.
+            WHEEL_VERSION=$(sed -nE 's|^ARG VLLM_PIP_SPEC="vllm(\[[^]]*\])? @ https://[^"]*/vllm-([^/"-]+)-[^/"]*\.whl"$|\2|p' "$DOCKERFILE" | sed -E 's/%2[Bb]/+/')
+            if [ "$WHEEL_VERSION" != "$WHEEL_BASE" ]; then
+              keep_wheel() {
+                echo "::notice::Keeping the pinned wheel $WHEEL_VERSION: $1. Replace it by hand once a release contains its changes."
+                echo "needed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              }
+              # Succeeds if tag v$VERSION contains commit $1 or, with a pull
+              # request number as $2, a cherry-pick of it: the release branch
+              # takes fixes merged into main after the cut as new commits whose
+              # subject keeps "(#<number>)".
+              release_contains() {
+                gh api "repos/vllm-project/vllm/compare/$1...v$VERSION" \
+                  | jq -e --arg ref "(#${2:-none})" \
+                    '.status == "ahead" or .status == "identical"
+                     or ($ref != "(#none)" and any(.commits[]; .commit.message | split("\n")[0] | contains($ref)))' \
+                    >/dev/null
+              }
+              LOCAL_PARTS=$(printf '%s\n' "${WHEEL_VERSION#*+}" | tr . '\n')
+              WHEEL_COMMIT=$(printf '%s\n' "$LOCAL_PARTS" | sed -nE 's/^g([0-9a-f]{7,40})$/\1/p')
+              WHEEL_PRS=$(printf '%s\n' "$LOCAL_PARTS" | sed -nE 's/^pr([0-9]+)$/\1/p')
+              [ -n "$WHEEL_COMMIT" ] || keep_wheel "its version names no build commit"
+              release_contains "$WHEEL_COMMIT" || keep_wheel "v$VERSION does not contain build commit $WHEEL_COMMIT, or GitHub could not confirm it"
+              for pr in $WHEEL_PRS; do
+                MERGE_COMMIT=$(gh api "repos/vllm-project/vllm/pulls/$pr" --jq 'if .merged_at then .merge_commit_sha else "" end') \
+                  || keep_wheel "vllm-project/vllm#$pr could not be looked up"
+                [ -n "$MERGE_COMMIT" ] || keep_wheel "vllm-project/vllm#$pr is not merged"
+                release_contains "$MERGE_COMMIT" "$pr" || keep_wheel "v$VERSION does not contain vllm-project/vllm#$pr, or GitHub could not confirm it"
+              done
+              echo "v$VERSION contains build commit $WHEEL_COMMIT${WHEEL_PRS:+ and every carried pull request}."
             fi
           fi
           if [ "$CURRENT" = "$VERSION" ]; then

@@ -87,7 +87,9 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
         runs = cursor.fetchall()
         if not runs:
             raise SystemExit("Apply the illustrative benchmark seed first")
-        reference = runs[0]["id"]
+        latest_date = runs[-1]["recorded_at"].date()
+        latest_runs = [run for run in runs if run["recorded_at"].date() == latest_date]
+        reference = latest_runs[0]["id"]
         production = {
             "max_num_seqs": 16,
             "max_num_batched_tokens": 4096,
@@ -99,7 +101,14 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "devices": {"devices": [{"kind": "nvidia", "name": "Documentation GPU", "memory_total_mb": 46080}]}
             }
         }
-        series = context(production, runtime, workload, {})["series_key"]
+        # The same workload spans two context limits in the documentation timeline.
+        recent = {**production, "max_model_len": 24576}
+        earlier = {**production, "max_model_len": 32768}
+        series = context(recent, runtime, workload, {})["series_key"]
+        earlier_series = context(earlier, runtime, workload, {})["series_key"]
+        recheck_id = None
+        if os.environ.get("LOGOS_DOCS_LATENCY_RECHECK") == "true":
+            recheck_id = next(run["id"] for run in runs if run["configuration"]["nightly"].get("parameters"))
         for run in runs:
             configuration = run["configuration"]
             configuration.update(
@@ -107,14 +116,15 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 workload={key: workload[key] for key in ("id", "name", "provenance", "request_count", "created_at")},
             )
             nightly = configuration["nightly"]
+            current = run["recorded_at"].date() == latest_date
             nightly.update(
-                reference_id=reference,
-                series_key=series,
+                reference_id=reference if current else runs[0]["id"],
+                series_key=series if current else earlier_series,
                 workload_id=workload["id"],
                 selection_policy=SELECTION_POLICY,
                 eligible_for_selection=True,
             )
-            configuration["serving"] = {**production, **nightly.get("parameters", {})}
+            configuration["serving"] = {**(recent if current else earlier), **nightly.get("parameters", {})}
             run["sample_size"] = 10
             metrics = run["metrics"]
             rate = (
@@ -128,6 +138,31 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             if is_trial:
                 median, p95 = (680, 900) if run["id"] == runs[-1]["id"] else (720, 950)
                 nightly["selection_source"] = "agent"
+            if nightly.pop("p95_recheck", None):
+                nightly.pop("selection_issues", None)
+            if run["id"] == recheck_id:
+                # The original candidate missed the strict p95 gate by 4%. Only its diagnostic repeat passes.
+                p95 = 1040
+                nightly.update(
+                    eligible_for_selection=False,
+                    selection_issues=["p95 request latency increased from 1000 to 1040 ms"],
+                    p95_recheck={
+                        "status": "completed",
+                        "baseline_id": nightly["baseline_id"],
+                        "candidate_id": run["id"],
+                        "workload_id": workload["id"],
+                        "original_baseline": {"median_latency_ms": 800, "p95_latency_ms": 1000},
+                        "original_candidate": {"median_latency_ms": median, "p95_latency_ms": p95},
+                        "repeat_baseline": {"median_latency_ms": 820, "p95_latency_ms": 1050},
+                        "repeat_candidate": {"median_latency_ms": 710, "p95_latency_ms": 980},
+                        "baseline_median_spread_ms": 20,
+                        "baseline_p95_spread_ms": 50,
+                        "baseline_median_spread_percent": 2.5,
+                        "baseline_p95_spread_percent": 5,
+                        "repeat_passed": True,
+                        "repeat_issues": [],
+                    },
+                )
             nightly["length_mismatches"] = int(is_trial)
             metrics["replay_samples"] = [
                 {
@@ -144,7 +179,7 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "WHERE id=%s",
                 (Json(configuration), Json(metrics), "requests/" + workload["id"], run["id"]),
             )
-        best = min(runs, key=median_latency)
+        best = min(latest_runs, key=median_latency)
         baseline = next(run for run in runs if run["id"] == best["configuration"]["nightly"]["baseline_id"])
         optimizer = {
             "selection_policy": SELECTION_POLICY,
@@ -168,8 +203,6 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
                 "baseline_p95_latency_ms": p95_latency(baseline),
             },
         }
-        latest_date = runs[-1]["recorded_at"].date()
-        latest_runs = [run for run in runs if run["recorded_at"].date() == latest_date]
         optimizer["nightly_session"] = {
             "date": latest_date.isoformat(),
             "rounds": len({run["configuration"]["nightly"]["baseline_id"] for run in latest_runs}),
