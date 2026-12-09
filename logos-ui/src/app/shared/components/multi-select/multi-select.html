@@ -47,15 +47,20 @@
       Clear selection
     </button>
     <div class="multi-select-options">
-      @for (option of matches(); track option.value) {
-        <label class="multi-select-option" [title]="option.label">
+      @for (row of rows(); track row.option.value) {
+        <label
+          class="multi-select-option"
+          [class.multi-select-group]="row.option.group === true"
+          [class.multi-select-member]="row.member"
+          [title]="row.option.label"
+        >
           <input
             type="checkbox"
-            [checked]="isChecked(option.value)"
-            [disabled]="option.disabled ?? false"
-            (change)="select(option.value)"
+            [checked]="isChecked(row.option.value)"
+            [disabled]="row.option.disabled ?? false"
+            (change)="select(row.option.value)"
           />
-          <span>{{ option.label }}</span>
+          <span>{{ row.option.label }}</span>
         </label>
       } @empty {
         <p>No matching {{ label().toLowerCase() }}.</p>

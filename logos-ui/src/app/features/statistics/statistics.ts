@@ -297,7 +297,7 @@ export class Statistics implements OnInit, OnDestroy {
 
   readonly providerFilterOptions = computed<AppSelectOption[]>(() =>
     this.providerGroups().flatMap((g) => [
-      { value: g.group, label: g.label },
+      { value: g.group, label: g.label, group: true },
       ...g.members.map((p) => ({
         value: String(p.id),
         label: `${p.label} (${p.requestCount.toLocaleString()})`,

@@ -545,10 +545,10 @@ describe('provider kind filter', () => {
     fixture = page.fx;
     await Promise.resolve();
     expect(page.component.providerFilterOptions()).toEqual([
-      { value: 'group:cloud', label: 'All cloud providers' },
+      { value: 'group:cloud', label: 'All cloud providers', group: true },
       { value: '6001', label: 'Cloud Provider (300)' },
       { value: '6004', label: 'Second Cloud (10)' },
-      { value: 'group:logosnode', label: 'All local providers' },
+      { value: 'group:logosnode', label: 'All local providers', group: true },
       { value: '6003', label: 'Local Worker (120)' },
       { value: '6005', label: 'Second Local (8)' },
     ]);

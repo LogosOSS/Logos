@@ -23,9 +23,22 @@ export class MultiSelectComponent {
   readonly extraChecked = input<string[]>([]);
   readonly opened = signal(false);
   readonly query = signal('');
-  readonly matches = computed(() => {
+  /**
+   * The visible rows with their group context: an entry below a group row
+   * reads as a member of it, so the template can indent members and style
+   * the group rows as headings.
+   */
+  readonly rows = computed(() => {
     const query = this.query().trim().toLocaleLowerCase();
-    return this.options().filter((option) => option.label.toLocaleLowerCase().includes(query));
+    let seenGroup = false;
+    return this.options()
+      .filter((option) => option.label.toLocaleLowerCase().includes(query))
+      .map((option) => {
+        const group = option.group === true;
+        const row = { option, member: seenGroup && !group };
+        if (group) seenGroup = true;
+        return row;
+      });
   });
   readonly summary = computed(() => {
     const values = this.values();
