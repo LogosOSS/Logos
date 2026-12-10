@@ -113,6 +113,7 @@ services:
       LOGOS_DOCS_ENABLED: "1"
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
+      LOGOS_NOTIFICATIONS_SECRET: "logos-e2e-notifications-secret"
       LOGOSNODE_INFER_TIMEOUT_SECONDS: "120"
       LOGOSNODE_STREAM_TIMEOUT_SECONDS: "120"
     ports:
@@ -297,6 +298,7 @@ services:
       REDIS_PORT: 6379
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
+      LOGOS_NOTIFICATIONS_SECRET: "logos-e2e-notifications-secret"
       JDK_JAVA_OPTIONS: "-XX:MaxRAMPercentage=70.0"
       KEYCLOAK_ISSUER_URI: "http://localhost:${E2E_KEYCLOAK_PORT:-18095}/realms/tum"
       KEYCLOAK_JWKS_URI: "http://keycloak:8080/realms/tum/protocol/openid-connect/certs"

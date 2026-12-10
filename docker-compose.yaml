@@ -295,6 +295,9 @@ services:
       HF_TOKEN: "${HF_TOKEN:-}"
       PROMETHEUS_API_KEY: "${PROMETHEUS_API_KEY:-}"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
+      # The notification door's own credential (publish to the Spring API).
+      # Unset skips notification delivery. See .env.example.
+      LOGOS_NOTIFICATIONS_SECRET: "${LOGOS_NOTIFICATIONS_SECRET:-}"
       # API docs (/docs, /redoc, /openapi.json) publish the full endpoint
       # map, internal paths included — they stay off unless a deployment
       # explicitly opts in (the dev compose does).
@@ -497,6 +500,9 @@ services:
       SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "${LOGOS_WEBSERVICE_DB_POOL_MIN_IDLE:-10}"
       LOGOS_ORCHESTRATOR_URL: "http://logos-orchestrator:8080"
       LOGOS_INTERNAL_SECRET: "${LOGOS_INTERNAL_SECRET:-}"
+      # The credential the orchestrator must present to publish or resolve a
+      # notification. Unset refuses both.
+      LOGOS_NOTIFICATIONS_SECRET: "${LOGOS_NOTIFICATIONS_SECRET:-}"
       # Deploy-key PEM encryption. Without an override the key is generated
       # once into the repo_credentials volume, which logos-agent also mounts.
       LOGOS_REPO_CREDENTIALS_KEY: "${LOGOS_REPO_CREDENTIALS_KEY:-}"
