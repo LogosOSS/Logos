@@ -88,6 +88,7 @@ def database(monkeypatch):
             "100_nightly_rotation_window.xml",
             "101_nightly_window_revision.xml",
             "123_global_maintenance_window.xml",
+            "141_notification_outbox.xml",
         ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
@@ -101,6 +102,7 @@ def database(monkeypatch):
 
     monkeypatch.setattr(import_module("logos.maintenance_window"), "DBManager", Database)
     monkeypatch.setattr(store, "DBManager", Database)
+    monkeypatch.setattr(import_module("logos.notifications.outbox"), "DBManager", Database)
     monkeypatch.setattr(store, "_init_engine", lambda: engine)
     from logos.benchmarks import recent_requests
 
@@ -350,7 +352,7 @@ def test_recent_workload_endpoint_uses_logged_inputs_when_only_the_pair_is_given
 
 async def test_completion_event_survives_failed_delivery_and_deduplicates_finish(database, monkeypatch):
     from importlib import import_module
-    from unittest.mock import AsyncMock
+    from unittest.mock import MagicMock
 
     notifications = import_module("logos.notifications")
 
@@ -359,8 +361,8 @@ async def test_completion_event_survives_failed_delivery_and_deduplicates_finish
     store.claim(31, date(2026, 10, 28))
     store.finish(31, "completed", [])
     store.finish(31, "completed", [])
-    delivery = AsyncMock(side_effect=[False, True])
-    monkeypatch.setattr(notifications, "emit_notification", delivery)
+    delivery = MagicMock(side_effect=[False, True])
+    monkeypatch.setattr(notifications, "enqueue_notification", delivery)
     await store.deliver_completion_events()
     with engine.connect() as connection:
         assert (
@@ -371,7 +373,7 @@ async def test_completion_event_survives_failed_delivery_and_deduplicates_finish
         )
     await store.deliver_completion_events()
     await store.deliver_completion_events()
-    assert delivery.await_count == 2
+    assert delivery.call_count == 2
     assert delivery.call_args.kwargs["event_key"] == "nightly:31:2026-10-28"
 
 
@@ -1003,7 +1005,7 @@ def test_legacy_selection_diagnostics_keep_workloads_separate_and_explain_origin
 
 async def test_failed_adoption_alert_is_delivered_even_with_pending_worker_recovery(database, monkeypatch):
     from importlib import import_module
-    from unittest.mock import AsyncMock
+    from unittest.mock import MagicMock
 
     notifications = import_module("logos.notifications")
 
@@ -1021,14 +1023,14 @@ async def test_failed_adoption_alert_is_delivered_even_with_pending_worker_recov
     for _ in range(2):
         store.save(31, "recovery_required", [failure], journal, adoption_failure=failure)
 
-    emit = AsyncMock(return_value=True)
-    monkeypatch.setattr(notifications, "emit_notification", emit)
+    emit = MagicMock(return_value=True)
+    monkeypatch.setattr(notifications, "enqueue_notification", emit)
     await store.deliver_completion_events()
     await store.deliver_completion_events()
 
     assert store.status(31)["recovery_required"]
-    emit.assert_awaited_once()
-    notification_type, title, body, payload, recipients = emit.await_args.args
+    emit.assert_called_once()
+    notification_type, title, body, payload, recipients = emit.call_args.args
     assert notification_type == "benchmark_result_ready"
     assert title == "Nightly configuration adoption failed"
     assert "Benchmark #164" in body

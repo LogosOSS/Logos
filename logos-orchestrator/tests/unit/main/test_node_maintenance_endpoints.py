@@ -150,38 +150,38 @@ def _report(key: str = "key-a", deployment_id: str = "d1", **fields) -> Deployme
     return DeploymentReport(shared_key=key, deployment_id=deployment_id, **fields)
 
 
-class _Emitter(list):
-    """Stands in for ``emit_notification``: records the calls, and answers whether it delivered."""
+class _Queue(list):
+    """Stands in for ``enqueue_notification``: records the calls, and answers whether it queued."""
 
-    delivered = True
+    queued = True
 
-    async def __call__(self, **kwargs) -> bool:
+    def __call__(self, **kwargs) -> bool:
         self.append(kwargs)
-        return self.delivered
+        return self.queued
 
 
 @pytest.fixture
-def emitted(monkeypatch) -> _Emitter:
-    emitter = _Emitter()
-    monkeypatch.setattr(logosnode_mod, "emit_notification", emitter)
-    return emitter
+def queued(monkeypatch) -> _Queue:
+    queue = _Queue()
+    monkeypatch.setattr(logosnode_mod, "enqueue_notification", queue)
+    return queue
 
 
 @pytest.mark.asyncio
-async def test_a_report_becomes_one_notification_for_the_logos_admins(service, emitted):
+async def test_a_report_becomes_one_notification_for_the_logos_admins(service, queued):
     service.request(1, "d1")
     answer = await logosnode_mod.logosnode_maintenance_report(_report(), _request())
 
     assert answer == {"status": "accepted"}
-    assert len(emitted) == 1
-    assert emitted[0]["notification_type"] == "deployment"
-    assert emitted[0]["targets"] == [{"kind": "role", "role": "logos_admin"}]
+    assert len(queued) == 1
+    assert queued[0]["notification_type"] == "deployment"
+    assert queued[0]["targets"] == [{"kind": "role", "role": "logos_admin"}]
     # The node is named by the orchestrator from the key, not by the caller.
-    assert emitted[0]["payload"]["node"] == "node-a"
+    assert queued[0]["payload"]["node"] == "node-a"
 
 
 @pytest.mark.asyncio
-async def test_a_repeated_report_carries_the_same_key_so_the_application_server_stores_it_once(service, emitted):
+async def test_a_repeated_report_carries_the_same_key_so_the_application_server_stores_it_once(service, queued):
     service.request(1, "d1")
     await logosnode_mod.logosnode_maintenance_report(_report(), _request())
 
@@ -189,11 +189,11 @@ async def test_a_repeated_report_carries_the_same_key_so_the_application_server_
 
     # The application server stores one notification per key, whatever the orchestrator remembers.
     assert answer == {"status": "accepted"}
-    assert [call["event_key"] for call in emitted] == ["deployment:1:d1", "deployment:1:d1"]
+    assert [call["event_key"] for call in queued] == ["deployment:1:d1", "deployment:1:d1"]
 
 
 @pytest.mark.asyncio
-async def test_the_same_deployment_id_on_two_nodes_is_two_notifications(service, emitted):
+async def test_the_same_deployment_id_on_two_nodes_is_two_notifications(service, queued):
     service.request(1, "d1")
     service.release(1, "d1")
     service.request(2, "d1")
@@ -201,79 +201,50 @@ async def test_the_same_deployment_id_on_two_nodes_is_two_notifications(service,
     await logosnode_mod.logosnode_maintenance_report(_report("key-a"), _request())
     await logosnode_mod.logosnode_maintenance_report(_report("key-b"), _request())
 
-    assert [call["payload"]["node"] for call in emitted] == ["node-a", "node-b"]
-    assert [call["event_key"] for call in emitted] == ["deployment:1:d1", "deployment:2:d1"]
+    assert [call["payload"]["node"] for call in queued] == ["node-a", "node-b"]
+    assert [call["event_key"] for call in queued] == ["deployment:1:d1", "deployment:2:d1"]
 
 
 @pytest.mark.asyncio
-async def test_a_notification_that_was_not_delivered_can_be_reported_again(service, emitted):
+async def test_a_notification_that_was_not_queued_can_be_reported_again(service, queued):
     service.request(1, "d1")
-    emitted.delivered = False
+    queued.queued = False
     with pytest.raises(HTTPException) as exc_info:
         await logosnode_mod.logosnode_maintenance_report(_report(), _request())
-    emitted.delivered = True
+    queued.queued = True
 
     answer = await logosnode_mod.logosnode_maintenance_report(_report(), _request())
 
     assert exc_info.value.status_code == 503
     assert answer == {"status": "accepted"}
-    assert emitted[0]["event_key"] == emitted[1]["event_key"]
+    assert queued[0]["event_key"] == queued[1]["event_key"]
 
 
 @pytest.mark.asyncio
-async def test_a_repeat_during_a_slow_delivery_is_delivered_again_when_the_first_one_fails(service, monkeypatch):
-    """The manager gives up on a slow call and repeats it. The repeat must not be taken for a finished report."""
-    service.request(1, "d1")
-    release_first = asyncio.Event()
-    calls: list[dict] = []
-
-    async def emit(**kwargs) -> bool:
-        calls.append(kwargs)
-        if len(calls) == 1:
-            await release_first.wait()
-            return False
-        return True
-
-    monkeypatch.setattr(logosnode_mod, "emit_notification", emit)
-    first = asyncio.create_task(logosnode_mod.logosnode_maintenance_report(_report(), _request()))
-    while not calls:
-        await asyncio.sleep(0.01)
-
-    answer = await logosnode_mod.logosnode_maintenance_report(_report(), _request())
-    release_first.set()
-    with pytest.raises(HTTPException):
-        await first
-
-    assert answer == {"status": "accepted"}
-    assert len(calls) == 2
-    assert calls[0]["event_key"] == calls[1]["event_key"]
-
-
-@pytest.mark.asyncio
-async def test_the_report_must_not_travel_over_plain_http(service, emitted):
+async def test_the_report_must_not_travel_over_plain_http(service, queued):
     with pytest.raises(HTTPException) as exc_info:
         await logosnode_mod.logosnode_maintenance_report(_report(), _request(scheme="http"))
 
     assert exc_info.value.status_code == 400
-    assert emitted == []
+    assert queued == []
 
 
 @pytest.mark.asyncio
-async def test_a_key_that_belongs_to_no_node_reports_nothing(service, emitted):
+async def test_a_key_that_belongs_to_no_node_reports_nothing(service, queued):
     with pytest.raises(HTTPException) as exc_info:
         await logosnode_mod.logosnode_maintenance_report(_report("unknown"), _request())
 
     assert exc_info.value.status_code == 404
-    assert emitted == []
+    assert queued == []
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_that_changed_nothing_is_reported_as_a_success(service, emitted):
+async def test_a_deployment_that_changed_nothing_is_reported_as_a_success(service, queued):
     service.request(1, "d1")
     answer = await logosnode_mod.logosnode_maintenance_report(_report(outcome="unchanged"), _request())
 
     assert answer == {"status": "accepted"}
-    assert emitted[0]["notification_type"] == "deployment"
+    assert queued[0]["notification_type"] == "deployment"
 
 
 def test_an_outcome_that_is_not_an_ending_is_not_accepted():
@@ -299,16 +270,16 @@ def test_report_text_is_bounded(field, limit):
         _report(**{field: "x" * (limit + 1)})
 
 
-async def test_reports_require_a_granted_lease_on_the_authenticated_node(service, emitted):
+async def test_reports_require_a_granted_lease_on_the_authenticated_node(service, queued):
     service.request(1, "d1")
     assert service.request(2, "d1")["status"] == "denied"
     for body in [_report("key-b"), _report(deployment_id="never-granted")]:
         assert await logosnode_mod.logosnode_maintenance_report(body, _request()) == {"status": "dropped"}
-    assert emitted == []
+    assert queued == []
 
 
 @pytest.mark.parametrize("end", ["release", "expire", "admin"])
-async def test_lease_evidence_survives_the_end_of_the_lease(service, emitted, end):
+async def test_lease_evidence_survives_the_end_of_the_lease(service, queued, end):
     service.request(1, "d1")
     if end == "expire":
         service._clock.advance(7200)
@@ -318,10 +289,10 @@ async def test_lease_evidence_survives_the_end_of_the_lease(service, emitted, en
     else:
         service.release(1, "d1")
     assert await logosnode_mod.logosnode_maintenance_report(_report(), _request()) == {"status": "accepted"}
-    assert len(emitted) == 1
+    assert len(queued) == 1
 
 
-async def test_report_limit_covers_new_ids_retries_and_concurrent_calls_per_node(service, emitted, caplog):
+async def test_report_limit_covers_new_ids_retries_and_concurrent_calls_per_node(service, queued, caplog):
     for i in range(21):
         service.request(1, f"d{i}")
         service.release(1, f"d{i}")
@@ -330,7 +301,7 @@ async def test_report_limit_covers_new_ids_retries_and_concurrent_calls_per_node
     )
     assert [a["status"] for a in answers].count("accepted") == 20
     assert [a["status"] for a in answers].count("dropped") == 1
-    assert len(emitted) == 20
+    assert len(queued) == 20
     assert "hourly report limit reached" in caplog.text
     assert await logosnode_mod.logosnode_maintenance_report(_report(), _request()) == {"status": "dropped"}
     service.request(2, "d1")
@@ -367,12 +338,12 @@ async def test_operator_endpoints_require_a_logos_admin_key(service, monkeypatch
     assert service.is_cordoned(1) is (role != "logos_admin")
 
 
-async def test_failed_delivery_attempts_also_consume_the_report_budget(service, emitted):
+async def test_failed_delivery_attempts_also_consume_the_report_budget(service, queued):
     service._reports_per_hour = 1
     service.request(1, "d1")
-    emitted.delivered = False
+    queued.queued = False
     with pytest.raises(HTTPException) as exc:
         await logosnode_mod.logosnode_maintenance_report(_report(), _request())
     assert exc.value.status_code == 503
     assert await logosnode_mod.logosnode_maintenance_report(_report(), _request()) == {"status": "dropped"}
-    assert len(emitted) == 1
+    assert len(queued) == 1

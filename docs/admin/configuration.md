@@ -16,7 +16,6 @@ safe for an instance that is open to the internet.
 | `KEYCLOAK_ISSUER_URI` | OIDC issuer that validates user tokens |
 | `KEYCLOAK_CLIENT_ID` | Public OIDC client of the UI |
 | `LOGOS_INTERNAL_SECRET` | Shared secret between the Spring API, the orchestrator and the inference gateway. The orchestrator `/health` needs it to read the cloud provider state from the gateway. |
-| `LOGOS_NOTIFICATIONS_SECRET` | Credential the orchestrator presents when it publishes or resolves a notification. Set the same value on the Spring API and the orchestrator; if either leaves it unset, no notification is delivered. |
 | `PROMETHEUS_API_KEY` | Credential that the metrics endpoint requires |
 | `HF_TOKEN` | Optional token for gated Hugging Face models |
 

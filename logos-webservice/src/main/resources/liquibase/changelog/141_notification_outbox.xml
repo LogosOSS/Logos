@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/141_notification_outbox.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- notification_outbox: how a component that does not publish notifications
+         itself asks for one. The orchestrator records the notice it wants (its
+         event key, type, rendered title and body, payload and fan-out targets)
+         and this service publishes the pending rows. One producer, one door, no
+         credential between the services: the row is the request, and the event
+         key is what makes a repeated row harmless. -->
+
+    <changeSet id="141-notification-outbox" author="logos">
+        <sql><![CDATA[
+            CREATE TABLE notification_outbox (
+                id BIGSERIAL PRIMARY KEY,
+                event_key VARCHAR(180) NOT NULL,
+                notification_type VARCHAR(64) NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                body TEXT,
+                payload JSONB,
+                targets JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                published_at TIMESTAMPTZ
+            );
+            CREATE UNIQUE INDEX uq_notification_outbox_event_key ON notification_outbox(event_key);
+            CREATE INDEX idx_notification_outbox_pending ON notification_outbox(created_at)
+                WHERE published_at IS NULL;
+        ]]></sql>
+        <rollback><sql><![CDATA[
+            DROP INDEX idx_notification_outbox_pending;
+            DROP INDEX uq_notification_outbox_event_key;
+            DROP TABLE notification_outbox;
+        ]]></sql></rollback>
+    </changeSet>
+</databaseChangeLog>

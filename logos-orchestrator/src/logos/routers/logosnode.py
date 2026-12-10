@@ -68,7 +68,7 @@ from logos.node_config import (
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
 from logos.node_settings import error_items as settings_error_items
 from logos.node_settings import settings_errors
-from logos.notifications import emit_notification
+from logos.notifications import enqueue_notification
 from logos.notifications.deployment import deployment_notification
 from logos.role_auth import require_logos_admin_key
 
@@ -483,19 +483,19 @@ async def logosnode_maintenance_release(data: LogosNodeMaintenanceRequest, reque
 async def logosnode_maintenance_report(data: LogosNodeDeploymentReport, request: Request):
     """Tell the Logos admins how a deployment of the caller's node ended.
 
-    Answers ``accepted`` once the notification is stored at the application server. The notification is named by the
-    node and the deployment, and the application server stores one notification per name, so a repeated report is
-    harmless: it is answered ``accepted`` as well and adds no second inbox item. If the notification could not be
-    delivered the answer is a 503, so the caller reports again within its hourly budget. Reports without a granted
-    lease on this node, or beyond that budget, are dropped without a notification.
+    Answers ``accepted`` once the notification is queued for the application server, which publishes it. The
+    notification is named by the node and the deployment, and one row per name is queued, so a repeated report is
+    harmless: it is answered ``accepted`` as well and adds no second inbox item. If the notice could not be queued
+    the answer is a 503, so the caller reports again within its hourly budget. Reports without a granted lease on
+    this node, or beyond that budget, are dropped without a notification.
     """
     provider_id = await _maintenance_provider_id(data, request)
     if not _main._node_maintenance.accept_report(provider_id, data.deployment_id):
         return {"status": "dropped"}
     notification = deployment_notification(_main._node_maintenance.node_name(provider_id), data)
     event_key = f"deployment:{provider_id}:{data.deployment_id}"
-    if not await emit_notification(**notification, event_key=event_key):
-        raise HTTPException(status_code=503, detail="The notification could not be delivered")
+    if not enqueue_notification(**notification, event_key=event_key):
+        raise HTTPException(status_code=503, detail="The notification could not be queued")
     return {"status": "accepted"}
 
 

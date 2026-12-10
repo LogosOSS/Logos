@@ -89,10 +89,6 @@ public class SecurityConfig {
                 // models_discovered is authenticated with the internal secret in
                 // the controller — same reason: it is not a JWT.
                 .requestMatchers(HttpMethod.POST, "/internal/models_discovered").permitAll()
-                // /internal/notifications is the orchestrator's emission door,
-                // authenticated in the controller with a credential of its own
-                // (not the shared internal secret) — and not a JWT.
-                .requestMatchers(HttpMethod.POST, "/internal/notifications").permitAll()
                 .requestMatchers(HttpMethod.GET, "/internal/provider-spend/status").permitAll()
                 // Per-replica StreamingResponseBody occupancy for the gateway
                 // concurrency benchmark. Counters only; not routed via Traefik.
@@ -266,7 +262,6 @@ public class SecurityConfig {
             }
             if ("/logosdb/get_model_health".equals(path)
                     || "/internal/models_discovered".equals(path)
-                    || "/internal/notifications".equals(path)
                     || "/internal/provider-spend/status".equals(path)
                     || path.equals("/internal/gateway_relay_stats")
                     || path.startsWith("/internal/gateway_relay_stats/")

@@ -1,13 +1,12 @@
-"""Notification emission for the orchestrator.
+"""Notifications the orchestrator asks the application server to publish.
 
-The orchestrator does not own the notification store — the application server
-does. This module is the thin client that ships an event to the application
-server's internal emission endpoint, the same outbox pattern the model
-discovery notifier uses for price/capability refreshes.
+The orchestrator does not own the notification store and does not publish
+notifications: the application server does, from the ``notification_outbox``
+rows written here. There is no endpoint to call and no credential to hold.
 """
 
-from .client import emit_notification
+from .outbox import enqueue_notification
 
 __all__ = [
-    "emit_notification",
+    "enqueue_notification",
 ]

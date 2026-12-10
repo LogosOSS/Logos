@@ -1097,9 +1097,9 @@ def finalize_continuations(now):
 
 
 async def deliver_completion_events():
-    """Retry persisted events; the application server deduplicates each event key."""
+    """Queue persisted events for the application server; it deduplicates each event key."""
     from logos.benchmarks.completion import notification_message
-    from logos.notifications import emit_notification
+    from logos.notifications import enqueue_notification
 
     with DBManager() as db:
         events = list(
@@ -1113,7 +1113,7 @@ async def deliver_completion_events():
     for event in events:
         payload = event["payload"]
         title, body = notification_message(payload)
-        delivered = await emit_notification(
+        queued = enqueue_notification(
             "benchmark_result_ready",
             title,
             body,
@@ -1121,7 +1121,7 @@ async def deliver_completion_events():
             [{"kind": "role", "role": "logos_admin"}],
             event_key=event["event_id"],
         )
-        if delivered:
+        if queued:
             with DBManager() as db:
                 db.session.execute(
                     text(

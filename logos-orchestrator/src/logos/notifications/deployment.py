@@ -1,7 +1,7 @@
 """The notification for the end of a node's deployment.
 
 A node manager reports how a deployment ended. This module turns that report into the arguments of
-``emit_notification``. Only the ending is worth an inbox item, whatever it is: an admin who waits for the result of a
+``enqueue_notification``. Only the ending is worth an inbox item, whatever it is: an admin who waits for the result of a
 deployment should get one. The phases in between stay in the log of the node manager.
 
 The inbox shows the body in two lines, so the title and the body carry only what a person needs at a glance. The full
@@ -82,7 +82,7 @@ def _body(report: LogosNodeDeploymentReport) -> str | None:
 
 
 def deployment_notification(node: str, report: LogosNodeDeploymentReport) -> dict[str, Any]:
-    """The arguments of ``emit_notification`` for a reported ending, addressed to the Logos admins."""
+    """The arguments of ``enqueue_notification`` for a reported ending, addressed to the Logos admins."""
     return {
         "notification_type": "deployment_failed" if report.outcome in _FAILED else "deployment",
         "title": _title(node, report),
