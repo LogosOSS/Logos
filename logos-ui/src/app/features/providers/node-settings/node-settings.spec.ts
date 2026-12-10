@@ -50,7 +50,7 @@ describe('NodeSettingsPage', () => {
       getNodeSettings: vi.fn().mockResolvedValue(stored({ gpu_devices: 'all' })),
       getNodeInsights: vi.fn().mockResolvedValue({
         provider_id: 4,
-        worker: { online: true, supports_actions: {}, config_revision: 1 },
+        worker: { online: true, calibrating: false, supports_actions: {}, config_revision: 1 },
         gpus: [
           { index: 0, name: 'A100', total_mb: 40000, used_mb: 1 },
           { index: 1, name: 'A100', total_mb: 40000, used_mb: 1 },
@@ -94,7 +94,7 @@ describe('NodeSettingsPage', () => {
   it('warns that the worker is offline but still lets the admin save', async () => {
     service['getNodeInsights'].mockResolvedValue({
       provider_id: 4,
-      worker: { online: false, supports_actions: {}, config_revision: 1 },
+      worker: { online: false, calibrating: false, supports_actions: {}, config_revision: 1 },
       gpus: [],
       models: [],
     });

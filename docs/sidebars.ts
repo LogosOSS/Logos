@@ -16,7 +16,7 @@ const sidebars: SidebarsConfig = {
     { type: "doc", id: "admin/agent-worker", label: "Dedicated Agent Worker" },
     { type: "doc", id: "admin/model-benchmarks", label: "Model Benchmarks" },
 
-    { type: "doc", id: "admin/nightly-benchmarks", label: "Nightly Benchmarks" },
+    { type: "doc", id: "admin/automatic-benchmarks", label: "Automatic Benchmarks" },
     { type: "doc", id: "admin/operations", label: "Operations and Troubleshooting" },
   ],
   developerSidebar: [

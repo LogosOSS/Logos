@@ -159,6 +159,7 @@ class Model(Base):
     weight_quality = Column(Integer)
     tags = Column(Text)
     description = Column(Text)
+    recommended_default = Column(Boolean, nullable=False, server_default="false")
 
 
 class Provider(Base):

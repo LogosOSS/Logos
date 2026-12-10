@@ -576,6 +576,17 @@ const SHOTS = [
     },
   },
   {
+    // Take the recommended default over from qwen-2.5-72b-instruct. Never save.
+    file: "roles/logos-admin-model-default.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.getByLabel("Recommended default model").check();
+      await p.getByText("Saving moves the default from", { exact: false }).waitFor();
+    },
+  },
+  {
     // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
     file: "roles/logos-admin-model-alias-remove.png",
     user: ADMIN,
@@ -1241,11 +1252,11 @@ const SHOTS = [
         const status = await response.json();
         await route.fulfill({ response, json: {
           ...status,
-          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 50, ready: true },
+          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 100, ready: true },
         } });
       });
       await nightlyView(p, ids, true);
-      await p.getByText(/Each scheduled session uses the latest \d+ successful FULL requests/).waitFor();
+      await p.getByText(/Nightly benchmarks share \d+ successful FULL requests/).waitFor();
     },
     after: async (p) => {
       await p.unroute(NIGHTLY_SCHEDULE);

@@ -42,7 +42,7 @@ describe('statistics websocket feed filters', () => {
   const options = (): StatsWsConnectOptions => ({
     vramDayOffset: -1,
     timeline: { start: '2026-11-01T00:00:00Z', end: '2026-11-13T12:00:00Z', targetBuckets: 60, live: true },
-    scope: { userId: 3, teamId: 7, providerId: 9, apiKeyId: null, errorsOnly: false },
+    scope: { userId: 3, teamId: 7, providerId: 9, providerType: 'cloud', apiKeyId: null, errorsOnly: false },
     feedStatus: 'running', feedModelIds: [12], feedProviderIds: [9], interest: 'requests',
     handlers: { onVramInit: vi.fn(), onVramDelta: vi.fn(), onTimelineInit: vi.fn(),
       onStats: vi.fn(), onRequestsData: vi.fn() },
@@ -185,10 +185,11 @@ describe('statistics websocket feed filters', () => {
       model_ids: [1, 2],
       provider_ids: [3, 4],
     });
-    service.setScope({ userId: null, teamId: 7, providerId: null, apiKeyId: 41, errorsOnly: false });
+    service.setScope({ userId: null, teamId: 7, providerId: null, providerType: 'cloud', apiKeyId: 41, errorsOnly: false });
     expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toMatchObject({
       action: 'set_scope',
       team_id: 7,
+      provider_type: 'cloud',
       api_key_id: 41,
     });
     socket.onclose!({ code: 1006 } as CloseEvent);
@@ -200,6 +201,7 @@ describe('statistics websocket feed filters', () => {
       action: 'init',
       // The page scope survives the reconnect, the API key included.
       team_id: 7,
+      provider_type: 'cloud',
       api_key_id: 41,
       status: 'finished',
       model_ids: [2],

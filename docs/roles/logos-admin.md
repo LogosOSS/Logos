@@ -231,6 +231,28 @@ grants do not load, then the dialog cannot remove an alias. Select
 
 ![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 
+### Recommended Default Model
+
+The recommended default model is the model that coding tools start on if the
+user selects no model. Only one model can be the recommended default. The model
+list of the API (`/v1/models`) marks this model with `"logos_default": true`.
+Only keys that can use the model see the marker.
+
+To set the recommended default model:
+
+1. Select the pencil icon (**Edit model**) of the model.
+2. Select **Recommended default model**.
+3. If another model is the default now, then a note names that model. The
+   default moves from that model when you save.
+4. Select **Save**.
+
+![Edit Model with Recommended default model selected](/img/roles/logos-admin-model-default.png)
+
+The model list shows **Default** below the name of the default model. To remove
+the default, clear **Recommended default model** and select **Save**. If no
+model is the default, or if a key cannot use it, then `claude-logos` starts on
+the first chat model in the list of the key.
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -421,14 +443,16 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ![Grouped benchmark glossary](../static/img/roles/logos-admin-benchmark-glossary.png)
 
-### Nightly Benchmarks
+<span id="nightly-benchmarks" />
+
+### Automatic Benchmarks
 
 The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
-See [deployment requirements](../deployment.md#nightly-benchmarks) before activation.
-See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, parameter values and recovery rules.
+See [deployment requirements](../deployment.md#automatic-benchmarks) before activation.
+See the [automatic benchmark guide](../admin/automatic-benchmarks.md) for rotation, parameter values and recovery rules.
 
 1. Open a model from **Models**.
 2. Select **Performance**.
@@ -499,10 +523,10 @@ Other models on the same worker continue to serve requests.
 
 Some deployments select a user instead of a fixed dataset.
 **Request workload** shows the configured number of successful FULL requests and the username.
-All configurations use the same selection for that night.
+Before the first benchmark of the night, Logos samples 100 of the user's latest 2,000 qualifying requests. All configurations use that sample.
 The dataset controls are unavailable because the deployment setting controls this source.
 The worker shows a selection error if too few requests qualify.
-See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
+See [deployment-specific request sources](../admin/automatic-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
 ![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
@@ -1175,6 +1199,9 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,

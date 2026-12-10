@@ -462,7 +462,7 @@ whole-process `VLLM_METAL_MEMORY_FRACTION`), no TP (single GPU), no sleep
 `residency_source="calibrated"`. The "Calibrate uncalibrated" admin action
 remains available on Metal nodes. Automatic calibration runs first in the
 05:00–08:00 Berlin maintenance window. The opt-in
-[nightly benchmark rotation](../docs/admin/nightly-benchmarks.md) uses the remaining
+[automatic benchmark rotation](../docs/admin/automatic-benchmarks.md) uses the remaining
 time on supported vLLM workers. Calibration and benchmarks never overlap across
 the cluster, including manual starts.
 
@@ -571,7 +571,7 @@ so a retagged wheel does not require a workflow edit. The staged installer is
 kept as a plain file in its own directory: a `scripts/lib.sh` sibling would
 switch upstream into its source-checkout branch. The venv is still created by
 the upstream installer, which installs a matched (vllm, mlx, torch) set — the
-pinned release gives vLLM 0.32.0. PyPI carries no macOS vLLM wheel, and pulling
+pinned release gives vLLM 0.34.0. PyPI carries no macOS vLLM wheel, and pulling
 that set apart in our own requirements file is how you get an unbootable lane.
 And the installer's version floor (`VLLM_METAL_MIN_VERSION`, asserted against
 the installed distribution on every run) makes the documented requirement
@@ -586,7 +586,7 @@ is the one that does (below).
 
 Keep vllm-metal current. It moves fast and dev builds are published daily —
 but upstream prunes old dev releases, so the pin is the **stable** cut:
-v0.32.0 is the current stable release. Note that the two measurement sets in
+v0.34.0 is the current stable release. Note that the two measurement sets in
 this document come from different runtimes: the *Sizing* table was measured on
 vllm-metal 0.3.0.dev20260826 (a 36 GB M3 Pro), the *Embedding models* profile
 on v0.29.0 (a 32 GB M2 Pro). Re-measure on the runtime you actually deploy
@@ -605,7 +605,12 @@ operator-managed custom venvs, and a routine release is not a new
 requirement — raise it by hand when something actually stops working below
 a version. If a patch pattern no
 longer matches, it fails loudly instead of opening a PR that would produce a
-half-patched installer — that case needs a human.
+half-patched installer — that case needs a human. Because a failing scheduled
+run notifies nobody by default, a failing run also opens a tracking issue,
+which the next healthy run closes — the workflow cannot fail silently. The
+vLLM core release resolves by name *or* tag (vLLM published v0.33.0 on git
+tag `v0.33.0rc3`), and a vllm-metal release whose vLLM release stays
+unresolvable for two weeks fails instead of skipping forever.
 
 To do it by hand, the same steps apply: download those four artifacts from the
 target tag, compute the SHA256s, update `VLLM_METAL_REF` **and all checksums**

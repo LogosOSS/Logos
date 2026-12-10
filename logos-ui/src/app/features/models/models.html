@@ -78,6 +78,9 @@
             } @else {
               <span class="model-name">{{ model.name }}</span>
             }
+            @if (model.recommended_default) {
+              <span class="default-badge" title="Coding tools start on this model when the user picks none">Default</span>
+            }
 
             @if (role() === 'logos_admin') {
               <div class="name-mobile-actions">
@@ -649,6 +652,25 @@
         } @else {
           <p class="form-hint alias-move-hint" role="status">Loading the grants of the aliases…</p>
         }
+      }
+    </div>
+    <div class="form-field">
+      <label class="default-toggle">
+        <input
+          type="checkbox"
+          [checked]="editRecommendedDefault()"
+          (change)="editRecommendedDefault.set($any($event.target).checked)"
+          [disabled]="editLoading()"
+        />
+        Recommended default model
+      </label>
+      <p class="form-hint">
+        Coding tools such as claude-logos start on this model when the user picks none. Only one model is the default.
+      </p>
+      @if (editDefaultMovesFrom(); as previous) {
+        <p class="form-hint default-move-hint" role="status">
+          Saving moves the default from <strong>{{ previous.name }}</strong> to this model.
+        </p>
       }
     </div>
 
