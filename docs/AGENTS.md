@@ -370,7 +370,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**), application-key requests **via mistral-3.2** | `roles/logos-admin.md` |
-| `logos-admin-statistics-request-error.png` | `tobias.wasner` | **Requests** filtered to **Error**, with the sample error expanded | `roles/logos-admin.md#statistics` |
+| `logos-admin-statistics-request-error.png` | `tobias.wasner` | **Requests** filtered to **Error**, with **Error details** and **View content** closed | `roles/logos-admin.md#statistics` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
@@ -442,7 +442,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-fleet-facts.png` | `tobias.wasner` | `/agents/security/fleet` — **Standing facts** opened with the seeded facts (one matching no host), the form filled for a new fact; `seed/fleet-security.sql` | `roles/logos-admin.md#keep-standing-facts` |
 | `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
-| `logos-admin-agents-messages.png` | `tobias.wasner` | **Agent messages** with short inline output, an expanded long subagent message and the open **Diagnostic log** | `roles/logos-admin.md#agent-sessions` |
+| `logos-admin-agents-messages.png` | `tobias.wasner` | An open session with every **Agent messages** row and the **Diagnostic log** collapsed | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agents-new-session.png` | `tobias.wasner` | `/agents` — **New session**, **Repository** `docs-example/sample-app (develop)` selected (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#start-a-session` |
 | `logos-admin-my-workspace.png` | `tobias.wasner` | `/my-workspace` | `roles/logos-admin.md` |
 | `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |

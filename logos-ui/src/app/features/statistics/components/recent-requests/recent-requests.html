@@ -168,12 +168,10 @@
           </div>
           @if (failureOf(item) && item.error_message) {
             <tumaet-ui-accordion class="rr-card__error">
-              <tumaet-ui-accordion-panel class="collapsible-section rr-card__error-panel">
-                <span tumAetUiAccordionHeader class="rr-card__error-header">
-                  <span class="rr-card__error-label">Error details</span>
-                  <span class="rr-card__error-snippet" aria-hidden="true" [title]="item.error_message">{{ item.error_message }}</span>
-                </span>
-                <div class="rr-card__error-message">{{ item.error_message }}</div>
+              <tumaet-ui-accordion-panel #errorPanel class="collapsible-section" header="Error details">
+                @if (errorPanel.expanded()) {
+                  <div class="rr-card__error-message">{{ item.error_message }}</div>
+                }
               </tumaet-ui-accordion-panel>
             </tumaet-ui-accordion>
           }

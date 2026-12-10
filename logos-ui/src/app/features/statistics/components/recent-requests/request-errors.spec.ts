@@ -64,11 +64,11 @@ describe('Recent request errors', () => {
     return errorDetails().querySelector('button')!;
   }
 
-  it('keeps the complete message in the preview and hover text instead of cutting it at 60 characters', () => {
-    const snippet = errorDetails().querySelector<HTMLElement>('.rr-card__error-snippet')!;
+  it('only shows the error details button until the message is opened', () => {
     expect(toggle().getAttribute('aria-expanded')).toBe('false');
-    expect(snippet.textContent.trim()).toBe(message);
-    expect(snippet.title).toBe(message);
+    expect(toggle().textContent.trim()).toBe('Error details');
+    expect(errorDetails().textContent).not.toContain(message);
+    expect(toggle().title).toBe('');
   });
 
   it('expands and collapses the full multiline error as plain text without fetching request content', () => {

@@ -559,9 +559,8 @@ const SHOTS = [
     go: async (p) => {
       await p.goto(BASE + "/statistics?tab=requests");
       await p.getByRole("combobox", { name: "Filter requests by state" }).selectOption("error");
-      const request = p.locator(".rr-card").filter({ hasText: "The worker closed the connection before returning a response." });
-      await request.getByRole("button", { name: "Error details", exact: true }).click();
-      await request.getByRole("region", { name: "Error details", exact: true }).waitFor();
+      const request = p.locator(".rr-card").filter({ has: p.locator('[aria-controls="routing-docs-role-request-error"]') });
+      await request.getByRole("button", { name: "Error details", expanded: false }).waitFor();
     },
   },
   {
@@ -994,10 +993,7 @@ const SHOTS = [
       await p.goto(BASE + "/agents");
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
-      await session.locator(".agent-message code").waitFor();
-      await session.getByRole("button", { name: /Subagent.*The slow-runner comparison/ }).click();
-      await session.getByRole("region", { name: /Subagent.*The slow-runner comparison/ }).waitFor();
-      await session.getByRole("button", { name: "Diagnostic log", exact: true }).click();
+      await session.getByRole("button", { name: /Message 4 · Subagent/, expanded: false }).waitFor();
     },
   },
   {

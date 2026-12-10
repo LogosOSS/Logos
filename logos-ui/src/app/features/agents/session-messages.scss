@@ -5,27 +5,14 @@
 
 .agent-message {
   min-width: 0;
-  padding: 6px 10px;
   border-inline-start: 2px solid rgb(var(--color-text-accent));
-  background: rgb(var(--color-background-200));
+  background: rgb(var(--color-background-100));
   border-radius: 4px;
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
 
-  &.compact { padding: 0; background: rgb(var(--color-background-100)); }
-  header, strong { font-weight: var(--font-weight-semibold); }
-  .message-heading { display: flex; align-items: baseline; gap: 8px; }
-  .message-heading strong { flex-shrink: 0; }
-  .message-preview {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: rgb(var(--color-typography-700));
-    font-weight: var(--font-weight-normal);
-  }
   p, ul, ol, pre { margin: 0.25rem 0 0; max-width: 82ch; }
   p, li { white-space: pre-wrap; font: inherit; color: inherit; }
   ul, ol { padding-inline-start: 1.6rem; }

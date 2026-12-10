@@ -228,31 +228,6 @@
   min-width: 0;
 }
 
-.rr-card__error-panel {
-  font-size: var(--font-size-sm);
-
-  &[data-expanded='true'] .rr-card__error-snippet {
-    display: none;
-  }
-}
-
-.rr-card__error-header {
-  display: flex;
-  gap: 8px;
-}
-
-.rr-card__error-snippet {
-  min-width: 0;
-  font-weight: var(--font-weight-normal);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.rr-card__error-label {
-  flex-shrink: 0;
-}
-
 .rr-card__error-message {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
