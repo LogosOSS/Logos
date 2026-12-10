@@ -610,6 +610,7 @@ class PermissionAuditLog(Base):
     id = Column(BigInteger, primary_key=True)
     occurred_at = Column(TIMESTAMP(timezone=True), nullable=False)
     actor_user_id = Column(Integer)
+    actor_name = Column(Text)
     actor_role = Column(Text, nullable=False)
     team_id = Column(Integer)
     team_name = Column(Text)

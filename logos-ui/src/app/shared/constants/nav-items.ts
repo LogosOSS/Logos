@@ -12,7 +12,7 @@ export const MENU_ITEMS: MenuItem[] = [
   { label: 'Deployments', path: '/deployments',    piIcon: 'box',            group: 'system',     roles: ['logos_admin'] },
   { label: 'Billing',    path: '/billing',         piIcon: 'credit-card',    group: 'system',     roles: ['logos_admin'] },
   { label: 'Agents',     path: '/agents',          piIcon: 'sparkles',       group: 'system',     roles: ['logos_admin'], requiresAgent: true },
-  { label: 'Audit Log', path: '/permission-audit-log', piIcon: 'history', group: 'system', roles: ['logos_admin'] },
+  { label: 'Audit Log',  path: '/audit-log',       piIcon: 'history',        group: 'system',     roles: ['logos_admin'] },
   // Management (app_admin and above)
   { label: 'Users',      path: '/user-management', piIcon: 'users',          group: 'management', roles: ADMIN_AND_ABOVE },
   { label: 'Teams',      path: '/team-management', piIcon: 'sitemap',        group: 'management', roles: ADMIN_AND_ABOVE },

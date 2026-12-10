@@ -13,7 +13,8 @@
  *   NODE_PATH=../logos-ui/node_modules node seed/capture-screenshots.cjs roles/batches.png roles/team-detail-overview.png
  *
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
- * seed/deployments-running.sql for that one shot and removes the deployment again.
+ * seed/deployments-running.sql for that one shot and removes the deployment again. The Audit Log shot needs
+ * seed/deployments.sql too: it lists the seeded deployments next to the permission changes of the role seed.
  *
  * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
  * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
@@ -932,7 +933,7 @@ const SHOTS = [
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
   { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
-  { file: "roles/logos-admin-permission-audit.png", user: ADMIN, full: true, go: (p, ids) => p.goto(`${BASE}/permission-audit-log?team_id=${ids.team}`) },
+  { file: "roles/logos-admin-audit-log.png", user: ADMIN, full: true, go: (p) => p.goto(`${BASE}/audit-log`) },
   {
     file: "roles/logos-admin-new-team.png",
     full: true,

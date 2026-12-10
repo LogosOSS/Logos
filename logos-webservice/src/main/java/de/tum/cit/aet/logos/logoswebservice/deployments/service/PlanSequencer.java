@@ -138,7 +138,8 @@ public final class PlanSequencer {
         return Math.max(1, limit.toMinutes());
     }
 
-    private static String firstLine(String message) {
+    /** The first line of a message, cut to 200 characters: what the history shows of what a deployer said. */
+    public static String firstLine(String message) {
         String line = message.strip().lines().findFirst().orElse("");
         return line.length() > 200 ? line.substring(0, 200) + "…" : line;
     }

@@ -206,29 +206,121 @@ on `timestamp_request`, so they all count the same requests:
 4. **Add a test** — `@SpringBootTest @Import(TestContainersConfig.class)` for integration tests with a real DB; `@WebMvcTest` for controller-layer tests with a mocked service.
 5. **Add SQL seed/cleanup** in `src/test/resources/sql/` if the test needs data.
 
-## Permission audit history
+## Audit log
 
-Logos admins can open **Permission Audit** in the navigation or use a team’s
-**View permission history** action on the Teams page. Both open the same history
-page; the team action selects its team filter.
+Logos admins can open **Audit Log** in the navigation or use a team’s
+**View permission history** action on the Teams page. Both open the same page;
+the team action selects its team filter. The page lists the permission changes
+and the deployments of this environment that changed something in one history,
+newest first. Each environment lists only its own deployments. The old address
+`/permission-audit-log` redirects to `/audit-log` and keeps the filters.
+The log records outcomes, so the page shows a deployment that has not ended as
+**No outcome yet**, not as **Running**.
 
-`GET /api/admin/permission-audit-log` returns model/provider grant and revoke
-history, newest ID first. Only Logos admins can query this history, including
-deleted teams and keys. This is a read-only API; no endpoint can edit or delete entries. The audit
-table is also excluded from configuration import/export replacement.
+`GET /api/admin/audit-events` returns this history. Only Logos admins can query
+it. It is read-only: no endpoint can edit or delete entries. A permission change
+comes from `permission_audit_log` and a deployment from `deployment_plans`. Each
+kind is read to one entry more than a page and the two are merged, so a page
+costs two short queries. The order is time (newest first), then permission
+changes before deployments, then the higher ID first. A deployment is listed at
+the time that it started. The `next_cursor` is
+`<microseconds since the epoch>-<rank>-<id>` of the last entry of the page, with
+the rank 0 for a permission change and 1 for a deployment (its number). A client
+hands it back as it got it.
 
 | Query parameter | Meaning |
 | --- | --- |
+| `type` | `permission` or `deployment`; omit it for both kinds |
 | `team_id` | Team whose grants and key grants to include |
 | `api_key_id` | Only this key's explicit grants |
 | `model_id` / `provider_id` | Only changes to that target type and ID |
 | `from` / `to` | ISO-8601 timestamps with offsets; inclusive start, exclusive end |
-| `before_id` | Exclusive cursor: use the last ID from the previous page |
+| `cursor` | The `next_cursor` of the previous page |
 | `limit` | Page size, 1–200; default 50 |
 
-For example, query
-`/api/admin/permission-audit-log?team_id=42&api_key_id=123&model_id=7&from=2026-11-01T00:00:00Z`.
+A team, key, model or provider filter names permissions. A deployment has none of
+them, so such a filter leaves the deployments out, also with `type=deployment`.
+A `type`, time range, cursor or limit that is not valid returns 400.
 Authenticate with the same Keycloak bearer token as other management APIs.
+
+The response holds `events` and `next_cursor` (`null` on the last page). Each
+event has `type`, `occurred_at` and `actor` (`user_id`, `name`, `role`), plus the
+part of its type:
+
+* `permission`: `id`, team ID/name, scope (`team` or `api_key`) ID/name, target
+  (`model` or `provider`) ID/name, `action` (`grant` or `revoke`), and `cause`
+  (`direct`, `cascade`, `migration`, or `repair`). The actor name is the name that
+  the user had when the change was made. The change stores it
+  (`permission_audit_log.actor_name`), so it does not follow the user ID if a
+  configuration import gives that ID to another person, or if the user is deleted.
+  It is `null` if no name was recorded: a change of the system, or an old change of
+  a user who was already gone when the names were first stored. A change that Logos
+  made itself has no user and the role `system`.
+* `deployment`: `id`, `number`, `tag`, `commit`, `build`, `status` (`running`,
+  `succeeded`, `failed` or `rolled_back`), `failure`, `failed_deployer`,
+  `failure_message`, `abandoned_by` and `finished_at`.
+  The actor is the admin who started it, with the name that they had at the start;
+  it has no role. `commit` is the full hash that the tag names (`<hash>` and
+  `pr-<number>-<hash>` tags) and `null` for a release or a moving tag. `build` has
+  a `kind` and a `pull_request`: `main` for a commit hash, `pull_request` for
+  `pr-<number>-<hash>` (with the number), `release` for a version such as `1.0.2`,
+  `moving` for `latest` and `pr-<number>`, and `other` for any other tag.
+  `failure`, `failed_deployer` and `failure_message` come from the first step by
+  position that failed or was rolled back: the kind of failure that its deployer
+  reported (or `timed_out`, which Logos sets for a deployer that went silent), the
+  name of the deployer, and the first line of its message, cut to 200 characters.
+  They are `null` if no step failed. `abandoned_by` is the admin who abandoned the
+  plan.
+
+### Deployments in the log
+
+`POST /api/deployments/plans` writes the plan that the log lists. The plan keeps
+the name and the ID of the admin who started it.
+
+The log lists a plan only if it changed something (`DeploymentChanges`, one
+condition in the deployment query of `AuditEventService`). A plan changed
+something if at least one of its steps did:
+
+* a step that ended `succeeded` or `rolled_back` replaced a container;
+* a step that ended `failed` counts if its deployer reported the phase
+  `swapping`, `verifying` or `rolling_back`. The condition looks for these phases
+  in the `events` of the step, which keep the latest phases (the last 60 events).
+  So a swap that failed, a new version that failed its checks, a rollback that
+  failed, a manager that gave up after the swap and a deployer that went silent
+  there are listed;
+* a step that ended `unchanged` or `cancelled`, or `failed` before the swap (a
+  failed pull, a node that did not drain, an order that a deployer refused, a
+  deployer that went silent while it pulled or never took the order), did not.
+
+The condition reads the steps at every request. It needs no column and no
+migration, and it also applies to plans from before it existed. A plan that still
+runs is listed as soon as one step has changed something, and shows **No outcome
+yet** until all steps ended. A plan that changed nothing stays on the page
+Deployments (`GET /api/deployments/plans`). The rule lists a little too much rather
+than too little: a deployer does not report whether it replaced a container, so a
+swap that failed while the old container kept running, and a core that was
+already current but failed its health check, are listed.
+
+Only the Deployments page and its API create a plan. A deployment that the
+command `node-manager deploy` starts leaves no plan and no entry in the log.
+
+The plans and their steps keep their rows when a configuration import replaces
+the data. Changelog 136 drops the foreign keys from `deployment_plans` to `users`
+and from `deployment_steps` to `deployers`, because `TRUNCATE ... CASCADE` empties
+every table that references a truncated table, even through a nullable column. A
+deployer that the import removes leaves its steps with an ID that matches no row.
+The import still removes the deployer rows themselves, as it did before changelog 136.
+The import also sets `initiator_user_id` to `NULL` in every plan: the export brings
+the users with their IDs, so after the import an ID can belong to another person.
+`initiator` keeps the name, so the log still names the admin, without an ID.
+
+### Permission changes
+
+`GET /api/admin/permission-audit-log` still returns the permission history only,
+newest ID first, with `before_id` as the cursor. The web application does not use
+it any more. Deleted teams and keys stay in the history. The audit table is
+excluded from configuration import/export replacement.
+
 Each entry includes `occurred_at`, actor user ID and role, team ID/name, scope
 (`team` or `api_key`) ID/name, target (`model` or `provider`) ID/name, `action`
 (`grant` or `revoke`), and `cause` (`direct`, `cascade`, `migration`, or `repair`).
@@ -242,15 +334,23 @@ existing permission endpoints; current authorization rules still apply.
 Custom key grants stay independent of team defaults. Changing team defaults
 does not remove or record revocations for those key grants.
 
-### Permission changes in data migrations
+#### Permission changes in data migrations
 
 Postgres triggers record `INSERT`, `DELETE`, `UPDATE` (revoke old, grant new),
 and `TRUNCATE` on all four permission tables in the same transaction as the
 change. No-op updates and unchanged permission saves produce no entries.
-Application mutations set trusted transaction-local actor/cause metadata and
-flush Hibernate before changing it. Cascades record `system` with cause
-`cascade`; the initiating direct edit retains its user ID and role. The atomic
-provider-add endpoint records `repair`.
+Application mutations set trusted transaction-local actor (ID, role and name)
+and cause metadata and flush Hibernate before changing it. The name is read from
+`users` once, before the mutation runs, and the triggers store it as it is. They
+never read `users` themselves: a configuration import replaces the users before
+it changes the permission tables, so a lookup in a trigger would find the people
+of the export. Cascades record `system` with cause `cascade`; the initiating
+direct edit retains its user ID, role and name. The atomic provider-add endpoint
+records `repair`.
+
+A change from before the name was stored has the name that its user had when the
+column `actor_name` was added, or none if the user was already gone. That is all
+that is known of it.
 
 Future migrations using ordinary permission-table DML need no extra audit
 inserts: absent application context, triggers record `system` / `migration`.

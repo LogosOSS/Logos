@@ -20,10 +20,40 @@ class ImageTagsTest {
     }
 
     @Test
+    void onlyABuildOfACommitNamesTheCommit() {
+        assertThat(ImageTags.commitHash(SHA)).contains(SHA);
+        assertThat(ImageTags.commitHash("pr-263-" + SHA)).contains(SHA);
+        // A release is built from a git tag, and a moving tag points at no fixed commit.
+        for (String other : new String[] {"1.0.2", "latest", "pr-263", "main", "b15c83c"}) {
+            assertThat(ImageTags.commitHash(other)).as(other).isEmpty();
+        }
+    }
+
+    @Test
     void onlyTheMovingTagOfAPullRequestNamesOne() {
         assertThat(ImageTags.movingPullRequest("pr-263")).hasValue(263);
         assertThat(ImageTags.movingPullRequest("pr-263-" + SHA)).isEmpty();
         assertThat(ImageTags.movingPullRequest("pr-x")).isEmpty();
+    }
+
+    @Test
+    void aTagTellsWhereItsBuildComesFrom() {
+        assertThat(ImageTags.build(SHA)).isEqualTo(new ImageTags.Build("main", null));
+        assertThat(ImageTags.build("pr-263-" + SHA)).isEqualTo(new ImageTags.Build("pull_request", 263));
+        assertThat(ImageTags.build("1.0.2")).isEqualTo(new ImageTags.Build("release", null));
+        assertThat(ImageTags.build("1.0.2-rc.1")).isEqualTo(new ImageTags.Build("release", null));
+        // A moving tag points at no fixed build, also the one of a pull request.
+        assertThat(ImageTags.build("latest")).isEqualTo(new ImageTags.Build("moving", null));
+        assertThat(ImageTags.build("pr-263")).isEqualTo(new ImageTags.Build("moving", null));
+        for (String other : new String[] {"main", "b15c83c", "pr-x", "", "1.0"}) {
+            assertThat(ImageTags.build(other)).as(other).isEqualTo(new ImageTags.Build("other", null));
+        }
+    }
+
+    @Test
+    void aPullRequestNumberThatIsTooLargeDoesNotBreakTheClassification() {
+        // The pattern of a commit tag takes any number of digits, and the number must still fit an int.
+        assertThat(ImageTags.build("pr-99999999999-" + SHA)).isEqualTo(new ImageTags.Build("pull_request", null));
     }
 
     @Test
