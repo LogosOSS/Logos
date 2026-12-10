@@ -102,7 +102,7 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 | Policies and routing | Select a model and provider per request by privacy, priority, cost and quality |
 | [Scheduling and capacity](https://logososs.github.io/Logos/admin/operations) | Queues requests across vLLM lanes; the capacity planner sleeps idle lanes, wakes lanes on demand and tunes GPU memory utilization |
 | [Worker nodes](https://logososs.github.io/Logos/admin/worker-node) | GPU machines dial out to the core node over WebSocket, so they need no inbound ports; VRAM profiles are calibrated automatically and stored centrally |
-| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus a [nightly rotation](https://logososs.github.io/Logos/admin/nightly-benchmarks) that compares batching parameters per model and worker |
+| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus an [automatic benchmark rotation](https://logososs.github.io/Logos/admin/automatic-benchmarks) that compares batching parameters per model and worker |
 | Teams, keys and budgets | Teams with members, application keys, per-model permissions, monthly budgets and rate limits |
 | Statistics and billing | Live requests, tokens, cold starts, lane health and cloud cost; spend per team over time |
 | [Coding agents](logos-agent/README.md) | Runs coding agents in isolated containers on spare serving capacity; **AI Tools** connects Claude Code or OpenCode in guided steps |

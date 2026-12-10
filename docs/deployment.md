@@ -646,11 +646,15 @@ the commands in [Updating](#updating). On a worker host, use the command in
 * If you remove a provider, Logos removes its worker from the page
   **Deployments**. The history of its deployments stays.
 
-## Nightly Benchmarks
+<span id="nightly-benchmarks" />
 
-To retain a fixed Dev workload, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty.
-To freeze 50 recent requests on Prod, set this variable to the exact Prod username.
-See [deployment-specific request sources](admin/nightly-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
+## Automatic Benchmarks
+
+During upgrade, rename `LOGOS_NIGHTLY_REQUEST_USERNAME` to `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` in the core host configuration. The previous name works if the new variable is unset. An explicitly empty new value selects the fixed workload.
+
+To retain a fixed Dev workload, leave `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` empty.
+To randomly sample 100 of the latest 2,000 qualifying requests before the first automatic benchmark of the day on Prod, set this variable to the exact Prod username.
+See [deployment-specific request sources](admin/automatic-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
 
 Nightly benchmarks require updates to the webservice, orchestrator, web application and selected workers.
@@ -705,7 +709,7 @@ The coordinator releases calibration claims only after worker confirmation.
 The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
-See the [nightly benchmark guide](admin/nightly-benchmarks.md)
+See the [automatic benchmark guide](admin/automatic-benchmarks.md)
 for activation, the fixed workload, parameter values, API requests and diagnostic states.
 
 ## Security & Rate Limiting

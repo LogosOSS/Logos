@@ -448,14 +448,16 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ![Grouped benchmark glossary](../static/img/roles/logos-admin-benchmark-glossary.png)
 
-### Nightly Benchmarks
+<span id="nightly-benchmarks" />
+
+### Automatic Benchmarks
 
 The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
-See [deployment requirements](../deployment.md#nightly-benchmarks) before activation.
-See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, parameter values and recovery rules.
+See [deployment requirements](../deployment.md#automatic-benchmarks) before activation.
+See the [automatic benchmark guide](../admin/automatic-benchmarks.md) for rotation, parameter values and recovery rules.
 
 1. Open a model from **Models**.
 2. Select **Performance**.
@@ -526,10 +528,10 @@ Other models on the same worker continue to serve requests.
 
 Some deployments select a user instead of a fixed dataset.
 **Request workload** shows the configured number of successful FULL requests and the username.
-All configurations use the same selection for that night.
+Before the first benchmark of the night, Logos samples 100 of the user's latest 2,000 qualifying requests. All configurations use that sample.
 The dataset controls are unavailable because the deployment setting controls this source.
 The worker shows a selection error if too few requests qualify.
-See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
+See [deployment-specific request sources](../admin/automatic-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
 ![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
