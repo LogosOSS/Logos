@@ -1099,6 +1099,7 @@ variables:
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
 | `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |
 | `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service, orchestrator and inference gateway | — |
+| `LOGOS_NOTIFICATIONS_SECRET` | required — a strong random string that the orchestrator and the web service share for notification delivery; if either service leaves it unset, no notification is delivered | — |
 | `KEYCLOAK_ISSUER_URI` | your identity provider's issuer (`https://<idp>/realms/<realm>`) | — |
 | `PROMETHEUS_API_KEY` | optional — gates `/metrics`; unset denies all | — |
 | `HF_TOKEN` | optional — HuggingFace token for gated models; also distributed to connected workers | or set per worker |

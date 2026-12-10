@@ -2,9 +2,14 @@
 
 The orchestrator does not store notifications — the application server does
 and owns the schema. This is a thin, best-effort client: it POSTs an event to
-the application server's secret-gated internal endpoint (the same shared
-secret and the same ``LOGOS_WEBSERVICE_URL`` the model discovery notifier
-uses) and never raises, so a notification can never take down the caller.
+the application server's internal endpoint and never raises, so a
+notification can never take down the caller.
+
+The endpoint is gated on its own credential, ``LOGOS_NOTIFICATIONS_SECRET``,
+not on the shared ``LOGOS_INTERNAL_SECRET``: that value also opens other
+internal endpoints of the stack, and the notification door must not depend on
+it. Without ``LOGOS_WEBSERVICE_URL`` or without the notification credential
+there is nothing to authenticate with, and emission is skipped.
 """
 
 import logging
@@ -44,9 +49,9 @@ async def emit_notification(
         emission as best-effort and not act on a False beyond logging.
     """
     url = os.getenv("LOGOS_WEBSERVICE_URL", "").rstrip("/")
-    secret = os.getenv("LOGOS_INTERNAL_SECRET", "")
+    secret = os.getenv("LOGOS_NOTIFICATIONS_SECRET", "")
     if not url or not secret:
-        logger.debug("Notification skipped: LOGOS_WEBSERVICE_URL / LOGOS_INTERNAL_SECRET not configured")
+        logger.debug("Notification skipped: LOGOS_WEBSERVICE_URL / LOGOS_NOTIFICATIONS_SECRET not configured")
         return False
 
     data = {

@@ -90,7 +90,8 @@ public class SecurityConfig {
                 // the controller — same reason: it is not a JWT.
                 .requestMatchers(HttpMethod.POST, "/internal/models_discovered").permitAll()
                 // /internal/notifications is the orchestrator's emission door,
-                // also authenticated with the internal secret in the controller.
+                // authenticated in the controller with a credential of its own
+                // (not the shared internal secret) — and not a JWT.
                 .requestMatchers(HttpMethod.POST, "/internal/notifications").permitAll()
                 .requestMatchers(HttpMethod.GET, "/internal/provider-spend/status").permitAll()
                 // Per-replica StreamingResponseBody occupancy for the gateway

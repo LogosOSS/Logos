@@ -23,10 +23,10 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.repository.Notificatio
 import de.tum.cit.aet.logos.logoswebservice.notifications.repository.NotificationRepository;
 
 /**
- * The orchestrator's emission door: it authenticates with the internal secret
- * as a Bearer token (not a JWT), forces the source to {@code orchestrator},
- * and validates the payload. Exercises the whole filter chain, like
- * InternalModelControllerTest does for models_discovered.
+ * The orchestrator's emission door: it authenticates with the notification
+ * door's own credential as a Bearer token (not a JWT), forces the source to
+ * {@code orchestrator}, and validates the payload. Exercises the whole filter
+ * chain, like InternalModelControllerTest does for models_discovered.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -38,7 +38,8 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.repository.Notificatio
     "logos.auth.roles.app-admin=chair-member",
     "logos.auth.sync-debounce-minutes=5",
     "logos.orchestrator.url=",
-    "logos.orchestrator.internal-secret=test-internal-secret"
+    "logos.notifications.internal-secret=test-internal-secret",
+    "logos.orchestrator.internal-secret=shared-internal-secret"
 })
 @Sql(scripts = {"/sql/seed-identity.sql", "/sql/seed-notifications.sql"},
      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
@@ -52,7 +53,7 @@ class InternalNotificationControllerTest {
     @MockitoBean JwtDecoder jwtDecoder;
 
     @Test
-    void internalSecretPublishesWithForcedOrchestratorSource() throws Exception {
+    void notificationCredentialPublishesWithForcedOrchestratorSource() throws Exception {
         mvc.perform(post("/internal/notifications")
                 .header("Authorization", "Bearer test-internal-secret")
                 .contentType(MediaType.APPLICATION_JSON)
@@ -99,6 +100,19 @@ class InternalNotificationControllerTest {
                     + "\"targets\":[{\"kind\":\"role\",\"role\":\"app_admin\"}]}"))
            .andExpect(status().isUnauthorized());
         // The seed created exactly four; the rejected request added none.
+        assertThat(notifications.count()).isEqualTo(4L);
+    }
+
+    @Test
+    void sharedInternalSecretDoesNotOpenTheDoor() throws Exception {
+        // LOGOS_INTERNAL_SECRET opens the orchestrator's and the gateway's
+        // internal endpoints. It must not publish a notification here.
+        mvc.perform(post("/internal/notifications")
+                .header("Authorization", "Bearer shared-internal-secret")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"type\":\"budget_hit\",\"title\":\"x\","
+                    + "\"targets\":[{\"kind\":\"role\",\"role\":\"app_admin\"}]}"))
+           .andExpect(status().isUnauthorized());
         assertThat(notifications.count()).isEqualTo(4L);
     }
 

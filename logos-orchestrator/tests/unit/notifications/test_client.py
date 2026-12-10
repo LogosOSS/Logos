@@ -1,8 +1,9 @@
 """Tests for the best-effort notification emission client.
 
 The client must never raise into the caller, must no-op cleanly when no
-application server is configured, and must ship the event to the internal
-endpoint with the shared-secret bearer.
+application server is configured, must ship the event to the internal endpoint
+with the notification door's own bearer, and must not fall back to the shared
+internal secret.
 """
 
 from __future__ import annotations
@@ -51,7 +52,8 @@ async def test_no_application_server_configured_is_a_noop(monkeypatch):
     factory = FakeClientFactory([])
     monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
     monkeypatch.delenv("LOGOS_WEBSERVICE_URL", raising=False)
-    monkeypatch.delenv("LOGOS_INTERNAL_SECRET", raising=False)
+    monkeypatch.delenv("LOGOS_NOTIFICATIONS_SECRET", raising=False)
+    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "shared-secret")
 
     result = await emit_notification("budget_hit", "Budget hit", targets=[{"kind": "role", "role": "app_admin"}])
 
@@ -60,11 +62,27 @@ async def test_no_application_server_configured_is_a_noop(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_shared_internal_secret_alone_does_not_authorize(monkeypatch):
+    """The door has its own credential: the shared one is not accepted, and a
+    request that would send it is never made."""
+    factory = FakeClientFactory([FakeResponse()])
+    monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
+    monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://webservice:8081")
+    monkeypatch.delenv("LOGOS_NOTIFICATIONS_SECRET", raising=False)
+    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "shared-secret")
+
+    result = await emit_notification("budget_hit", "Budget hit")
+
+    assert result is False
+    assert factory.posts == []
+
+
+@pytest.mark.asyncio
 async def test_successful_emit_posts_to_internal_endpoint(monkeypatch):
     factory = FakeClientFactory([FakeResponse()])
     monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
     monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://webservice:8081")
-    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "s3cret")
+    monkeypatch.setenv("LOGOS_NOTIFICATIONS_SECRET", "s3cret")
 
     result = await emit_notification(
         "batch_job_finished",
@@ -94,7 +112,7 @@ async def test_failed_emit_returns_false_and_does_not_raise(monkeypatch):
     factory = FakeClientFactory([ConnectionError("webservice down")])
     monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
     monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://webservice:8081")
-    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "s3cret")
+    monkeypatch.setenv("LOGOS_NOTIFICATIONS_SECRET", "s3cret")
 
     result = await emit_notification("budget_hit", "Budget hit")
 
@@ -106,7 +124,7 @@ async def test_omitted_targets_and_payload_default_safely(monkeypatch):
     factory = FakeClientFactory([FakeResponse()])
     monkeypatch.setattr(notifications_client.httpx, "AsyncClient", factory)
     monkeypatch.setenv("LOGOS_WEBSERVICE_URL", "http://webservice:8081/")
-    monkeypatch.setenv("LOGOS_INTERNAL_SECRET", "s3cret")
+    monkeypatch.setenv("LOGOS_NOTIFICATIONS_SECRET", "s3cret")
 
     await emit_notification("deployment", "Deployed")
 
