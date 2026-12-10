@@ -45,6 +45,22 @@ const STORAGE_POLL_MS = 60_000;
 /** Cap on rendered slot cells so a misreported ceiling cannot flood the page. */
 const SLOT_CELL_LIMIT = 64;
 
+/** The issue or pull request a trigger reference names, e.g. `issue-389`. */
+const TRIGGER_NUMBER = /^(?:issue|pr|thread)-(\d+)/;
+
+/** How each kind of trigger is named on the page. */
+const TRIGGER_KINDS: Record<string, string> = {
+  issue: 'Issue',
+  review: 'Review',
+  'review-request': 'Review request',
+  takeover: 'Pull request',
+  comment: 'Comment',
+};
+
+function triggerKindLabel(kind: string): string {
+  return TRIGGER_KINDS[kind] ?? kind;
+}
+
 /**
  * Scale category counts into `limit` cells, preserving composition.
  * Every non-zero category keeps at least one cell; remainders go to the
@@ -1169,6 +1185,27 @@ export class Agents implements OnInit {
   analysisTarget(session: AgentSession): string | null {
     if (session.trigger_kind !== 'analysis' || !session.repo_slug) return null;
     return session.team_name ? `${session.team_name} · ${session.repo_slug}` : session.repo_slug;
+  }
+
+  /**
+   * What a session answers: the request itself rather than the workspace it
+   * landed in. A triggered session reuses any free workspace, so the
+   * workspace name says nothing about the work — the issue number and title
+   * do, whichever copy it runs in.
+   *
+   * Null for a session nobody triggered, and for an analysis, which the list
+   * labels with its repository instead. `url` is the conversation on GitHub
+   * the runner resolved the trigger against; null when it names no issue or
+   * pull request, and then the label stands on its own.
+   */
+  triggerOf(session: AgentSession): { label: string; url: string | null } | null {
+    const kind = session.trigger_kind;
+    if (!kind || kind === 'analysis') return null;
+    const number = TRIGGER_NUMBER.exec(session.trigger_ref ?? '')?.[1];
+    if (!number) return null;
+    const title = (session.trigger_title ?? '').trim();
+    const label = `${triggerKindLabel(kind)} #${number}${title ? ` · ${title}` : ''}`;
+    return { label, url: session.trigger_url ?? null };
   }
 
   // ── presentation helpers ─────────────────────────────────────────────────

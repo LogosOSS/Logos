@@ -236,6 +236,28 @@ grants do not load, then the dialog cannot remove an alias. Select
 
 ![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 
+### Recommended Default Model
+
+The recommended default model is the model that coding tools start on if the
+user selects no model. Only one model can be the recommended default. The model
+list of the API (`/v1/models`) marks this model with `"logos_default": true`.
+Only keys that can use the model see the marker.
+
+To set the recommended default model:
+
+1. Select the pencil icon (**Edit model**) of the model.
+2. Select **Recommended default model**.
+3. If another model is the default now, then a note names that model. The
+   default moves from that model when you save.
+4. Select **Save**.
+
+![Edit Model with Recommended default model selected](/img/roles/logos-admin-model-default.png)
+
+The model list shows **Default** below the name of the default model. To remove
+the default, clear **Recommended default model** and select **Save**. If no
+model is the default, or if a key cannot use it, then `claude-logos` starts on
+the first chat model in the list of the key.
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -1085,6 +1107,9 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,

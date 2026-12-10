@@ -172,7 +172,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
    */
   @Input() filterUserId: number | null = null;
   @Input() filterTeamId: number | null = null;
-  @Input() filterProviderId: number | null = null;
+  @Input() filterProviderIds: number[] = [];
   @Input() filterApiKeyId: number | null = null;
   @Input() filterErrorsOnly = false;
   /**
@@ -211,7 +211,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
   private readonly _totalInRange = signal<number | null>(null);
   private readonly _filterUserId = signal<number | null>(null);
   private readonly _filterTeamId = signal<number | null>(null);
-  private readonly _filterProviderId = signal<number | null>(null);
+  private readonly _filterProviderIds = signal<number[]>([]);
   private readonly _filterApiKeyId = signal<number | null>(null);
   private readonly _filterErrorsOnly = signal(false);
   private readonly _filterModelIds = signal<string[]>([]);
@@ -222,7 +222,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     () =>
       this._filterUserId() !== null ||
       this._filterTeamId() !== null ||
-      this._filterProviderId() !== null ||
+      this._filterProviderIds().length > 0 ||
       this._filterApiKeyId() !== null ||
       this._filterErrorsOnly() ||
       this._filterModelIds().length > 0,
@@ -316,7 +316,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     if (changes['totalInRange']) this._totalInRange.set(this.totalInRange);
     if (changes['filterUserId']) this._filterUserId.set(this.filterUserId);
     if (changes['filterTeamId']) this._filterTeamId.set(this.filterTeamId);
-    if (changes['filterProviderId']) this._filterProviderId.set(this.filterProviderId);
+    if (changes['filterProviderIds']) this._filterProviderIds.set(this.filterProviderIds ?? []);
     if (changes['filterApiKeyId']) this._filterApiKeyId.set(this.filterApiKeyId);
     if (changes['filterErrorsOnly']) this._filterErrorsOnly.set(this.filterErrorsOnly);
     if (changes['filterModelIds']) this._filterModelIds.set(this.filterModelIds);
@@ -327,7 +327,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     const scopeChanged =
       (changes['filterUserId'] && !changes['filterUserId'].firstChange) ||
       (changes['filterTeamId'] && !changes['filterTeamId'].firstChange) ||
-      (changes['filterProviderId'] && !changes['filterProviderId'].firstChange) ||
+      (changes['filterProviderIds'] && !changes['filterProviderIds'].firstChange) ||
       (changes['filterApiKeyId'] && !changes['filterApiKeyId'].firstChange) ||
       (changes['filterErrorsOnly'] && !changes['filterErrorsOnly'].firstChange) ||
       (changes['filterStatus'] && !changes['filterStatus'].firstChange) ||
@@ -420,7 +420,9 @@ export class RecentRequests implements OnChanges, OnDestroy {
         range.endIso,
         PAGE_SIZE,
         { userId: this._filterUserId(), teamId: this._filterTeamId(),
-          providerId: this._filterProviderId(), apiKeyId: this._filterApiKeyId(),
+          providerId: null,
+          providerIds: this._filterProviderIds(),
+          apiKeyId: this._filterApiKeyId(),
           errorsOnly: this._filterErrorsOnly(),
           status: this._filterStatus(), modelIds: this._filterModelIds().map(Number) },
         cursor,

@@ -18,6 +18,9 @@ type catalogEntry struct {
 	description               string
 	minimum, current, overall int
 	cloud, local, allGranted  bool
+	// recommended marks the one model a Logos admin set as the start model of
+	// coding tools. Listings carry it as logos_default on the model's own id.
+	recommended bool
 }
 
 // Scope context measurements to the same deployments a key can use. The
@@ -40,7 +43,8 @@ SELECT m.id,m.name,coalesce(m.description,''),w.cloud,w.local,
  coalesce(w.min_window,0),coalesce(w.max_window,w.min_window,0),
  greatest(coalesce(w.overall,w.max_window,w.min_window,0),coalesce(w.historic,0)),
  coalesce((SELECT min(max_input_tokens) FROM model_capabilities WHERE model_id=m.id AND max_input_tokens>0),0),
- coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]')
+ coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'),
+ m.recommended_default
  FROM windows w JOIN models m ON m.id=w.model_id ORDER BY m.id`
 
 func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) {
@@ -54,7 +58,7 @@ func (g *Gateway) catalog(ctx context.Context, key int) ([]catalogEntry, error) 
 		var m catalogEntry
 		var aliases []byte
 		var fallback int
-		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases); err != nil {
+		if err := rows.Scan(&m.model, &m.name, &m.description, &m.cloud, &m.local, &m.allGranted, &m.minimum, &m.current, &m.overall, &fallback, &aliases, &m.recommended); err != nil {
 			return nil, err
 		}
 		if m.cloud && m.minimum == 0 && m.current == 0 && m.overall == 0 {
@@ -78,6 +82,9 @@ func (m catalogEntry) openAI(id string) map[string]any {
 	}
 	if m.overall > 0 {
 		out["max_model_len_overall"] = m.overall
+	}
+	if m.recommended && id == m.name {
+		out["logos_default"] = true
 	}
 	return out
 }
@@ -145,7 +152,7 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 		}
 		out := m.openAI(m.name)
 		if warm {
-			for _, field := range []string{"id", "object", "created", "owned_by"} {
+			for _, field := range []string{"id", "object", "created", "owned_by", "logos_default"} {
 				delete(out, field)
 			}
 			out["model"] = m.name
@@ -157,6 +164,10 @@ func (g *Gateway) serveCatalog(w http.ResponseWriter, r *http.Request, k gateway
 		return true
 	}
 	return true
+}
+
+func anthropicModelEntry(id, display string, window any) map[string]any {
+	return map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil}
 }
 
 func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) map[string]any {
@@ -180,7 +191,23 @@ func anthropicCatalog(items []catalogEntry, all []deployment, query url.Values) 
 		} else if m.overall > 0 {
 			window = m.overall
 		}
-		data = append(data, map[string]any{"type": "model", "id": id, "display_name": display, "created_at": catalogStart.Format(time.RFC3339), "max_input_tokens": window, "max_tokens": nil, "capabilities": nil, "allowed_fallback_models": nil})
+		data = append(data, anthropicModelEntry(id, display, window))
+		if m.recommended {
+			data[len(data)-1]["logos_default"] = true
+		}
+		// Count the concrete id as seen so a colliding alias cannot produce a
+		// duplicate id, which would make the after_id cursor below repeat it.
+		seen := map[string]bool{strings.ToLower(id): true}
+		for _, alias := range m.aliases {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if matches := resolved(all, alias); len(matches) > 0 && matches[0].model == m.model && !strings.EqualFold(alias, m.name) {
+				data = append(data, anthropicModelEntry(alias, alias, window))
+			}
+		}
 	}
 	if after := query.Get("after_id"); after != "" {
 		if i := slices.IndexFunc(data, func(m map[string]any) bool { return m["id"] == after }); i >= 0 {

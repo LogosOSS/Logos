@@ -85,3 +85,22 @@
     overflow-wrap: anywhere;
   }
 }
+
+// A group row heads the entries below it: a rule plus heavier text separate
+// the kinds, and the members indent beneath their heading.
+.multi-select-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(var(--input-border) / var(--input-border-opacity));
+  font-weight: var(--font-weight-semibold);
+
+  &:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+}
+
+.multi-select-member {
+  padding-left: 24px;
+}

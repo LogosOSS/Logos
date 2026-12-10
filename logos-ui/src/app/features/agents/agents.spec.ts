@@ -708,6 +708,49 @@ describe('Agents', () => {
     });
   });
 
+  describe('what triggered a session', () => {
+    it('names the issue and its title, whatever workspace the session runs in', () => {
+      const session = makeSession({
+        workspace_name: 'fleet-scan-12',
+        trigger_kind: 'issue',
+        trigger_ref: 'issue-389',
+        trigger_title: 'Add role updates to the audit log',
+        trigger_url: 'https://github.com/LogosOSS/Logos/issues/389',
+      });
+
+      expect(component.triggerOf(session)).toEqual({
+        label: 'Issue #389 · Add role updates to the audit log',
+        url: 'https://github.com/LogosOSS/Logos/issues/389',
+      });
+    });
+
+    it('falls back to the number alone, and links only where the runner found one', () => {
+      expect(component.triggerOf(makeSession({ trigger_kind: 'review', trigger_ref: 'pr-772-review-9' }))).toEqual({
+        label: 'Review #772',
+        url: null,
+      });
+      // A thread is numbered after the conversation it sits in.
+      expect(
+        component.triggerOf(
+          makeSession({
+            trigger_kind: 'comment',
+            trigger_ref: 'thread-12-issue-45',
+            trigger_url: 'https://github.com/LogosOSS/Logos/issues/12',
+          }),
+        )?.label,
+      ).toBe('Comment #12');
+    });
+
+    it('stays out of sessions nobody triggered and of repository analyses', () => {
+      expect(component.triggerOf(makeSession())).toBeNull();
+      expect(
+        component.triggerOf(makeSession({ trigger_kind: 'analysis', trigger_ref: 'workflow-analysis:1:scope' })),
+      ).toBeNull();
+      // A reference that names no issue or pull request links nowhere.
+      expect(component.triggerOf(makeSession({ trigger_kind: 'issue', trigger_ref: 'issue' }))).toBeNull();
+    });
+  });
+
   describe('the repository of a new session', () => {
     const linked: AgentRepository = {
       id: 5,
