@@ -2133,7 +2133,7 @@ async def sessions_awaiting_checks() -> list[dict[str, Any]]:
         rows = (
             await db.execute(
                 text("""
-                    SELECT id, workspace_id, task, model, branch_name, checks_sha,
+                    SELECT id, workspace_id, task, model, branch_name, checks_sha, pr_url,
                            trigger_kind, trigger_ref, reply_target, reaction_target,
                            priority, priority_reason, open_pull_request, finished_at,
                            repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch, no_push
