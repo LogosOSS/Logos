@@ -133,7 +133,9 @@ async def configure_nightly(data: NightlyUpdateRequest, request: Request):
     try:
         if "workload_id" in data.model_fields_set:
             if recent_requests.username():
-                raise ValueError("This deployment freezes the configured user's latest 50 FULL requests each night")
+                raise ValueError(
+                    "This deployment samples the configured user's FULL requests before the first nightly benchmark"
+                )
             if data.workload_id:
                 workloads.load(data.workload_id, target["model_id"])
             result = store.set_enabled(

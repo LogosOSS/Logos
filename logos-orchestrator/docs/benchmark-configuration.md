@@ -64,7 +64,7 @@ Implementation entry points:
 ## Manual runs and nightly runs
 
 This guide describes the manual runner and its batches. The
-[nightly rotation](../../docs/admin/nightly-benchmarks.md) is a separate opt-in schedule on the
+[automatic benchmark rotation](../../docs/admin/automatic-benchmarks.md) is a separate opt-in schedule on the
 same Performance tab.
 
 | Behavior | Manual runner | Nightly rotation |
@@ -232,4 +232,4 @@ after a normal stop on an administrator's request.
 a nightly recovery journal. Without `force` the worker must show the journal's
 lane with its original `vllm_config`; otherwise it returns 409. It returns 404
 when no recovery is pending and 409 while a recovery or one of its jobs runs.
-See the [operator guide](../../docs/admin/nightly-benchmarks.md#calibration-priority-and-shared-execution).
+See the [operator guide](../../docs/admin/automatic-benchmarks.md#calibration-priority-and-shared-execution).

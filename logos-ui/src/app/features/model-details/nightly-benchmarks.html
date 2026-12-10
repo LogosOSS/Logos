@@ -58,7 +58,7 @@
       <div class="nightly__workload">
         @if (automaticSource) {
           <strong>Request workload</strong>
-          <p class="nightly__summary">Each scheduled session uses the latest {{ status.workload_policy?.request_count }} successful FULL requests from {{ status.workload_policy?.username }}.</p>
+          <p class="nightly__summary">Nightly benchmarks share {{ status.workload_policy?.request_count }} successful FULL requests from {{ status.workload_policy?.username }}. New samples are drawn at random from the latest 2,000 just before the first benchmark.</p>
           @if (status.workload_policy?.error; as failure) { <p role="alert">{{ failure }}</p> }
         } @else {
           <strong>Request workload</strong>
