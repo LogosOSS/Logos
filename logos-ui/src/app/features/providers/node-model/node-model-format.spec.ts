@@ -11,6 +11,8 @@ import {
   formatSeconds,
   formatTokens,
   hasBareFlag,
+  pinnedCommit,
+  withRemoteCodeApproval,
   kvToGb,
   mbToGb,
   storedSettings,
@@ -124,5 +126,34 @@ describe('the batch flags of an entry', () => {
     expect(hasBareFlag('--foo\n  --trust-remote-code ', '--trust-remote-code')).toBe(true);
     expect(hasBareFlag('--trust-remote-code=true', '--trust-remote-code')).toBe(false);
     expect(hasBareFlag('', '--trust-remote-code')).toBe(false);
+  });
+});
+
+describe('approval of custom code', () => {
+  const commit = 'b'.repeat(40);
+
+  it('pins the commit as revision and code revision next to the flag, replacing other revisions', () => {
+    expect(withRemoteCodeApproval('--foo\n--revision=main', true, commit).split('\n')).toEqual([
+      '--foo',
+      `--revision=${commit}`,
+      `--code-revision=${commit}`,
+      '--trust-remote-code',
+    ]);
+  });
+
+  it('removes only the flag and keeps the pin', () => {
+    const allowed = withRemoteCodeApproval('', true, commit);
+    expect(withRemoteCodeApproval(allowed, false, commit).split('\n')).toEqual([
+      `--revision=${commit}`,
+      `--code-revision=${commit}`,
+    ]);
+  });
+
+  it('reads a pinned full hash and nothing else', () => {
+    expect(pinnedCommit(`--revision=${commit}`)).toBe(commit);
+    expect(pinnedCommit(`--revision\n${commit}`)).toBe(commit);
+    expect(pinnedCommit('--revision=main')).toBe('');
+    expect(pinnedCommit('--revision=' + commit.slice(0, 12))).toBe('');
+    expect(pinnedCommit('')).toBe('');
   });
 });

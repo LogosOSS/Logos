@@ -191,14 +191,44 @@
       <div class="banner banner--approval" role="status">
         <div>
           <b>Custom model code needs your approval</b>
-          <p class="approval-text">This model requires <code>--trust-remote-code</code></p>
+          <p class="approval-text">
+            This model requires <code>--trust-remote-code</code>: vLLM would run Python code from its repository.
+            Allowing it pins the model to the commit you reviewed, so later changes of the repository need a new approval.
+          </p>
+          @if (reviewedCommit(); as commit) {
+            <p class="approval-text">
+              Reviewed commit
+              <a [href]="reviewedCommitUrl()" target="_blank" rel="noopener noreferrer"><code>{{ commit }}</code></a>
+            </p>
+          } @else if (commitLookupFailed()) {
+            <p class="approval-text">
+              The Hub did not answer for this repository. Open its
+              <a [href]="commitsUrl()" target="_blank" rel="noopener noreferrer">commits</a>, review the code and paste the full
+              40-character commit hash.
+            </p>
+          } @else {
+            <p class="approval-text">Looking up the newest commit …</p>
+          }
+          @if (!remoteCodeAllowed() && commitLookupFailed()) {
+            <input
+              class="approval-commit"
+              type="text"
+              aria-label="Commit hash to approve"
+              placeholder="Full commit hash"
+              autocomplete="off"
+              spellcheck="false"
+              [value]="commitInput()"
+              [disabled]="!canEditSettings() || saving()"
+              (input)="commitInput.set($any($event.target).value)"
+            />
+          }
           <div class="approval-row">
             <label class="approval">
               <input
                 type="checkbox"
                 role="switch"
                 [checked]="remoteCodeAllowed()"
-                [disabled]="!canEditSettings() || saving()"
+                [disabled]="!canEditSettings() || saving() || !canAllowRemoteCode()"
                 (change)="setRemoteCode($any($event.target).checked)"
               />
               <span class="approval-label">Allow custom code for this model</span>

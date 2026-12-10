@@ -331,6 +331,28 @@ def test_the_orchestrators_own_rejection_lists_its_problems_too(env):
     assert body["errors"][0]["model"] == "org/a" and "tensor_parallel_size" in body["errors"][0]["message"]
 
 
+def test_custom_code_without_a_full_commit_hash_is_refused_and_not_stored(env):
+    db, _ = env()
+    for args in (["--trust-remote-code"], ["--trust-remote-code", "--revision=main"]):
+        status, body = _body(_replace([_entry("org/a", overrides={"extra_args": args})]))
+        assert status == 400
+        assert body["errors"][0]["model"] == "org/a" and body["errors"][0]["key"] == "extra_args"
+    assert db.replaced == []
+
+
+def test_custom_code_pinned_to_a_full_commit_hash_is_stored(env, monkeypatch):
+    db, _ = env()
+
+    async def _nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
+    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _nothing)
+    args = ["--trust-remote-code", "--revision", "a" * 40]
+    assert _replace([_entry("org/a", overrides={"extra_args": args})]) == {"provider_id": 7, "config_revision": 4}
+    assert len(db.replaced) == 1
+
+
 def test_an_offline_worker_cannot_validate_so_nothing_is_stored(env):
     db, _ = env(registry=_FakeRegistry(connected=False))
     status, body = _body(_replace())

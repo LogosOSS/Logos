@@ -868,6 +868,18 @@
   color: rgb(var(--color-typography-700));
 }
 
+.approval-commit {
+  width: min(100%, 46ch);
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-900));
+  background: rgb(var(--color-background-0));
+  border: 1px solid rgb(var(--color-outline-300));
+  border-radius: 6px;
+}
+
 .approval-row {
   display: flex;
   flex-wrap: wrap;

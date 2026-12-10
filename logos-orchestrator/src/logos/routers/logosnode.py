@@ -1126,37 +1126,50 @@ async def _replace_stored(provider_id: int, write: Any, current_revision: Any) -
     return await asyncio.to_thread(_run)
 
 
-def _carry_remote_code(provider_id: int, rows: list[dict[str, Any]], previous: list[dict[str, Any]]) -> list[str]:
-    """Make the saved rows agree with the approval the other workers hold; returns the models whose flag was withdrawn.
+def _carry_remote_code(
+    provider_id: int, rows: list[dict[str, Any]], previous: list[dict[str, Any]]
+) -> dict[str, str | None]:
+    """Make the saved rows agree with the approval the other workers hold; returns the approvals that were withdrawn.
 
-    A model whose flag the admin just removed is withdrawn everywhere. A model without the flag that another worker
-    runs with it takes the flag over: the approval belongs to the model.
+    The result maps a model to the commit whose approval the admin removed or replaced. A model without the flag
+    that another worker runs with it takes the approved commit over: the approval belongs to the model.
     """
-    before = {entry["model_name"]: remote_code.entry_allows_remote_code(entry) for entry in previous}
-    withdrawn = [
-        row["model_name"]
-        for row in rows
-        if before.get(row["model_name"]) and not remote_code.entry_allows_remote_code(row)
-    ]
+    before = {entry["model_name"]: entry for entry in previous if remote_code.entry_allows_remote_code(entry)}
+    withdrawn: dict[str, str | None] = {}
+    for row in rows:
+        old = before.get(row["model_name"])
+        if old is not None and (
+            not remote_code.entry_allows_remote_code(row)
+            or remote_code.pinned_commit(row) != remote_code.pinned_commit(old)
+        ):
+            withdrawn[row["model_name"]] = remote_code.pinned_commit(old)
     wanting = [
         row for row in rows if row["model_name"] not in withdrawn and not remote_code.entry_allows_remote_code(row)
     ]
     if wanting:
         with DBManager() as db:
             elsewhere = db.other_node_entries([row["model_name"] for row in wanting], provider_id)
-        approved = {entry["model_name"] for entry in elsewhere if remote_code.entry_allows_remote_code(entry)}
+        approved = {
+            entry["model_name"]: commit
+            for entry in elsewhere
+            if remote_code.entry_allows_remote_code(entry) and (commit := remote_code.pinned_commit(entry))
+        }
         for index, row in enumerate(rows):
-            if row["model_name"] in approved and not remote_code.entry_allows_remote_code(row):
-                rows[index] = remote_code.with_remote_code(row, True) or row
+            if row["model_name"] in approved:
+                rows[index] = remote_code.with_remote_code(row, True, approved[row["model_name"]]) or row
     return withdrawn
 
 
 async def _spread_remote_code(
-    provider_id: int, rows: list[dict[str, Any]], withdrawn: list[str], updated_by: int | None
+    provider_id: int, rows: list[dict[str, Any]], withdrawn: dict[str, str | None], updated_by: int | None
 ) -> None:
     """Give the other workers the approval of each model the admin allowed or withdrew on this one."""
-    allowed = {row["model_name"] for row in rows if remote_code.entry_allows_remote_code(row)}
-    models = sorted(allowed | set(withdrawn))
+    allowed = {
+        row["model_name"]: commit
+        for row in rows
+        if remote_code.entry_allows_remote_code(row) and (commit := remote_code.pinned_commit(row))
+    }
+    models = sorted(set(allowed) | set(withdrawn))
     if not models:
         return
 
@@ -1164,16 +1177,21 @@ async def _spread_remote_code(
         with DBManager() as db:
             updates: list[dict[str, Any]] = []
             for entry in db.other_node_entries(models, provider_id):
-                changed = remote_code.with_remote_code(entry, entry["model_name"] in allowed)
-                if changed is not None:
-                    updates.append(changed)
+                model = entry["model_name"]
+                current = entry
+                if model in withdrawn:
+                    current = remote_code.with_remote_code(current, False, withdrawn[model]) or current
+                if model in allowed:
+                    current = remote_code.with_remote_code(current, True, allowed[model]) or current
+                if current is not entry:
+                    updates.append(current)
             touched = db.update_node_entries(updates, _stored_author(db, updated_by))
             db.session.commit()
         return {pid: [u for u in updates if u["provider_id"] == pid] for pid in touched}
 
     for other, entries in (await asyncio.to_thread(_rewrite)).items():
         await _push_node_config(other)
-        await _approve_remote_code(other, [entry for entry in entries if entry["model_name"] in allowed])
+        await _approve_remote_code(other, entries)
 
 
 async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> None:
@@ -1208,7 +1226,11 @@ async def save_node_config(
             400, "; ".join(errors), error_items(errors, [entry.model_name.strip() or "<blank>" for entry in entries])
         )
     rows = [{**entry.model_dump(), "model_name": entry.model_name.strip()} for entry in entries]
-    withdrawn: list[str] = []
+    pin_problems = [(row["model_name"], error) for row in rows for error in remote_code.pin_errors(row)]
+    if pin_problems:
+        messages = [f"{model}: extra_args: {error}" for model, error in pin_problems]
+        return admin_error_response(400, "; ".join(messages), error_items(messages, [m for m, _ in pin_problems]))
+    withdrawn: dict[str, str | None] = {}
     if rows:
         stored = await asyncio.to_thread(_load_node_config, provider_id)
         if stored is None:

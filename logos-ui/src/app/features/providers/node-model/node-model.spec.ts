@@ -1522,6 +1522,12 @@ describe('NodeModel', () => {
   });
 
   describe('approving custom model code', () => {
+    const COMMIT = 'a'.repeat(40);
+    const hub = (answer: unknown) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: answer !== null, json: async () => answer }));
+    beforeEach(() => hub({ sha: COMMIT }));
+    afterEach(() => vi.unstubAllGlobals());
+
     const waiting = () =>
       insights([
         insight({
@@ -1556,21 +1562,51 @@ describe('NodeModel', () => {
       expect(approval(await create())).toBeNull();
     });
 
-    it('puts the flag on a line of its own in the arguments of this model only, and takes it out again', async () => {
+    it('shows the commit it found on the Hub and links to the code at that commit', async () => {
       service['getNodeInsights'].mockResolvedValue(waiting());
       const root = await create();
+      await settle();
+
+      expect(globalThis.fetch).toHaveBeenCalledWith('https://huggingface.co/api/models/org/a', expect.anything());
+      const link = root.querySelector<HTMLAnchorElement>('.banner--approval a');
+      expect(link!.href).toBe(`https://huggingface.co/org/a/tree/${COMMIT}`);
+      expect(root.textContent).toContain(COMMIT);
+    });
+
+    it('pins the reviewed commit next to the flag in the arguments of this model only, and takes the flag out again', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
       const page = fixture.componentInstance;
 
       approval(root)!.click();
       fixture.detectChanges();
 
       expect(page.editing()).toBe(true);
-      expect(page.adv()!.values['extra_args'].split('\n')).toContain('--trust-remote-code');
+      const lines = page.adv()!.values['extra_args'].split('\n');
+      expect(lines).toEqual(expect.arrayContaining(['--trust-remote-code', `--revision=${COMMIT}`, `--code-revision=${COMMIT}`]));
       expect(page.remoteCodeAllowed()).toBe(true);
 
       page.setRemoteCode(false);
       expect(page.adv()!.values['extra_args'].split('\n')).not.toContain('--trust-remote-code');
       expect(page.remoteCodeAllowed()).toBe(false);
+    });
+
+    it('cannot be switched on before there is a full commit hash', async () => {
+      hub(null);
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      expect(approval(root)!.disabled).toBe(true);
+      page.setRemoteCode(true);
+      expect(page.remoteCodeAllowed()).toBe(false);
+
+      page.commitInput.set('abc123');
+      expect(page.canAllowRemoteCode()).toBe(false);
+      page.commitInput.set(COMMIT.toUpperCase());
+      expect(page.canAllowRemoteCode()).toBe(true);
     });
 
     it('is switched off while the worker is offline', async () => {

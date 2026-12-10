@@ -51,7 +51,9 @@ import {
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
+  COMMIT_HASH,
   hasBareFlag,
+  pinnedCommit,
   describePlacement,
   describeRecommendation,
   entrySettings,
@@ -63,7 +65,7 @@ import {
   placementFigures,
   storedSettings,
   TRUST_REMOTE_CODE_FLAG,
-  withBareFlag,
+  withRemoteCodeApproval,
   withFlag,
 } from './node-model-format';
 
@@ -368,6 +370,35 @@ export class NodeModel implements OnInit {
     const stored = storedSettings(this.entry())['extra_args'];
     return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
   });
+  /** The commit the model's arguments pin: the draft while editing, the stored ones otherwise; '' for none. */
+  private readonly pinnedRemoteCommit = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return pinnedCommit(draft.values['extra_args'] ?? '');
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
+  });
+  /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
+  readonly latestCommit = signal('');
+  readonly commitLookupFailed = signal(false);
+  readonly commitInput = signal('');
+  /** The commit the approval is about: the one pinned once allowed, else the one the admin reviews. */
+  readonly reviewedCommit = computed(() => {
+    const pinned = this.pinnedRemoteCommit();
+    if (this.remoteCodeAllowed() && pinned) {
+      return pinned;
+    }
+    const typed = this.commitInput().trim().toLowerCase();
+    return COMMIT_HASH.test(typed) ? typed : this.latestCommit();
+  });
+  readonly reviewedCommitUrl = computed(() => {
+    const commit = this.reviewedCommit();
+    return commit ? `https://huggingface.co/${this.modelName()}/tree/${commit}` : '';
+  });
+  readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
+  /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
+  readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -467,6 +498,15 @@ export class NodeModel implements OnInit {
           this.noteCalibrationEnd();
         }
       });
+    });
+    effect((onCleanup) => {
+      const model = this.modelName();
+      if (!this.remoteCodeRequired() || !model) {
+        return;
+      }
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      untracked(() => void this.lookUpCommit(model, request.signal));
     });
     effect((onCleanup) => {
       if (!this.calibrating()) {
@@ -788,10 +828,34 @@ export class NodeModel implements OnInit {
 
   /** The switch of the approval: it edits the arguments of this model only; saving the settings applies it. */
   setRemoteCode(allowed: boolean): void {
+    const commit = this.reviewedCommit();
+    if (allowed && !COMMIT_HASH.test(commit)) {
+      return;
+    }
     if (!this.editing()) {
       this.startEdit();
     }
-    this.setAdv('extra_args', withBareFlag(this.adv()?.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG, allowed));
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', allowed, commit));
+  }
+
+  /** Ask the Hub for the newest commit of the repository, so the admin reviews a concrete state of the code. */
+  private async lookUpCommit(model: string, signal: AbortSignal): Promise<void> {
+    this.latestCommit.set('');
+    this.commitLookupFailed.set(false);
+    try {
+      // A plain request: the Logos session must not reach another site.
+      const response = await fetch(`https://huggingface.co/api/models/${model}`, { signal });
+      const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
+      if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
+        this.latestCommit.set(sha);
+      } else {
+        this.commitLookupFailed.set(true);
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.commitLookupFailed.set(true);
+      }
+    }
   }
 
   setAdv(key: string, value: string): void {
