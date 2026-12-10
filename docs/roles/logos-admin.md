@@ -927,6 +927,30 @@ shows the reason and the end of the container log of the new container.
 If the core fails, the workers do not start. They have the status **Not
 started**. Fix the cause and deploy again.
 
+### Read the notification of a deployment
+
+When a deployment ends, Logos sends one notification to the Logos admins. It
+sends one notification for each deployment, not one for each node. A deployer
+that reports late does not send a second notification.
+
+![Notifications of deployments that succeeded, failed and were rolled back](../static/img/roles/logos-admin-deployment-notification.png)
+
+Each notification has these parts:
+
+* **Title.** The title shows the number of the deployment and the result:
+  **succeeded**, **failed**, **rolled back** or **abandoned**.
+* **Message.** After a success, the message names the version that runs now and
+  the number of deployers that updated, for example *Now runs 1.0.0 · 2/2
+  deployers updated*. A build of `main` shows as *a new version*. After a
+  failure, a rollback or an abandon, the message starts with the number of
+  deployers that updated, for example *0/2 deployers updated*. The first line of
+  the reason follows.
+* **View details.** Click the link to open the page of the deployment. The link
+  also works when the page of another deployment is open.
+
+Click a notification to mark it as read. Click the arrow at its right edge to
+read the full message. The inbox keeps every notification.
+
 ### Add a core or agent worker deployer
 
 1. In the part **Deployers**, click **Add a deployer**.

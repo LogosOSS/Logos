@@ -14,6 +14,8 @@
  *
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
  * seed/deployments-running.sql for that one shot and removes the deployment again.
+ * The shot of the deployment notifications also needs seed/deployment-notices.sql after seed/deployments.sql. Name
+ * it to run it: roles/logos-admin-deployment-notification.png.
  *
  * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
  * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
@@ -918,6 +920,17 @@ const SHOTS = [
       await inbox.getByText("No charge could be calculated", { exact: true }).first().waitFor();
     },
   },
+  {
+    file: "roles/logos-admin-deployment-notification.png",
+    user: ADMIN, needs: "seed/deployment-notices.sql after seed/deployments.sql",
+    go: async (p) => {
+      await deploymentsPage(p);
+      await p.getByRole("button", { name: /^Notifications,/ }).click();
+      const inbox = p.getByRole("dialog", { name: "Notifications" });
+      await inbox.getByText("Deployment #142 succeeded", { exact: true }).first().waitFor();
+      await inbox.getByText("Deployment #141 failed", { exact: true }).first().waitFor();
+    },
+  },
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
   { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
@@ -1497,7 +1510,8 @@ const SHOTS = [
     if (!session || session.key !== key) {
       if (session) await session.ctx.close();
       session = { key, ...(await login(browser, shot.user, shot.dark)) };
-      if (shot.user && !shot.file.endsWith("benchmark-notification.png") && !shot.file.endsWith("cloud-billing-notifications.png")) await markNotificationsRead(session.page);
+      const keepsUnread = ["benchmark-notification.png", "cloud-billing-notifications.png", "deployment-notification.png"];
+      if (shot.user && !keepsUnread.some((name) => shot.file.endsWith(name))) await markNotificationsRead(session.page);
     }
     const { page } = session;
     try {
