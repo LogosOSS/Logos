@@ -460,7 +460,7 @@ Rounds for the same model can share the measured baseline within the window.
 The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
+The inbox shows a preview of up to three lines. Select the notification to mark it as read. Select the arrow at its right edge to read the full message.
 Select **View benchmark** with its number to open the benchmark dialog.
 The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
@@ -965,7 +965,7 @@ A measured charge of zero stays zero and does not trigger a notification.
 Open a card to see the affected model, provider, reason and UTC time window.
 Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
 
-Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+Selecting a card, opening its full message with the arrow, or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
 
 ![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 

@@ -56,9 +56,8 @@
             @let preview = previewFor(item);
             <li class="item" [class.item--unread]="!item.read" [class.item--billing]="isCloudBillingNotice(item.type)"
               [class.item--deployment]="isDeploymentNotice(item.type)">
-              <button #card type="button" class="item__read" (click)="showDetails(item, card)"
-                aria-haspopup="dialog"
-                [attr.aria-label]="'Open notification: ' + preview.title + (item.read ? '' : ' (unread)')"
+              <button #card type="button" class="item__read" (click)="markRead(item)"
+                [attr.aria-label]="'Notification: ' + preview.title + (item.read ? '' : ' (unread, select to mark as read)')"
                 [attr.aria-describedby]="preview.summary ? 'notification-summary-' + item.id : null">
                 <span [class]="'item__icon item__icon--' + meta(item.type).tone" aria-hidden="true">
                   <i [class]="'pi ' + meta(item.type).icon"></i>
@@ -66,11 +65,15 @@
                 <span class="item__heading">
                   <strong class="item__title">{{ preview.title }}</strong>
                   <time class="item__meta" [attr.datetime]="item.created_at">{{ age(item.created_at) }}</time>
-                  <i class="pi pi-chevron-right item__chevron" aria-hidden="true"></i>
+                  <span class="item__chevron-space" aria-hidden="true"></span>
                 </span>
                 @if (preview.summary) {
                   <span class="item__body" [id]="'notification-summary-' + item.id">{{ preview.summary }}</span>
                 }
+              </button>
+              <button #more type="button" class="item__more" (click)="showDetails(item, more)"
+                aria-haspopup="dialog" [attr.aria-label]="'Show the full message: ' + preview.title">
+                <i class="pi pi-chevron-right item__chevron" aria-hidden="true"></i>
               </button>
               <ng-container *ngTemplateOutlet="destinationLink; context: { $implicit: item }" />
             </li>
