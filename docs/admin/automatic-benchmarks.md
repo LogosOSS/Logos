@@ -216,7 +216,7 @@ Use the username from the Prod user record. Do not use a display name or a user 
 Set this variable in the `.env` file of the Prod core host.
 The setting applies to all enabled benchmark schedules in that deployment.
 The orchestrator reads its own configured database. It does not connect Dev to Prod.
-Deploy migration 140, the orchestrator and the user interface together.
+Deploy migration 141, the orchestrator and the user interface together.
 
 Immediately before the first automatic benchmark of the day measures its baseline, Logos takes the latest 2,000 successful FULL requests with stored inputs and randomly selects 100 distinct requests. If 100 to 1,999 requests qualify, Logos samples from all of them.
 The cutoff is the time of selection. Later edits to the maintenance window keep the same sample and cutoff for the day.

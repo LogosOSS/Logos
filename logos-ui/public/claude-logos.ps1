@@ -54,7 +54,7 @@ $ErrorActionPreference = 'Stop'
 # Bump on every change installed copies should pick up. Keep in step with the same
 # constant in claude-logos.sh - the two wrappers are one tool with two front ends.
 # A monotonic integer, not a version string: the comparison cannot misread anything.
-$ClaudeLogosVersion = 8          # 2026-11-14
+$ClaudeLogosVersion = 9          # 2026-12-09
 
 $ConfigDir = if ($env:LOGOS_CONFIG_DIR) { $env:LOGOS_CONFIG_DIR }
              else { Join-Path $env:USERPROFILE '.config\claude-logos' }
@@ -433,8 +433,9 @@ try {
 # -- The model an unpinned session starts on --------------------------------------
 # The id Logos advertises to Claude Code (the Anthropic listing, where every id
 # carries the "claude-" prefix Claude Code needs to show it). LOGOS_DEFAULT_MODEL
-# wins when Logos lists it, by either spelling (the exact one first); otherwise the
-# first model a coding session can talk to - embedding, reranking, speech and image
+# wins when Logos lists it, by either spelling (the exact one first); next the model
+# a Logos admin marked as the recommended default ("logos_default": true); otherwise
+# the first model a coding session can talk to - embedding, reranking, speech and image
 # models are skipped, and so is a model whose advertised window cannot hold the
 # opening prompt plus the reply reservation, as long as a wider one is listed.
 #
@@ -454,6 +455,16 @@ if (-not $HasPinnedModel) {
             foreach ($candidate in @($LogosDefaultModel, "claude-$LogosDefaultModel")) {
                 if ($anthropicIds -ccontains $candidate) { $SessionDefaultModel = $candidate; break }
             }
+        }
+        if (-not $SessionDefaultModel) {
+            # The model a Logos admin marked as the recommended default, if this
+            # key can use it and its advertised window holds the opening prompt.
+            $neededForDefault = 13000 + $MaxOutputTokens + 3000 + 1024
+            $recommended = $anthropicListing.data | Where-Object {
+                $_.id -and $_.logos_default -eq $true -and
+                    ((Get-Window $_.max_input_tokens) -eq 0 -or (Get-Window $_.max_input_tokens) -ge $neededForDefault)
+            } | Select-Object -First 1
+            if ($recommended) { $SessionDefaultModel = "$($recommended.id)" }
         }
         if (-not $SessionDefaultModel) {
             # Embeddings, rerankers, speech and image generation cannot answer a
@@ -668,6 +679,11 @@ $env:DISABLE_ERROR_REPORTING = '1'
 $env:DISABLE_AUTOUPDATER = '1'
 $env:DISABLE_FEEDBACK_COMMAND = '1'
 $env:ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
+# Auto mode would ask the API to review each action inside the model request, and
+# a Logos model never returns that verdict, so every reviewed action is refused.
+# 0 makes Claude Code send its own classifier request to a Logos model instead.
+# See claude-logos.sh.
+$env:CLAUDE_CODE_AUTO_MODE_SERVER = '0'
 
 # Everything the startup line prints, plus which key and effort are in play. It
 # deliberately makes no inference request: reading the model list already proves
