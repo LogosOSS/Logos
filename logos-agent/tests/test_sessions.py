@@ -5662,6 +5662,22 @@ class TestFollowingTheChecks:
         assert taken and "Logos Lint" in taken[0]
         assert (12, {"checks_watch": "done"}) in updates
 
+    @pytest.mark.parametrize("state,head", [("closed", "d" * 40), ("open", "e" * 40)])
+    async def test_closed_or_superseded_pr_ends_its_failed_check_watch(self, monkeypatch, state, head):
+        from unittest.mock import AsyncMock
+
+        from app import sessions
+
+        taken, updates = self.install(monkeypatch, checks=("failed", "test failure"))
+        monkeypatch.setattr(
+            sessions.github, "pull_request", AsyncMock(return_value={"state": state, "head": {"sha": head}})
+        )
+        await sessions.manager._take_up_a_red_build(
+            {**self.ROW, "pr_url": "https://github.com/x/y/pull/42"}, "logos/agent/issue-797", "d" * 40
+        )
+        assert taken == []
+        assert (12, {"checks_watch": "done"}) in updates
+
     async def test_checks_that_have_not_concluded_are_not_a_failure(self, monkeypatch):
         from app import sessions
 
@@ -6132,6 +6148,12 @@ class TestAFailureThatSaysWhy:
                 {"id": 7}, {"base_branch": "main", "volume_name": "vol"}, "logos/agent/x", "/artifacts/7"
             )
 
+    async def test_diagnostics_keep_line_breaks_and_strip_color_before_truncation(self, monkeypatch):
+        from app import sessions
+
+        self.install(monkeypatch, code=1, lines=["\x1b[31m" * 50 + "compiler error\x1b[0m", "^[[2mfailed^[[22m"])
+        assert await sessions.manager._what_it_printed("cid-1") == "compiler error\nfailed"
+
     async def test_a_helper_that_worked_leaves_nothing_behind(self, monkeypatch):
         from app import sessions
 
@@ -6541,7 +6563,7 @@ class TestRequestedReviewDelivery:
         assert recorded["reviews"] == []
         assert recorded["attempts"] == [(31, True)]
 
-    async def test_without_inline_comments_it_is_an_ordinary_answer(self, monkeypatch, tmp_path):
+    async def test_summary_only_review_is_submitted_against_the_reviewed_commit(self, monkeypatch, tmp_path):
         from app import sessions
 
         recorded = self.install(monkeypatch, tmp_path)
@@ -6549,10 +6571,11 @@ class TestRequestedReviewDelivery:
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == []
-        assert recorded["summaries"] == [
-            (772, "Looks right; I checked the migration and the tests.\n\n" + sessions._answer_marker(31))
+        assert recorded["reviews"] == [
+            (772, "Looks right; I checked the migration and the tests.\n\n" + sessions._answer_marker(31), [])
         ]
+        assert recorded["commits"] == [self.SHA]
+        assert recorded["summaries"] == []
 
     async def test_an_entry_without_a_line_is_still_said(self, monkeypatch, tmp_path):
         from app import sessions
@@ -6582,8 +6605,8 @@ class TestRequestedReviewDelivery:
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == []
-        assert "a.py:3 this is wrong" in recorded["summaries"][0][1]
+        assert "a.py:3 this is wrong" in recorded["reviews"][0][1]
+        assert recorded["reviews"][0][2] == []
 
 
 @pytest.mark.asyncio

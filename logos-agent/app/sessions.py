@@ -2337,13 +2337,14 @@ class SessionManager:
         kept: list[str] = []
         try:
             async for line in docker_engine.stream_logs(container_id, follow=False):
-                text = line.strip()
+                # Some tools spell ESC as the printable pair "^[".
+                text = re.sub(r"(?:\x1b|\^\[)\[[0-?]*[ -/]*[@-~]", "", line).strip()
                 if text:
                     kept.append(text[:200])
                     del kept[:-lines]
         except Exception as exc:
             return f"(its output could not be read: {exc})"
-        return " / ".join(kept)
+        return "\n".join(kept)
 
     @staticmethod
     async def _push_environment(session: dict[str, Any]) -> dict[str, str]:
@@ -2850,6 +2851,20 @@ class SessionManager:
             artifact_host_path=artifact_host_path,
         )
         published = self._read_result(session_id)
+        if code == 0 and isinstance(closed_pr := published.get("closed_pr_number"), int):
+            # The trusted finalizer observed a closed PR, possibly after the
+            # retry was already running. A cancellation owes no reply or retry.
+            reason = f"Stopped publication because pull request #{closed_pr} was closed."
+            moved = await db.transition_session(
+                session_id,
+                SessionStatus.CANCELLED,
+                expected_status=SessionStatus.FINALIZING,
+                finished_at=datetime.now(timezone.utc),
+                error=reason,
+            )
+            if moved:
+                await db.add_event(session_id, EventKind.STATUS, {"status": "cancelled", "reason": reason})
+            return True
         pushed_sha = published.get("pushed_sha")
         published_tree = published.get("published_tree")
         pr_base = published.get("pr_base_branch")
@@ -3293,6 +3308,17 @@ class SessionManager:
             logger.info("the checks of session %s passed", session.get("id"))
             await self._checks_settled(int(session["id"]))
             return
+        number = github.pr_number_from_url(session.get("pr_url"))
+        if number is not None:
+            try:
+                with repository_context.scope(session):
+                    pull = await github.pull_request(number)
+            except Exception as exc:
+                logger.info("could not check PR #%s before retrying CI: %s", number, exc)
+                return  # The pending watch will be retried.
+            if pull["state"] == "closed" or pull["head"]["sha"] != pushed_sha:
+                await self._checks_settled(int(session["id"]))
+                return
         logger.info("the checks of session %s did not pass; taking the work up again", session.get("id"))
         taken = await self.take_up_again(
             session,
@@ -3694,23 +3720,24 @@ class SessionManager:
         """Deliver a review the agent was asked for: a summary plus inline comments.
 
         The comments go on the lines they are about, as one review that only
-        comments. When GitHub refuses them (a line outside the diff), the
-        same remarks are posted as one ordinary answer instead, so nothing
-        the review found is lost. Without inline comments it is an ordinary
-        answer from the start.
+        comments. A summary alone is also a review. When GitHub cannot
+        place a line, the same remarks are posted as a conversation comment.
         """
         read = self._read_review_comments(session_id)
         if read is None:
             await db.record_reply_attempt(session_id, delivered=False)
             return
         comments, unplaced = read
-        if not comments or not target.startswith("issue:"):
+        if not target.startswith("issue:"):
             await self._post_single_reply(
                 session_id, session, target, extra=self._render_review_comments(comments) + unplaced
             )
             return
         body = await self._read_answer(session_id)
         if body is None:
+            return
+        if not (body or comments or unplaced):
+            await self._no_answer(session_id, session)
             return
         number = int(target.partition(":")[2])
         commit_id = self._reviewed_sha(session_id)
