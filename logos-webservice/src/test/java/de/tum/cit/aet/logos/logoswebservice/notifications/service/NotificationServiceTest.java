@@ -205,6 +205,60 @@ class NotificationServiceTest {
     }
 
     @Test
+    void resolvingTheModelLicenseReviewReadsItForEveryAdmin() {
+        long id = service.publish(new PublishNotificationRequestDTO(
+            "model_license_review", "License review requested",
+            "Review and accept the license of acme/model.", Map.of("model", "acme/model"),
+            "webservice", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        // The seeded unread items for 1003 (logos_admin) plus the new one.
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        // The Logos admin's acceptance is on record: the review is done, so the
+        // other admins no longer need to act on it.
+        service.resolveModelLicenseReviews("acme/model");
+
+        // A role target is read for every admin without a per-user read row, so
+        // it also reads resolved for admins who were offline and for later ones.
+        assertThat(jdbc.queryForObject(
+            "SELECT COUNT(*) FROM notification_reads WHERE notification_id = ?", Integer.class, id)).isZero();
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
+        assertThat(service.listMine(1003, "logos_admin", TEAM, true, PageRequest.of(0, 50)).getContent())
+            .extracting(NotificationResponseDTO::id).doesNotContain(id);
+        // It stays in the inbox history, reported read.
+        assertThat(service.listMine(1003, "logos_admin", TEAM, false, PageRequest.of(0, 50)).getContent())
+            .filteredOn(item -> item.id() == id).singleElement().matches(item -> item.read());
+        // Resolving again is a no-op; a different model does not close it.
+        service.resolveModelLicenseReviews("acme/model");
+        service.resolveModelLicenseReviews("other/model");
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
+    }
+
+    @Test
+    void resolvingTheTeamLicenseReviewReadsItForTheTeamOnly() {
+        long forTeam2001 = service.publish(new PublishNotificationRequestDTO(
+            "team_model_license_review", "License review requested",
+            "Review and accept the license of acme/model for your team.",
+            Map.of("model", "acme/model", "team_id", 2001),
+            "webservice", null, List.of(NotificationTargetDTO.user(1002))));
+        long forTeam2002 = service.publish(new PublishNotificationRequestDTO(
+            "team_model_license_review", "License review requested",
+            "Review and accept the license of acme/model for your team.",
+            Map.of("model", "acme/model", "team_id", 2002),
+            "webservice", null, List.of(NotificationTargetDTO.user(1006))));
+        // 1002 (app_admin, team 2001) has one seeded unread item; plus this one.
+        assertThat(service.unreadCount(1002, "app_admin", TEAM)).isEqualTo(2);
+
+        // One team's acceptance closes that team's notice and no other's.
+        service.resolveTeamLicenseReviews("acme/model", 2001);
+
+        assertThat(service.unreadCount(1002, "app_admin", TEAM)).isEqualTo(1);
+        assertThat(service.listMine(1002, "app_admin", TEAM, false, PageRequest.of(0, 50)).getContent())
+            .filteredOn(item -> item.id() == forTeam2001).singleElement().matches(item -> item.read());
+        assertThat(service.listMine(1006, "app_developer", List.of(2002), false, PageRequest.of(0, 50)).getContent())
+            .filteredOn(item -> item.id() == forTeam2002).singleElement().matches(item -> !item.read());
+    }
+
+    @Test
     void markAllRead_skipsResolvedGatedRequests() {
         service.publish(new PublishNotificationRequestDTO(
             "gated_model_requested", "Gated model requested", null, Map.of("model", "acme/gated"),
