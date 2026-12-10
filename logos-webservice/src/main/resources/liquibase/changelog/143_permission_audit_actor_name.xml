@@ -16,7 +16,7 @@
 
          A change that was made before this changelog gets the name that its user has when the changelog runs. That
          is all that is known of it. A change of the system has no user and no name. -->
-    <changeSet id="137-permission-audit-actor-name" author="LogosOSS">
+    <changeSet id="143-permission-audit-actor-name" author="LogosOSS">
         <sql splitStatements="false"><![CDATA[
             ALTER TABLE permission_audit_log ADD COLUMN IF NOT EXISTS actor_name TEXT;
 
