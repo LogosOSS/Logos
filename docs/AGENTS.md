@@ -370,6 +370,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**), application-key requests **via mistral-3.2** | `roles/logos-admin.md` |
+| `logos-admin-statistics-request-error.png` | `tobias.wasner` | **Requests** filtered to **Error**, with **Error details** and **View content** closed | `roles/logos-admin.md#statistics` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
@@ -384,7 +385,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Overview → Workers → Edit schedule** with nightly runs enabled | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#automatic-benchmarks` |
-| `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Workers**, **Currently deployed** and **Timeline** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Workers**, **Currently deployed** and **Timeline** with the three adoption checks | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-timeline-settings.png` | `tobias.wasner` | **Timeline** — open the info icon above a measurement settings change | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#automatic-benchmarks` |
@@ -402,7 +403,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — run details and expanded configuration | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-glossary.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — glossary groups | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#automatic-benchmarks` |
-| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** with warning details open | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** with two example workers at the same reasoning effort | `roles/logos-admin.md#models` |
 | `logos-admin-providers.png` | `tobias.wasner` | `/providers` — two cloud providers with their **Routing order** controls | `roles/logos-admin.md` |
 | `logos-admin-provider-connections.png` | `tobias.wasner` | `/providers` — a cloud provider expanded, connected models with their **Batch** labels | `roles/logos-admin.md` |
@@ -441,7 +442,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-fleet-facts.png` | `tobias.wasner` | `/agents/security/fleet` — **Standing facts** opened with the seeded facts (one matching no host), the form filled for a new fact; `seed/fleet-security.sql` | `roles/logos-admin.md#keep-standing-facts` |
 | `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
-| `logos-admin-agents-messages.png` | `tobias.wasner` | Expanded **Agent messages** with parent and child output, a list and code | `roles/logos-admin.md#agent-sessions` |
+| `logos-admin-agents-messages.png` | `tobias.wasner` | An open session with every **Agent messages** row and the **Diagnostic log** collapsed | `roles/logos-admin.md#agent-sessions` |
 | `logos-admin-agents-new-session.png` | `tobias.wasner` | `/agents` — **New session**, **Repository** `docs-example/sample-app (develop)` selected (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#start-a-session` |
 | `logos-admin-my-workspace.png` | `tobias.wasner` | `/my-workspace` | `roles/logos-admin.md` |
 | `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |

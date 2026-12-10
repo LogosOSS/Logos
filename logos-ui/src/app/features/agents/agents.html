@@ -920,11 +920,12 @@
             }
             <app-session-messages [messages]="snapshot.messages" [active]="isActive(session.status)" />
           }
-          <details class="prompt diagnostics">
-            <summary class="prompt__summary">Diagnostic log</summary>
-            @if (logLines().length) { <pre class="transcript">{{ transcriptText() }}</pre> }
-            @else { <p class="field__hint">No log output yet.</p> }
-          </details>
+          <tumaet-ui-accordion class="prompt">
+            <tumaet-ui-accordion-panel class="collapsible-section" header="Diagnostic log" headingLevel="4">
+              @if (logLines().length) { <pre class="transcript">{{ transcriptText() }}</pre> }
+              @else { <p class="field__hint">No log output yet.</p> }
+            </tumaet-ui-accordion-panel>
+          </tumaet-ui-accordion>
 
           @if (screenshots().length > 0) {
             <h3 class="detail-title">Screenshots</h3>

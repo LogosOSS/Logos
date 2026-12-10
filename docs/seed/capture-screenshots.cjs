@@ -553,6 +553,17 @@ const SHOTS = [
     },
   },
   {
+    file: "roles/logos-admin-statistics-request-error.png",
+    user: ADMIN,
+    full: true,
+    go: async (p) => {
+      await p.goto(BASE + "/statistics?tab=requests");
+      await p.getByRole("combobox", { name: "Filter requests by state" }).selectOption("error");
+      const request = p.locator(".rr-card").filter({ has: p.locator('[aria-controls="routing-docs-role-request-error"]') });
+      await request.getByRole("button", { name: "Error details", expanded: false }).waitFor();
+    },
+  },
+  {
     file: "roles/logos-admin-statistics-requesters.png",
     user: ADMIN,
     go: async (p) => {
@@ -727,6 +738,7 @@ const SHOTS = [
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit model settings").click();
       await p.locator(".savebar").waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       // The save bar sticks to the window; in a full-page shot it belongs at the end.
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
@@ -743,10 +755,10 @@ const SHOTS = [
   {
     file: "roles/logos-admin-node-model-field-help.png",
     user: ADMIN,
+    full: true,
     go: async (p, ids) => {
       await nodeModel(p, ids, "llama-3.1-8b-instruct");
       await button(p, "Edit model settings").click();
-      await button(p, "All engine settings").click();
       await p.getByRole("searchbox", { name: "Filter settings" }).fill("Speculative decoding");
       await p.getByLabel(/Speculative decoding/).waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
@@ -769,6 +781,7 @@ const SHOTS = [
       await nodeModel(p, ids, "mistral-small-3.2-24b");
       await button(p, "Edit model settings").click();
       await p.locator(".grid--single .stack").first().waitFor();
+      await p.getByRole("textbox", { name: /^Extra arguments\b/ }).waitFor();
       await p.addStyleTag({ content: ".savebar { position: static !important; }" });
     },
   },
@@ -980,8 +993,7 @@ const SHOTS = [
       await p.goto(BASE + "/agents");
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
-      await session.locator(".agent-message code").waitFor();
-      await session.locator(".agent-message summary").waitFor();
+      await session.getByRole("button", { name: /Message 4 · Subagent/, expanded: false }).waitFor();
     },
   },
   {
@@ -1037,7 +1049,7 @@ const SHOTS = [
     full: true,
     go: async (p, ids) => {
       await resultsView(p, ids);
-      await p.getByRole("region", { name: "Performance timeline" }).getByText("What does Logos check?", { exact: true }).click();
+      await p.getByRole("region", { name: "Performance timeline" }).getByRole("heading", { name: "What does Logos check?", exact: true }).waitFor();
     },
   },
   {
@@ -1187,8 +1199,9 @@ const SHOTS = [
     user: ADMIN,
     full: true,
     go: async (p, ids) => {
-      await resultsView(p, ids, ["Benchmark history"]);
-      const notes = p.locator(".excluded-runs > summary");
+      await resultsView(p, ids);
+      await p.getByRole("heading", { name: "Benchmark history", exact: true }).waitFor();
+      const notes = p.getByRole("button", { name: /^Warnings and exclusions/ });
       if (await notes.isVisible()) {
         await notes.click();
         const lengths = p.locator(".answer-length-details > summary").first();

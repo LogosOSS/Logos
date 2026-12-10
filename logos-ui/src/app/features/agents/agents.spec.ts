@@ -259,33 +259,59 @@ describe('Agents', () => {
     await component.select(session);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
+    const first = root.querySelector<HTMLButtonElement>('.agent-message button')!;
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    expect(first.textContent.trim()).toBe('Message 1 · Agent');
+    expect(root.querySelector('.agent-message code')).toBeNull();
+    first.click();
+    fixture.detectChanges();
     expect(root.querySelector('.agent-message p')?.textContent).toBe('Summary');
     expect(root.querySelectorAll('.agent-message li').length).toBe(2);
     expect(root.querySelector('.agent-message code')?.textContent).toBe('<img src=x>');
     expect(root.querySelector('.agent-message img')).toBeNull();
-    expect(root.querySelector('details.diagnostics')?.hasAttribute('open')).toBe(false);
+    const logToggle = root.querySelector<HTMLButtonElement>('.prompt .collapsible-section button');
+    expect(logToggle?.textContent?.trim()).toBe('Diagnostic log');
+    expect(logToggle?.getAttribute('aria-expanded')).toBe('false');
     read.mockResolvedValue({ messages: [source, { ...source, id: 'message-b', actor: 'child-12345678', text: '2. Verify' }], omitted: 0 });
     await component.refresh();
     fixture.detectChanges();
     expect(root.querySelectorAll('.agent-message').length).toBe(2);
-    expect(root.querySelectorAll('.agent-message header')[1].textContent).toContain('Subagent');
+    const second = root.querySelectorAll<HTMLButtonElement>('.agent-message button')[1];
+    expect(second.textContent.trim()).toBe('Message 2 · Subagent · 12345678');
+    expect(second.getAttribute('aria-expanded')).toBe('false');
+    second.click();
+    fixture.detectChanges();
     expect(root.querySelector('.agent-message ol')?.getAttribute('start')).toBe('2');
   });
 
   it('keeps long messages compact and expandable without discarding their body', async () => {
     const session = makeSession({ status: 'running' });
     agentService.sessions = [session];
-    vi.spyOn(agentService, 'getMessages').mockResolvedValue({ messages: [{
-      id: 'long', actor: 'main', truncated: false, text: 'Proving the estimate. '.repeat(30) + '\n\nFinal detail.',
-    }], omitted: 0 });
+    const source = {
+      id: 'long', actor: 'child-abcd1234', truncated: false, text: 'Proving the estimate. '.repeat(30) + '\n\nFinal detail.',
+    };
+    const read = vi.spyOn(agentService, 'getMessages').mockResolvedValue({ messages: [source], omitted: 0 });
     await component.refresh();
     await component.select(session);
     fixture.detectChanges();
-    const details = fixture.nativeElement.querySelector('.agent-message details') as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-    expect(details.querySelector('summary')?.textContent).toContain('Proving the estimate');
-    details.open = true;
-    expect(details.querySelectorAll('p')[1].textContent).toBe('Final detail.');
+    const root = fixture.nativeElement as HTMLElement;
+    const toggle = root.querySelector<HTMLButtonElement>('.agent-message button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('Subagent · abcd1234');
+    expect(root.textContent).not.toContain('Proving the estimate');
+    toggle.click();
+    fixture.detectChanges();
+    const region = root.querySelector<HTMLElement>('.agent-message [role="region"]')!;
+    expect(region.id).toBe(toggle.getAttribute('aria-controls'));
+    expect(region.textContent).toContain('Final detail.');
+    read.mockResolvedValue({ messages: [{ ...source, text: source.text + '\n\nNew detail.' }], omitted: 0 });
+    await component.refresh();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(region.textContent).toContain('New detail.');
+    toggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('queues one manual RAM override and rejects invalid values', async () => {
@@ -317,7 +343,7 @@ describe('Agents', () => {
     component.events.set([{ id: 1, session_id: 2, ts: '', kind: 'log', payload: { lines: ['legacy stdout'] } }]);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.agent-message')).toBeNull();
-    expect(fixture.nativeElement.querySelector('.diagnostics pre').textContent).toContain('legacy stdout');
+    expect(fixture.nativeElement.querySelector('.transcript').textContent).toContain('legacy stdout');
   });
 
   it('reports free artifact space and distinguishes measured zero from missing workspace sizes', async () => {

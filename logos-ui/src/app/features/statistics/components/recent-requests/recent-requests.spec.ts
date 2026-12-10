@@ -78,6 +78,9 @@ describe('recent request time progression', () => {
     });
     push(failed);
     expect(fixture.nativeElement.querySelector('.rr-badge--error')?.textContent?.trim()).toBe('Error');
+    expect(fixture.nativeElement.querySelector('.rr-card__error-message')).toBeNull();
+    fixture.nativeElement.querySelector('.rr-card__error button').click();
+    fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.rr-card__error-message')?.textContent?.trim()).toBe('Connection closed');
     expect(fixture.nativeElement.querySelector('.rr-badge--hot')).toBeNull();
     expect(fixture.nativeElement.querySelector('.rr-badge--queued')).toBeNull();

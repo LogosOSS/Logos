@@ -10,6 +10,7 @@ import {
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { AgentService } from '../../core/services/agent.service';
 import { TeamManagementService } from '../../core/services/team-management.service';
 import {
@@ -101,7 +102,7 @@ export function scaleSlotCounts(parts: number[], limit: number): number[] {
   standalone: true,
   imports: [
     CommonModule, FormsModule, SelectComponent, ErrorMessageComponent, RouterLink,
-    SessionMessagesComponent, AgentWorkspaces,
+    SessionMessagesComponent, AgentWorkspaces, TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent,
   ],
   templateUrl: './agents.html',
   changeDetection: ChangeDetectionStrategy.Eager,
