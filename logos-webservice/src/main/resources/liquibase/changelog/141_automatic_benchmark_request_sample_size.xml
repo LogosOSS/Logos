@@ -3,11 +3,23 @@
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
     <changeSet id="141-automatic-benchmark-request-sample-size" author="logos">
-        <sql>ALTER TABLE nightly_request_sources DROP CONSTRAINT nightly_request_sources_requests_check,
-            ADD CONSTRAINT nightly_request_sources_requests_check CHECK (requests IS NULL OR
-                (jsonb_typeof(requests) = 'array' AND jsonb_array_length(requests) IN (50, 100)))</sql>
-        <rollback><sql>ALTER TABLE nightly_request_sources DROP CONSTRAINT nightly_request_sources_requests_check,
-            ADD CONSTRAINT nightly_request_sources_requests_check CHECK (requests IS NULL OR
-                (jsonb_typeof(requests) = 'array' AND jsonb_array_length(requests) = 50)) NOT VALID</sql></rollback>
+        <sql>
+            ALTER TABLE nightly_request_sources RENAME TO automatic_benchmark_request_sources;
+            ALTER TABLE automatic_benchmark_request_sources RENAME CONSTRAINT nightly_request_sources_pkey TO automatic_benchmark_request_sources_pkey;
+            ALTER TABLE automatic_benchmark_request_sources RENAME CONSTRAINT nightly_request_sources_check TO automatic_benchmark_request_sources_check;
+            ALTER TABLE automatic_benchmark_request_sources DROP CONSTRAINT nightly_request_sources_requests_check,
+                ADD CONSTRAINT automatic_benchmark_request_sources_requests_check CHECK (jsonb_typeof(requests) = 'array');
+            -- The previous orchestrator can still read and write snapshots during a rolling upgrade.
+            CREATE VIEW nightly_request_sources WITH (security_invoker = true) AS SELECT * FROM automatic_benchmark_request_sources;
+        </sql>
+        <rollback><sql>
+            DROP VIEW nightly_request_sources;
+            ALTER TABLE automatic_benchmark_request_sources DROP CONSTRAINT automatic_benchmark_request_sources_requests_check,
+                ADD CONSTRAINT nightly_request_sources_requests_check CHECK (requests IS NULL OR
+                    (jsonb_typeof(requests) = 'array' AND jsonb_array_length(requests) = 50)) NOT VALID;
+            ALTER TABLE automatic_benchmark_request_sources RENAME CONSTRAINT automatic_benchmark_request_sources_check TO nightly_request_sources_check;
+            ALTER TABLE automatic_benchmark_request_sources RENAME CONSTRAINT automatic_benchmark_request_sources_pkey TO nightly_request_sources_pkey;
+            ALTER TABLE automatic_benchmark_request_sources RENAME TO nightly_request_sources;
+        </sql></rollback>
     </changeSet>
 </databaseChangeLog>

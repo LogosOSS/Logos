@@ -32,7 +32,7 @@ def seed(engine, count=100):
 
 def test_sample_from_latest_two_thousand_is_shared_across_models_and_survives_cleanup(database, monkeypatch):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine, count=2500)
     first = recent_requests.freeze(START)
     assert first["user_id"] == 1
@@ -68,7 +68,7 @@ def test_wrong_owner_non_full_failed_replay_and_late_requests_do_not_enter_selec
     database, monkeypatch, field, value
 ):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine, count=100)
     with engine.begin() as connection:
         connection.execute(text(f"UPDATE log_entry SET {field} = {value} WHERE id = 50"))
@@ -81,7 +81,7 @@ def test_wrong_owner_non_full_failed_replay_and_late_requests_do_not_enter_selec
 
 def test_failure_stays_frozen_after_more_requests_qualify(database, monkeypatch):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine, count=99)
     first = recent_requests.freeze(START + timedelta(hours=1))
     assert first["cutoff"] == START + timedelta(hours=1)
@@ -98,16 +98,16 @@ def test_failure_stays_frozen_after_more_requests_qualify(database, monkeypatch)
 
 
 def test_selected_mode_and_outside_window_do_not_freeze(database, monkeypatch):
-    monkeypatch.delenv("LOGOS_NIGHTLY_REQUEST_USERNAME", raising=False)
+    monkeypatch.delenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", raising=False)
     assert recent_requests.freeze(START) is None
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     assert recent_requests.freeze(START - timedelta(seconds=1)) is None
     assert recent_requests.freeze(START + timedelta(hours=3)) is None
 
 
 def test_unsupported_inputs_block_the_cohort_without_exposing_prompts_in_policy(database, monkeypatch):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine, count=100)
     with engine.begin() as connection:
         connection.execute(
@@ -122,7 +122,7 @@ def test_unsupported_inputs_block_the_cohort_without_exposing_prompts_in_policy(
 
 def test_mixed_native_messages_and_chat_requests_keep_their_protocol_and_controls(database, monkeypatch):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine, count=100)
     with engine.begin() as connection:
         connection.execute(
@@ -139,7 +139,7 @@ def test_mixed_native_messages_and_chat_requests_keep_their_protocol_and_control
 
 def test_requests_completed_after_window_opens_qualify_at_benchmark_start(database, monkeypatch):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine)
     cutoff = START + timedelta(minutes=17)
     with engine.begin() as connection:
@@ -150,9 +150,10 @@ def test_requests_completed_after_window_opens_qualify_at_benchmark_start(databa
     assert source["requests"][0]["source_log_id"] == 100
 
 
-def test_previously_frozen_fifty_request_night_keeps_actual_count(database, monkeypatch):
+@pytest.mark.parametrize("count", [37, 50])
+def test_stored_samples_keep_their_actual_size(database, monkeypatch, count):
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source.user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source.user")
     seed(engine)
     with engine.begin() as connection:
         connection.execute(
@@ -160,11 +161,24 @@ def test_previously_frozen_fifty_request_night_keeps_actual_count(database, monk
                 "INSERT INTO nightly_request_sources(day, username, user_id, cutoff, requests) "
                 "SELECT :day, 'source.user', 1, :cutoff, jsonb_agg(jsonb_build_object("
                 "'source_log_id', id, 'operation', 'chat/completions', 'body', input_payload) ORDER BY id) "
-                "FROM log_entry WHERE id <= 50"
+                "FROM log_entry WHERE id <= :count"
             ),
-            {"day": START.date(), "cutoff": START},
+            {"day": START.date(), "cutoff": START, "count": count},
         )
     workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, START)
     assert (
-        len(workload["requests"]) == workload["request_count"] == recent_requests.policy(START)["request_count"] == 50
+        len(workload["requests"])
+        == workload["request_count"]
+        == recent_requests.policy(START)["request_count"]
+        == count
     )
+
+
+def test_new_source_username_overrides_the_previous_setting(monkeypatch):
+    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "previous.user")
+    monkeypatch.delenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", raising=False)
+    assert recent_requests.username() == "previous.user"
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", " updated.user ")
+    assert recent_requests.username() == "updated.user"
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "")
+    assert recent_requests.username() == ""

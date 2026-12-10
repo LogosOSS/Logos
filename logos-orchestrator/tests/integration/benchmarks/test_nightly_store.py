@@ -406,7 +406,7 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
     from logos.benchmarks import recent_requests
 
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source-user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source-user")
     default = MaintenanceWindow.from_env()
     early = MaintenanceWindow(time(4), time(4, 40), default.timezone)
     now = datetime.fromisoformat("2026-11-25T04:15:00+01:00")

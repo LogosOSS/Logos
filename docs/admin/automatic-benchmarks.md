@@ -209,14 +209,14 @@ They do not contain response text.
 
 ## Deployment-Specific Request Sources
 
-To use a saved pilot dataset on Dev, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty and select the dataset in **Edit schedule**.
+To use a saved pilot dataset on Dev, leave `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` empty and select the dataset in **Edit schedule**.
 
-For Prod, set `LOGOS_NIGHTLY_REQUEST_USERNAME` to the exact username of the intended source user.
+For Prod, set `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` to the exact username of the intended source user.
 Use the username from the Prod user record. Do not use a display name or a user ID from Dev.
 Set this variable in the `.env` file of the Prod core host.
 The setting applies to all enabled benchmark schedules in that deployment.
 The orchestrator reads its own configured database. It does not connect Dev to Prod.
-Deploy migration 141, the orchestrator and the user interface together.
+Upgrade between benchmark windows. Apply migration 141 with the webservice, then update the orchestrator and the user interface before the next window.
 
 Immediately before the first automatic benchmark of the day measures its baseline, Logos takes the latest 2,000 successful FULL requests with stored inputs and randomly selects 100 distinct requests. If 100 to 1,999 requests qualify, Logos samples from all of them.
 The cutoff is the time of selection. Later edits to the maintenance window keep the same sample and cutoff for the day.

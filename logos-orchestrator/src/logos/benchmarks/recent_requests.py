@@ -15,7 +15,9 @@ POOL_SIZE = 2000
 
 def username():
     """An empty deployment setting keeps manually selected workloads unchanged."""
-    return os.getenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "").strip()
+    return os.getenv(
+        "LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", os.getenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "")
+    ).strip()
 
 
 def policy(now=None):
@@ -32,7 +34,8 @@ def policy(now=None):
                 db.session.execute(
                     text(
                         "SELECT user_id, cutoff, error, requests IS NOT NULL AS ready, "
-                        "COALESCE(jsonb_array_length(requests), :count) AS request_count FROM nightly_request_sources "
+                        "COALESCE(jsonb_array_length(requests), :count) AS request_count "
+                        "FROM automatic_benchmark_request_sources "
                         "WHERE day = :day AND username = :owner"
                     ),
                     {"day": start.date(), "owner": owner, "count": REQUEST_COUNT},
@@ -65,7 +68,7 @@ def freeze(now):
         )
         existing = (
             db.session.execute(
-                text("SELECT * FROM nightly_request_sources WHERE day = :day AND username = :owner"),
+                text("SELECT * FROM automatic_benchmark_request_sources WHERE day = :day AND username = :owner"),
                 {"day": start.date(), "owner": owner},
             )
             .mappings()
@@ -109,7 +112,7 @@ def freeze(now):
                     requests = None
         db.session.execute(
             text(
-                "INSERT INTO nightly_request_sources(day, username, user_id, cutoff, requests, error) "
+                "INSERT INTO automatic_benchmark_request_sources(day, username, user_id, cutoff, requests, error) "
                 "VALUES (:day, :owner, :user_id, :cutoff, CAST(:requests AS jsonb), :error)"
             ),
             {

@@ -650,7 +650,9 @@ the commands in [Updating](#updating). On a worker host, use the command in
 
 ## Automatic Benchmarks
 
-To retain a fixed Dev workload, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty.
+During upgrade, rename `LOGOS_NIGHTLY_REQUEST_USERNAME` to `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` in the core host configuration. The previous name works if the new variable is unset. An explicitly empty new value selects the fixed workload.
+
+To retain a fixed Dev workload, leave `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` empty.
 To randomly sample 100 of the latest 2,000 qualifying requests before the first automatic benchmark of the day on Prod, set this variable to the exact Prod username.
 See [deployment-specific request sources](admin/automatic-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
