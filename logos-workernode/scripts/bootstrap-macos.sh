@@ -80,7 +80,11 @@ if [[ "$INSTALL_DEPS" -eq 1 ]]; then
             eval "$(/opt/homebrew/bin/brew shellenv)"
         else
             log "Installing Homebrew (asks for your password — it needs sudo)"
-            /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+            # NONINTERACTIVE skips the installer's "Press RETURN" prompt, but
+            # then it only uses sudo without a prompt and fails if no sudo
+            # credentials are cached. Ask for the password once here instead.
+            sudo -v || die "Homebrew needs sudo; the password was not accepted."
+            NONINTERACTIVE=1 /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
                 || die "Homebrew installation failed."
             [[ -x /opt/homebrew/bin/brew ]] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
             eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -99,7 +103,10 @@ if [[ "$INSTALL_DEPS" -eq 1 ]]; then
             log "$formula already installed"
         else
             log "Installing $formula"
-            brew install "$formula" || die "brew install $formula failed."
+            # Homebrew asks for confirmation before each install by default.
+            # HOMEBREW_NO_ASK turns that off; Homebrew versions without ask
+            # mode ignore it, whereas they reject the --yes flag.
+            HOMEBREW_NO_ASK=1 brew install "$formula" || die "brew install $formula failed."
         fi
     done
 fi

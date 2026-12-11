@@ -79,8 +79,9 @@ It installs its own prerequisites (Homebrew, git, uv, `python@3.13` — each
 skipped when already present), fetches the distribution image, extracts it to
 `~/logos-workernode-mlx`, installs vllm-metal into `~/.venv-vllm-metal`,
 registers the launchd agent, and disables sleep so the machine keeps serving
-with the lid closed. Expect two password prompts: Homebrew and `pmset` both
-need `sudo`.
+with the lid closed. Expect up to two password prompts: Homebrew and `pmset`
+both need `sudo`. There are no other prompts: the script installs Homebrew
+and its formulae without asking for confirmation.
 
 It is idempotent — **re-running it is also the upgrade path**. Operator state
 (`config.yml`, `.env`, `data/`, `logs/`, `cache/`) is preserved; only code and
