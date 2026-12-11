@@ -578,18 +578,19 @@ And the installer's version floor (`VLLM_METAL_MIN_VERSION`, asserted against
 the installed distribution on every run) makes the documented requirement
 enforceable instead of aspirational.
 
-The torch part of that set is the one exception to "exact bytes". The
-vllm-metal wheel overrides vLLM's torch pin with PyTorch **nightlies** from its
+The torch part of that set is pinned separately. The vllm-metal wheel
+overrides vLLM's torch pin with PyTorch **nightlies** from its
 `requirements-torch.txt`, and PyTorch deletes nightlies after about two
 months, often while the vllm-metal release is still the current one. The patch
-therefore wraps that step: when the nightly pins no longer resolve, the
-installer installs `TORCH_FALLBACK_PINS` from PyPI instead (the vLLM core
-wheel's own torch pin for macOS, plus the matching torchvision and torchaudio)
-and prints a warning. This loses only the MPS optimization the nightlies were
-pinned for. On every run, `install-macos.sh` checks that torch and
-torchvision match, because a mismatched pair installs without an error and
-fails only at model load. Bump `TORCH_FALLBACK_PINS` together with the vLLM
-core wheel.
+therefore replaces that step with `TORCH_PINS` from `install-macos.sh`: one
+nightly date for torch, torchvision and torchaudio. The daily
+`logos_update-mlx-torch.yml` workflow (logic in `tools/mlx_torch_pins.py`)
+opens a pull request that moves `TORCH_PINS` to the newest date with all three
+macOS arm64 builds when a pinned build is gone or older than 35 days. CI has no
+Apple GPU, so bootstrap a Mac with that pull request's image before merging.
+A venv whose Torch builds differ from `TORCH_PINS` is rebuilt on the next run,
+and every run checks that torch and torchvision match, because a mismatched
+pair installs without an error and fails only at model load.
 
 That is why `MetalVllmProcessHandle` builds its own command line instead of
 filtering the CUDA one, and why `tests/test_metal_process.py` cross-checks the
