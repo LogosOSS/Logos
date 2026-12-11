@@ -578,6 +578,19 @@ And the installer's version floor (`VLLM_METAL_MIN_VERSION`, asserted against
 the installed distribution on every run) makes the documented requirement
 enforceable instead of aspirational.
 
+The torch part of that set is the one exception to "exact bytes". The
+vllm-metal wheel overrides vLLM's torch pin with PyTorch **nightlies** from its
+`requirements-torch.txt`, and PyTorch deletes nightlies after about two
+months, often while the vllm-metal release is still the current one. The patch
+therefore wraps that step: when the nightly pins no longer resolve, the
+installer installs `TORCH_FALLBACK_PINS` from PyPI instead (the vLLM core
+wheel's own torch pin for macOS, plus the matching torchvision and torchaudio)
+and prints a warning. This loses only the MPS optimization the nightlies were
+pinned for. After the install, `install-macos.sh` checks that torch and
+torchvision match, because a mismatched pair installs without an error and
+fails only at model load. Bump `TORCH_FALLBACK_PINS` together with the vLLM
+core wheel.
+
 That is why `MetalVllmProcessHandle` builds its own command line instead of
 filtering the CUDA one, and why `tests/test_metal_process.py` cross-checks the
 generated flags against the *installed* vllm-metal whenever the suite runs on a
@@ -598,7 +611,7 @@ and 0.2.0 could not serve it at all; embedding models need 0.29.0.
 runs daily (and on demand, with an optional version input): it picks the newest
 stable vllm-metal release, downloads its `install.sh`, its `scripts/lib.sh`,
 its release wheel and the vLLM core wheel it names, recomputes all four
-SHA256s, re-verifies that the four exact-string patch patterns still match
+SHA256s, re-verifies that the five exact-string patch patterns still match
 exactly once each, updates `VLLM_METAL_REF`, the wheel names and URLs and
 `VLLM_METAL_PINNED_VERSION` together, and opens a PR. It does **not** touch
 `VLLM_METAL_MIN_VERSION`: that is the compatibility floor for

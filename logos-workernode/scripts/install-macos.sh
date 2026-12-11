@@ -80,6 +80,14 @@ VLLM_METAL_WHEEL_SHA256="27141e0134e92358b494b3609df3a3f4be611852a9201b34ad7dbc0
 VLLM_CORE_WHEEL_NAME="vllm-0.34.0+cpu-cp38-abi3-macosx_11_0_arm64.whl"
 VLLM_CORE_WHEEL_URL="https://github.com/vllm-project/vllm/releases/download/v0.34.0/vllm-0.34.0%2Bcpu-cp38-abi3-macosx_11_0_arm64.whl"
 VLLM_CORE_WHEEL_SHA256="cd0abe2a9d698bc0bef36ac9aa38da34307c53572ddee60ca35faef280af99d2"
+# Torch fallback. The vllm-metal wheel overrides vLLM's Torch pin with PyTorch
+# nightlies (requirements-torch.txt) for an MPS optimization. PyTorch deletes
+# nightlies after about two months, so a release becomes uninstallable while it
+# is still current. When the nightly pins no longer resolve, the installer
+# installs these stable PyPI builds instead: torch is the vLLM core wheel's own
+# pin for macOS, torchvision and torchaudio are the matching releases. Bump them
+# together with the vLLM core wheel.
+TORCH_FALLBACK_PINS="torch==2.14.0 torchvision==0.29.0 torchaudio==2.11.1"
 # Two different things, deliberately separate.
 #
 # PINNED is the version of the wheels above — what the managed default venv is
@@ -263,10 +271,10 @@ if [[ "$metal_needs_install" -eq 1 ]]; then
     # aborts — a half-patched installer must never run. Re-verify the
     # patterns when bumping the pin.
     stage_real="$(cd "$stage" && pwd -P)"
-    if ! python3 - "$installer_tmp" "$stage_real" "$VLLM_METAL_REF" "$VLLM_METAL_WHEEL_NAME" "$VLLM_CORE_WHEEL_NAME" <<'PATCH'
+    if ! python3 - "$installer_tmp" "$stage_real" "$VLLM_METAL_REF" "$VLLM_METAL_WHEEL_NAME" "$VLLM_CORE_WHEEL_NAME" "$TORCH_FALLBACK_PINS" <<'PATCH'
 import sys
 
-path, stage, release_tag, metal_wheel, vllm_wheel = sys.argv[1:6]
+path, stage, release_tag, metal_wheel, vllm_wheel, torch_fallback = sys.argv[1:7]
 with open(path, encoding="utf-8") as f:
     src = f.read()
 
@@ -313,6 +321,17 @@ pin(
     f'    vllm_release_tag="{release_tag}"  # pinned by logos install-macos.sh',
     "vLLM release tag fetch",
 )
+# The nightly Torch override fails once PyTorch has deleted those nightlies;
+# fall back to stable PyPI builds (TORCH_FALLBACK_PINS) instead of aborting.
+pin(
+    '    uv pip install -r "$torch_requirements"',
+    '    if ! uv pip install -r "$torch_requirements"; then  # fallback added by logos install-macos.sh\n'
+    '      echo "The nightly Torch pins of vllm-metal are no longer available. Installing stable builds: '
+    f'{torch_fallback}" >&2\n'
+    f'      uv pip install {torch_fallback}\n'
+    '    fi',
+    "Torch override (fallback to stable builds)",
+)
 
 with open(path, "w", encoding="utf-8") as f:
     f.write(src)
@@ -327,6 +346,11 @@ PATCH
 Upstream's installer always creates ~/.venv-vllm-metal — populate a custom location yourself (e.g. upstream's editable install) or unset LOGOS_METAL_VENV."
     fi
     [[ -x "$METAL_VENV/bin/vllm" ]] || die "vllm-metal install finished but $METAL_VENV/bin/vllm is missing."
+    # torch and torchvision from different builds install without an error but
+    # fail at model load ("operator torchvision::nms does not exist").
+    "$METAL_VENV/bin/python" -I -c 'import torch, torchvision; torch.ops.torchvision.nms' >/dev/null 2>&1 \
+        || die "torch and torchvision in $METAL_VENV do not match. Delete $METAL_VENV and re-run."
+    log "Torch: $("$METAL_VENV/bin/python" -I -c 'import torch, torchvision; print(f"torch {torch.__version__}, torchvision {torchvision.__version__}")')"
 fi
 
 # Enforce the documented version floor on every run — fresh install and
