@@ -367,6 +367,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-maintenance-window.png` | `tobias.wasner` | `/statistics?tab=maintenance` — daily window and **Typical hourly request load** | `roles/logos-admin.md#maintenance-status` |
 | `logos-admin-deployer-agent-worker.png` | `tobias.wasner` | **Deployments → Add a deployer** with **Agent worker** selected | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
 | `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core and agent worker verification | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-deployment-notification.png` | `tobias.wasner` | `/deployments` — open **Notifications** after applying `seed/deployment-notices.sql` | `roles/logos-admin.md#read-the-notification-of-a-deployment` |
 | `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
 | `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**), application-key requests **via mistral-3.2** | `roles/logos-admin.md` |
