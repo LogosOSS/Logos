@@ -8,6 +8,7 @@ import {
   signal,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { DeploymentService } from '../../core/services/deployment.service';
 import {
@@ -88,7 +89,16 @@ export class DeploymentDetail implements OnInit {
   });
 
   ngOnInit(): void {
-    void this.load();
+    // A link from a notification can lead from one deployment to another without leaving this page. The route then
+    // keeps this component, so the page reads the id again whenever it changes.
+    this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      this.plan.set(null);
+      this.loadError.set(null);
+      this.retryFirstLoad = false;
+      this.abandonOpen.set(false);
+      this.loading.set(true);
+      void this.load();
+    });
     const timer = setInterval(() => {
       if (this.plan()?.status === 'running' || (this.plan() === null && this.retryFirstLoad)) void this.load();
     }, POLL_MS);
@@ -104,10 +114,15 @@ export class DeploymentDetail implements OnInit {
   async load(): Promise<void> {
     const id = this.route.snapshot.paramMap.get('id');
     if (!id) return;
+    // An answer for a deployment that the page no longer shows is dropped.
+    const current = () => this.route.snapshot.paramMap.get('id') === id;
     try {
-      this.plan.set(await this.service.getPlan(id));
+      const loaded = await this.service.getPlan(id);
+      if (!current()) return;
+      this.plan.set(loaded);
       this.loadError.set(null);
     } catch (e) {
+      if (!current()) return;
       if (this.plan() === null) {
         this.loadError.set(errorDetail(e) ?? 'The deployment could not be loaded.');
         // No answer (status 0) or a server error: Logos may be restarting. A 403 or 404 does not pass.
@@ -115,7 +130,7 @@ export class DeploymentDetail implements OnInit {
         this.retryFirstLoad = status === undefined || status === 0 || status >= 500;
       }
     } finally {
-      this.loading.set(false);
+      if (current()) this.loading.set(false);
     }
   }
 

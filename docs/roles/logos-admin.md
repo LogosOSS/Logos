@@ -484,7 +484,7 @@ Rounds for the same model can share the measured baseline within the window.
 The worker returns to service after the model block ends.
 The dataset keeps its original freeze date across runs. Its content hash remains in the configuration details.
 Logos sends one notification after the last round of each scheduled run.
-The inbox shows a preview of up to three lines. Select the notification to read the full message and mark it as read.
+The inbox shows a preview of up to three lines. Select the notification to mark it as read. Select the arrow at its right edge to read the full message.
 Select **View benchmark** with its number to open the benchmark dialog.
 The **Benchmark runs** table groups runs by dataset. Select a column heading to change the order.
 Each sortable column cycles through the initial order, ascending order and descending order.
@@ -951,6 +951,30 @@ shows the reason and the end of the container log of the new container.
 If the core fails, the workers do not start. They have the status **Not
 started**. Fix the cause and deploy again.
 
+### Read the notification of a deployment
+
+When a deployment ends, Logos sends one notification to the Logos admins. It
+sends one notification for each deployment, not one for each node. A deployer
+that reports late does not send a second notification.
+
+![Notifications of deployments that succeeded, failed and were rolled back](../static/img/roles/logos-admin-deployment-notification.png)
+
+Each notification has these parts:
+
+* **Title.** The title shows the number of the deployment and the result:
+  **succeeded**, **failed**, **rolled back** or **abandoned**.
+* **Message.** After a success, the message names the version that runs now and
+  the number of deployers that updated, for example *Now runs 1.0.0 · 2/2
+  deployers updated*. A build of `main` shows as *a new version*. After a
+  failure, a rollback or an abandon, the message starts with the number of
+  deployers that updated, for example *0/2 deployers updated*. The first line of
+  the reason follows.
+* **View details.** Click the link to open the page of the deployment. The link
+  also works when the page of another deployment is open.
+
+Click a notification to mark it as read. Click the arrow at its right edge to
+read the full message. The inbox keeps every notification.
+
 ### Add a core or agent worker deployer
 
 1. In the part **Deployers**, click **Add a deployer**.
@@ -989,7 +1013,7 @@ A measured charge of zero stays zero and does not trigger a notification.
 Open a card to see the affected model, provider, reason and UTC time window.
 Select **View prices** to inspect the model’s tariffs, or **View billing** if the model is unavailable.
 
-Opening a card or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
+Selecting a card, opening its full message with the arrow, or following its link marks it as read for you. When the underlying billing issue has been resolved for every request in the group, the notification becomes read for all affected administrators. It remains in **All**.
 
 ![Billing notifications showing a booked estimate and a request without a calculated charge](/img/roles/logos-admin-cloud-billing-notifications.png)
 

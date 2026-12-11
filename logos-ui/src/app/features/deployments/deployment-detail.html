@@ -46,7 +46,7 @@
           @if (p.reason) {
             <span class="lg-alert__hint">{{ p.reason }}</span>
           }
-          @if (p.abandoned_by) {
+          @if (p.abandoned_by && !p.reason) {
             <span class="lg-alert__hint">Abandoned by {{ p.abandoned_by }}.</span>
           }
         </div>

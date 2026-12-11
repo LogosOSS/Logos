@@ -297,6 +297,31 @@
   text-overflow: ellipsis;
 }
 
+// A deployment is three lines: the title, the summary on one line, and the link on a line of its own.
+.item--deployment {
+  grid-template-rows: auto auto auto;
+
+  .item__read {
+    grid-row-end: 4;
+    padding-bottom: 0;
+  }
+
+  .item__body {
+    grid-column-end: -1;
+    margin-inline-end: 0;
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  & > .item__link {
+    grid-area: 3 / 1 / 4 / 3;
+    justify-self: start;
+    margin-inline: 52px 14px;
+    margin-bottom: 10px;
+  }
+}
+
 .item > .item__link {
   grid-area: 2 / 2;
   align-self: start;
@@ -319,9 +344,35 @@
   white-space: nowrap;
 }
 
-.item__chevron {
-  align-self: center;
+// Room in the heading for the button that opens the full message, which sits on top of the card.
+.item__chevron-space {
+  flex: none;
+  width: 22px;
+}
+
+// A click on the card marks it read. This button opens the full message, so it is a control of its own.
+.item__more {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: rgb(var(--color-typography-500));
+  cursor: pointer;
+
+  &:hover {
+    background: rgb(var(--color-primary-500) / 0.12);
+    color: rgb(var(--color-primary-500));
+  }
+}
+
+.item__chevron {
   font-size: var(--font-size-2xs);
 }
 
