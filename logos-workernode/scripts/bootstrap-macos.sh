@@ -80,7 +80,11 @@ if [[ "$INSTALL_DEPS" -eq 1 ]]; then
             eval "$(/opt/homebrew/bin/brew shellenv)"
         else
             log "Installing Homebrew (asks for your password — it needs sudo)"
-            /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+            # NONINTERACTIVE skips the installer's "Press RETURN" prompt, but
+            # then it only uses sudo without a prompt and fails if no sudo
+            # credentials are cached. Ask for the password once here instead.
+            sudo -v || die "Homebrew needs sudo; the password was not accepted."
+            NONINTERACTIVE=1 /bin/bash -c "$(curl --proto =https -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
                 || die "Homebrew installation failed."
             [[ -x /opt/homebrew/bin/brew ]] || die "Homebrew installed but /opt/homebrew/bin/brew is missing."
             eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -99,7 +103,10 @@ if [[ "$INSTALL_DEPS" -eq 1 ]]; then
             log "$formula already installed"
         else
             log "Installing $formula"
-            brew install "$formula" || die "brew install $formula failed."
+            # Homebrew asks for confirmation before each install by default.
+            # HOMEBREW_NO_ASK turns that off; Homebrew versions without ask
+            # mode ignore it, whereas they reject the --yes flag.
+            HOMEBREW_NO_ASK=1 brew install "$formula" || die "brew install $formula failed."
         fi
     done
 fi
@@ -461,7 +468,7 @@ fi
 echo
 log "Done — the worker is running and waiting for credentials."
 echo
-echo "  Two things are left, both server-side:"
+echo "  Three things are left:"
 echo
 echo "  1. Register this Mac as a provider in the Logos UI and copy its worker key."
 echo "     Pick the privacy level that matches where the machine physically is:"
@@ -469,7 +476,12 @@ echo "     LOCAL for your own datacentre, THIRD_PARTY_HARDWARE for a machine"
 echo "     whose operator is not you — a Metal lane is a native process, so its"
 echo "     operator can read the prompts it serves."
 echo
-echo "  2. Write the credentials and restart the agent:"
+echo "  2. Review $INSTALL_ROOT/config.yml first: capabilities_models and"
+echo "     model_profile_overrides decide which models this node advertises."
+echo "     The first start with credentials imports these models into Logos;"
+echo "     after that, change them in the Logos UI, not in config.yml."
+echo
+echo "  3. Write the credentials and restart the agent:"
 echo
 echo "       cat > $INSTALL_ROOT/.env <<'ENV'"
 echo "       LOGOS_URL=https://logos.example.tum.de"
@@ -477,9 +489,6 @@ echo "       LOGOS_API_KEY=<worker key from step 1>"
 echo "       ENV"
 echo "       chmod 600 $INSTALL_ROOT/.env"
 echo "       launchctl kickstart -k gui/\$(id -u)/$LAUNCH_AGENT_LABEL"
-echo
-echo "  Then review $INSTALL_ROOT/config.yml — capabilities_models and"
-echo "  model_profile_overrides decide which models this node advertises."
 echo
 log "  logs:     tail -f $INSTALL_ROOT/logs/worker.log"
 log "  status:   launchctl print gui/$(id -u)/$LAUNCH_AGENT_LABEL | head -20"
