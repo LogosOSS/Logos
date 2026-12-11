@@ -340,6 +340,8 @@ export class NodeModel implements OnInit {
   readonly stopAsk = signal(false);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
+  /** The question "Calibrate anyway?" is open. */
+  readonly anywayAsk = signal(false);
   readonly calibrationStopping = signal(false);
   readonly calibrationError = signal<string | null>(null);
   /** Which request the error belongs to: the start or the stop of a calibration. */
@@ -352,6 +354,10 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  /** The worker judged the model too big from the size estimate alone. */
+  readonly tooBigByEstimate = computed(
+    () => this.unsupported() && (this.insight()?.calibration.reason ?? '').startsWith('insufficient-vram'),
+  );
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -500,6 +506,7 @@ export class NodeModel implements OnInit {
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
           this.retryAsk.set(false);
+          this.anywayAsk.set(false);
         }
         this.providerId.set(id);
         this.modelName.set(model);
@@ -973,6 +980,23 @@ export class NodeModel implements OnInit {
       () => this.service.retryCalibration(id, this.modelName()),
       'The worker did not start a calibration of this model.',
       'The calibration could not be retried.',
+    );
+  }
+
+  /**
+   * Measures a model the worker judged too big by estimate; vLLM decides.
+   * The admin confirmed first.
+   */
+  async calibrateAnyway(): Promise<void> {
+    this.anywayAsk.set(false);
+    const id = this.providerId();
+    if (id === null || this.calibrationStarting() || !this.tooBigByEstimate()) {
+      return;
+    }
+    await this.startCalibration(
+      () => this.service.retryCalibration(id, this.modelName(), true),
+      'The worker did not start a calibration of this model.',
+      'The calibration could not be started.',
     );
   }
 

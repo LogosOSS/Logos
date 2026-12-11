@@ -798,6 +798,16 @@ The worker keeps this result. It does not calibrate the model again on its own.
 If the cause is gone, for example after an upgrade of vLLM, select **Retry calibration** and confirm.
 Logos removes the result and the worker calibrates the model again.
 
+If the reason is `insufficient-vram-for-weights` or `insufficient-vram-for-min-kv-cache`, the worker compared the size of the files with its GPU memory.
+That size can be too large, because vLLM keeps some tensors in host memory.
+Select **Calibrate anyway** and confirm to let vLLM decide.
+Logos removes the result, and the worker loads the model.
+If the model does not fit, then the worker marks it unsupported again.
+After a successful calibration, the worker compares the file size with the measured memory.
+If a group of tensors explains the difference, then the worker remembers it for the architecture.
+The worker keeps this rule until the vLLM version changes.
+Logos records each use of **Calibrate anyway** in the audit log.
+
 ![Unsupported calibration with the link to the model error report and the Retry calibration button](/img/roles/logos-admin-node-model-unsupported.png)
 
 ### Connect a model

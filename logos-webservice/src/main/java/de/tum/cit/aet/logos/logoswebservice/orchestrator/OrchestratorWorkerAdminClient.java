@@ -44,9 +44,19 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/calibrate_uncalibrated", body);
     }
 
-    /** Drops the unsupported verdict of one model on a node and calibrates the model again. */
-    public ResponseEntity<Map> retryCalibration(int providerId, String model) {
-        return post("/internal/logosnode/retry_calibration", Map.of("provider_id", providerId, "model", model));
+    /**
+     * Drops the unsupported verdict of one model and calibrates it again.
+     * {@code ignoreVramPrecheck} overrules a size-estimate verdict; the
+     * orchestrator accepts it only for such a verdict.
+     */
+    public ResponseEntity<Map> retryCalibration(int providerId, String model, boolean ignoreVramPrecheck) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("provider_id", providerId);
+        body.put("model", model);
+        if (ignoreVramPrecheck) {
+            body.put("ignore_vram_precheck", true);
+        }
+        return post("/internal/logosnode/retry_calibration", body);
     }
 
     /** The models a node is configured with and the revision of that list. */

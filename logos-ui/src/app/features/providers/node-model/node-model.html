@@ -218,6 +218,18 @@
               }
               Retry calibration
             </button>
+            @if (tooBigByEstimate()) {
+              <button
+                type="button"
+                class="btn-secondary"
+                [disabled]="!workerOnline() || calibrationStarting()"
+                [attr.title]="workerOnline() ? null : 'The worker must be online to calibrate.'"
+                (click)="anywayAsk.set(true)"
+              >
+                <i class="pi pi-play" aria-hidden="true"></i>
+                Calibrate anyway
+              </button>
+            }
           </div>
         </div>
       </div>
@@ -881,6 +893,17 @@
   confirmLabel="Retry calibration"
   [danger]="false"
   (confirmed)="retryCalibration()"
+/>
+
+<app-modal-confirm
+  [visible]="anywayAsk()"
+  (visibleChange)="anywayAsk.set($event)"
+  title="Calibrate anyway?"
+  message="The worker thinks {{ modelName() }} does not fit on its GPUs, from the size of the files on Hugging Face. Some files stay in host memory, which the estimate cannot see. Logos forgets the verdict and the worker loads the model to find out. This will take several minutes and will use the GPUs of the node. If the model does not fit, it is marked unsupported again."
+  icon="pi-play"
+  confirmLabel="Calibrate anyway"
+  [danger]="false"
+  (confirmed)="calibrateAnyway()"
 />
 
 <app-modal-confirm
