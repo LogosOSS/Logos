@@ -5,6 +5,10 @@ homepage. The output is `../static/video/logos-trailer.mp4` (1920×1080, H.264,
 AAC) and the poster `../static/video/logos-trailer-poster.jpg`. The docs
 plugin excludes this folder, so Docusaurus does not publish it as a page.
 
+The video, the poster and the screenshots in `shots/` are in Git LFS (see
+`/.gitattributes`). Run `git lfs install` once before you clone, or run
+`git lfs pull` in a clone that only has the pointer files.
+
 ## Files
 
 | File | Purpose |
