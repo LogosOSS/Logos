@@ -468,7 +468,7 @@ fi
 echo
 log "Done — the worker is running and waiting for credentials."
 echo
-echo "  Two things are left, both server-side:"
+echo "  Three things are left:"
 echo
 echo "  1. Register this Mac as a provider in the Logos UI and copy its worker key."
 echo "     Pick the privacy level that matches where the machine physically is:"
@@ -476,7 +476,12 @@ echo "     LOCAL for your own datacentre, THIRD_PARTY_HARDWARE for a machine"
 echo "     whose operator is not you — a Metal lane is a native process, so its"
 echo "     operator can read the prompts it serves."
 echo
-echo "  2. Write the credentials and restart the agent:"
+echo "  2. Review $INSTALL_ROOT/config.yml first: capabilities_models and"
+echo "     model_profile_overrides decide which models this node advertises."
+echo "     The first start with credentials imports these models into Logos;"
+echo "     after that, change them in the Logos UI, not in config.yml."
+echo
+echo "  3. Write the credentials and restart the agent:"
 echo
 echo "       cat > $INSTALL_ROOT/.env <<'ENV'"
 echo "       LOGOS_URL=https://logos.example.tum.de"
@@ -484,9 +489,6 @@ echo "       LOGOS_API_KEY=<worker key from step 1>"
 echo "       ENV"
 echo "       chmod 600 $INSTALL_ROOT/.env"
 echo "       launchctl kickstart -k gui/\$(id -u)/$LAUNCH_AGENT_LABEL"
-echo
-echo "  Then review $INSTALL_ROOT/config.yml — capabilities_models and"
-echo "  model_profile_overrides decide which models this node advertises."
 echo
 log "  logs:     tail -f $INSTALL_ROOT/logs/worker.log"
 log "  status:   launchctl print gui/$(id -u)/$LAUNCH_AGENT_LABEL | head -20"

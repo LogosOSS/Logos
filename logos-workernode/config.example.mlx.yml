@@ -4,6 +4,13 @@
 # Copy to config.yml (install-macos.sh seeds it on first run and never
 # overwrites it afterwards). Credentials belong in .env, not here.
 #
+# Edit this file BEFORE the first start with credentials. On its first
+# connection the worker imports the models (logos.capabilities_models and
+# engines.vllm.model_overrides) and the node settings of this file into Logos
+# once. From then on Logos is authoritative: change models and node settings in
+# the Logos UI. Later edits here are ignored, and the worker logs the
+# difference as a warning.
+#
 # Differences from the CUDA config.example.yml, all consequences of the
 # platform rather than choices:
 #   • Unified memory — no separate VRAM pool. The budget is Metal's
@@ -12,8 +19,9 @@
 #   • tensor_parallel_size is always 1 — one integrated GPU.
 #   • Sleep mode is unavailable (it is built on CUDA virtual memory). The
 #     orchestrator falls back to stop/start to reclaim memory.
-#   • Calibration is unavailable on this engine (the worker skips it
-#     automatically, no flag needed); profiles are supplied by hand below.
+#   • Calibration runs one probe and no KV sweep (calibration_metal.py). The
+#     orchestrator loads a model only after its calibration; the hand-measured
+#     profiles below are pinned on top of the probe result.
 # =============================================================================
 
 worker:
@@ -38,9 +46,9 @@ worker:
 
 
 logos:
-  # Models this node advertises. Every entry needs a profile under
-  # model_profile_overrides below, otherwise main.py drops it from the
-  # advertised capabilities and the orchestrator will not route to it.
+  # Models this node advertises. A model without a profile is excluded from
+  # the advertised capabilities until its calibration has run, so every entry
+  # here also has a hand-measured profile under model_profile_overrides below.
   capabilities_models:
     # 4bit is the default: the build the sizing table measures, and the only
     # one that fits the 36 GB reference machine. On a 64 GB+ Mac change this
