@@ -346,11 +346,6 @@ PATCH
 Upstream's installer always creates ~/.venv-vllm-metal — populate a custom location yourself (e.g. upstream's editable install) or unset LOGOS_METAL_VENV."
     fi
     [[ -x "$METAL_VENV/bin/vllm" ]] || die "vllm-metal install finished but $METAL_VENV/bin/vllm is missing."
-    # torch and torchvision from different builds install without an error but
-    # fail at model load ("operator torchvision::nms does not exist").
-    "$METAL_VENV/bin/python" -I -c 'import torch, torchvision; torch.ops.torchvision.nms' >/dev/null 2>&1 \
-        || die "torch and torchvision in $METAL_VENV do not match. Delete $METAL_VENV and re-run."
-    log "Torch: $("$METAL_VENV/bin/python" -I -c 'import torch, torchvision; print(f"torch {torch.__version__}, torchvision {torchvision.__version__}")')"
 fi
 
 # Enforce the documented version floor on every run — fresh install and
@@ -374,6 +369,14 @@ if not ok:
     sys.exit(1)
 print(f"  vllm-metal {installed} OK (floor {floor})")
 PYFLOOR
+
+# On every run, not only after an install: an install that failed in the Torch
+# step leaves a venv that already has vllm-metal and is skipped above. torch and
+# torchvision from different builds install without an error but fail at model
+# load ("operator torchvision::nms does not exist").
+log "Verifying that torch and torchvision match…"
+"$METAL_VENV/bin/python" -I -c 'import torch, torchvision; torch.ops.torchvision.nms; print(f"  torch {torch.__version__}, torchvision {torchvision.__version__} OK")' \
+    || die "torch and torchvision in $METAL_VENV are missing or do not match. Delete $METAL_VENV and re-run."
 
 # Fail loudly here rather than at first lane spawn: an importable plugin is the
 # single thing that distinguishes a working node from one that silently serves

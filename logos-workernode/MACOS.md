@@ -586,7 +586,7 @@ therefore wraps that step: when the nightly pins no longer resolve, the
 installer installs `TORCH_FALLBACK_PINS` from PyPI instead (the vLLM core
 wheel's own torch pin for macOS, plus the matching torchvision and torchaudio)
 and prints a warning. This loses only the MPS optimization the nightlies were
-pinned for. After the install, `install-macos.sh` checks that torch and
+pinned for. On every run, `install-macos.sh` checks that torch and
 torchvision match, because a mismatched pair installs without an error and
 fails only at model load. Bump `TORCH_FALLBACK_PINS` together with the vLLM
 core wheel.
