@@ -5,6 +5,7 @@
 !logos-gateway/credentials/
 !logos-gateway/modelnames/
 !logos-gateway/billingcounts/
+!logos-orchestrator/compat/seed.py
 !logos-orchestrator/go/
 logos-orchestrator/go/coverage/
 
