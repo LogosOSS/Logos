@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -124,6 +125,21 @@ class DeploymentFlowTest {
         item.put("finished_at", outcome == null ? null : "2026-11-07T10:03:00Z");
         item.put("events", List.of(Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "a note")));
         return item;
+    }
+
+    /** The report of a step that failed after it went through the given phases, as a deployer lists them in its events. */
+    private Map<String, Object> failedAfter(String id, String failure, String... phases) {
+        Map<String, Object> item = snapshot(id, "done", "failed", "it failed: " + failure);
+        item.put("failure", failure);
+        item.put("events", Arrays.stream(phases)
+            .map(phase -> Map.of("at", "2026-11-07T10:00:01Z", "phase", phase, "note", "")).toList());
+        return item;
+    }
+
+    /** The deployments that the Audit Log lists. */
+    private JsonNode auditedDeployments() throws Exception {
+        return body(mvc.perform(get("/admin/audit-events").param("type", "deployment").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())).get("events");
     }
 
     private JsonNode report(String key, Map<String, Object>... items) throws Exception {
@@ -474,6 +490,63 @@ class DeploymentFlowTest {
         assertThat(orders.get(0).get("kind").asText()).isEqualTo("core");
         // The order is handed out again until the deployer reports on it.
         assertThat(poll(keys[0]).get("orders")).hasSize(1);
+    }
+
+    @Test
+    void aDeploymentIsInTheAuditLogWithItsAdminOnceItChangedSomething() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        // Started, but nothing has changed yet: the log lists only what changed.
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The core got the new version. The workers are still to come, so the deployment has no outcome yet.
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "succeeded", "now running tag pr-93"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(plan.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("tag").asText()).isEqualTo("pr-93");
+        assertThat(events.get(0).get("deployment").get("status").asText()).isEqualTo("running");
+        assertThat(events.get(0).get("deployment").get("build").get("kind").asText()).isEqualTo("moving");
+        assertThat(events.get(0).get("actor").get("user_id").asInt()).isEqualTo(1003);
+        assertThat(events.get(0).get("actor").get("name").asText()).isEqualTo(plan.get("initiator").asText());
+    }
+
+    @Test
+    void aDeploymentThatFoundNothingToReplaceIsNotInTheAuditLog() throws Exception {
+        String[] keys = coreAndWorker();
+        JsonNode plan = body(rawStart("pr-93").andExpect(status().isCreated()));
+
+        report(keys[0], snapshot(step(plan, "dev-core").get("id").asText(), "done", "unchanged",
+            "every service already runs this version"));
+        report(keys[1], snapshot(step(plan, "dev-worker").get("id").asText(), "done", "unchanged",
+            "the container already runs pr-93"));
+
+        // The deployment ended well and the page Deployments lists it, but nothing was replaced.
+        assertThat(plan(plan.get("id").asText()).get("status").asText()).isEqualTo("succeeded");
+        assertThat(auditedDeployments()).isEmpty();
+    }
+
+    @Test
+    void aFailedDeploymentIsInTheAuditLogOnlyIfItGotAsFarAsTheSwap() throws Exception {
+        String[] keys = coreAndWorker();
+
+        // The pull failed: the running containers were not touched.
+        JsonNode pull = body(rawStart("pr-93").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(pull, "dev-core").get("id").asText(), "pull_failed", "pulling", "done"));
+
+        assertThat(plan(pull.get("id").asText()).get("status").asText()).isEqualTo("failed");
+        assertThat(auditedDeployments()).isEmpty();
+
+        // The swap failed: a container may have been replaced.
+        JsonNode swap = body(rawStart("pr-94").andExpect(status().isCreated()));
+        report(keys[0], failedAfter(step(swap, "dev-core").get("id").asText(), "swap_failed", "pulling", "swapping", "done"));
+
+        JsonNode events = auditedDeployments();
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0).get("deployment").get("id").asText()).isEqualTo(swap.get("id").asText());
+        assertThat(events.get(0).get("deployment").get("failure").asText()).isEqualTo("swap_failed");
     }
 
     @Test
