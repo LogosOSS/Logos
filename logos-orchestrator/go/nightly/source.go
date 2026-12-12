@@ -38,6 +38,15 @@ func (a *API) canStart(ctx context.Context, now time.Time) (bool, error) {
 	return !now.Before(start) && now.Before(end), err
 }
 
+const sourceRequestCount = 100
+
+func sourceUsername() string {
+	if v, ok := os.LookupEnv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME"); ok {
+		return strings.TrimSpace(v)
+	}
+	return strings.TrimSpace(os.Getenv("LOGOS_NIGHTLY_REQUEST_USERNAME"))
+}
+
 type source struct {
 	Day      string
 	User     string
@@ -49,7 +58,7 @@ type source struct {
 
 func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (source, error) {
 	var s source
-	s.User = strings.TrimSpace(os.Getenv("LOGOS_NIGHTLY_REQUEST_USERNAME"))
+	s.User = sourceUsername()
 	if s.User == "" {
 		return s, nil
 	}
@@ -81,7 +90,7 @@ func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (sou
 	if e = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM nightly_benchmarks WHERE enabled)").Scan(&enabled); e != nil || !enabled {
 		return s, e
 	}
-	s.Cutoff = cutoff
+	s.Cutoff = now
 	s.Day = cutoff.Format(time.DateOnly)
 	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", "nightly-source:"+s.Day+":"+s.User); e != nil {
 		return s, e
@@ -91,7 +100,7 @@ func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (sou
 		selectFields = "user_id,cutoff,error,requests"
 	}
 	var existing []byte
-	e = tx.QueryRowContext(ctx, "SELECT "+selectFields+" FROM nightly_request_sources WHERE day=$1::date AND username=$2", s.Day, s.User).Scan(&s.Owner, &s.Cutoff, &s.Problem, &existing)
+	e = tx.QueryRowContext(ctx, "SELECT "+selectFields+" FROM automatic_benchmark_request_sources WHERE day=$1::date AND username=$2", s.Day, s.User).Scan(&s.Owner, &s.Cutoff, &s.Problem, &existing)
 	if e == nil {
 		if existing != nil {
 			e = decode(existing, &s.Requests)
@@ -109,7 +118,12 @@ func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (sou
 	if !s.Owner.Valid {
 		s.Problem = sql.NullString{String: "The configured source username must resolve to exactly one user", Valid: true}
 	} else {
-		rows, e := tx.QueryContext(ctx, `SELECT id,input_payload FROM log_entry WHERE user_id=$1 AND privacy_level='FULL' AND result_status='success' AND input_payload IS NOT NULL AND environment IS DISTINCT FROM 'model-provider-benchmark' AND timestamp_request<=$2 AND timestamp_response<=$2 ORDER BY timestamp_request DESC,id DESC LIMIT 50`, s.Owner.Int64, s.Cutoff)
+		rows, e := tx.QueryContext(ctx, `WITH recent AS (
+            SELECT id FROM log_entry WHERE user_id=$1 AND privacy_level='FULL' AND result_status='success'
+            AND input_payload IS NOT NULL AND environment IS DISTINCT FROM 'model-provider-benchmark'
+            AND timestamp_request<=$2 AND timestamp_response<=$2 ORDER BY timestamp_request DESC,id DESC LIMIT 2000
+        ), sample AS (SELECT id FROM recent ORDER BY random() LIMIT $3)
+        SELECT l.id,l.input_payload FROM sample JOIN log_entry l USING(id) ORDER BY l.timestamp_request DESC,l.id DESC`, s.Owner.Int64, s.Cutoff, sourceRequestCount)
 		if e != nil {
 			return s, e
 		}
@@ -137,8 +151,8 @@ func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (sou
 		if e != nil {
 			return s, e
 		}
-		if count != 50 {
-			s.Problem = sql.NullString{Valid: true, String: fmt.Sprintf("Only %d of 50 successful FULL requests exist before the nightly cutoff", count)}
+		if count != sourceRequestCount {
+			s.Problem = sql.NullString{Valid: true, String: fmt.Sprintf("Only %d of %d successful FULL requests exist before the nightly cutoff", count, sourceRequestCount)}
 		}
 		if !s.Problem.Valid {
 			raw, e := json.Marshal(s.Requests)
@@ -163,7 +177,7 @@ func (a *API) freeze(ctx context.Context, now time.Time, withRequests bool) (sou
 	if batch != nil {
 		requestJSON = string(batch)
 	}
-	if _, e = tx.ExecContext(ctx, `INSERT INTO nightly_request_sources(day,username,user_id,cutoff,requests,error) VALUES($1::date,$2,$3,$4,$5::jsonb,$6)`, s.Day, s.User, s.Owner, s.Cutoff, requestJSON, s.Problem); e != nil {
+	if _, e = tx.ExecContext(ctx, `INSERT INTO automatic_benchmark_request_sources(day,username,user_id,cutoff,requests,error) VALUES($1::date,$2,$3,$4,$5::jsonb,$6)`, s.Day, s.User, s.Owner, s.Cutoff, requestJSON, s.Problem); e != nil {
 		return s, e
 	}
 	return s, tx.Commit()
@@ -179,7 +193,7 @@ func (a *API) frozenFor(ctx context.Context, t target, now time.Time) (snapshot,
 	if s.Requests == nil {
 		return snapshot{}, nil, bad("The nightly request selection is unavailable")
 	}
-	label := []rune("Recent 50 FULL requests · " + s.User)
+	label := []rune(fmt.Sprintf("Recent %d FULL requests · %s", len(s.Requests), s.User))
 	if len(label) > 128 {
 		label = label[:128]
 	}

@@ -32,6 +32,7 @@ type targetFunc func(*http.Request, identity.Caller, map[string]any) (string, in
 type executeFunc func(http.ResponseWriter, *http.Request, identity.Caller)
 
 type API struct {
+	publicOrigin string
 	uploads      uploads
 	db           *sql.DB
 	auth         *identity.Public
@@ -55,6 +56,19 @@ func New(db *sql.DB, auth *identity.Public, keys ownership, target targetFunc, e
 	}
 }
 
+// SetPublicOrigin validates the operator-supplied origin used in job receipts.
+// Without one, clients resolve the relative job location at their ingress.
+func (a *API) SetPublicOrigin(raw string) error {
+	origin := strings.TrimRight(raw, "/")
+	if raw != "" {
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+			return errors.New("job public origin must be an HTTP or HTTPS origin")
+		}
+	}
+	a.publicOrigin = origin
+	return nil
+}
 func (a *API) Routes(m *http.ServeMux) {
 	for uri, op := range protocols.LocalRoutes(true) {
 		m.HandleFunc("POST "+uri, func(w http.ResponseWriter, r *http.Request) { a.submit(w, r, op) })
@@ -248,11 +262,7 @@ func (a *API) submit(w http.ResponseWriter, r *http.Request, path string) {
 		a.uploads.bind(doc.UploadID, id)
 	}
 	a.signal()
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	location := (&url.URL{Scheme: scheme, Host: r.Host, Path: fmt.Sprintf("/jobs/%d", id)}).String()
+	location := a.publicOrigin + fmt.Sprintf("/jobs/%d", id)
 	w.Header().Set("Location", location)
 	publicJSON(w, http.StatusAccepted, map[string]any{"job_id": id, "team_id": key.Team, "status_url": location})
 }

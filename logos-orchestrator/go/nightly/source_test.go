@@ -15,10 +15,10 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 	t.Setenv("LOGOS_MAINTENANCE_WINDOW_START", "05:00")
 	t.Setenv("LOGOS_MAINTENANCE_WINDOW_END", "08:00")
 	t.Setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "Ada")
-	_, e := db.Exec(`CREATE TABLE nightly_request_sources(day date,username text,user_id int, cutoff timestamptz not null,requests jsonb,error text,primary key(day,username));CREATE TABLE users(id int primary key,username text);INSERT INTO users VALUES(12,'Ada');ALTER TABLE log_entry ADD user_id int;
+	_, e := db.Exec(`CREATE TABLE automatic_benchmark_request_sources(day date,username text,user_id int, cutoff timestamptz not null,requests jsonb,error text,primary key(day,username));CREATE TABLE users(id int primary key,username text);INSERT INTO users VALUES(12,'Ada');ALTER TABLE log_entry ADD user_id int;
  UPDATE nightly_benchmarks SET enabled=true;
  INSERT INTO log_entry(id,model_id,user_id,privacy_level,result_status,input_payload,timestamp_request,timestamp_response)
- SELECT i,7,12,'FULL','success','{"messages":[{"role":"user","content":"approved fixture"}],"api_key":"do not persist"}','2025-01-01','2025-01-01' FROM generate_series(1,50)i;`)
+ SELECT i,7,12,'FULL','success','{"messages":[{"role":"user","content":"approved fixture"}],"api_key":"do not persist"}','2025-01-01','2025-01-01' FROM generate_series(1,120)i;`)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -34,7 +34,7 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 	for range 2 {
 		wg.Go(func() {
 			m, source, e := a.frozenFor(ctx, target{Model: 7, Name: "demo"}, now)
-			if e != nil || source["user_id"] != int64(12) || m.Count != 50 {
+			if e != nil || source["user_id"] != int64(12) || m.Count != 100 {
 				t.Error(m, source, e)
 				return
 			}
@@ -59,7 +59,7 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 	}
 	later := now.Add(24 * time.Hour)
 	s, e := a.freeze(ctx, later, false)
-	if e != nil || !s.Problem.Valid || s.Problem.String != "Only 0 of 50 successful FULL requests exist before the nightly cutoff" {
+	if e != nil || !s.Problem.Valid || s.Problem.String != "Only 0 of 100 successful FULL requests exist before the nightly cutoff" {
 		t.Fatal(s, e)
 	}
 	if _, e := db.Exec("UPDATE log_entry SET privacy_level='FULL'"); e != nil {
@@ -70,7 +70,7 @@ func TestFrozenSourceIsImmutableAcrossConcurrentClaims(t *testing.T) {
 		t.Fatal(s, e)
 	}
 	var clean bool
-	if e := db.QueryRow("SELECT bool_and(requests::text NOT LIKE '%do not persist%') FROM nightly_request_sources WHERE requests IS NOT NULL").Scan(&clean); e != nil || !clean {
+	if e := db.QueryRow("SELECT bool_and(requests::text NOT LIKE '%do not persist%') FROM automatic_benchmark_request_sources WHERE requests IS NOT NULL").Scan(&clean); e != nil || !clean {
 		t.Fatal(clean, e)
 	}
 }

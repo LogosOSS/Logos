@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"logos.local/orchestrator/identity"
@@ -147,6 +151,7 @@ type Diagnostics struct {
 
 func (d *Diagnostics) Routes(m *http.ServeMux) {
 	m.HandleFunc("GET /internal/provider_status", d.providers)
+	m.HandleFunc("GET /internal/compatibility_precheck", d.compatibility)
 	m.HandleFunc("GET /internal/calibration_probe_logs", d.probes)
 	m.HandleFunc("GET /internal/calibration_probe_logs/fetch", d.fetch)
 }
@@ -212,4 +217,78 @@ func (d *Diagnostics) fetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]string{"log_text": data.Text})
+}
+
+func (d *Diagnostics) compatibility(w http.ResponseWriter, r *http.Request) {
+	if !identity.AuthorizeInternal(w, r, d.Secret, "Internal endpoint disabled") {
+		return
+	}
+	q := r.URL.Query()
+	if !q.Has("model_name") {
+		writeJSON(w, 422, map[string]string{"detail": "model_name is required"})
+		return
+	}
+	var ids []int64
+	if q.Has("provider_id") {
+		id, err := strconv.ParseInt(q.Get("provider_id"), 10, 64)
+		if err != nil {
+			writeJSON(w, 422, map[string]string{"detail": "provider_id must be an integer"})
+			return
+		}
+		ids = []int64{id}
+	} else {
+		d.Registry.mu.Lock()
+		ids = slices.Sorted(maps.Keys(d.Registry.sessions))
+		d.Registry.mu.Unlock()
+	}
+	model := q.Get("model_name")
+	results := make([]map[string]any, len(ids))
+	var group sync.WaitGroup
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	for i, id := range ids {
+		group.Go(func() { results[i] = d.checkCompatibility(ctx, id, model) })
+	}
+	group.Wait()
+	writeJSON(w, 200, map[string]any{"model": model, "results": results})
+}
+func (d *Diagnostics) checkCompatibility(ctx context.Context, id int64, model string) map[string]any {
+	name := strconv.FormatInt(id, 10)
+	d.Registry.mu.Lock()
+	if s := d.Registry.sessions[id]; s != nil && s.Worker != "" {
+		name = s.Worker
+	}
+	d.Registry.mu.Unlock()
+	out := map[string]any{"provider_id": id, "provider_name": name}
+	f, err := d.Registry.Command(ctx, id, "run_compatibility_precheck", map[string]any{"model": model})
+	switch {
+	case errors.Is(err, ErrOffline) || errors.Is(err, ErrStale):
+		out["error"] = "Worker not connected"
+	case err != nil:
+		out["error"] = err.Error()
+	case !f.Success:
+		out["error"] = f.Error
+	default:
+		var reply any
+		if err := json.Unmarshal(f.Result, &reply); err == nil {
+			if fields, ok := reply.(map[string]any); ok {
+				maps.Copy(out, fields)
+				return out
+			}
+		}
+		typ := "NoneType"
+		switch reply.(type) {
+		case []any:
+			typ = "list"
+		case string:
+			typ = "str"
+		case bool:
+			typ = "bool"
+		case float64:
+			typ = "number"
+		}
+		out["error"] = fmt.Sprintf("Worker returned an unexpected response type: %s", typ)
+	}
+	out["ok"] = false
+	return out
 }

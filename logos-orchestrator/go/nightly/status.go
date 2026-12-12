@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -212,7 +211,7 @@ func (a *API) readStatus(ctx context.Context, t target, refresh bool, lengthID i
 		workload = &meta
 		optimizer := obj(row["optimizer"])
 		source := obj(optimizer["source"])
-		if str(source["username"]) != strings.TrimSpace(os.Getenv("LOGOS_NIGHTLY_REQUEST_USERNAME")) {
+		if str(source["username"]) != sourceUsername() {
 			source = nil
 		}
 		search, e := searchContext(baseline, runtime, meta, source, optimizer)

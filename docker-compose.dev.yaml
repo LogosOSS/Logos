@@ -181,6 +181,7 @@ services:
       - ./logos-orchestrator/src/logos/pipeline:/app/src/logos/pipeline:ro
       - ./logos-orchestrator/src/logos/sdi:/app/src/logos/sdi:ro
     environment:
+      LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
       DB_PASSWORD: root
       LOGOS_REF_CACHE_TTL_S: "${LOGOS_REF_CACHE_TTL_S:-1}"
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "${LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}"

@@ -27,6 +27,7 @@ import (
 	"logos.local/orchestrator/classification"
 	"logos.local/orchestrator/embeddings"
 	"logos.local/orchestrator/gatewayclient"
+	"logos.local/orchestrator/hub"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/inference"
 	"logos.local/orchestrator/inferencejobs"
@@ -144,6 +145,7 @@ func run(ctx context.Context) error {
 	}
 	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
 	health.Routes(mux)
+	hub.FromEnvironment(health.Secret).Routes(mux)
 	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
 	scheduler.Routes(mux)
 	benchmarks := &nightly.API{DB: db, Registry: api.Registry, Secret: health.Secret}
@@ -217,6 +219,9 @@ func run(ctx context.Context) error {
 	benchmarks.Inference = &infer
 	infer.Routes(mux)
 	jobs := inferencejobs.New(db, auth, identity.Postgres{DB: db}, infer.JobTarget, infer.ServeJob, upstream, health.ClientIP)
+	if err := jobs.SetPublicOrigin(os.Getenv("LOGOS_GATEWAY_PUBLIC_ORIGIN")); err != nil {
+		return err
+	}
 	jobs.Routes(mux)
 	ttl, err := number("LOGOS_BATCH_CREDENTIAL_TTL_S", 300, 1)
 	if err != nil {

@@ -339,3 +339,17 @@ func TestSelectionFailureIsReturnedByPollingTheSubmittedJob(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String(), calls)
 	}
 }
+
+func TestJobPublicOriginIsConfigurationOnly(t *testing.T) {
+	a := new(API)
+	for _, origin := range []string{"https://user@example.invalid", "ftp://example.invalid", "http://example.invalid/path", "http://example.invalid?", "https://example.invalid/#f", "/"} {
+		if a.SetPublicOrigin(origin) == nil {
+			t.Errorf("accepted %q", origin)
+		}
+	}
+	for _, origin := range []string{"", "https://public.example:443/"} {
+		if err := a.SetPublicOrigin(origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

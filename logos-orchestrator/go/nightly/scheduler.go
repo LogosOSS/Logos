@@ -28,9 +28,6 @@ func (a *API) Run(ctx context.Context) {
 }
 
 func (a *API) cycle(ctx context.Context, now time.Time) error {
-	if _, err := a.freeze(ctx, now, false); err != nil {
-		return err
-	}
 	_, err := a.withCluster(ctx, false, func(c *sql.Conn) error {
 		w, e := a.readWindow(ctx)
 		if e != nil {

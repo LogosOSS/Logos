@@ -371,9 +371,12 @@ def run() -> int:
                 "LOGOS_CAPACITY_PLANNER_ENABLED": "false",
             }
         )
-        orchestrator = _Proc(
-            "orchestrator",
-            [
+        native_orchestrator = _env("LOGOS_BENCH_ORCHESTRATOR_BIN", "")
+        if native_orchestrator:
+            orch_env["LOGOS_ORCHESTRATOR_LISTEN"] = f"127.0.0.1:{orch_port}"
+            command = [native_orchestrator]
+        else:
+            command = [
                 python,
                 "-m",
                 "uvicorn",
@@ -385,7 +388,10 @@ def run() -> int:
                 "--no-access-log",
                 "--log-level",
                 "warning",
-            ],
+            ]
+        orchestrator = _Proc(
+            "orchestrator",
+            command,
             orch_env,
             str(_ORCH),
             work_dir / "orchestrator.log",

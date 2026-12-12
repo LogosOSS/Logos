@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -21,11 +20,11 @@ func nodeLimit() (int, error) {
 }
 
 func (a *API) policy(ctx context.Context, now *time.Time) (data, error) {
-	user := strings.TrimSpace(os.Getenv("LOGOS_NIGHTLY_REQUEST_USERNAME"))
+	user := sourceUsername()
 	if user == "" {
 		return data{"kind": "selected", "username": nil, "request_count": nil}, nil
 	}
-	result := data{"kind": "recent_user", "username": user, "request_count": 50}
+	result := data{"kind": "recent_user", "username": user, "request_count": sourceRequestCount}
 	if now == nil {
 		return result, nil
 	}
@@ -46,10 +45,11 @@ func (a *API) policy(ctx context.Context, now *time.Time) (data, error) {
 	var cutoff time.Time
 	var problem sql.NullString
 	var ready bool
-	e = a.DB.QueryRowContext(ctx, `SELECT user_id,cutoff,error,requests IS NOT NULL FROM nightly_request_sources WHERE day=$1::date AND username=$2`, start.Format(time.DateOnly), user).Scan(&owner, &cutoff, &problem, &ready)
+	var count int
+	e = a.DB.QueryRowContext(ctx, `SELECT user_id,cutoff,error,requests IS NOT NULL, coalesce(jsonb_array_length(requests),$3) FROM automatic_benchmark_request_sources WHERE day=$1::date AND username=$2`, start.Format(time.DateOnly), user, sourceRequestCount).Scan(&owner, &cutoff, &problem, &ready, &count)
 	if errors.Is(e, sql.ErrNoRows) {
 		result["ready"] = false
-		result["cutoff"] = start
+		result["cutoff"] = nil
 		result["error"] = nil
 		return result, nil
 	}
@@ -62,6 +62,7 @@ func (a *API) policy(ctx context.Context, now *time.Time) (data, error) {
 	}
 	result["cutoff"] = cutoff
 	result["ready"] = ready
+	result["request_count"] = count
 	result["error"] = nil
 	if problem.Valid {
 		result["error"] = problem.String
@@ -193,8 +194,8 @@ func (a *API) configure(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if u.Workload != nil {
-		if strings.TrimSpace(os.Getenv("LOGOS_NIGHTLY_REQUEST_USERNAME")) != "" {
-			fail(w, 409, "This deployment freezes the configured user's latest 50 FULL requests each night")
+		if sourceUsername() != "" {
+			fail(w, 409, "This deployment samples the configured user's FULL requests before the first nightly benchmark")
 			return
 		}
 		if workload != nil {

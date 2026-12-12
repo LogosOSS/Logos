@@ -159,7 +159,7 @@ func (x *execution) search(ctx context.Context, s, r, l, limits data) (*snapshot
 	var meta snapshot
 	var source data
 	var e error
-	if owner := setting("LOGOS_NIGHTLY_REQUEST_USERNAME", ""); owner != "" {
+	if owner := sourceUsername(); owner != "" {
 		meta, source, e = x.api.frozenFor(ctx, x.target, time.Now())
 		if e != nil {
 			return nil, nil, nil, e
