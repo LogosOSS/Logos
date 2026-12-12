@@ -9,11 +9,10 @@ import (
 	"time"
 )
 
-// Forward each read immediately. A continuously readable bulk transfer yields
-// after 128 KiB so other tunnels can deliver data and HTTP/2 control frames.
+// Forward each read immediately, then give ready peers a chance to deliver
+// their data or HTTP/2 control frames before a bulk tunnel reads again.
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	var buffer [64 << 10]byte
-	var forwarded int
 	lastActivity := time.Now()
 	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
 		return
@@ -25,11 +24,7 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 				return
 			}
 			lastActivity = time.Now()
-			forwarded += n
-			if forwarded >= 128<<10 {
-				runtime.Gosched()
-				forwarded = 0
-			}
+			runtime.Gosched()
 		}
 		if readErr != nil {
 			deadline := lastActivity.Add(idleTimeout)
