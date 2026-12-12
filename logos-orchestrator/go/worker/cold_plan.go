@@ -256,14 +256,14 @@ func (summary coldDevices) loadPlan(runtime map[string]json.RawMessage, model st
 		ids[i] = d.id
 		availableKV = min(availableKV, d.free-weights-1024)
 	}
+	var pin float64
 	if len(conf.KV) > 0 && string(conf.KV) != "null" {
-		pin, valid := pinnedKV(conf.KV)
-		if !valid || pin > availableKV {
+		pin, ok = pinnedKV(conf.KV)
+		if !ok {
 			return nil
 		}
-		availableKV = pin
 	}
-	kv, ok := profile.kvConfig(availableKV)
+	kv, ok := profile.kvConfig(availableKV, pin)
 	if !ok {
 		return nil
 	}
@@ -326,7 +326,13 @@ func (p coldProfile) minimumContext() int {
 	return int(max(0., min(1., p.ContextFloor)) * float64(native))
 }
 
-func (p coldProfile) kvConfig(available float64) (map[string]any, bool) {
+func (p coldProfile) kvConfig(available, pin float64) (map[string]any, bool) {
+	if pin > available {
+		return nil, false
+	}
+	if pin > 0 {
+		available = pin
+	}
 	result := map[string]any{}
 	var best coldKV
 	hasPairs := false
@@ -356,6 +362,11 @@ func (p coldProfile) kvConfig(available float64) (map[string]any, bool) {
 		} else {
 			size = p.KV
 		}
+	}
+	// The engine uses its configured per-rank allocation. Calibration still
+	// determines which context fits, even when it used a different KV size.
+	if pin > 0 {
+		size = pin
 	}
 	if size > available || available < 0 {
 		return nil, false

@@ -100,9 +100,17 @@ func TestConfiguredKVAndCalibratedPlacementCannotExceedMemory(t *testing.T) {
 		t.Fatal("issued a load whose configured KV pin exceeds available headroom")
 	}
 	p := coldProfile{Pairs: []coldKV{{MB: 2048, Context: 4000, Parallel: 3}, {MB: 1024, Context: 4000, Parallel: 1}, {MB: 1536, Context: 4000, Parallel: 2}, {MB: 4096, Context: 8000}}}
-	kv, ok := p.kvConfig(2100)
+	kv, ok := p.kvConfig(2100, 0)
 	if !ok || kv["max_model_len"] != 4000 || kv["kv_cache_memory_bytes"] != "1536M" {
 		t.Fatal(kv, ok)
+	}
+	kv, ok = p.kvConfig(10000, 2500)
+	if !ok || kv["max_model_len"] != 4000 || kv["kv_cache_memory_bytes"] != "2500M" {
+		t.Fatal("the configured allocation must use a context measured within its budget", kv, ok)
+	}
+	p.ContextFloor = 1
+	if _, ok := p.kvConfig(10000, 2500); ok {
+		t.Fatal("the pin cannot supply the calibrated minimum context")
 	}
 }
 
@@ -112,13 +120,18 @@ func TestColdPlacementRespectsObservedFootprintAndOperatorKV(t *testing.T) {
 	profile["base_residency_mb"] = 41123
 	profile["loaded_vram_mb"] = 23034
 	profile["tensor_parallel_size"] = 1
+	profile["kv_budget_mb"] = 30720
 	profile["kv_cache_to_max_model_len_pairs"] = []any{map[string]int{"kv_cache_mb": 30720, "max_model_len": 131072}}
 	gpu := m["devices"].(map[string]any)["devices"].([]any)[0].(map[string]any)
 	gpu["memory_total_mb"] = 46068
 	gpu["memory_free_mb"] = 46068
 	m["configured_vllm_by_model"] = map[string]any{"org/model": map[string]any{"tensor_parallel_size": 1, "kv_cache_memory_bytes": "13958643712"}}
 	s := &session{Snapshot: Snapshot{HasStatus: true, Capabilities: []string{"org/model"}, Runtime: coldRuntime(t, m)}}
-	if p := planCold(s, "org/model"); p == nil {
+	p := planCold(s, "org/model")
+	if p == nil {
 		t.Fatal("a calibration reservation prevented a proven fitting placement")
+	}
+	if v := p.params["vllm_config"].(map[string]any)["kv_cache_memory_bytes"]; v != "13G" {
+		t.Fatalf("planned KV cache %v, want the 13 GiB configured on the node", v)
 	}
 }
