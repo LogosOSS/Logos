@@ -23,7 +23,7 @@ Applications send inference requests through OpenAI-compatible SDKs or scripts.
 Three services run on the core node:
 
 - The Go **Inference Gateway** checks API keys and forwards requests for named cloud models to their providers.
-- The FastAPI **Orchestrator** registers workers, selects models for automatic routing and schedules work on GPU nodes.
+- The Go **Orchestrator** registers workers, selects models for automatic routing and schedules work on GPU nodes.
 - The Spring Boot **Webservice** provides the management API for identity, access, billing and statistics. It also manages the database schema.
 
 The UI uses an external identity provider for login. Inference clients use API keys.

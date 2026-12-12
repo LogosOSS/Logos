@@ -300,10 +300,14 @@ the alias `local-default`, application-key requests sent with an alias, plus one
 
 Use the isolated screenshots stack for these images. After the seed, start
 `node docs/seed/nightly-worker.mjs` with Node.js 22 or later.
-For the fixed request workload, apply the illustrative example:
+Run the seed from the repository root. It uses the Python reference environment and the screenshots database on local port 15432.
 
 ```bash
-docker exec -i doks-orchestrator python - < docs/seed/request-workload-example.py
+docs_seed() {
+  LOGOS_DOCS_ENABLED=true LOGOS_DB_URL=postgresql://postgres:root@127.0.0.1:15432/logosdb \
+    uv run --locked --project logos-orchestrator python "$@"
+}
+docs_seed docs/seed/request-workload-example.py
 ```
 
 The example replaces documentation measurements with a saved request workload.
@@ -313,17 +317,17 @@ This example worker supplies telemetry for **Docs Local Worker** and
 the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
 The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
-To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the documentation container:
+To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the same shell:
 
 ```bash
-docker exec -i -e LOGOS_DOCS_LATENCY_RECHECK=true doks-orchestrator python - < docs/seed/request-workload-example.py
+LOGOS_DOCS_LATENCY_RECHECK=true docs_seed docs/seed/request-workload-example.py
 ```
 
 The first candidate has a higher p95. Its repeat passes the checks against the repeat baseline.
 For the completed notification and its linked variants, add the optional example after the workload seed:
 
 ```bash
-docker exec -i doks-orchestrator python - < docs/seed/baseline-notification.py
+docs_seed docs/seed/baseline-notification.py
 ```
 
 These are not GPU measurements.
@@ -337,7 +341,7 @@ Capture **Disabled**, select **Enable automatic benchmarks**,
 and then capture **Enabled** and the **Disable automatic benchmarks?** confirmation.
 Open **Benchmarks** for the manual benchmark setup shots.
 The example results are illustrative measurements, not a live GPU benchmark.
-For the running status card, run the seed with `LOGOS_DOCS_ACTIVE_BENCHMARK=true` inside the documentation container.
+For the running status card, run the seed with `LOGOS_DOCS_ACTIVE_BENCHMARK=true` with the same shell function.
 This flag adds a status row only. It does not execute inference.
 After capture, delete jobs whose `request_payload->>'purpose'` equals `docs-performance-status`.
 Disable the schedule after capture and stop the example worker with Ctrl+C.

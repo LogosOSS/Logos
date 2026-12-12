@@ -42,18 +42,20 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certifica
 RUN groupadd --system --gid 10001 logos \
  && useradd --uid 10001 --gid logos --create-home --no-log-init logos
 ENV HOME=/home/logos
+WORKDIR /home/logos
 USER 10001:10001
 EXPOSE 8080 50051
 ENTRYPOINT ["/usr/local/bin/logos-orchestrator"]
 
 FROM native AS runtime
 COPY --from=benchmark-tools /opt/benchmark-cli /opt/benchmark-cli
+COPY logos-orchestrator/compat/seed.py /opt/benchmark-cli/lib/python3.13/site-packages/logos/answer_reuse/seed.py
 ENV PATH="/opt/benchmark-cli/bin:${PATH}"
 
 # Exercise the installed CLI, offline, using the exact runtime filesystem and user.
 FROM runtime AS benchmark-check
 RUN --network=none --mount=type=bind,from=build,source=/benchmark-test,target=/tmp/benchmark-test \
-    LOGOS_TEST_GUIDELLM=1 /tmp/benchmark-test -test.v -test.run='^TestInstalledGuideLLMMeasuresLocalDataset$'
+    python -m logos.answer_reuse.seed --help && LOGOS_TEST_GUIDELLM=1 /tmp/benchmark-test -test.v -test.run='^TestInstalledGuideLLMMeasuresLocalDataset$'
 
 FROM runtime AS e2e
 ENV HF_HUB_OFFLINE=1

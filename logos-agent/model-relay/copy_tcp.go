@@ -5,44 +5,38 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"time"
 )
 
-// Forward control frames immediately. When an origin continuously produces TLS
-// records, gather a bounded group before waking the downstream socket again.
-func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) bool {
-	source, ok := src.(*net.TCPConn)
-	if !ok || reader != src {
-		return false
+// Forward each read immediately. A continuously readable bulk transfer yields
+// after 128 KiB so other tunnels can deliver data and HTTP/2 control frames.
+func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
+	var buffer [64 << 10]byte
+	var forwarded int
+	lastActivity := time.Now()
+	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
+		return
 	}
-	target, ok := dst.(*net.TCPConn)
-	if !ok {
-		return false
-	}
-	const recordSize = 16 << 10
-	var buffer [4 * recordSize]byte
 	for {
-		if err := source.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-			return true
-		}
-		n, err := source.Read(buffer[:])
-		if err == nil && n >= recordSize && n < len(buffer)/2 {
-			// A short final record must be flushed even if the peer keeps its
-			// connection open waiting for the next request.
-			source.SetReadDeadline(time.Now().Add(min(idleTimeout, 150*time.Microsecond)))
-			additional, readErr := io.ReadAtLeast(source, buffer[n:], len(buffer)/2-n)
-			n += additional
-			if !errors.Is(readErr, os.ErrDeadlineExceeded) {
-				err = readErr
-			}
-		}
+		n, readErr := reader.Read(buffer[:])
 		if n > 0 {
-			if _, writeErr := target.Write(buffer[:n]); writeErr != nil {
-				return true
+			if _, err := dst.Write(buffer[:n]); err != nil {
+				return
+			}
+			lastActivity = time.Now()
+			forwarded += n
+			if forwarded >= 128<<10 {
+				runtime.Gosched()
+				forwarded = 0
 			}
 		}
-		if err != nil {
-			return true
+		if readErr != nil {
+			deadline := lastActivity.Add(idleTimeout)
+			if errors.Is(readErr, os.ErrDeadlineExceeded) && time.Until(deadline) > 0 && src.SetReadDeadline(deadline) == nil {
+				continue
+			}
+			return
 		}
 	}
 }

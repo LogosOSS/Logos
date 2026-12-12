@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"database/sql"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"logos.local/gateway/answerreuse"
+)
+
+func TestSeedAnswersRejectsInvalidInputBeforeConnecting(t *testing.T) {
+	t.Setenv("LOGOS_DB_URL", "postgresql://unused.invalid/unused")
+	for _, tc := range []struct {
+		args           []string
+		input, message string
+	}{
+		{[]string{"--team-id", "1", "--key-id", "2"}, "", "exactly one"},
+		{[]string{"--team-id", "0", "--key-id", "2"}, "", "exactly one"},
+		{[]string{"--team-id", "1", "--context", "  "}, "", "blank"},
+		{[]string{"--key-id", "1", "--context", "a\x01b"}, "", "control characters"},
+		{[]string{"--team-id", "1", "--context", "shop"}, "\n{\"question\":\"{{id}}\",\"intent\":\"track\",\"answer\":\"ok\"}", "line 2"},
+	} {
+		err := seedAnswers(t.Context(), tc.args, strings.NewReader(tc.input), io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("error %v, want %q", err, tc.message)
+		}
+	}
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "answers.jsonl")
+	if err := os.WriteFile(outside, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	if err := os.Symlink(outside, "outside"); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSeedFile("outside"); err == nil {
+		f.Close()
+		t.Fatal("accepted a path outside the seed directory")
+	}
+}
+
+func TestSeedAnswersUsesLiveEncoderAndScopedStorage(t *testing.T) {
+	dsn := os.Getenv("LOGOS_ORCHESTRATOR_CONTRACT_DSN")
+	if dsn == "" {
+		t.Skip("requires migrated contract database and release encoder")
+	}
+	t.Setenv("LOGOS_DB_URL", dsn)
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var database string
+	if err := db.QueryRow("SELECT current_database()").Scan(&database); err != nil || database != "logos_orchestrator_contract_test" {
+		t.Fatal("requires isolated contract database", err)
+	}
+	ctx := t.Context()
+	name := fmt.Sprintf("seed-fixture-%d", time.Now().UnixNano())
+	scope := "team:501:" + name
+	defer db.Exec("DELETE FROM answer_cache WHERE context_id=$1", scope)
+	var key int
+	if err := db.QueryRow("INSERT INTO api_keys(key_value,name,key_type,user_id,is_active) VALUES($1,'Seed fixture','developer',501,true) RETURNING id", name).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("DELETE FROM api_keys WHERE id=$1", key)
+	keyScope := fmt.Sprintf("key:%d:%s", key, name)
+	defer db.Exec("DELETE FROM answer_cache WHERE context_id=$1", keyScope)
+	dataset := `{"question":"Where is my café order {{id}}?", "intent":" status ", "answer":"On the way."}
+{"question":"Where is my café order {{number}}?", "intent":"status", "answer":"ignored duplicate"}
+{"question":"Where is my delivery?", "intent":"status", "answer":"On the way."}
+{"question":"When does my order arrive?", "intent":"status", "answer":"On the way."}`
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("answers.jsonl", []byte(dataset), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	run := func(owner, id, file, input string) error {
+		out.Reset()
+		return seedAnswers(ctx, []string{owner, id, "--context", name, file}, strings.NewReader(input), &out, io.Discard)
+	}
+	for i, want := range []string{"stored 3, already present 1", "stored 0, already present 4"} {
+		if err := run("--team-id", "501", "answers.jsonl", ""); err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("import %d: %s (%v)", i, out.String(), err)
+		}
+	}
+	encoder, err := openEncoder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	for _, wording := range []string{"Where is my café order ?", "Where is my café order?"} {
+		got, err := answerreuse.Lookup(ctx, db, encoder.Encode, scope, wording)
+		if err != nil || !got.Accepted() || got.Intent != "status" || got.Text != "On the way." {
+			t.Fatalf("lookup %q: %#v %v", wording, got, err)
+		}
+	}
+	if err := run("--key-id", "501", "-", dataset); err == nil || !strings.Contains(err.Error(), "belongs to team 501") {
+		t.Fatal(err)
+	}
+	if err := run("--key-id", fmt.Sprint(key), "-", dataset); err != nil || !strings.Contains(out.String(), keyScope+": stored 3") {
+		t.Fatal(out.String(), err)
+	}
+	if _, err := db.Exec("UPDATE api_keys SET is_active=false WHERE id=$1", key); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("--key-id", fmt.Sprint(key), "-", dataset); err == nil || !strings.Contains(err.Error(), "no active API key") {
+		t.Fatal(err)
+	}
+}

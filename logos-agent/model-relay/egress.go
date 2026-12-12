@@ -360,32 +360,7 @@ func copyTunnel(dst, src net.Conn, reader io.Reader) {
 	if closer, ok := dst.(interface{ CloseWrite() error }); ok {
 		defer closer.CloseWrite()
 	}
-	if copyTCPStream(dst, src, reader, tunnelTimeout) {
-		return
-	}
-	// Arm once for the common case of an active tunnel. When the original
-	// deadline fires, any intervening progress moves it to the last read.
-	// This avoids resetting runtime timers for every TLS record.
-	lastRead := time.Now()
-	src.SetReadDeadline(lastRead.Add(tunnelTimeout))
-	buffer := make([]byte, 32*1024)
-	for {
-		n, readErr := reader.Read(buffer)
-		if n > 0 {
-			if _, err := dst.Write(buffer[:n]); err != nil {
-				return
-			}
-			lastRead = time.Now()
-		}
-		if readErr != nil {
-			deadline := lastRead.Add(tunnelTimeout)
-			if timeout, ok := readErr.(net.Error); ok && timeout.Timeout() && time.Until(deadline) > 0 {
-				src.SetReadDeadline(deadline)
-				continue
-			}
-			return
-		}
-	}
+	forwardStream(dst, src, reader, tunnelTimeout)
 }
 
 func egressPort() string {

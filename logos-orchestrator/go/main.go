@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -224,12 +225,7 @@ func run(ctx context.Context) error {
 	metrics := monitoring.NewMetrics(os.Getenv("PROMETHEUS_API_KEY"), api.Registry, health.Cloud)
 	metrics.Routes(mux)
 	infer := inference.API{RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
-	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
-	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
-	if err != nil {
-		return err
-	}
-	encoder, err := embeddings.Open(encoderDir, filepath.Join(encoderDir, "encoder.onnx"), filepath.Join(encoderDir, "libonnxruntime.so"), encoderThreads)
+	encoder, err := openEncoder()
 	if err != nil {
 		return fmt.Errorf("open FP32 model classifier: %w", err)
 	}
@@ -318,18 +314,37 @@ func liveness() error {
 	return nil
 }
 
+func openEncoder() (*embeddings.Encoder, error) {
+	dir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
+	threads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
+	if err != nil {
+		return nil, err
+	}
+	return embeddings.Open(dir, filepath.Join(dir, "encoder.onnx"), filepath.Join(dir, "libonnxruntime.so"), threads)
+}
+
 func main() {
+	ctx, done := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer done()
 	if len(os.Args) > 1 {
-		if len(os.Args) != 2 || os.Args[1] != "--healthcheck" {
-			log.Fatal("usage: logos-orchestrator [--healthcheck]")
-		}
-		if err := liveness(); err != nil {
-			log.Fatal(err)
+		switch {
+		case os.Args[1] == "seed-answers":
+			if err := seedAnswers(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+				if errors.Is(err, flag.ErrHelp) {
+					return
+				}
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+		case len(os.Args) == 2 && os.Args[1] == "--healthcheck":
+			if err := liveness(); err != nil {
+				log.Fatal(err)
+			}
+		default:
+			log.Fatal("usage: logos-orchestrator [--healthcheck | seed-answers --help]")
 		}
 		return
 	}
-	ctx, done := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer done()
 	if err := run(ctx); err != nil {
 		log.Fatal(err)
 	}

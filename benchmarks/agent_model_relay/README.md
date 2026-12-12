@@ -39,7 +39,7 @@ A diagnostic run found 239,742 outgoing TCP segments in the isolated namespace d
 | Four concurrent streams on one CONNECT | 2,048 | 1,522.26 → 1,235.59 MiB/s (−18.8%) | 2.170 → 2.676 ms | 2.666 → 3.575 ms |
 | Four independent CONNECT tunnels | 512 each | 1,880.93 → 1,542.50 MiB/s (−18.0%) | 3.667 → 3.888 ms | 4.739 → 4.703 ms |
 
-Both transfer workloads missed the throughput gate in all three pairs. Denied CONNECT throughput rose from 670 to 6,638 requests/s, and allowed CONNECT throughput from 404 to 4,203 requests/s. The dedicated worker continues to start the Python egress proxy. [Complete topology comparison](results/egress-topology-comparison.json) · [Request samples](results/egress-topology-samples.jsonl.gz)
+Both transfer workloads missed the throughput gate in all three pairs. Denied CONNECT throughput rose from 670 to 6,638 requests/s, and allowed CONNECT throughput from 404 to 4,203 requests/s. The dedicated worker used Python at the time of this measurement. [Complete topology comparison](results/egress-topology-comparison.json) · [Request samples](results/egress-topology-samples.jsonl.gz)
 
 ### Socket and event-loop comparison
 
@@ -52,17 +52,9 @@ A second Linux candidate used one epoll loop to receive up to 256 KiB from each 
 | Four simultaneous HTTP/2 requests on one CONNECT | 1,483.97 → 986.51 MiB/s (−33.5%) | 2.163 → 3.372 ms | 2.716 → 4.032 ms |
 | Four independent CONNECT tunnels | 1,945.34 → 1,241.93 MiB/s (−36.2%) | 3.634 → 4.222 ms | 4.229 → 5.978 ms |
 
-Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and used 12.6 MiB RSS after the independent transfer against Python's 81.7 MiB. Both throughput gates and three tail-latency gates failed. The reference service continues to run on dedicated workers. [All six rounds](results/egress-event-loop-comparison.json) · [Per-request measurements](results/egress-event-loop-samples.jsonl.gz) · [Candidate patch](testdata/event_loop.patch.gz)
+Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and used 12.6 MiB RSS after the independent transfer against Python's 81.7 MiB. Both throughput gates and three tail-latency gates failed. This comparison predates the switch to runner-owned socket grants. [All six rounds](results/egress-event-loop-comparison.json) · [Per-request measurements](results/egress-event-loop-samples.jsonl.gz) · [Candidate patch](testdata/event_loop.patch.gz)
 
 A third Linux candidate gathered up to four 32 KiB buffers per nonblocking `recvmmsg` and sent each batch with `writev`. The real TCP tests passed for idle timeout, half-close and revocation of an active grant. Across three alternating pairs, throughput on one multiplexed HTTP/2 tunnel fell from 1,473.31 to 1,298.03 MiB/s (11.9%). Across four independent CONNECT/TLS sessions it fell from 1,922.35 to 1,553.29 MiB/s (19.2%). Both exceed the 10% regression limit. Reproduce in a separate checkout with `gzip -dc benchmarks/agent_model_relay/testdata/recvmmsg.patch.gz | git apply`, then build the relay and run the paired egress benchmark below. [Complete comparison](results/egress-recvmmsg-comparison.json) · [Request samples](results/egress-recvmmsg-samples.jsonl.gz)
-
-### Release comparison with Unix-socket grants
-
-The reference and candidate use the same Unix-socket grant service and TLS peer. Each of three alternating pairs measured fresh CONNECTs, denials, one multiplexed HTTP/2 tunnel and four independent tunnels. The last two scenarios each verified 2,048 objects of 512 KiB per arm per round.
-
-Using buffered writes towards the origin and splice towards the client passed all gates on amd64. On arm64, four-tunnel p99 increased from 5.835 to 6.895 ms. [amd64 results](results/egress-asymmetric-amd64-comparison.json) · [arm64 results](results/egress-asymmetric-arm64-comparison.json)
-
-Limiting the kernel's unsent queue to 128 KiB raised four-tunnel p99 from 6.401 to 7.412 ms on amd64 and from 5.145 to 6.853 ms on arm64. Four-tunnel throughput fell from 741.97 to 656.49 MiB/s on amd64 and changed from 788.14 to 789.70 MiB/s on arm64. Median fresh CONNECT throughput rose from 1,265 to 4,719/s on amd64 and from 1,178 to 3,466/s on arm64. [amd64 results](results/egress-lowat-amd64.json) · [arm64 results](results/egress-lowat-arm64.json)
 
 ## Reproduction
 
@@ -112,3 +104,9 @@ The production worker isolates the Core credential on the runner. Both proxies s
 Both sustained transfers were slower in Go. Both stayed within the 10% throughput threshold on this runner, and all four scenarios passed the p95 and p99 limits. The earlier arm64 results above measured the direct-to-Core grant implementation. To reproduce those historical comparisons using the current harness, add `--legacy-egress-grants` to each egress invocation. The current workflow checks out the matching socket-based baseline explicitly.
 
 A second hosted run with the same proxy source reproduced both throughput passes. On four tunnels Python delivered 1,112.10 MiB/s and Go delivered 1,102.42 MiB/s. The four-tunnel p95 increased from 3.295 to 4.341 ms, exceeding both the relative and absolute limits. This run failed the latency gate. [Hosted run](https://github.com/LogosOSS/Logos/actions/runs/49025633970) · [Round results](results/egress-socket-amd64-repeat.json) · [Per-object timings](results/egress-socket-amd64-repeat.jsonl.gz)
+
+Using buffered writes towards the origin and splice towards the client passed all gates on amd64. On arm64, four-tunnel p99 increased from 5.835 to 6.895 ms. [amd64 results](results/egress-asymmetric-amd64-comparison.json) · [arm64 results](results/egress-asymmetric-arm64-comparison.json)
+
+Limiting the kernel's unsent queue to 128 KiB raised four-tunnel p99 from 6.401 to 7.412 ms on amd64 and from 5.145 to 6.853 ms on arm64. Four-tunnel throughput fell from 741.97 to 656.49 MiB/s on amd64 and changed from 788.14 to 789.70 MiB/s on arm64. Median fresh CONNECT throughput rose from 1,265 to 4,719/s on amd64 and from 1,178 to 3,466/s on arm64. [amd64 results](results/egress-lowat-amd64.json) · [arm64 results](results/egress-lowat-arm64.json)
+
+The bounded read comparison passed all amd64 gates. On arm64, four-tunnel throughput was 830.22 → 826.88 MiB/s and p50 was 2.219 → 2.087 ms. The p99 increased from 5.303 to 6.378 ms, exceeding the latency limit. Fresh CONNECTs rose from 1,138 to 4,292/s on arm64 and from 1,322 to 5,489/s on amd64. [amd64 results](results/egress-records-amd64.json) · [arm64 results](results/egress-records-arm64.json)

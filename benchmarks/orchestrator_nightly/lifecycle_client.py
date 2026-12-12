@@ -58,6 +58,10 @@ def run(args):
             raise ValueError("expected one successful source inference")
         frozen = post("workloads", {"log_ids": [logs[0][0]], "name": "Synthetic replay", "provenance": "synthetic"})
         assert frozen["model_name"] == MODEL and frozen["request_count"] == 1
+        # Keep the scheduler from claiming the enabled row until the continued
+        # session is fully seeded. Closing this connection also releases the lease.
+        cluster_lock_id = 125500301
+        cur.execute("SELECT pg_advisory_lock_shared(%s)", (cluster_lock_id,))
         window = post("window/status", {})["window"]
         # The test can start at any hour. Date and revision come from the same clock
         # and row as the scheduler. Limit the persisted wave to one candidate.
@@ -92,6 +96,7 @@ def run(args):
         )
         if cur.rowcount != 1:
             raise ValueError("fixture failed to seed one continued schedule")
+        cur.execute("SELECT pg_advisory_unlock_shared(%s)", (cluster_lock_id,))
         started = time.monotonic_ns()
         first_journal = None
         deadline = time.monotonic() + 360

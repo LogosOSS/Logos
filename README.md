@@ -129,13 +129,13 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 
 | Directory | Stack | Contents |
 | --- | --- | --- |
-| [`logos-orchestrator/`](logos-orchestrator) | Python 3.13, FastAPI, uv | Core proxy: authentication, classification, scheduling, provider routing, request logging |
+| [`logos-orchestrator/`](logos-orchestrator) | Go, GuideLLM CLI | Local GPU scheduling, automatic model selection, worker connections and request accounting |
 | [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and PostgreSQL schema migrations (Liquibase) |
 | [`logos-gateway/`](logos-gateway) | Go | Public inference, cloud streaming, admission and billing |
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
-| [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
-| [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |
-| [`logos-agent/`](logos-agent) | Go (Core, dedicated worker, workspace and model relays), Python (egress proxy) | Runs coding agents in isolated containers |
+| [`logos-workernode/`](logos-workernode) | Go in the Linux container, Python for vLLM and the macOS worker | GPU worker control process, lane lifecycle, calibration and WebSocket bridge |
+| [`logos-node-manager/`](logos-node-manager) | Go | Deploys GPU worker nodes |
+| [`logos-agent/`](logos-agent) | Go (Core, dedicated worker, workspace, model relays and egress proxy) | Runs coding agents in isolated containers |
 | [`e2e/`](e2e) | pytest, Playwright | GPU-less end-to-end suite |
 | [`docs/`](docs) | Docusaurus | User, administrator and developer documentation |
 | `agent-gateway/`, `rate-limit-gateway/` | nginx | Edge proxies around the agent runner and the orchestrator |
@@ -151,12 +151,11 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 
 ## Development
 
-You need Python 3.13 with [uv](https://docs.astral.sh/uv/), Docker with Docker Compose, Node.js
-for `logos-ui/` and `docs/`, and [Artemis developer access](https://request.aet.cit.tum.de/) to
-push to this repository.
+Use the Go version in each service's `go.mod` for native development. The reference suites and benchmark tools use Python 3.13 with [uv](https://docs.astral.sh/uv/).
+Use Docker Compose for the stack and Node.js for `logos-ui/` and `docs/`. Pushing to the repository requires [Artemis developer access](https://request.aet.cit.tum.de/).
 
 ```bash
-(cd logos-orchestrator && uv sync --locked --python 3.13) # orchestrator dependencies
+(cd logos-orchestrator && uv sync --locked --python 3.13) # Python reference and benchmark tools
 uv venv .venv-pre-commit --python 3.13                     # from the repository root
 uv pip install --python .venv-pre-commit/bin/python --no-deps --require-hashes \
   -r tools/pre-commit/requirements.lock

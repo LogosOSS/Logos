@@ -155,7 +155,19 @@ func TestExternalGuideLLMPrivateScenarioCleanupAndCancellation(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("FIXTURE_STATE", state)
-	script := "#!/bin/sh\nset -eu\n[ \"$1\" = run ] && [ \"$2\" = --config ]\nprintf '%s' \"$3\" > \"$FIXTURE_STATE/scenario\"\nif [ -n \"${FIXTURE_WAIT:-}\" ]; then sleep 120 & echo $! > \"$FIXTURE_STATE/child\"; wait; else echo '{\"benchmarks\":[]}' > \"${3%/*}/benchmarks.json\"; fi\n"
+	script := `#!/bin/sh
+set -eu
+[ "$1" = run ] && [ "$2" = --config ]
+printf '%s' "$3" > "$FIXTURE_STATE/scenario"
+if [ -n "${FIXTURE_WAIT:-}" ]; then
+    sleep 120 &
+    echo "$!" > "$FIXTURE_STATE/child.tmp"
+    mv "$FIXTURE_STATE/child.tmp" "$FIXTURE_STATE/child"
+    wait
+else
+    echo '{"benchmarks":[]}' > "${3%/*}/benchmarks.json"
+fi
+`
 	if e := os.WriteFile(filepath.Join(bin, "guidellm"), []byte(script), 0700); e != nil {
 		t.Fatal(e)
 	}

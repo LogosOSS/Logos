@@ -94,6 +94,11 @@ func Question(fields map[string]json.RawMessage, op string, stream bool) string 
 	if json.Unmarshal(m["content"], &q) != nil {
 		return ""
 	}
+	return NormalizeQuestion(q)
+}
+
+// NormalizeQuestion returns the shared storage and lookup key for a question.
+func NormalizeQuestion(q string) string {
 	return strings.Join(strings.Fields(placeholders.ReplaceAllString(q, " ")), " ")
 }
 

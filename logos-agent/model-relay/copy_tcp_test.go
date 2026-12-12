@@ -33,9 +33,10 @@ func TestTCPForwarderTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
 	writer, source := tcpPair(t)
 	reader, target := tcpPair(t)
 	reader.SetDeadline(time.Now().Add(4 * time.Second))
-	done := make(chan bool, 1)
+	done := make(chan struct{})
 	go func() {
-		done <- copyTCPStream(target, source, source, timeout)
+		defer close(done)
+		forwardStream(target, source, source, timeout)
 	}()
 	start := time.Now()
 	for time.Since(start) < 2*timeout {
@@ -49,10 +50,7 @@ func TestTCPForwarderTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
 		time.Sleep(timeout / 8)
 	}
 	select {
-	case handled := <-done:
-		if !handled {
-			t.Fatal("TCP stream was not handled")
-		}
+	case <-done:
 	case <-time.After(3 * timeout):
 		t.Fatal("idle stream did not time out")
 	}
@@ -61,8 +59,11 @@ func TestTCPForwarderTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
 func TestPartialTLSRecordBatchIsFlushedWithoutAnotherWrite(t *testing.T) {
 	writer, source := tcpPair(t)
 	reader, target := tcpPair(t)
-	done := make(chan bool, 1)
-	go func() { done <- copyTCPStream(target, source, source, time.Minute) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		forwardStream(target, source, source, time.Minute)
+	}()
 	payload := bytes.Repeat([]byte{0xae}, 18<<10)
 	if _, err := writer.Write(payload); err != nil {
 		t.Fatal(err)

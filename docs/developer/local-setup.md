@@ -46,12 +46,20 @@ To add an account, edit `keycloak/tum-realm.json`. Then restart the
 
 Sign in as `tobias.wasner`, open **Teams → New Team**, choose its privacy setting and add an owner. In the team’s **Members** tab, choose **Import CSV**. Map first name, last name and email, then import the selected rows. Choose **Add Member** for one existing account. Logos stores membership, ownership and global roles. Use **Users** to change roles. Signing in again preserves these choices.
 
-## Orchestrator (Python)
+<a id="orchestrator-python" />
 
-The orchestrator is the main Python service. It is an installable package in
-`logos-orchestrator/`. Use Python 3.13 and `uv`:
+## Orchestrator
 
-It installs the exact versions from `uv.lock`:
+The release image runs the Go HTTP and gRPC service. The development stack builds the service and its model.
+To run the Go tests from the repository root, use the toolchain version in `logos-orchestrator/go/go.mod`.
+
+```bash
+cd logos-orchestrator/go
+go test -mod=readonly -race ./...
+```
+
+The Python reference supplies the behavior tests and the baseline for performance comparisons.
+Use Python 3.13 and the locked dependencies for this environment.
 
 ```bash
 cd logos-orchestrator
