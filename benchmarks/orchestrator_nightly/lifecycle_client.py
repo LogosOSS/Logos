@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import time
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -15,13 +16,15 @@ BASE = "/internal/model_benchmarks/nightly/"
 
 
 def run(args):
-    with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db, db.cursor() as cur, httpx.Client(timeout=60) as client:
+    dsn = os.environ["LOGOS_DB_URL"]
+    # Entering a psycopg connection context opens a transaction even with
+    # autocommit. The scheduler needs to see each fixture write immediately.
+    with closing(psycopg2.connect(dsn)) as db, db.cursor() as cur, httpx.Client(timeout=60) as client:
+        db.autocommit = True
         cur.execute("SELECT current_database(),coalesce(max(id),0) FROM log_entry")
         database, start = cur.fetchone()
         if not database.startswith("logos_migration_inference_"):
             raise ValueError("use a disposable per-run database")
-        db.commit()
-        db.autocommit = True
         wait_for_lane(client, args.orchestrator)
         prefix = args.orchestrator + BASE
 
@@ -41,9 +44,19 @@ def run(args):
             "messages": [{"role": "user", "content": "Synthetic nightly fixture"}],
             "max_tokens": 4,
         }
-        client.post(
-            args.orchestrator + "/v1/chat/completions", headers={**HEADERS, "logos-logging": "FULL"}, json=payload
-        ).raise_for_status()
+
+        def infer():
+            response = client.post(
+                args.orchestrator + "/v1/chat/completions", headers={**HEADERS, "logos-logging": "FULL"}, json=payload
+            )
+            response.raise_for_status()
+            body = response.json()
+            content = body["choices"][0]["message"]["content"]
+            if not content or body["usage"]["completion_tokens"] != payload["max_tokens"]:
+                raise ValueError("the synthetic production lane returned an incomplete answer")
+            return content
+
+        original_answer = infer()
         for _ in range(100):
             cur.execute(
                 "SELECT id FROM log_entry WHERE id>%s AND privacy_level='FULL' AND result_status='success' "
@@ -96,6 +109,14 @@ def run(args):
         )
         if cur.rowcount != 1:
             raise ValueError("fixture failed to seed one continued schedule")
+        with closing(psycopg2.connect(dsn)) as observer, observer.cursor() as check:
+            check.execute(
+                "SELECT status, recovery IS NULL, last_run_window_revision=window_revision "
+                "FROM nightly_benchmarks WHERE model_provider_id=%s",
+                (pair,),
+            )
+            if check.fetchone() != ("continuing", True, True):
+                raise ValueError("the scheduler cannot see the seeded continuation")
         cur.execute("SELECT pg_advisory_unlock_shared(%s)", (cluster_lock_id,))
         started = time.monotonic_ns()
         first_journal = None
@@ -158,12 +179,15 @@ def run(args):
             and item["sleep_state"] != "sleeping"
             for item in lane
         )
+        if infer() != original_answer:
+            raise ValueError("the restored lane returned a different answer")
         latency = end - first_journal
         return {
             "samples_ns": {"journal_to_restored": [[0, latency]]},
             "elapsed_ns": {"journal_to_restored": latency},
             "settled_requests": len(results),
             "activation_wait_ns": first_journal - started,
+            "restored_lane_served": True,
             "measurements": [
                 {"kind": kind, "successful_requests": row[3]["request_totals"]["successful"], "tool": row[2]["tool"]}
                 for kind, row in zip(by_kind, results)

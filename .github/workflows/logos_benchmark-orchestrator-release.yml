@@ -30,6 +30,7 @@ jobs:
           ref: ${{ env.BASE }}
           path: reference
       - name: Prepare release images and benchmark template
+        id: prepare
         run: |
           set -eu
           git fetch --no-tags ./reference HEAD
@@ -62,21 +63,34 @@ jobs:
             -e PYTHONPATH=/app/src:/fixture -v "$PWD/e2e:/fixture:ro" \
             -v "$PWD/benchmarks/gpu_worker/warm_inference/seed.py:/seed.py:ro" \
             --entrypoint python reference-controller:test /seed.py
-          echo "DB_CONTAINER=$db" >> "$GITHUB_ENV"
-      - name: Measure operator requests, manual jobs and nightly recovery
+          printf '%s\n' --base "$BASE" --network release-replay --db-container "$db" --worker-image worker-fixture:test \
+            --orchestrator-image reference-controller:test --candidate "$RUNNER_TEMP/worker" \
+            --aisim "$RUNNER_TEMP/aisim/logos-aisim-lane" --controller-cpus 0,1 --worker-cpus 2 --client-cpus 3 \
+            --native-orchestrator native-controller:test > "$RUNNER_TEMP/release-args"
+      - name: Compare public audio, operator requests and manual jobs
         run: |
           set -eu
-          args=(--base "$BASE" --network release-replay --db-container "$DB_CONTAINER" --worker-image worker-fixture:test
-                --orchestrator-image reference-controller:test --candidate "$RUNNER_TEMP/worker"
-                --aisim "$RUNNER_TEMP/aisim/logos-aisim-lane" --controller-cpus 0,1 --worker-cpus 2 --client-cpus 3)
+          mapfile -t args < "$RUNNER_TEMP/release-args"
           failed=0
-          python3 benchmarks/orchestrator_native_protocols/compare.py "${args[@]}" --native-orchestrator native-controller:test \
+          python3 benchmarks/orchestrator_native_protocols/compare.py "${args[@]}" \
             --media --output "$RUNNER_TEMP/results/media" || failed=1
-          for script in orchestrator_nightly/measure orchestrator_manual_benchmarks/compare orchestrator_nightly/lifecycle; do
-            python3 "benchmarks/$script.py" "${args[@]}" --native-orchestrator native-controller:test \
-              --output "$RUNNER_TEMP/results/$script" || failed=1
+          for script in orchestrator_nightly/measure orchestrator_manual_benchmarks/compare; do
+            python3 "benchmarks/$script.py" "${args[@]}" --output "$RUNNER_TEMP/results/$script" || failed=1
           done
           exit "$failed"
+      - name: Publish completed HTTP measurements before the scheduler replay
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-release-http
+          path: ${{ runner.temp }}/results
+      - name: Compare automatic nightly admission, measurement and recovery
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -eu
+          mapfile -t args < "$RUNNER_TEMP/release-args"
+          python3 benchmarks/orchestrator_nightly/lifecycle.py "${args[@]}" \
+            --output "$RUNNER_TEMP/results/orchestrator_nightly/lifecycle"
       - name: Save per-arm image sizes, receipts and individual timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
