@@ -4,13 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"logos.local/orchestrator/identity"
-	"logos.local/orchestrator/worker"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
+
+	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/worker"
 )
 
 type directory struct{ role string }
@@ -28,7 +29,7 @@ func (d directory) Models(_ context.Context, id int) ([]Model, error) {
 	if id != 3 {
 		return nil, sql.ErrNoRows
 	}
-	return []Model{{"org/foo", "Example", []string{"logical", "shared"}}, {"bar", "", []string{"SHARED"}}}, nil
+	return []Model{{"org/foo", "Example", true, []string{"logical", "shared"}}, {"bar", "", false, []string{"SHARED"}}}, nil
 }
 func (d directory) Names(ctx context.Context) ([]Model, error) {
 	m, _ := d.Models(ctx, 3)
@@ -62,7 +63,12 @@ func TestCatalogRespectsRoleAliasCollisionsAndCursors(t *testing.T) {
 	listing := call("/v1/models", false, 200)
 	var ids []string
 	for _, m := range listing["data"].([]any) {
-		ids = append(ids, m.(map[string]any)["id"].(string))
+		entry := m.(map[string]any)
+		id := entry["id"].(string)
+		if (entry["logos_default"] == true) != (id == "org/foo") {
+			t.Fatal(entry)
+		}
+		ids = append(ids, id)
 	}
 	if !slices.Equal(ids, []string{"org/foo", "logical", "bar"}) {
 		t.Fatal(ids)

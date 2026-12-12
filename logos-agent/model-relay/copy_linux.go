@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -14,8 +13,7 @@ import (
 	"unsafe"
 )
 
-// io.Copy lets the TCP connections use Linux splice(2). A buffered CONNECT
-// reader writes any bytes after its headers before handing off its socket.
+// Forward the origin response with Linux splice(2).
 // Go's network poller also interrupts splice at the read deadline.
 func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) bool {
 	source, ok := src.(*net.TCPConn)
@@ -29,13 +27,10 @@ func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	if err != nil {
 		return false
 	}
-	if prefix, ok := reader.(*bufio.Reader); ok {
-		if n := prefix.Buffered(); n > 0 {
-			if _, err := io.CopyN(dst, prefix, int64(n)); err != nil {
-				return true
-			}
-		}
-	} else if reader != src {
+	// The CONNECT reader carries TLS handshake records, window updates and
+	// requests towards the origin. A regular read/write avoids two splice
+	// syscalls and an intermediate pipe per small control frame.
+	if reader != src {
 		return false
 	}
 	// End each splice turn after a bounded amount of data so a bulk download

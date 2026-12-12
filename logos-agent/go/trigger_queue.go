@@ -210,6 +210,29 @@ func reserveTriggerWorkspace(ctx context.Context, tx *sql.Tx, r codingRepository
 		if _, err := tx.ExecContext(ctx, "UPDATE agent_workspaces SET base_branch=$2 WHERE id=$1 AND base_branch IS DISTINCT FROM $2", id, base); err != nil {
 			return 0, err
 		}
+		if preferred != "" {
+			// A conflicting name only prevents relabeling this idle checkout.
+			// Use a savepoint so a concurrent uniqueness conflict leaves the
+			// enclosing trigger reservation usable.
+			if _, err := tx.ExecContext(ctx, "SAVEPOINT rename_idle_workspace"); err != nil {
+				return 0, err
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE agent_workspaces w SET name=$2 WHERE id=$1
+				AND created_by='logos-agent (trigger)' AND name<>$2
+				AND NOT EXISTS(SELECT FROM agent_workspaces WHERE name=$2)`, id, prefix+preferred)
+			if err != nil {
+				var conflict *pq.Error
+				if !errors.As(err, &conflict) || conflict.Code != "23505" {
+					return 0, err
+				}
+				if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT rename_idle_workspace"); err != nil {
+					return 0, err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT rename_idle_workspace"); err != nil {
+				return 0, err
+			}
+		}
 		return id, nil
 	}
 	if count >= queue {

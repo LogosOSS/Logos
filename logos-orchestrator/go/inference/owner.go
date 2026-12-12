@@ -1,0 +1,107 @@
+package inference
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+)
+
+// RequestOwner holds a session-level advisory lock on a dedicated PostgreSQL
+// connection for the entire serving lifetime. PostgreSQL releases it on crash.
+type RequestOwner struct {
+	ID      int64
+	db      *sql.DB
+	session *sql.Conn
+}
+
+func ClaimRequestOwner(ctx context.Context, dsn string) (*RequestOwner, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxIdleConns(0)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	owner := &RequestOwner{db: db, session: conn}
+	var legacy int
+	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM providers WHERE lower(provider_type::text)='ollama'").Scan(&legacy); err != nil || legacy > 0 {
+		owner.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%d legacy ollama provider rows require reconfiguration before startup", legacy)
+	}
+	for {
+		var key [8]byte
+		rand.Read(key[:])
+		owner.ID = int64(binary.BigEndian.Uint64(key[:]) | (1 << 63))
+		var held bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1::bigint)", owner.ID).Scan(&held); err != nil {
+			owner.Close()
+			return nil, err
+		}
+		if held {
+			return owner, nil
+		}
+	}
+}
+
+func (o *RequestOwner) Close() {
+	o.session.Close()
+	o.db.Close()
+}
+
+// Earlier releases had no owner token. Allow those rows one day or their
+// configured request timeout before settlement during a rolling upgrade.
+func (o *RequestOwner) Recover(ctx context.Context, db *sql.DB) error {
+	_, err := db.ExecContext(ctx, `WITH owners AS MATERIALIZED (
+ SELECT DISTINCT orchestrator_owner AS id FROM log_entry
+ WHERE result_status IS NULL AND timestamp_response IS NULL AND orchestrator_owner IS NOT NULL AND orchestrator_owner<>$1
+ ), expired AS MATERIALIZED (SELECT id FROM owners WHERE pg_try_advisory_xact_lock(id))
+ UPDATE log_entry SET result_status='error',timestamp_response=clock_timestamp(),
+ error_message=coalesce(error_message,'Orchestrator restarted before the request finished')
+ WHERE result_status IS NULL AND timestamp_response IS NULL AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
+ AND (orchestrator_owner IN (SELECT id FROM expired) OR (orchestrator_owner IS NULL AND
+ timestamp_request < now() - greatest(interval '1 day', coalesce(timeout_s,0) * interval '1 second')))`, o.ID)
+	return err
+}
+
+func (o *RequestOwner) Watch(ctx context.Context, db *sql.DB, cancel context.CancelCauseFunc) {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	nextRecovery := time.Now().Add(time.Minute)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		ping, stop := context.WithTimeout(ctx, 4*time.Second)
+		err := o.session.PingContext(ping)
+		stop()
+		if err != nil {
+			if ctx.Err() == nil {
+				cancel(errors.New("lost database connection owning in-flight requests"))
+			}
+			return
+		}
+		if time.Now().Before(nextRecovery) {
+			continue
+		}
+		recovery, done := context.WithTimeout(ctx, 10*time.Second)
+		err = o.Recover(recovery, db)
+		done()
+		if err != nil && ctx.Err() == nil {
+			log.Print("cannot reconcile abandoned inference requests")
+		}
+		nextRecovery = time.Now().Add(time.Minute)
+	}
+}

@@ -3,20 +3,18 @@ package nightly
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/lib/pq"
+	"logos.local/orchestrator/internal/testdb"
 )
 
 type contract struct {
@@ -66,46 +64,8 @@ func TestSnapshotIdentityMatchesPythonAndExcludesCredentials(t *testing.T) {
 
 func isolatedDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
-	if dsn == "" {
-		t.Skip("requires isolated test postgres")
-	}
-	admin, err := sql.Open("postgres", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var name string
-	if e := admin.QueryRow("SELECT current_database()").Scan(&name); e != nil || name != "logos_orchestrator_test" {
-		t.Fatal("requires logos_orchestrator_test database", e)
-	}
-	schema := "nightly_test_" + strings.ToLower(rand.Text())[:14]
-	if _, err := admin.Exec("CREATE SCHEMA " + pq.QuoteIdentifier(schema)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := admin.Exec("DROP SCHEMA " + pq.QuoteIdentifier(schema) + " CASCADE"); err != nil {
-			t.Error(err)
-		}
-		admin.Close()
-	})
-	if strings.HasPrefix(dsn, "postgres") {
-		u, e := url.Parse(dsn)
-		if e != nil {
-			t.Fatal(e)
-		}
-		q := u.Query()
-		q.Set("search_path", schema)
-		u.RawQuery = q.Encode()
-		dsn = u.String()
-	} else {
-		dsn += " search_path=" + schema
-	}
-	db, e := sql.Open("postgres", dsn)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { db.Close() })
-	_, e = db.Exec(`CREATE TABLE maintenance_window(singleton bool primary key,window_start time,window_end time);
+	db, _ := testdb.Open(t)
+	_, e := db.Exec(`CREATE TABLE maintenance_window(singleton bool primary key,window_start time,window_end time);
  INSERT INTO maintenance_window VALUES (true,null,null);CREATE TABLE nightly_benchmarks(model_provider_id integer primary key,enabled bool not null default false,last_run_date date,status text default 'disabled',report jsonb default '[]', workload_id text, optimizer jsonb not null default '{}', updated_at timestamptz not null default now(),recovery jsonb, window_revision integer not null default 0,last_run_window_revision integer not null default 0); INSERT INTO nightly_benchmarks(model_provider_id,window_revision) VALUES(39,4);
  CREATE TABLE models(id integer primary key,name text);INSERT INTO models VALUES (7,'demo');
  CREATE TABLE providers(id int primary key,provider_type text);INSERT INTO providers VALUES(28,'logosnode');

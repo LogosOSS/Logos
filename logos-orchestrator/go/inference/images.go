@@ -55,3 +55,5 @@ func (a *API) imageRoutes(m *http.ServeMux) {
 		}
 	}
 }
+
+// Image generation tools run a second model, independently of the text deployment.

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -25,6 +25,8 @@ import (
 )
 
 type API struct {
+	EncodeAnswer                      func(context.Context, string) ([]float32, error)
+	RequestOwner                      int64
 	Metrics                           *monitoring.Metrics
 	Live                              *monitoring.Live
 	Traces                            *monitoring.Traces
@@ -114,6 +116,17 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		identity.PublicError(w, 400, "model must be a string")
 		return
 	}
+	if !job && path == "v1/messages" && hasServerWebSearch(p) {
+		if a.Gateway == nil {
+			identity.PublicError(w, 503, "Search gateway unavailable")
+			return
+		}
+		q := r.Clone(r.Context())
+		q.Body = io.NopCloser(bytes.NewReader(raw))
+		q.ContentLength = int64(len(raw))
+		a.Gateway.ServeHTTP(w, q)
+		return
+	}
 	if !job && path == "v1/systemone" && a.answerDecision(w, r, raw, requested) {
 		return
 	}
@@ -125,6 +138,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			identity.PublicError(w, 400, "Invalid inference job")
 			return
 		}
+	}
+	match, served := a.cachedAnswer(w, r, key, path, raw, requested, at, requestTimeout(p["timeout_s"]))
+	if served {
+		return
 	}
 	requiredKind := ""
 	if job {
@@ -152,7 +169,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		return
 	}
 	clientTimeout := requestTimeout(p["timeout_s"])
-	store := ledger{a.DB}
+	store := ledger{db: a.DB, owner: a.RequestOwner}
 	ip := ""
 	if a.ClientIP != nil {
 		ip = a.ClientIP(r)
@@ -163,6 +180,12 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		log.Printf("start inference ledger: %v", err)
 		identity.PublicError(w, 503, "Usage database unavailable")
 		return
+	}
+	if match != nil {
+		_, err := a.DB.ExecContext(r.Context(), `UPDATE log_entry SET cache_hit=false,cache_nearest_entry_id=nullif($2,0),cache_similarity=CASE WHEN $2=0 THEN NULL ELSE $3::real END,cache_top_k_agreed=CASE WHEN $2=0 THEN NULL ELSE $4::boolean END WHERE id=$1`, rec.id, match.Entry, match.Score, match.Agreed)
+		if err != nil {
+			log.Print("cannot record answer-cache miss")
+		}
 	}
 	trace := a.Traces.Begin(rec.request, at)
 	a.Traces.Add(trace, "db.log_entry", time.Since(logStart), 1)

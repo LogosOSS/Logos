@@ -263,6 +263,7 @@ class LogEntry(Base):
 
     classification_statistics = Column(JSON)
     request_id = Column(Text)
+    orchestrator_owner = Column(BigInteger)
     priority = Column(String(10), default="medium")
     initial_priority = Column(Text)
     priority_when_scheduled = Column(Text)

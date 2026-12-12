@@ -118,13 +118,14 @@ func (s *secTransaction) rows(q string, m secMap) []secMap {
 	if s.err != nil {
 		return result
 	}
+	usePlan := s.fleetPlan != nil && q == fleetSnapshotSQL
 	q, args := s.args(q, m)
 	if s.err != nil {
 		return result
 	}
 	var rows *sql.Rows
 	var err error
-	if s.fleetPlan != nil {
+	if usePlan {
 		rows, err = s.fleetPlan.QueryContext(s.ctx, args...)
 	} else {
 		rows, err = s.tx.QueryContext(s.ctx, q, args...)

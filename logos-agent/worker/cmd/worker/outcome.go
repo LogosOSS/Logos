@@ -19,11 +19,15 @@ func advisoryJob(row record) bool {
 	return false
 }
 
+func fleetConfiguration(row record) bool {
+	return stringAt(row, "trigger_kind") == "security-fleet" && (row["team_repository_id"] != nil || strings.HasSuffix(stringAt(row, "trigger_ref"), ":configuration"))
+}
+
 // Core creates these rows for offline advisory evidence or a verified patch PR.
 // Their isolated agent cannot request network grants or repository broker writes.
 func validAdvisoryJob(row record) bool {
 	kind := stringAt(row, "trigger_kind")
-	if !advisoryJob(row) || stringAt(row, "trigger_ref") == "" || row["team_repository_id"] != nil || row["reaction_target"] != nil || row["reply_target"] != nil || row["deploy_to_dev"] == true || len(readStrings(row["screenshot_paths"])) != 0 {
+	if !advisoryJob(row) || stringAt(row, "trigger_ref") == "" || (row["team_repository_id"] != nil && !fleetConfiguration(row)) || row["reaction_target"] != nil || row["reply_target"] != nil || row["deploy_to_dev"] == true || len(readStrings(row["screenshot_paths"])) != 0 {
 		return false
 	}
 	if kind == "security-fix" {
@@ -34,6 +38,9 @@ func validAdvisoryJob(row record) bool {
 		return false
 	}
 	raw, slug := stringAt(row, "repo_url"), stringAt(row, "repo_slug")
+	if fleetConfiguration(row) {
+		return linked(row) && validLinkedURL(raw, slug)
+	}
 	if raw == "" {
 		return kind == "security-fleet" && slug == ""
 	}

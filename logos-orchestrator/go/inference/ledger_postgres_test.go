@@ -31,7 +31,7 @@ func TestLedgerConsentAndConcurrentSettlement(t *testing.T) {
 		t.Fatalf("expected isolated ledger test database, got %q: %v", database, err)
 	}
 	ctx := t.Context()
-	s := ledger{db}
+	s := ledger{db: db}
 	stamp := fmt.Sprintf("ledger-test-%d", time.Now().UnixNano())
 	var key identity.Caller
 	var model, provider int64

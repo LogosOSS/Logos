@@ -51,7 +51,7 @@ func secAffected(ev secMap) []string {
 	}
 	return sortedSet(keys)
 }
-func secBatchTask(checkout any, claims []secClaim) string {
+func secBatchTask(checkout secMap, claims []secClaim) string {
 	facts := map[string]secMap{}
 	notes := map[int64]secMap{}
 	items := []secMap{}
@@ -111,13 +111,13 @@ func secBatchTask(checkout any, claims []secClaim) string {
 	for _, id := range slices.Sorted(maps.Keys(notes)) {
 		listed = append(listed, notes[id])
 	}
-	return prompts.SecurityFleet + "\nEvidence snapshot:\n" + secJSON(secMap{"checkout": checkout, "assessment_ids": ids, "host_groups": secGroups(group, "hosts", "facts"), "notes": listed, "assessments": items})
+	return prompts.SecurityFleet + "\nEvidence snapshot:\n" + secJSON(secMap{"checkout": checkout["repo_slug"], "checkout_kind": checkout["kind"], "assessment_ids": ids, "host_groups": secGroups(group, "hosts", "facts"), "notes": listed, "assessments": items})
 }
 
 const fleetTaskLimit = 100000
 
 func evidenceNotes(e secMap) []secMap { notes, _ := e["notes"].([]secMap); return notes }
-func shownEvidence(checkout any, claim secClaim) secMap {
+func shownEvidence(checkout secMap, claim secClaim) secMap {
 	if len(secBatchTask(checkout, []secClaim{claim})) <= fleetTaskLimit {
 		return claim.e
 	}
@@ -187,7 +187,13 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 	if batch.kind == "image" {
 		repo = s.one(sqlFleetBatchRepo, secMap{"image": batch.key})
 	}
-	checkout := repo["repo_slug"]
+	if repo != nil {
+		repo["kind"] = "image_source"
+	} else if config, _ := s.configurationRepo(); config != nil {
+		repo = config
+		repo["kind"] = "deployment_configuration"
+	}
+	checkout := repo
 	claims := []secClaim{}
 	shown := []secClaim{}
 	for _, row := range rows {
@@ -220,14 +226,19 @@ func (s *secTransaction) queueBatch(batch secBatch) {
 	by := "LogosOSSAgent (security)"
 	work := s.one(sqlMakeFleetWorkspace, secMap{"name": name, "branch": secCO(repo["branch"], "main"), "volume": "logos_agent_ws_" + name, "by": by})
 	var link any
-	if slug := secString(checkout); slug != "" {
+	ref := fmt.Sprintf("security-fleet:%v:%v", claims[0].id, sid)
+	if slug := secString(repo["repo_slug"]); slug != "" {
 		if _, e := secSlug(slug); e != nil {
 			s.err = e
 			return
 		}
 		link = "https://github.com/" + slug + ".git"
+		if repo["kind"] == "deployment_configuration" {
+			ref += ":configuration"
+			link = repo["repo_url"]
+		}
 	}
-	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, shown), "by": by, "kind": "security-fleet", "ref": fmt.Sprintf("security-fleet:%v:%v", claims[0].id, sid), "url": link, "slug": checkout, "verification_command": repo["verification_command"]})
+	s.exec(sqlMakeFleetSession, secMap{"session": sid, "workspace": work["id"], "task": secBatchTask(checkout, shown), "by": by, "kind": "security-fleet", "ref": ref, "url": link, "slug": repo["repo_slug"], "team_repo": repo["id"], "verification_command": repo["verification_command"]})
 	for i, c := range claims {
 		s.exec(sqlAssignFleetSession, secMap{"id": c.id, "session": sid, "fp": secFingerprint(c.e), "hosts": secJSON(secAffected(c.e))})
 		detail := secMap{"session_id": sid}

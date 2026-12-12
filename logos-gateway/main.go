@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"logos.local/gateway/answerreuse"
 )
 
 const limit = 51 << 20
@@ -52,7 +54,7 @@ type gatewayKey struct {
 	environment            *string
 	level, reasoningEffort string
 	input                  []byte
-	cacheMiss              *cacheMatch
+	cacheMiss              *answerreuse.Match
 	budget                 budgetReservation
 }
 
@@ -453,6 +455,9 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 	}
 	model := strings.TrimSpace(jsonText(fields["model"]))
 	if model == "" || orchestratorModel(model) {
+		if op == "messages" && g.serveMessageSearch(w, r, k, policy, deployment{name: model}, fields, body, arrived) {
+			return
+		}
 		g.proxyLocal(w, r)
 		return
 	}
@@ -461,14 +466,14 @@ func (g *Gateway) serveModel(w http.ResponseWriter, r *http.Request, k gatewayKe
 		reject(w, denied.message, denied.status)
 		return
 	}
-	if !d.direct() {
-		g.proxySelectedLocal(w, r, d)
-		return
-	}
 	if model != d.name {
 		d.requestModel = d.name
 	}
 	if op == "messages" && g.serveMessageSearch(w, r, k, policy, d, fields, body, arrived) {
+		return
+	}
+	if !d.direct() {
+		g.proxySelectedLocal(w, r, d)
 		return
 	}
 	g.forwardNamed(w, r, k, policy, d, fields, body, arrived, op)

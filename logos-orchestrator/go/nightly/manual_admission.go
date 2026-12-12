@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/worker"
 )
 
@@ -45,34 +46,14 @@ func secureTarget(raw string) (*url.URL, bool) {
 }
 
 func (a *API) checkCloudSpend(ctx context.Context, id int64) error {
-	base := strings.TrimRight(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), "/")
-	u, e := url.Parse(base)
-	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" || a.Secret == "" {
-		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/internal/provider-spend/status"
-	q := url.Values{}
-	q.Set("provider_id", strconv.FormatInt(id, 10))
-	u.RawQuery = q.Encode()
-	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	req, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-	if e != nil {
-		return e
-	}
-	req.Header.Set("Authorization", "Bearer "+a.Secret)
-	resp, e := benchmarkClient.Do(req)
-	if e != nil {
-		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 402 {
+	switch gatewayclient.ProviderSpend(ctx, benchmarkClient, os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), a.Secret, id) {
+	case 204:
+		return nil
+	case 402:
 		return maintenanceError{402, "Provider monthly spend limit reached"}
-	}
-	if resp.StatusCode != 204 {
+	default:
 		return maintenanceError{503, "Provider monthly spend limit is unavailable"}
 	}
-	return nil
 }
 
 func (a *API) checkDatasets(ctx context.Context, configs []runSettings) error {

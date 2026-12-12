@@ -4,14 +4,15 @@ package grpcapi
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"strings"
+
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"logos.local/orchestrator/grpcapi/wire"
 	"logos.local/orchestrator/protocols"
-	"net/http"
-	"strings"
 )
 
 type service struct {
@@ -58,7 +59,7 @@ func (s *service) Generate(input *wire.GenerateRequest, stream grpc.ServerStream
 	r.Header.Set("Content-Type", "application/json")
 	for k, v := range input.Metadata {
 		switch http.CanonicalHeaderKey(k) {
-		case "Policy", "Logos-Logging", "Logos_logging", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key", "Accept":
+		case "Policy", "Logos-Context", "Logos_context", "Logos-Logging", "Logos_logging", "X-Logos-Provider", "Anthropic-Version", "Anthropic-Beta", "Idempotency-Key", "Accept":
 			r.Header.Set(k, v)
 		}
 	}

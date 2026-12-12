@@ -49,7 +49,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
     fixture_mounts = []
     if native_protocols:
         paths.append("logos-workernode/logos_worker_node")
-        for simulated in ("gpusim/server.py", "fake_vllm/native.py", "fake_vllm/structured.py"):
+        for simulated in ("gpusim/server.py", "fake_vllm/native.py", "fake_vllm/structured.py", "fake_vllm/audio.py"):
             snapshot = scratch / "harness" / simulated
             snapshot.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(REPO / "e2e/harness" / simulated, snapshot)
@@ -99,6 +99,10 @@ def run(args, scratch, *, workload=None, native_protocols=False):
             if arm == "go" and args.native_orchestrator:
                 controller = args.native_orchestrator
                 server_code = []
+            if workload and workload.name == "lifecycle_client.py":
+                # Both arms already have calibrated model profiles. A fresh calibration
+                # competes for the only GPU in the nightly continuation replay.
+                server_code += ["-e", "LOGOS_CALIB_ENABLED=false"]
             trust = []
             if getattr(args, "cloud_peer", None):
                 peer = name + "-cloud"

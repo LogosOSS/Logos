@@ -13,6 +13,7 @@ WORKDIR /src/logos-orchestrator/go
 COPY logos-gateway/go.mod logos-gateway/go.sum /src/logos-gateway/
 COPY logos-orchestrator/go/go.mod logos-orchestrator/go/go.sum ./
 RUN go mod download
+COPY logos-gateway/answerreuse /src/logos-gateway/answerreuse
 COPY logos-gateway/minilm /src/logos-gateway/minilm
 COPY logos-gateway/credentials /src/logos-gateway/credentials
 COPY logos-gateway/modelnames /src/logos-gateway/modelnames

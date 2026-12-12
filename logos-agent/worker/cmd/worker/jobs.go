@@ -89,7 +89,7 @@ func (s *sessionManager) files(ctx context.Context, row record) (jobFiles, error
 	if _, err := s.w.engine.volume(ctx, j.volume, map[string]string{"logos.agent.workspace": stringAt(j.workspace, "name")}); err != nil {
 		return j, err
 	}
-	if linked(row) && stringAt(row, "trigger_kind") != "analysis" {
+	if linked(row) && stringAt(row, "trigger_kind") != "analysis" && !advisoryJob(row) {
 		if err := ensureCache(ctx, s.w.engine, &j); err != nil {
 			return j, err
 		}

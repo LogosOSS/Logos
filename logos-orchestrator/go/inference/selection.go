@@ -222,6 +222,9 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 	if rows.Err() != nil {
 		return nil, &fault{503, "Deployment catalog unavailable"}
 	}
+	if problem := checkImageTools(payload, all); problem != nil {
+		return nil, problem
+	}
 	if hints := h.Values("X-Logos-Provider"); len(hints) > 0 {
 		if len(hints) != 1 || strings.Contains(hints[0], ",") {
 			return nil, &fault{400, "Specify one provider"}

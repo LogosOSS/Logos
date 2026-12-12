@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/lib/pq"
+	"logos.local/gateway/answerreuse"
 	"logos.local/gateway/minilm"
 )
 
@@ -88,12 +89,12 @@ func TestMiniLMSemanticAnswerReuse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hit, err := g.lookupCached(t.Context(), scope, cases[1].Text)
-	if err != nil || !hit.agreed || hit.score < 0.85 || hit.answer != "Track your package" {
+	hit, err := answerreuse.Lookup(t.Context(), g.db, g.encoder.encode, scope, cases[1].Text)
+	if err != nil || !hit.Agreed || hit.Score < 0.85 || hit.Text != "Track your package" {
 		t.Fatalf("paraphrase: %+v, %v", hit, err)
 	}
-	miss, err := g.lookupCached(t.Context(), scope, cases[5].Text)
-	if err != nil || miss.score >= 0.85 {
+	miss, err := answerreuse.Lookup(t.Context(), g.db, g.encoder.encode, scope, cases[5].Text)
+	if err != nil || miss.Score >= 0.85 {
 		t.Fatalf("unrelated question: %+v, %v", miss, err)
 	}
 }

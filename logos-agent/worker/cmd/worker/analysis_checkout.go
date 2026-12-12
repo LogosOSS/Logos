@@ -18,6 +18,9 @@ func (s *sessionManager) prepareRepository(ctx context.Context, j jobFiles, row 
 		if !validAdvisoryJob(row) {
 			return errors.New("invalid advisory session")
 		}
+		if fleetConfiguration(row) {
+			return s.analysisCheckout(ctx, j, row, vars)
+		}
 		if stringAt(row, "trigger_kind") == "security-fleet" && stringAt(row, "repo_url") == "" {
 			vars["LOGOS_SESSION_NO_CHECKOUT"] = "1"
 			vars["LOGOS_REPO_URL"], vars["LOGOS_REPO_SLUG"] = "", ""
@@ -46,7 +49,7 @@ func (s *sessionManager) analysisCheckout(ctx context.Context, j jobFiles, row r
 	if err := os.Remove(keyPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if raw := row["workflow_analysis_target"]; raw != nil {
+	if raw := row["workflow_analysis_target"]; raw != nil && !fleetConfiguration(row) {
 		target, ok := raw.(map[string]any)
 		if !ok || !commitHash.MatchString(stringAt(target, "sha")) {
 			return errors.New("invalid analysis checkout commit")
@@ -58,11 +61,18 @@ func (s *sessionManager) analysisCheckout(ctx context.Context, j jobFiles, row r
 	}
 	var key *string
 	if linked(row) {
-		if err := s.w.core.store(ctx, "analysis_checkout_key", record{"session_id": j.id}, false, &key); err != nil {
+		operation := "analysis_checkout_key"
+		if fleetConfiguration(row) {
+			operation = "fleet_configuration_key"
+		}
+		if err := s.w.core.store(ctx, operation, record{"session_id": j.id}, false, &key); err != nil {
 			return err
 		}
 	}
 	if key == nil || *key == "" {
+		if fleetConfiguration(row) {
+			return errors.New("fleet configuration repository changed or its deploy key is unavailable")
+		}
 		return s.helper(ctx, j, vars)
 	}
 	raw := vars["LOGOS_REPO_URL"]

@@ -424,9 +424,9 @@ const sqlMakeFleetWorkspace = `INSERT INTO agent_workspaces (name, base_branch, 
 
 const sqlMakeFleetSession = `INSERT INTO agent_sessions (id, workspace_id, task, status, created_by,
                         open_pull_request, deploy_to_dev, screenshot_paths, no_push, trigger_kind,
-                        trigger_ref, priority, priority_reason, repo_url, repo_slug, verification_command)
+                        trigger_ref, priority, priority_reason, repo_url, repo_slug, verification_command, team_repository_id)
                     VALUES (:session, :workspace, :task, 'queued', :by, false, false, '[]', true, :kind,
-                        :ref, 75, 'Fleet security assessment', :url, :slug, :verification_command)`
+                        :ref, 75, 'Fleet security assessment', :url, :slug, :verification_command, :team_repo)`
 
 const sqlAssignFleetSession = `UPDATE security_fleet_assessments SET status = 'analyzing', session_id = :session,
                         claimed_fingerprint = :fp, claimed_hosts = CAST(:hosts AS jsonb), error = NULL,

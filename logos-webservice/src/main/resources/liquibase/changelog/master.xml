@@ -137,4 +137,5 @@
     <include file="liquibase/changelog/142_deployment_audit_log.xml"/>
     <include file="liquibase/changelog/143_permission_audit_actor_name.xml"/>
     <include file="liquibase/changelog/144_local_inference_jobs.xml"/>
+    <include file="liquibase/changelog/145_orchestrator_request_owner.xml"/>
 </databaseChangeLog>

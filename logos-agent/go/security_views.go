@@ -2,7 +2,9 @@ package main
 
 import (
 	"cmp"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -203,6 +205,26 @@ func (f secFleet) gaps() []secMap {
 	slices.SortFunc(result, func(a, b secMap) int { return cmp.Compare(secString(a["image_id"]), secString(b["image_id"])) })
 	return result
 }
+func (s *secTransaction) configurationRepo() (secMap, any) {
+	team, err := strconv.ParseInt(os.Getenv("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID"), 10, 64)
+	if err != nil || team <= 0 {
+		return nil, "no_ingest_team"
+	}
+	rows := s.rows(`SELECT tr.id,tr.repo_slug,tr.repo_url,tr.branch,EXISTS(SELECT FROM team_repository_credentials c WHERE c.team_repository_id=tr.id AND c.revoked_at IS NULL AND coalesce(c.encrypted_private_key,'')<>'') AS keyed
+	FROM team_repositories tr WHERE team_id=:team ORDER BY id LIMIT 2`, secMap{"team": team})
+	switch len(rows) {
+	case 0:
+		return nil, "no_link"
+	case 1:
+		if rows[0]["keyed"] == true {
+			return rows[0], nil
+		}
+		return nil, "no_key"
+	default:
+		return nil, "several_links"
+	}
+}
+
 func (s *secTransaction) fleetView(r securityInput) any {
 	if r.action == "host" {
 		return s.detail(r.key)
@@ -236,7 +258,12 @@ func (s *secTransaction) fleetView(r securityInput) any {
 	}
 	if r.action == "fleet" {
 		counts["pending"] = pending
-		return secMap{"counts": counts, "hosts": f.hosts, "gaps": f.gaps(), "removed": f.removed}
+		repo, reason := s.configurationRepo()
+		var link any
+		if repo != nil {
+			link = secPick(repo, "repo_slug", "branch")
+		}
+		return secMap{"counts": counts, "hosts": f.hosts, "gaps": f.gaps(), "removed": f.removed, "configuration_repository": link, "configuration_reason": reason}
 	}
 	slices.SortFunc(armed, func(a, b secMap) int {
 		for _, k := range []string{"rated", "rating"} {

@@ -15,7 +15,10 @@ import (
 	"logos.local/orchestrator/identity"
 )
 
-type ledger struct{ db *sql.DB }
+type ledger struct {
+	db    *sql.DB
+	owner int64
+}
 type requestRecord struct {
 	id      int64
 	request string
@@ -83,6 +86,14 @@ func auditJSON(raw json.RawMessage) any {
 }
 
 func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
+	return beginRecord(ctx, l.db, l.owner, key, r, payload, ip, at, clientTimeout)
+}
+
+type rowReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func beginRecord(ctx context.Context, db rowReader, owner int64, key identity.Caller, r *http.Request, payload json.RawMessage, ip string, at time.Time, clientTimeout time.Duration) (requestRecord, error) {
 	rec := requestRecord{level: logLevel(r.Header, key.LogLevel), start: at}
 	var apiKey, benchmarkID any = key.ID, nil
 	if t, ok := ctx.Value(benchmarkKey{}).(BenchmarkTarget); ok {
@@ -116,9 +127,9 @@ func (l ledger) begin(ctx context.Context, key identity.Caller, r *http.Request,
 	if clientTimeout > 0 && clientTimeout.Seconds() <= 2147483647 {
 		timeoutSeconds = clientTimeout.Seconds()
 	}
-	err := l.db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id)
- VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11)
- RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID).Scan(&rec.id, &rec.request)
+	err := db.QueryRowContext(ctx, `INSERT INTO log_entry(timestamp_request,api_key_id,team_id,user_id,environment,privacy_level,client_ip,input_payload,headers,request_id,timeout_s,benchmark_job_id,orchestrator_owner)
+ VALUES($1,$2,$3,$4,nullif($5,''),$6::logging_enum,$7,CASE WHEN pg_input_is_valid($8::text,'jsonb') THEN $8::jsonb END,$9::jsonb,gen_random_uuid()::text,$10::double precision,$11,nullif($12::bigint,0))
+ RETURNING id,request_id`, at, apiKey, key.Team, key.User, key.Environment, rec.level, addr, input, headers, timeoutSeconds, benchmarkID, owner).Scan(&rec.id, &rec.request)
 	return rec, err
 }
 

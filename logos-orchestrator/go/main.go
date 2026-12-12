@@ -100,6 +100,17 @@ func run(ctx context.Context) error {
 	db.SetMaxIdleConns(pool)
 	db.SetMaxOpenConns(pool + overflow)
 	db.SetConnMaxLifetime(time.Duration(recycle) * time.Second)
+	owner, err := inference.ClaimRequestOwner(ctx, dataSource())
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+	if err := owner.Recover(ctx, db); err != nil {
+		return err
+	}
+	ctx, stopServing := context.WithCancelCause(ctx)
+	defer stopServing(nil)
+	go owner.Watch(ctx, db, stopServing)
 	pg := worker.Postgres{DB: db}
 	api := &worker.API{LaneHolds: pg, Registrar: pg, NodeSettings: pg, NodeConfig: pg, Registry: worker.NewRegistry(time.Duration(stale) * time.Second), Identities: pg,
 		HFToken: strings.TrimSpace(os.Getenv("HF_TOKEN")), TrustedProxies: networks}
@@ -209,7 +220,7 @@ func run(ctx context.Context) error {
 	trace.Routes(mux)
 	metrics := monitoring.NewMetrics(os.Getenv("PROMETHEUS_API_KEY"), api.Registry, health.Cloud)
 	metrics.Routes(mux)
-	infer := inference.API{Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	infer := inference.API{RequestOwner: owner.ID, Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
 	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
 	if err != nil {
@@ -222,6 +233,7 @@ func run(ctx context.Context) error {
 	defer encoder.Close()
 	classifier := &classification.LiveCatalog{DB: db, Encoder: encoder}
 	infer.Classifier = classifier
+	infer.EncodeAnswer = encoder.Encode
 	discover := discovery.New(db, health.Secret, classifier.Reset)
 	discover.Routes(mux)
 	infer.Gateway = upstream
@@ -268,7 +280,11 @@ func run(ctx context.Context) error {
 	case <-ctx.Done():
 		end, done := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer done()
-		return server.Shutdown(end)
+		shutdownErr := server.Shutdown(end)
+		if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+			return cause
+		}
+		return shutdownErr
 	case err := <-result:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil

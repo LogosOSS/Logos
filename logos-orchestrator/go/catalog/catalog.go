@@ -16,6 +16,7 @@ import (
 
 type Model struct {
 	Name, Description string
+	Recommended       bool
 	Aliases           []string
 }
 
@@ -27,7 +28,7 @@ type Store interface {
 }
 type Postgres struct{ DB *sql.DB }
 
-const projection = `SELECT m.name,coalesce(m.description,''),coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json) FROM models m`
+const projection = `SELECT m.name,coalesce(m.description,''),coalesce((SELECT json_agg(a.alias ORDER BY a.alias) FROM model_aliases a WHERE a.model_id=m.id),'[]'::json),m.recommended_default FROM models m`
 
 func models(rows *sql.Rows, err error) ([]Model, error) {
 	if err != nil {
@@ -38,7 +39,7 @@ func models(rows *sql.Rows, err error) ([]Model, error) {
 	for rows.Next() {
 		var m Model
 		var aliases []byte
-		if err := rows.Scan(&m.Name, &m.Description, &aliases); err != nil {
+		if err := rows.Scan(&m.Name, &m.Description, &aliases, &m.Recommended); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(aliases, &m.Aliases); err != nil {
@@ -111,7 +112,11 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			limit := stats[m.Name]
-			data = append(data, modelnames.Anthropic(id, m.Name, m.Description, limit.Min, limit.Overall, c.Start))
+			entry := modelnames.Anthropic(id, m.Name, m.Description, limit.Min, limit.Overall, c.Start)
+			if m.Recommended {
+				entry["logos_default"] = true
+			}
+			data = append(data, entry)
 		}
 		send(w, 200, modelnames.Page(data, r.URL.Query()))
 		return
@@ -129,7 +134,11 @@ func (c *Catalog) list(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, m := range items {
 		limit := stats[m.Name]
-		data = append(data, modelnames.OpenAI(m.Name, limit.Min, limit.Max, limit.Overall, c.Start))
+		entry := modelnames.OpenAI(m.Name, limit.Min, limit.Max, limit.Overall, c.Start)
+		if m.Recommended {
+			entry["logos_default"] = true
+		}
+		data = append(data, entry)
 		seen := map[string]bool{}
 		for _, alias := range m.Aliases {
 			key := strings.ToLower(strings.TrimSpace(alias))

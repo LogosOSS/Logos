@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log"
-	"logos.local/orchestrator/identity"
 	"math"
 	"net/http"
 	"os"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"logos.local/orchestrator/identity"
 )
 
 // Each provider family has a separate interval and at most one queued refresh.
@@ -51,7 +52,11 @@ func (s *schedule) run(ctx context.Context, pass func(context.Context)) {
 	s.trigger()
 	timer := time.NewTimer(s.interval)
 	defer timer.Stop()
-	defer func() { s.mu.Lock(); s.running, s.pending = false, false; s.mu.Unlock() }()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.running, s.pending = false, false
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -82,6 +87,8 @@ type Service struct {
 	client          *http.Client
 	web, secret     string
 	cloud, azure    *schedule
+	probe           bool
+	probeTTL        time.Duration
 	clearEmbeddings func()
 }
 
@@ -96,8 +103,14 @@ func New(db *sql.DB, secret string, clear func()) *Service {
 	scheduled := func(prefix string, seconds float64) *schedule {
 		return &schedule{enabled: strings.EqualFold(env(prefix+"_ENABLED", "true"), "true"), interval: duration(prefix+"_INTERVAL_S", seconds, 1), wake: make(chan struct{}, 1)}
 	}
-	return &Service{db: db, web: os.Getenv("LOGOS_WEBSERVICE_URL"), secret: secret, clearEmbeddings: clear,
-		client: &http.Client{Timeout: duration("LOGOS_CLOUD_MODEL_SYNC_TIMEOUT_S", 30, .1), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	days, err := strconv.Atoi(env("LOGOS_AZURE_BATCH_PROBE_TTL_DAYS", "7"))
+	if err != nil || days < 0 || days > 36500 {
+		days = 7
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &Service{db: db, probe: strings.EqualFold(os.Getenv("LOGOS_AZURE_BATCH_PROBE_ENABLED"), "true"), probeTTL: time.Duration(days) * 24 * time.Hour, web: os.Getenv("LOGOS_WEBSERVICE_URL"), secret: secret, clearEmbeddings: clear,
+		client: &http.Client{Transport: transport, Timeout: duration("LOGOS_CLOUD_MODEL_SYNC_TIMEOUT_S", 30, .1), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		cloud:  scheduled("LOGOS_CLOUD_MODEL_SYNC", 900), azure: scheduled("LOGOS_AZURE_SYNC", 86400)}
 }
 func (s *Service) Routes(m *http.ServeMux) {
@@ -172,6 +185,7 @@ func (s *Service) syncProvider(ctx context.Context, p provider) error {
 		return err
 	}
 	var next catalog
+	var observations map[string]probeState
 	if p.Kind == "azure" {
 		deps, err := azureList(ctx, s.client, p)
 		if err != nil {
@@ -180,6 +194,15 @@ func (s *Service) syncProvider(ctx context.Context, p provider) error {
 		batch, err := knownBatch(ctx, tx, p.ID)
 		if err != nil {
 			return err
+		}
+		if s.probe {
+			if err := checkProvider(ctx, tx, p, false); err != nil {
+				return err
+			}
+			observations, err = s.probeCatalog(ctx, tx, p, deps, batch)
+			if err != nil {
+				return err
+			}
 		}
 		next = azurePlan(p, deps, batch)
 	} else {
@@ -190,6 +213,11 @@ func (s *Service) syncProvider(ctx context.Context, p provider) error {
 	}
 	if err := persist(ctx, tx, p, next); err != nil {
 		return err
+	}
+	if len(observations) > 0 {
+		if err := saveProbes(ctx, tx, p, observations); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

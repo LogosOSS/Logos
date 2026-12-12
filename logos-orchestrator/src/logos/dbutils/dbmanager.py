@@ -758,6 +758,7 @@ class DBManager:
                    error_message = COALESCE(error_message, :error_message)
              WHERE result_status IS NULL
                AND timestamp_response IS NULL
+               AND orchestrator_owner IS NULL
                AND (request_id IS NULL OR request_id NOT LIKE 'gw-%')
             """)
         result = self.session.execute(sql, {"error_message": error_message})

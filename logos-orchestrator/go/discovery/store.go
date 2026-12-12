@@ -7,13 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lib/pq"
 	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 const providerFields = `id,base_url,coalesce(api_key,''),coalesce(auth_name,''),coalesce(auth_format,''),coalesce(cloud_provider_type::text,'')`
@@ -62,22 +63,33 @@ func knownBatch(ctx context.Context, db *sql.Tx, id int64) (map[string]bool, err
 	}
 	return result, rows.Err()
 }
-func persist(ctx context.Context, tx *sql.Tx, p provider, c catalog) error {
-	azure := p.Kind == "azure"
-	if !azure && len(c.Models) == 0 {
-		return nil
-	}
+func checkProvider(ctx context.Context, tx *sql.Tx, p provider, lock bool) error {
 	var current provider
-	e := tx.QueryRowContext(ctx, "SELECT "+providerFields+` FROM providers WHERE id=$1 AND provider_type='cloud' FOR NO KEY UPDATE`, p.ID).Scan(&current.ID, &current.URL, &current.Key, &current.Header, &current.Format, &current.Kind)
+	query := "SELECT " + providerFields + ` FROM providers WHERE id=$1 AND provider_type='cloud'`
+	if lock {
+		query += " FOR NO KEY UPDATE"
+	}
+	e := tx.QueryRowContext(ctx, query, p.ID).Scan(&current.ID, &current.URL, &current.Key, &current.Header, &current.Format, &current.Kind)
 	if errors.Is(e, sql.ErrNoRows) {
-		return nil
+		return errors.New("provider removed during discovery")
 	}
 	if e != nil {
 		return e
 	}
 	// An operator may have edited the origin or rotated its credentials during the fetch.
 	if current != p {
+		return errors.New("provider changed during discovery")
+	}
+	return nil
+}
+func persist(ctx context.Context, tx *sql.Tx, p provider, c catalog) error {
+	azure := p.Kind == "azure"
+	if !azure && len(c.Models) == 0 {
 		return nil
+	}
+	e := checkProvider(ctx, tx, p, true)
+	if e != nil {
+		return e
 	}
 	names := slices.Sorted(maps.Keys(c.Models))
 	if names == nil {

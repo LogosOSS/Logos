@@ -334,6 +334,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(503, {"error": "engine is sleeping"})
             else:
                 self._send(200, structured.reply(path, self._read_json()))
+        elif path in ("/v1/audio/transcriptions", "/v1/audio/translations", "/v1/audio/speech"):
+            from harness.fake_vllm import audio
+
+            audio.serve(self, path)
         elif path in ("/v1/messages", "/v1/responses"):
             native.serve(self, lane, path, self._read_json())
         elif path in ("/v1/chat/completions", "/v1/completions"):

@@ -10,13 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"logos.local/orchestrator/profiles"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
+	"logos.local/orchestrator/profiles"
 )
 
 var ErrOffline = errors.New("No active logosnode worker session")
@@ -81,25 +81,27 @@ type Registry struct {
 }
 
 type session struct {
-	benchmark     *BenchmarkReservation
-	bookedModels  map[string]int
-	metricsText   string
-	restoreWake   chan struct{}
-	restoreRetry  map[string]time.Time
-	lockUpdates   map[string]lockRevision
-	extra         *coldProposal
-	residency     residencyState
-	cold          *coldProposal
-	coldCache     coldCache
-	warm          warmState
-	profileStatus chan Frame
-	actions       map[string]bool
-	refresh       nodeRefresh
-	profileDigest [32]byte
-	calibration   calibrationProgress
-	catalogSynced bool
-	connected     time.Time
-	calibrating   bool
+	lastSample      time.Time
+	lastSampleStamp string
+	benchmark       *BenchmarkReservation
+	bookedModels    map[string]int
+	metricsText     string
+	restoreWake     chan struct{}
+	restoreRetry    map[string]time.Time
+	lockUpdates     map[string]lockRevision
+	extra           *coldProposal
+	residency       residencyState
+	cold            *coldProposal
+	coldCache       coldCache
+	warm            warmState
+	profileStatus   chan Frame
+	actions         map[string]bool
+	refresh         nodeRefresh
+	profileDigest   [32]byte
+	calibration     calibrationProgress
+	catalogSynced   bool
+	connected       time.Time
+	calibrating     bool
 	Snapshot
 	canCancel bool
 	conn      *websocket.Conn

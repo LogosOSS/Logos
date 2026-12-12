@@ -70,6 +70,8 @@ jobs:
                 --orchestrator-image reference-controller:test --candidate "$RUNNER_TEMP/worker"
                 --aisim "$RUNNER_TEMP/aisim/logos-aisim-lane" --controller-cpus 0,1 --worker-cpus 2 --client-cpus 3)
           failed=0
+          python3 benchmarks/orchestrator_native_protocols/compare.py "${args[@]}" --native-orchestrator native-controller:test \
+            --media --output "$RUNNER_TEMP/results/media" || failed=1
           for script in orchestrator_nightly/measure orchestrator_manual_benchmarks/compare orchestrator_nightly/lifecycle; do
             python3 "benchmarks/$script.py" "${args[@]}" --native-orchestrator native-controller:test \
               --output "$RUNNER_TEMP/results/$script" || failed=1

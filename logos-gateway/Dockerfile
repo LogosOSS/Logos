@@ -12,6 +12,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
 COPY minilm ./minilm
+COPY answerreuse ./answerreuse
 COPY credentials ./credentials
 COPY modelnames ./modelnames
 COPY billingcounts ./billingcounts

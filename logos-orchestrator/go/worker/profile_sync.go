@@ -107,6 +107,9 @@ func (r *Registry) storeUpdates(s *session) {
 		case <-s.life.Done():
 			return
 		case f := <-s.profileStatus:
+			if err := r.persistSample(s.life, s, f.Runtime); err != nil && s.life.Err() == nil {
+				log.Printf("store GPU status for provider %d: %v", s.Provider, err)
+			}
 			if err := r.syncReported(s, f); err != nil && s.life.Err() == nil {
 				log.Printf("store GPU profiles for provider %d: %v", s.Provider, err)
 			}
