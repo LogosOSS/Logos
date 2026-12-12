@@ -606,7 +606,13 @@ jobs:
 
       - name: Collect Java libraries
         # Lets the Java analysis resolve the types the web service imports.
-        run: mvn -B -q dependency:copy-dependencies -DincludeScope=test -DoutputDirectory=target/dependency
+        # The pinned Spring Boot parent manages the plugin version. Using its
+        # coordinates avoids a repository-wide prefix lookup on the runner.
+        env:
+          MAVEN_ARGS: -Daether.transport.http.retryHandler.count=2
+        run: >-
+          ./maven-central/mvn.sh -B -q org.apache.maven.plugins:maven-dependency-plugin:copy-dependencies
+          -DincludeScope=test -DoutputDirectory=target/dependency
         working-directory: logos-webservice
 
       - name: Set up Node.js for registry tests
