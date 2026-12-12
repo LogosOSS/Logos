@@ -56,44 +56,18 @@ describe('Recent request errors', () => {
     fixture.detectChanges();
   }
 
-  function errorDetails(): HTMLElement {
-    return fixture.nativeElement.querySelector('.rr-card__error');
-  }
-
-  function toggle(): HTMLButtonElement {
-    return errorDetails().querySelector('button')!;
-  }
-
-  it('only shows the error details button until the message is opened', () => {
-    expect(toggle().getAttribute('aria-expanded')).toBe('false');
-    expect(toggle().textContent.trim()).toBe('Error details');
-    expect(errorDetails().textContent).not.toContain(message);
-    expect(toggle().title).toBe('');
-  });
-
-  it('expands and collapses the full multiline error as plain text without fetching request content', () => {
-    const details = errorDetails();
-    const button = toggle();
-    button.click();
-    fixture.detectChanges();
-    expect(button.getAttribute('aria-expanded')).toBe('true');
-    expect(details.querySelector('[role="region"]')?.id).toBe(button.getAttribute('aria-controls'));
-    expect(details.querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(message);
-    expect(details.querySelector('script')).toBeNull();
+  it('shows the full multiline error as plain text without fetching request content', () => {
+    const card = fixture.nativeElement.querySelector('.rr-card');
+    expect(card.querySelector('.rr-card__error-message')?.textContent).toBe(message);
+    expect(card.querySelector('script')).toBeNull();
     expect(getRequestPayloads).not.toHaveBeenCalled();
-    button.click();
-    fixture.detectChanges();
-    expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('keeps an expanded error open when the live feed updates the same request', () => {
-    toggle().click();
+  it('updates the visible error when the live feed updates the same request', () => {
     const updatedMessage = `${message}\nAdditional provider diagnostics.`;
     setRequests([{ ...failedRequest, error_message: updatedMessage }]);
-    expect(toggle().getAttribute('aria-expanded')).toBe('true');
-    expect(errorDetails().querySelector('.rr-card__error-message')?.textContent?.trim()).toBe(
-      updatedMessage,
-    );
+    expect(fixture.nativeElement.querySelector('.rr-card__error-message')?.textContent).toBe(updatedMessage);
+    expect(getRequestPayloads).not.toHaveBeenCalled();
   });
 
   it('shows error details only for completed failed requests with a message', () => {
@@ -103,6 +77,6 @@ describe('Recent request errors', () => {
       { ...failedRequest, request_id: 'successful', status: 'success' },
       { ...failedRequest, request_id: 'running', request_complete_ts: null },
     ]);
-    expect(fixture.nativeElement.querySelectorAll('.rr-card__error')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelectorAll('.rr-card__error-message')).toHaveLength(1);
   });
 });

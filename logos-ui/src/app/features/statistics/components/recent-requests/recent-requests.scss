@@ -223,12 +223,11 @@
   }
 }
 
-.rr-card__error {
+.rr-card__error-message {
   flex: 0 0 100%;
   min-width: 0;
-}
-
-.rr-card__error-message {
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-0));
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 12rem;

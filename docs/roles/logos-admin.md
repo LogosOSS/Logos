@@ -46,9 +46,9 @@ The totals and charts exclude benchmark requests.
 
 ![The Statistics Requests tab with a queued request that has the Benchmark badge](/img/roles/logos-admin-statistics.png)
 
-For a failed request, open **Error details** to read its message. **View content** opens the request and response separately.
+Failed requests show the error message directly in the request card. Select **View content** to inspect the request and response.
 
-![A failed request with Error details and View content closed](/img/roles/logos-admin-statistics-request-error.png)
+![A failed request with its error visible and View content closed](/img/roles/logos-admin-statistics-request-error.png)
 
 The **Local Providers** tab shows live worker state, memory and GPU metrics.
 The **Requests** filters do not change this view. Each worker node has its own section. Next to the name of the
@@ -1132,14 +1132,14 @@ The page has these parts, from top to bottom:
   **Runner artifact disk** shows the capacity and free space of the filesystem that stores agent artifacts.
   Docker volumes can use a different filesystem. This view does not set disk limits.
 
-Select a session to read **Agent messages** as the agent works. **Agent** identifies
-the parent. **Subagent** and a short identifier distinguish child messages.
-Each message starts closed. Its row shows the message number and sender.
-Select anywhere on that row, or focus it and press Enter or Space, to read its paragraphs, lists and code. Open **Diagnostic log** to see tool activity
-and runner output, including the logs of older sessions.
+Select a session to see all recorded **Agent messages** together. Select the
+**Agent messages** heading to hide or show the entire conversation.
+**Agent** identifies the parent. **Subagent** and a short identifier distinguish
+child messages. Open **Diagnostic log** to see tool activity and runner output,
+including the logs of older sessions.
 The message view keeps up to 64 recent messages and marks shortened text.
 
-![An open agent session with all messages and the diagnostic log collapsed](/img/roles/logos-admin-agents-messages.png)
+![An open session with all agent messages visible and the diagnostic log collapsed](/img/roles/logos-admin-agents-messages.png)
 
 Repository analyses of the linked repositories of the teams also run here.
 Each night, the runner checks for stable GitHub releases published after the last successful analysis. It only uses release commits on the linked branch. Promoting an older prerelease may not trigger a scan.
@@ -1217,7 +1217,7 @@ In a private session, the agent can read issues from the linked repository.
 It cannot create a fork, push a branch, post a comment, or open a pull request.
 It cannot capture Dev screenshots.
 In **Task**, ask for the issue link, the proposed change, and the checks in the final response.
-Expand the session and open **Agent messages** to review the result.
+Expand the session to review the result under **Agent messages**.
 
 The session list and the session details show the repository of a session on
 a linked repository. In the session list, the repository shows below the task,

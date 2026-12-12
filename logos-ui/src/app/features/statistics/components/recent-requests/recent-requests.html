@@ -167,13 +167,7 @@
             }
           </div>
           @if (failureOf(item) && item.error_message) {
-            <tumaet-ui-accordion class="rr-card__error">
-              <tumaet-ui-accordion-panel #errorPanel class="collapsible-section" header="Error details">
-                @if (errorPanel.expanded()) {
-                  <div class="rr-card__error-message">{{ item.error_message }}</div>
-                }
-              </tumaet-ui-accordion-panel>
-            </tumaet-ui-accordion>
+            <div class="rr-card__error-message">{{ item.error_message }}</div>
           }
           @if (expandedRoutingId() === item.request_id) {
             <app-request-routing [id]="'routing-' + item.request_id" [requestId]="item.request_id"

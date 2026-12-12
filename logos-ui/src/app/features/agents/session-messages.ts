@@ -1,12 +1,10 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import { TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent } from '@tumaet/ui-angular';
 import { AgentMessage } from '../../shared/models/agent.model';
 
 @Component({
   selector: 'app-session-messages',
   templateUrl: './session-messages.html',
   styleUrl: './session-messages.scss',
-  imports: [TumAetUiAccordionComponent, TumAetUiAccordionPanelComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SessionMessagesComponent {

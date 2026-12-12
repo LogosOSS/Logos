@@ -5,14 +5,16 @@
 
 .agent-message {
   min-width: 0;
+  padding: 6px 10px;
   border-inline-start: 2px solid rgb(var(--color-text-accent));
-  background: rgb(var(--color-background-100));
+  background: rgb(var(--color-background-200));
   border-radius: 4px;
   color: rgb(var(--color-typography-0));
   font-size: var(--font-size-sm);
   line-height: 1.4;
   overflow-wrap: anywhere;
 
+  header { font-weight: var(--font-weight-semibold); }
   p, ul, ol, pre { margin: 0.25rem 0 0; max-width: 82ch; }
   p, li { white-space: pre-wrap; font: inherit; color: inherit; }
   ul, ol { padding-inline-start: 1.6rem; }

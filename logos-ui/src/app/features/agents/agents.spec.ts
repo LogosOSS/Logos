@@ -259,32 +259,26 @@ describe('Agents', () => {
     await component.select(session);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
-    const first = root.querySelector<HTMLButtonElement>('.agent-message button')!;
-    expect(first.getAttribute('aria-expanded')).toBe('false');
-    expect(first.textContent.trim()).toBe('Message 1 · Agent');
-    expect(root.querySelector('.agent-message code')).toBeNull();
-    first.click();
-    fixture.detectChanges();
+    const [messages, logToggle] = root.querySelectorAll<HTMLButtonElement>('.prompt .collapsible-section button');
+    expect(messages.textContent.trim()).toBe('Agent messages');
+    expect(messages.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('.agent-message header')?.textContent).toBe('Agent');
     expect(root.querySelector('.agent-message p')?.textContent).toBe('Summary');
     expect(root.querySelectorAll('.agent-message li').length).toBe(2);
     expect(root.querySelector('.agent-message code')?.textContent).toBe('<img src=x>');
     expect(root.querySelector('.agent-message img')).toBeNull();
-    const logToggle = root.querySelector<HTMLButtonElement>('.prompt .collapsible-section button');
-    expect(logToggle?.textContent?.trim()).toBe('Diagnostic log');
-    expect(logToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(logToggle.textContent.trim()).toBe('Diagnostic log');
+    expect(logToggle.getAttribute('aria-expanded')).toBe('false');
     read.mockResolvedValue({ messages: [source, { ...source, id: 'message-b', actor: 'child-12345678', text: '2. Verify' }], omitted: 0 });
     await component.refresh();
     fixture.detectChanges();
     expect(root.querySelectorAll('.agent-message').length).toBe(2);
-    const second = root.querySelectorAll<HTMLButtonElement>('.agent-message button')[1];
-    expect(second.textContent.trim()).toBe('Message 2 · Subagent · 12345678');
-    expect(second.getAttribute('aria-expanded')).toBe('false');
-    second.click();
-    fixture.detectChanges();
+    expect(root.querySelectorAll('.agent-message header')[1].textContent).toBe('Subagent · 12345678');
+    expect(root.querySelector('.agent-message button, .agent-message details')).toBeNull();
     expect(root.querySelector('.agent-message ol')?.getAttribute('start')).toBe('2');
   });
 
-  it('keeps long messages compact and expandable without discarding their body', async () => {
+  it('collapses all messages together and preserves the section state during live updates', async () => {
     const session = makeSession({ status: 'running' });
     agentService.sessions = [session];
     const source = {
@@ -295,23 +289,25 @@ describe('Agents', () => {
     await component.select(session);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
-    const toggle = root.querySelector<HTMLButtonElement>('.agent-message button')!;
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.textContent).toContain('Subagent · abcd1234');
-    expect(root.textContent).not.toContain('Proving the estimate');
-    toggle.click();
-    fixture.detectChanges();
-    const region = root.querySelector<HTMLElement>('.agent-message [role="region"]')!;
+    const [toggle, logToggle] = root.querySelectorAll<HTMLButtonElement>('.prompt .collapsible-section button');
+    const region = root.querySelector<HTMLElement>('.prompt [role="region"]')!;
     expect(region.id).toBe(toggle.getAttribute('aria-controls'));
     expect(region.textContent).toContain('Final detail.');
+    expect(region.querySelector('button, details')).toBeNull();
+    logToggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    toggle.click();
+    fixture.detectChanges();
     read.mockResolvedValue({ messages: [{ ...source, text: source.text + '\n\nNew detail.' }], omitted: 0 });
     await component.refresh();
     fixture.detectChanges();
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(region.textContent).toContain('New detail.');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(logToggle.getAttribute('aria-expanded')).toBe('true');
     toggle.click();
     fixture.detectChanges();
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(region.textContent).toContain('New detail.');
+    expect(logToggle.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('queues one manual RAM override and rejects invalid values', async () => {

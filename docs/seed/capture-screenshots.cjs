@@ -560,7 +560,7 @@ const SHOTS = [
       await p.goto(BASE + "/statistics?tab=requests");
       await p.getByRole("combobox", { name: "Filter requests by state" }).selectOption("error");
       const request = p.locator(".rr-card").filter({ has: p.locator('[aria-controls="routing-docs-role-request-error"]') });
-      await request.getByRole("button", { name: "Error details", expanded: false }).waitFor();
+      await request.locator(".rr-card__error-message").waitFor();
     },
   },
   {
@@ -993,7 +993,8 @@ const SHOTS = [
       await p.goto(BASE + "/agents");
       const session = p.locator("li.session").filter({ hasText: "Fix the flaky login spec" });
       await session.locator(".session__head").click();
-      await session.getByRole("button", { name: /Message 4 · Subagent/, expanded: false }).waitFor();
+      await session.getByRole("button", { name: "Agent messages", expanded: true }).waitFor();
+      await session.locator(".agent-message").nth(3).waitFor();
     },
   },
   {
