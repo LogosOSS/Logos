@@ -1,0 +1,81 @@
+{
+  "env": {
+    "db_url_host": "127.0.0.1:5432/logosdb",
+    "is_sleeping_delay_ms": 500,
+    "lane_status_ttl_s": "0",
+    "mock_lane": "http://127.0.0.1:11436",
+    "orchestrator": "http://127.0.0.1:8090",
+    "perf_trace": true,
+    "python": "/home/runner/work/Logos/Logos/logos-orchestrator/.venv/bin/python",
+    "stream": true,
+    "worker_python": null,
+    "worker_runtime": "Go"
+  },
+  "fail_ns": 25000000,
+  "generated_at": "2026-12-12T21:02:39+00:00",
+  "goal_ns": 10000000,
+  "metric": "ttft",
+  "n_traces": 400,
+  "overhead": {
+    "direct_median_ns": 893165.5,
+    "logos_median_ns": 10243732.5,
+    "n_direct": 200,
+    "n_logos": 400,
+    "overhead_ns": 9350567.0,
+    "overhead_p50_ns": 9350567.0,
+    "overhead_p95_ns": 10313978.0
+  },
+  "p95_goal_ns": 30000000,
+  "phases": {
+    "db.log_entry": {
+      "count": 400.0,
+      "mean_ns": 647419.255,
+      "p50_ns": 626793.5,
+      "total_ns": 258967702.0
+    },
+    "routing.resolve": {
+      "count": 400.0,
+      "mean_ns": 3357274.6075,
+      "p50_ns": 3334796.0,
+      "total_ns": 1342909843.0
+    },
+    "scheduler.acquire": {
+      "count": 400.0,
+      "mean_ns": 3627.1025,
+      "p50_ns": 3655.5,
+      "total_ns": 1450841.0
+    }
+  },
+  "scenario": "logosnode, warm lane, no concurrent requests, streaming TTFT POST /v1/chat/completions (is_sleeping_delay=500ms, ttl=0s)",
+  "sleep_probe_gate": {
+    "delay_ms": 500,
+    "hits_during_run": 0,
+    "limit_ns": 125000000,
+    "observed_probe_ms": 502.380214,
+    "ok": true,
+    "overhead_p50_ns": 9350567.0
+  },
+  "summary": {
+    "direct": {
+      "max_ns": 1907205.0,
+      "mean_ns": 909355.97,
+      "min_ns": 605986.0,
+      "n": 200,
+      "p50_ns": 893165.5,
+      "p90_ns": 1090156.3,
+      "p95_ns": 1143502.7499999998,
+      "p99_ns": 1817712.7299999997
+    },
+    "logos": {
+      "max_ns": 25301886.0,
+      "mean_ns": 10238876.0175,
+      "min_ns": 8203527.0,
+      "n": 400,
+      "p50_ns": 10243732.5,
+      "p90_ns": 11100486.6,
+      "p95_ns": 11457480.75,
+      "p99_ns": 12889244.019999988
+    }
+  },
+  "verdict": "PASS"
+}

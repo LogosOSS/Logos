@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -27,10 +29,28 @@ func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	if err != nil {
 		return false
 	}
+	if prefix, ok := reader.(*bufio.Reader); ok {
+		if n := prefix.Buffered(); n > 0 {
+			if _, err := io.CopyN(dst, prefix, int64(n)); err != nil {
+				return true
+			}
+		}
+	} else if reader != src {
+		return false
+	}
+	// End each splice turn after a bounded amount of data so a bulk download
+	// cannot monopolize a worker thread while other tunnels are ready.
+	const quantum = 128 << 10
+	limited := io.LimitedReader{R: source}
 	next := idleTimeout
+	source.SetReadDeadline(time.Now().Add(next))
 	for {
-		source.SetReadDeadline(time.Now().Add(next))
-		_, err := io.Copy(dst, reader)
+		limited.N = quantum
+		_, err := io.Copy(dst, &limited)
+		if err == nil && limited.N == 0 {
+			runtime.Gosched()
+			continue
+		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			return true
 		}
@@ -41,6 +61,7 @@ func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 			return true
 		}
 		next = idleTimeout - idle
+		source.SetReadDeadline(time.Now().Add(next))
 	}
 }
 

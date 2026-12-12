@@ -102,3 +102,5 @@ The production worker isolates the Core credential on the runner. Both proxies s
 | Four independent tunnels, MiB/s | 728.99 | 696.57 | −4.4% |
 
 Both sustained transfers were slower in Go. Both stayed within the 10% throughput threshold on this runner, and all four scenarios passed the p95 and p99 limits. The earlier arm64 results above measured the direct-to-Core grant implementation. To reproduce those historical comparisons using the current harness, add `--legacy-egress-grants` to each egress invocation. The current workflow checks out the matching socket-based baseline explicitly.
+
+A second hosted run with the same proxy source reproduced both throughput passes. On four tunnels Python delivered 1,112.10 MiB/s and Go delivered 1,102.42 MiB/s. The four-tunnel p95 increased from 3.295 to 4.341 ms, exceeding both the relative and absolute limits. This run failed the latency gate. [Hosted run](https://github.com/LogosOSS/Logos/actions/runs/49025633970) · [Round results](results/egress-socket-amd64-repeat.json) · [Per-object timings](results/egress-socket-amd64-repeat.jsonl.gz)
