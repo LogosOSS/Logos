@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <databaseChangeLog
     xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
-    logicalFilePath="liquibase/changelog/141_notification_outbox.xml"
+    logicalFilePath="liquibase/changelog/144_notification_outbox.xml"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
         http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
@@ -13,7 +13,13 @@
          credential between the services: the row is the request, and the event
          key is what makes a repeated row harmless. -->
 
-    <changeSet id="141-notification-outbox" author="logos">
+    <changeSet id="144-notification-outbox" author="logos">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <changeSetExecuted id="141-notification-outbox" author="logos"
+                    changeLogFile="liquibase/changelog/141_notification_outbox.xml"/>
+            </not>
+        </preConditions>
         <sql><![CDATA[
             CREATE TABLE notification_outbox (
                 id BIGSERIAL PRIMARY KEY,

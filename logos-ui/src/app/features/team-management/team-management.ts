@@ -158,7 +158,7 @@ export class TeamManagement implements OnInit {
   }
 
   viewPermissionHistory(id: number): void {
-    this.router.navigate(['/permission-audit-log'], { queryParams: { team_id: id } });
+    this.router.navigate(['/audit-log'], { queryParams: { team_id: id } });
   }
 
   navigateToTeam(id: number): void {

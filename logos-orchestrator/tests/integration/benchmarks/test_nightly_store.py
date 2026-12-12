@@ -88,7 +88,8 @@ def database(monkeypatch):
             "100_nightly_rotation_window.xml",
             "101_nightly_window_revision.xml",
             "123_global_maintenance_window.xml",
-            "141_notification_outbox.xml",
+            "141_automatic_benchmark_request_sample_size.xml",
+            "144_notification_outbox.xml",
         ):
             for sql in ElementTree.parse(migration.with_name(name)).findall("{*}changeSet/{*}sql"):
                 connection.execute(text(sql.text))
@@ -407,7 +408,7 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
     from logos.benchmarks import recent_requests
 
     engine, _ = database
-    monkeypatch.setenv("LOGOS_NIGHTLY_REQUEST_USERNAME", "source-user")
+    monkeypatch.setenv("LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME", "source-user")
     default = MaintenanceWindow.from_env()
     early = MaintenanceWindow(time(4), time(4, 40), default.timezone)
     now = datetime.fromisoformat("2026-11-25T04:15:00+01:00")
@@ -423,14 +424,14 @@ def test_earlier_custom_window_freezes_the_shared_source_before_the_default_wind
                 "timestamp_request, timestamp_response) "
                 "SELECT i, 11, 1, 'FULL', 'success', "
                 '\'{"messages":[{"role":"user","content":"Synthetic example"}]}\'::jsonb, :cutoff, :cutoff '
-                "FROM generate_series(1, 50) i"
+                "FROM generate_series(1, 100) i"
             ),
             {"cutoff": cutoff},
         )
-    assert recent_requests.policy(now)["cutoff"] == cutoff
-    assert recent_requests.freeze(now)["cutoff"] == cutoff
+    assert recent_requests.policy(now)["cutoff"] is None
+    assert recent_requests.freeze(now)["cutoff"] == now
     workload = recent_requests.for_model({"model_id": 11, "model_name": "model-a"}, now)
-    assert workload["request_count"] == 50
+    assert workload["request_count"] == 100
     assert recent_requests.policy(now)["ready"] is True
     assert recent_requests.freeze(default.bounds(now)[0]) is None
 
@@ -1039,7 +1040,7 @@ async def test_failed_adoption_alert_is_delivered_even_with_pending_worker_recov
     assert failure["reason"] in body
     assert payload["model_id"] == 11 and payload["benchmark_id"] == 164
     assert recipients == [{"kind": "role", "role": "logos_admin"}]
-    assert emit.await_args.kwargs["event_key"] == "nightly-adoption-failed:31:164"
+    assert emit.call_args.kwargs["event_key"] == "nightly-adoption-failed:31:164"
 
 
 async def test_manual_starts_share_admission_but_exclude_same_worker_and_automatic_dispatch(database, monkeypatch):
