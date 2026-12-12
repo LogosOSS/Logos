@@ -5,7 +5,7 @@ name: Logos - Update vllm-metal
 # pinned artifact set in logos-workernode/scripts/install-macos.sh: the release
 # tag, both wheel names, both wheel URLs, three sha256 values and the pinned
 # version. The compatibility floor is deliberately left alone — see the pin
-# step. It also re-verifies the four exact-string patch patterns that script
+# step. It also re-verifies the five exact-string patch patterns that script
 # applies to upstream's installer — if upstream reworded one of those lines, a
 # bumped pin would produce a half-patched installer, which is precisely what
 # the fail-loud patching exists to prevent. That case needs a human, so the
@@ -301,7 +301,7 @@ jobs:
           INSTALLER_PATH: ${{ steps.artifacts.outputs.installer_path }}
         run: |
           set -euo pipefail
-          # install-macos.sh rewrites four exact statements in upstream's
+          # install-macos.sh rewrites exact statements in upstream's
           # installer to consume the locally verified artifacts. Each must
           # occur exactly once; the installer aborts otherwise. Checking here
           # means a reworded upstream line surfaces as a failed workflow run
@@ -316,8 +316,8 @@ jobs:
           # duplicating them here — two copies would drift.
           patterns = re.findall(r"^pin\(\n\s*('''|\"\"\"|')(.*?)\1,", ours, re.S | re.M)
           literals = [p[1] for p in patterns]
-          if len(literals) != 4:
-              sys.exit(f"expected 4 patch patterns in install-macos.sh, found {len(literals)}")
+          if len(literals) != 5:
+              sys.exit(f"expected 5 patch patterns in install-macos.sh, found {len(literals)}")
 
           bad = False
           for lit in literals:
@@ -332,7 +332,7 @@ jobs:
                   "upstream's installer.\nUpstream reworded a line install-macos.sh "
                   "rewrites; bump the pin by hand and update the patterns together."
               )
-          print("\nAll four patch patterns match exactly once.")
+          print("\nAll five patch patterns match exactly once.")
           PY
           # Only reached when every pattern matched — the healthy-run step at
           # the end uses this to close the failure tracking issue.
@@ -412,7 +412,7 @@ jobs:
 
           Updates the pinned artifact set in \`$INSTALLER\` — release tag, both wheel names and URLs, all three SHA256 values and \`VLLM_METAL_PINNED_VERSION\`. The compatibility floor \`VLLM_METAL_MIN_VERSION\` is **not** changed: a routine release bump is not a new requirement, and raising it would reject operator-managed custom venvs that are still compatible. Every checksum was recomputed from the artifacts actually downloaded at that tag; identical values are possible (upstream's \`install.sh\` and \`scripts/lib.sh\` are frequently byte-identical across tags) and were verified, not assumed.
 
-          The four exact-string patch patterns \`install-macos.sh\` applies to upstream's installer were re-checked against the new release and each still matches exactly once — that check is what keeps a reworded upstream line from producing a half-patched installer.
+          The five exact-string patch patterns \`install-macos.sh\` applies to upstream's installer were re-checked against the new release and each still matches exactly once — that check is what keeps a reworded upstream line from producing a half-patched installer.
 
           ## Review notes
 

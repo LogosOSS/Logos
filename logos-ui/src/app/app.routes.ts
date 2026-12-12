@@ -27,7 +27,9 @@ export const routes: Routes = [
       { path: 'models',         title: 'Models · Logos',           data: { roles: ALL_ROLES },                canActivate: [roleGuard, hasTeamGuard], loadComponent: () => import('./features/models/models').then(m => m.Models) },
       { path: 'models/:id/details', title: 'Model Details · Logos', data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/model-details/model-details').then(m => m.ModelDetails) },
       { path: 'models/:id/errors', redirectTo: 'models/:id/details', pathMatch: 'full' },
-      { path: 'permission-audit-log', title: 'Audit Log · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/permission-audit/permission-audit').then(m => m.PermissionAudit) },
+      { path: 'audit-log', title: 'Audit Log · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/audit-log/audit-log').then(m => m.AuditLog) },
+      // The page had this address while it listed permission changes only. The filters in the address carry over.
+      { path: 'permission-audit-log', redirectTo: 'audit-log', pathMatch: 'full' },
       { path: 'providers',      title: 'Providers · Logos',        data: { roles: ['logos_admin'] },                canActivate: [roleGuard], loadComponent: () => import('./features/providers/providers').then(m => m.Providers) },
       { path: 'providers/:providerId/models', title: 'Model · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/providers/node-model/node-model').then(m => m.NodeModel) },
       { path: 'providers/:providerId/node-settings', title: 'Node settings · Logos', data: { roles: ['logos_admin'] }, canActivate: [roleGuard], loadComponent: () => import('./features/providers/node-settings/node-settings').then(m => m.NodeSettingsPage) },

@@ -146,6 +146,104 @@ describe('NotificationService', () => {
 });
 
 
+describe('notification cross-tab badge sync', () => {
+  /**
+   * Marking notifications read happens in one browser tab while the socket
+   * only carries new arrivals, so sibling tabs learn of the change through a
+   * BroadcastChannel and re-read the server count. Issue #413.
+   */
+  const COUNT_URL = '/api/me/notifications/unread-count';
+
+  class Channel {
+    static instances: Channel[] = [];
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    readonly posted: unknown[] = [];
+    closed = false;
+    constructor(readonly name: string) { Channel.instances.push(this); }
+    postMessage(message: unknown): void { this.posted.push(message); }
+    close(): void { this.closed = true; }
+  }
+  class Socket {
+    static instances: Socket[] = [];
+    close = vi.fn();
+    constructor(readonly url: string) { Socket.instances.push(this); }
+  }
+
+  let service: NotificationService;
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    Channel.instances = [];
+    Socket.instances = [];
+    vi.stubGlobal('BroadcastChannel', Channel);
+    vi.stubGlobal('WebSocket', Socket);
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(), provideHttpClientTesting(),
+        { provide: AuthService, useValue: { freshToken: vi.fn().mockResolvedValue('t') } },
+      ],
+    });
+    service = TestBed.inject(NotificationService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    service.stop();
+    http.verify();
+    vi.unstubAllGlobals();
+  });
+
+  it('opens the sync channel on start and closes it on stop', () => {
+    service.start();
+    http.expectOne(COUNT_URL).flush(3);
+    expect(Channel.instances.map((c) => c.name)).toEqual(['logos-notifications-reads']);
+    service.stop();
+    expect(Channel.instances[0].closed).toBe(true);
+  });
+
+  it('tells sibling tabs when this tab marks one item read', async () => {
+    service.start();
+    http.expectOne(COUNT_URL).flush(2);
+    const channel = Channel.instances[0];
+    const pending = service.markRead(item());
+    http.expectOne({ method: 'POST', url: '/api/me/notifications/7/read' }).flush(null);
+    await pending;
+    http.expectOne(COUNT_URL).flush(1);
+    expect(channel.posted).toEqual(['read-changed']);
+  });
+
+  it('tells sibling tabs when this tab marks everything read', async () => {
+    service.start();
+    http.expectOne(COUNT_URL).flush(2);
+    const channel = Channel.instances[0];
+    const pending = service.markAllRead();
+    http.expectOne({ method: 'POST', url: '/api/me/notifications/read-all' }).flush(null);
+    await pending;
+    http.expectOne(COUNT_URL).flush(0);
+    expect(channel.posted).toEqual(['read-changed']);
+  });
+
+  it('re-reads the badge count when a sibling tab reports a read change', async () => {
+    service.start();
+    http.expectOne(COUNT_URL).flush(3);
+    service.unreadCount.set(3);
+    Channel.instances[0].onmessage!({ data: 'read-changed' } as MessageEvent);
+    http.expectOne(COUNT_URL).flush(0);
+    await Promise.resolve();
+    expect(service.unreadCount()).toBe(0);
+  });
+
+  it('leaves the badge alone when the channel message fails to reach the server', async () => {
+    service.start();
+    http.expectOne(COUNT_URL).flush(3);
+    service.unreadCount.set(3);
+    Channel.instances[0].onmessage!({ data: 'read-changed' } as MessageEvent);
+    http.expectOne(COUNT_URL).error(new ErrorEvent('offline'));
+    await Promise.resolve();
+    expect(service.unreadCount()).toBe(3);
+  });
+});
+
 describe('notification websocket token refresh', () => {
   class Socket {
     static instances: Socket[] = [];
