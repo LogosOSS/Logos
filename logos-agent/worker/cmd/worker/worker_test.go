@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -217,5 +218,63 @@ func TestPrivateSettlementIgnoresUntrustedPublicationReceipt(t *testing.T) {
 	}
 	if !reflect.DeepEqual(states, []string{"finalizing", "succeeded"}) || s.held() != 0 {
 		t.Fatal(states, s.held())
+	}
+}
+
+func TestEgressBrokerOnlyReturnsTheAuthenticatedSessionPolicy(t *testing.T) {
+	u, _ := coreURL("https://core.invalid/api")
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("a", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOGOS_AGENT_WORKER_KEY_FILE", key)
+	core, err := newCoreClient(u, identity{Core: u.String(), Worker: "fixture", Installation: "fixture"}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	active := true
+	core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		var input struct {
+			Session int `json:"session_id"`
+		}
+		if !strings.HasSuffix(req.URL.Path, "/store/egress_grant") || json.NewDecoder(req.Body).Decode(&input) != nil || input.Session != 7 {
+			t.Error("unexpected core lookup")
+		}
+		status := "running"
+		if !active {
+			status = "finished"
+		}
+		return response(200, record{"status": status, "token_hash": digest, "hosts": []string{"packages.example"}, "unrestricted": false}), nil
+	})
+	w := worker{core: core}
+	for _, tc := range []struct {
+		request         string
+		active, allowed bool
+	}{
+		{"7 " + digest + "\n", true, true}, {"7 " + strings.Repeat("b", 64) + "\n", true, false},
+		{"7 " + digest + "\n", false, false}, {"invalid\n", true, false},
+	} {
+		active = tc.active
+		client, server := net.Pipe()
+		done := make(chan struct{})
+		go func() { w.replyGrant(t.Context(), server); close(done) }()
+		client.SetDeadline(time.Now().Add(time.Second))
+		if _, err := io.WriteString(client, tc.request); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(client)
+		client.Close()
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+		var policy record
+		if json.Unmarshal(raw, &policy) != nil || (policy != nil) != tc.allowed {
+			t.Fatalf("invalid policy %s", raw)
+		}
+		if tc.allowed && (len(policy) != 2 || policy["unrestricted"] != false || !reflect.DeepEqual(policy["hosts"], []any{"packages.example"})) {
+			t.Fatalf("unexpected disclosure %s", raw)
+		}
 	}
 }

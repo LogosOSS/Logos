@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,21 +34,14 @@ var connectTarget = regexp.MustCompile(`^([A-Za-z0-9.-]{1,253}):([0-9]{1,5})$`)
 var sessionUser = regexp.MustCompile(`^session-([0-9]{1,12})$`)
 
 type egressGrant struct {
-	Status       string   `json:"status"`
-	TokenHash    string   `json:"token_hash"`
 	Hosts        []string `json:"hosts"`
 	Unrestricted bool     `json:"unrestricted"`
 }
 
-func (g *egressGrant) authenticates(token string) bool {
-	if g == nil || g.Status != "running" {
+func (g *egressGrant) allows(host string) bool {
+	if g == nil {
 		return false
 	}
-	digest := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare([]byte(g.TokenHash), []byte(hex.EncodeToString(digest[:]))) == 1
-}
-
-func (g *egressGrant) allows(host string) bool {
 	if g.Unrestricted {
 		return true
 	}
@@ -69,14 +60,14 @@ func (g *egressGrant) allows(host string) bool {
 }
 
 type cachedGrant struct {
+	digest  [sha256.Size]byte
 	expires time.Time
 	ready   chan struct{}
 	grant   *egressGrant
 }
 
 type egressProxy struct {
-	endpoint    string
-	client      *http.Client
+	socket      string
 	lookup      func(context.Context, string, string) ([]netip.Addr, error)
 	dial        func(context.Context, string, string) (net.Conn, error)
 	ttl         time.Duration
@@ -87,47 +78,44 @@ type egressProxy struct {
 }
 
 func newEgressProxy() (*egressProxy, error) {
-	endpoint, err := workerEndpoint("store/egress_grant")
-	if err != nil {
-		return nil, err
+	socket := os.Getenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET")
+	if socket == "" {
+		return nil, errors.New("egress requires the worker grant socket")
 	}
 	dialer := &net.Dialer{Timeout: connectTimeout}
 	return &egressProxy{
-		endpoint: endpoint.String(), client: newCoreClient(), lookup: net.DefaultResolver.LookupNetIP,
+		socket: socket, lookup: net.DefaultResolver.LookupNetIP,
 		dial: dialer.DialContext, ttl: grantTTL, grants: make(map[int64]*cachedGrant), open: make(map[int64]int),
 	}, nil
 }
 
-func (p *egressProxy) fetchGrant(ctx context.Context, id int64) *egressGrant {
-	ctx, cancel := context.WithTimeout(ctx, p.ttl)
+func (p *egressProxy) fetchGrant(ctx context.Context, id int64, digest [sha256.Size]byte) *egressGrant {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	body := strings.NewReader(fmt.Sprintf(`{"session_id":%d}`, id))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, body)
+	var dial net.Dialer
+	conn, err := dial.DialContext(ctx, "unix", p.socket)
 	if err != nil {
 		return nil
 	}
-	req.Header, err = workerHeaders()
-	if err != nil {
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if conn.SetDeadline(deadline) != nil {
 		return nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := p.client.Do(req)
-	if err != nil {
+	if _, err := fmt.Fprintf(conn, "%d %x\n", id, digest); err != nil {
 		return nil
 	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
+	// The runner returns one newline-delimited policy and never sends its Core credential.
+	line, err := bufio.NewReaderSize(conn, 65536).ReadSlice('\n')
+	var policy *egressGrant
+	if err != nil || json.Unmarshal(line, &policy) != nil {
 		return nil
 	}
-	bodyBytes, err := io.ReadAll(res.Body)
-	var grant *egressGrant
-	if err != nil || json.Unmarshal(bodyBytes, &grant) != nil {
-		return nil
-	}
-	return grant
+	return policy
 }
 
-func (p *egressProxy) grant(ctx context.Context, id int64) *egressGrant {
+func (p *egressProxy) grant(ctx context.Context, id int64, token string) *egressGrant {
+	digest := sha256.Sum256([]byte(token))
 	now := time.Now()
 	p.mu.Lock()
 	if now.Sub(p.lastCleanup) >= time.Minute {
@@ -138,7 +126,7 @@ func (p *egressProxy) grant(ctx context.Context, id int64) *egressGrant {
 		}
 		p.lastCleanup = now
 	}
-	if entry := p.grants[id]; entry != nil && now.Before(entry.expires) {
+	if entry := p.grants[id]; entry != nil && entry.digest == digest && now.Before(entry.expires) {
 		p.mu.Unlock()
 		select {
 		case <-entry.ready:
@@ -147,11 +135,18 @@ func (p *egressProxy) grant(ctx context.Context, id int64) *egressGrant {
 			return nil
 		}
 	}
-	entry := &cachedGrant{expires: now.Add(p.ttl), ready: make(chan struct{})}
+	entry := &cachedGrant{digest: digest, expires: now.Add(p.ttl), ready: make(chan struct{})}
 	p.grants[id] = entry
 	p.mu.Unlock()
-	entry.grant = p.fetchGrant(ctx, id)
+	entry.grant = p.fetchGrant(ctx, id, digest)
 	close(entry.ready)
+	if entry.grant == nil {
+		p.mu.Lock()
+		if p.grants[id] == entry {
+			delete(p.grants, id)
+		}
+		p.mu.Unlock()
+	}
 	return entry.grant
 }
 
@@ -292,8 +287,8 @@ func (p *egressProxy) handle(conn net.Conn) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	grant := p.grant(ctx, id)
-	if !grant.authenticates(token) {
+	grant := p.grant(ctx, id, token)
+	if grant == nil {
 		refuse(conn, 407, "unknown or inactive session")
 		return
 	}
@@ -332,8 +327,8 @@ func (p *egressProxy) handle(conn net.Conn) {
 		return
 	}
 	defer upstream.Close()
-	grant = p.grant(ctx, id)
-	if !grant.authenticates(token) || !grant.allows(host) {
+	grant = p.grant(ctx, id, token)
+	if !grant.allows(host) {
 		refuse(conn, 403, "session egress grant withdrawn")
 		return
 	}
@@ -352,8 +347,8 @@ func (p *egressProxy) handle(conn net.Conn) {
 		case <-done:
 			finished++
 		case <-ticker.C:
-			grant := p.grant(ctx, id)
-			if !grant.authenticates(token) || !grant.allows(host) {
+			grant := p.grant(ctx, id, token)
+			if !grant.allows(host) {
 				log.Printf("session %d lost its grant for %s", id, host)
 				return
 			}

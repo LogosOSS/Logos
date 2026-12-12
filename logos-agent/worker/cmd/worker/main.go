@@ -256,6 +256,9 @@ func (w *worker) serve(ctx context.Context) error {
 	if _, err := w.engine.volume(runtime, w.cfg.artVolume, map[string]string{"logos.agent": "artifacts"}); err != nil {
 		return err
 	}
+	if err := w.startGrantSocket(runtime, &tasks); err != nil {
+		return err
+	}
 	if err := w.sessions.start(runtime); err != nil {
 		return err
 	}

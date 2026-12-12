@@ -10,7 +10,7 @@ trap cleanup EXIT
 start() {
   cid=$(docker run -d --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --add-host sandbox-model-listener:127.0.0.1 --memory 256m \
-    -e DB_HOST=127.0.0.1 -e LOGOS_AGENT_CORE_URL=https://127.0.0.1 \
+    -e LOGOS_AGENT_EGRESS_GRANT_SOCKET=/run/logos-egress/grants.sock -e DB_HOST=127.0.0.1 -e LOGOS_AGENT_CORE_URL=https://127.0.0.1 \
     -e LOGOS_AGENT_TRIGGERS_ENABLED=false -e LOGOS_AGENT_SECURITY_ENABLED=false "$image" "$@")
 }
 probe() {

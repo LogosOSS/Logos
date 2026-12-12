@@ -1,0 +1,58 @@
+---
+name: Logos - Worker egress comparison
+on:
+  pull_request:
+    paths:
+      - "logos-agent/model-relay/**"
+      - "logos-agent/compose.worker.yaml"
+      - "benchmarks/agent_model_relay/**"
+      - ".github/workflows/logos_benchmark-egress.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the Python worker with socket grants
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
+          path: reference
+          persist-credentials: false
+          sparse-checkout: logos-agent
+      - name: Build both release entry points
+        run: |
+          docker build -q -t egress-reference:test -f reference/logos-agent/Dockerfile reference
+          docker build -q -t egress-candidate:test logos-agent/model-relay
+          builder=$(awk '/^FROM golang:/ {print $2; exit}' logos-agent/model-relay/Dockerfile)
+          id=$(docker create "$builder")
+          docker cp "$id:/usr/local/go" "$RUNNER_TEMP/go"
+          docker rm "$id"
+          echo "$RUNNER_TEMP/go/bin" >> "$GITHUB_PATH"
+      - name: Compare proxy authentication, denial and both transfer topologies
+        run: |
+          set -eu
+          rounds="$RUNNER_TEMP/egress/rounds"
+          bench=benchmarks/agent_model_relay
+          pin=()
+          if [ "$(nproc)" -ge 4 ]; then pin=(--fixture-cpus 0,1 --service-cpus 2,3); fi
+          for pair in 'python 1' 'go 1' 'go 2' 'python 2' 'python 3' 'go 3'; do
+            read -r arm round <<< "$pair"
+            image=egress-reference:test
+            if [ "$arm" = go ]; then image=egress-candidate:test; fi
+            python3 "$bench/measure.py" --service egress --arm "$arm" --image "$image" --round "$round" --out "$rounds" "${pin[@]}"
+          done
+          python3 "$bench/summarize.py" "$rounds" "$RUNNER_TEMP/egress/report" --modes egress
+      - name: Save per-request evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: worker-egress-comparison
+          path: ${{ runner.temp }}/egress

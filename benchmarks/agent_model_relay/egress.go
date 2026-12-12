@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,6 +38,40 @@ func registerEgress(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"status":"running","token_hash":"%x","hosts":["%s"]}`, sha256.Sum256([]byte(sessionToken)), fixtureAddress)
 	})
+}
+
+// The synthetic runner uses the deployed one-session, digest-authenticated socket protocol.
+func servePolicy(path string) error {
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err = os.Chown(path, 0, 65534); err != nil {
+		return err
+	}
+	if err = os.Chmod(path, 0660); err != nil {
+		return err
+	}
+	expected := fmt.Sprintf("%x", sha256.Sum256([]byte(sessionToken)))
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			line, err := bufio.NewReaderSize(conn, 128).ReadSlice('\n')
+			raw, digest, ok := strings.Cut(strings.TrimSuffix(string(line), "\n"), " ")
+			id, parseErr := strconv.Atoi(raw)
+			if err != nil || !ok || parseErr != nil || id <= 0 || digest != expected {
+				fmt.Fprintln(conn, "null")
+				return
+			}
+			fmt.Fprintf(conn, `{"hosts":["%s"],"unrestricted":false}`+"\n", fixtureAddress)
+		}()
+	}
 }
 
 func serveTransfer() error {

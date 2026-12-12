@@ -38,6 +38,15 @@ def bridge(name):
 
 
 @contextmanager
+def grants_volume(name):
+    docker("volume", "create", name)
+    try:
+        yield
+    finally:
+        docker("volume", "rm", name)
+
+
+@contextmanager
 def container(name, *args):
     docker("run", "-d", "--name", name, *args)
     try:
@@ -127,25 +136,32 @@ def run_mode(args, directory, name, mode, image_id, metadata):
         "65534:65534",
         "--read-only",
         "--no-healthcheck",
-        "-v",
-        f"{directory}/cert.pem:/bench/ca.pem:ro",
-        "-v",
-        f"{directory}/worker-key:/bench/worker-key:ro",
-        "-v",
-        f"{directory}/.worker-identity.json:/bench/.worker-identity.json:ro",
-        "-e",
-        f"LOGOS_AGENT_CORE_URL=https://{core}:8443/api/agent",
-        "-e",
-        "LOGOS_AGENT_ENVIRONMENT=test",
-        "-e",
-        "LOGOS_AGENT_WORKER_ID=fixture",
-        "-e",
-        "LOGOS_AGENT_WORKER_KEY_FILE=/bench/worker-key",
-        "-e",
-        "SSL_CERT_FILE=/bench/ca.pem",
-        "-e",
-        "LOGOS_AGENT_IDENTITY_DIR=/bench",
     ]
+    if egress and not args.legacy_egress_grants:
+        options.extend(["-v", f"{name}-grants:/grants:ro", "-e", "LOGOS_AGENT_EGRESS_GRANT_SOCKET=/grants/policy"])
+    else:
+        options.extend(
+            [
+                "-v",
+                f"{directory}/cert.pem:/bench/ca.pem:ro",
+                "-v",
+                f"{directory}/worker-key:/bench/worker-key:ro",
+                "-v",
+                f"{directory}/.worker-identity.json:/bench/.worker-identity.json:ro",
+                "-e",
+                f"LOGOS_AGENT_CORE_URL=https://{core}:8443/api/agent",
+                "-e",
+                "LOGOS_AGENT_ENVIRONMENT=test",
+                "-e",
+                "LOGOS_AGENT_WORKER_ID=fixture",
+                "-e",
+                "LOGOS_AGENT_WORKER_KEY_FILE=/bench/worker-key",
+                "-e",
+                "SSL_CERT_FILE=/bench/ca.pem",
+                "-e",
+                "LOGOS_AGENT_IDENTITY_DIR=/bench",
+            ]
+        )
 
     def replay(*options):
         return docker("exec", fixture, "/data/replay", "-mode", mode, *options)
@@ -228,6 +244,9 @@ def main():
     parser.add_argument("--service", choices=("models", "egress"), default="models")
     parser.add_argument("--service-cpus", help="pin the tested worker process to these Docker VM CPUs")
     parser.add_argument("--fixture-cpus", help="pin the HTTPS fixture and client to these Docker VM CPUs")
+    parser.add_argument(
+        "--legacy-egress-grants", action="store_true", help="replay images that obtained grants directly from Core"
+    )
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     name = "logos-relay-bench-" + uuid.uuid4().hex[:12]
@@ -241,6 +260,7 @@ def main():
         "fixture_cpuset": args.fixture_cpus,
         "docker_version": docker("version", "-f", "{{.Server.Version}}"),
         "fixture_go": command("go", "version"),
+        **({"grant_transport": "https" if args.legacy_egress_grants else "unix"} if args.service == "egress" else {}),
     }
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
@@ -249,22 +269,29 @@ def main():
             # The network namespace has no uplink. Only the setup process can
             # add an address to lo. The unmodified proxy keeps every IP check.
             fixture = name + "-core"
-            with container(
-                fixture,
-                "--network",
-                "none",
-                *(["--cpuset-cpus", args.fixture_cpus] if args.fixture_cpus else []),
-                "--cpus",
-                "2",
-                "--memory",
-                "256m",
-                "-v",
-                f"{directory}:/data:ro",
-                "-e",
-                "SSL_CERT_FILE=/data/cert.pem",
-                FIXTURE_IMAGE,
-                "sleep",
-                "180",
+            with (
+                grants_volume(name + "-grants"),
+                container(
+                    fixture,
+                    "--network",
+                    "none",
+                    *(["--cpuset-cpus", args.fixture_cpus] if args.fixture_cpus else []),
+                    "--cpus",
+                    "2",
+                    "--memory",
+                    "256m",
+                    "-v",
+                    f"{directory}:/data:ro",
+                    "-e",
+                    "SSL_CERT_FILE=/data/cert.pem",
+                    "-v",
+                    f"{name}-grants:/grants",
+                    "-e",
+                    "BENCH_GRANT_SOCKET=/grants/policy",
+                    FIXTURE_IMAGE,
+                    "sleep",
+                    "180",
+                ),
             ):
                 docker(
                     "run",

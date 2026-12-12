@@ -48,6 +48,9 @@ func serve(egress bool) error {
 	mux := http.NewServeMux()
 	if egress {
 		registerEgress(mux)
+		if path := os.Getenv("BENCH_GRANT_SOCKET"); path != "" {
+			go func() { log.Fatal(servePolicy(path)) }()
+		}
 		go func() { log.Fatal(serveTransfer()) }()
 	}
 	mux.HandleFunc("POST /release", func(w http.ResponseWriter, r *http.Request) {

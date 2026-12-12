@@ -9,8 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,31 +19,41 @@ import (
 )
 
 func sampleGrant() *egressGrant {
-	return &egressGrant{Status: "running", TokenHash: fmt.Sprintf("%x", sha256.Sum256([]byte("secret"))), Hosts: []string{"packages.example", "*.assets.example"}}
+	return &egressGrant{Hosts: []string{"packages.example", "*.assets.example"}}
 }
 
 func setupEgress(t *testing.T, grant *atomic.Pointer[egressGrant]) *egressProxy {
 	t.Helper()
-	startRelay(t, "local", func(w http.ResponseWriter, req *http.Request) {
-		var data struct {
-			ID int64 `json:"session_id"`
+	path := filepath.Join(t.TempDir(), "g")
+	// Unix domain socket names are limited to 104 bytes on macOS.
+	if len(path) > 100 {
+		path = filepath.Join(os.TempDir(), fmt.Sprintf("logos-grant-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	}
+	server, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { server.Close() })
+	t.Setenv("LOGOS_AGENT_EGRESS_GRANT_SOCKET", path)
+	go func() {
+		for {
+			c, err := server.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			var response *egressGrant
+			if line == fmt.Sprintf("13 %x\n", sha256.Sum256([]byte("secret"))) {
+				response = grant.Load()
+			}
+			json.NewEncoder(c).Encode(response)
+			c.Close()
 		}
-		if req.Method != "POST" || req.URL.Path != "/api/agent/worker/v1/store/egress_grant" ||
-			req.Header.Get("Authorization") != "Bearer "+testKey || req.Header.Get("X-Logos-Installation") != testID ||
-			json.NewDecoder(req.Body).Decode(&data) != nil || data.ID != 13 {
-			t.Error("unexpected Core grant request")
-		}
-		if grant.Load() == nil {
-			w.WriteHeader(503)
-			return
-		}
-		json.NewEncoder(w).Encode(grant.Load())
-	})
+	}()
 	p, err := newEgressProxy()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(p.client.CloseIdleConnections)
 	return p
 }
 
@@ -162,12 +173,8 @@ func TestEgressGrantAndAddressRules(t *testing.T) {
 		t.Fatal("incorrect exact or wildcard grant")
 	}
 	g.Unrestricted = true
-	if !g.allows("other.example") || !g.authenticates("secret") || g.authenticates("wrong") {
-		t.Fatal("unrestricted egress must authenticate")
-	}
-	g.Status = "succeeded"
-	if g.authenticates("secret") {
-		t.Fatal("completed session remained active")
+	if !g.allows("other.example") {
+		t.Fatal("unrestricted policy was ignored")
 	}
 }
 
