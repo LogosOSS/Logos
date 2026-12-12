@@ -51,6 +51,7 @@ class FakeDBManager:
 def session(monkeypatch) -> FakeSession:
     session = FakeSession()
     monkeypatch.setattr(outbox_module, "DBManager", lambda: FakeDBManager(session))
+    monkeypatch.setattr(outbox_module, "text", lambda sql: sql)
     return session
 
 
