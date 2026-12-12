@@ -891,11 +891,24 @@ MLX nodes do not use the compose-based deploy path above. Metal cannot pass into
 a container. Docker on macOS runs a Linux VM with no GPU passthrough, so a
 containerized lane would use the CPU without a warning.
 
-Here, the image is a distribution artifact. On the Mac, `scripts/bootstrap-macos.sh`
-pulls the image and extracts the payload with `docker cp` to
-`~/logos-workernode-mlx`. Then it runs the worker natively under a launchd
-agent. A native run also keeps the orchestrator in control, because a native
+Here, the image is a distribution artifact. On the Mac,
+[`logos-workernode/scripts/bootstrap-macos.sh`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/scripts/bootstrap-macos.sh)
+downloads the image layers from the registry over HTTPS and extracts the
+payload to `~/logos-workernode-mlx`. The Mac does not need Docker. Then the
+script runs the worker natively under a launchd agent. A native run also keeps the orchestrator in control, because a native
 process can fork `vllm serve` on command. A container cannot do this.
+
+To install a node, run these commands on the Mac. You do not need a clone of
+the repository:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/LogosOSS/Logos/main/logos-workernode/scripts/bootstrap-macos.sh
+chmod +x bootstrap-macos.sh
+./bootstrap-macos.sh
+```
+
+The script installs the missing prerequisites (Homebrew, git, uv and
+`python@3.13`), the worker and vllm-metal, and the launchd agent.
 
 To update to a new version, run the bootstrap script on the node again. Do not
 use `docker compose pull`. The script is idempotent and keeps `config.yml`,
@@ -905,7 +918,8 @@ The orchestrator treats these nodes as ordinary vLLM workers. The protocol did
 not change. Sleep/wake is not available, because it needs CUDA virtual memory.
 The server therefore frees memory when it stops and restarts lanes.
 
-Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
+Full setup, sizing and troubleshooting:
+[`logos-workernode/MACOS.md`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/MACOS.md).
 
 ## Inference Gateway Replicas
 
