@@ -104,12 +104,6 @@ services:
       LOGOS_NODE_DEV_ALLOW_INSECURE_HTTP: "true"
       LOGOS_CAPACITY_PLANNER_ENABLED: "true"
       LOGOS_SCHEDULER_ETTFT_ENABLED: "true"
-      # The healthcheck below probes /docs as a "server is up" signal. Docs are
-      # off by default after the API hardening, so without this /docs returns
-      # 404, the container stays unhealthy, and `compose up --wait` aborts
-      # before any test runs. This is an isolated e2e network (no public
-      # exposure), so re-enabling the endpoint map is safe and matches the
-      # dev compose.
       LOGOS_DOCS_ENABLED: "1"
       LOGOS_INFERENCE_GATEWAY_URL: "http://logos-gateway:8081"
       LOGOS_INTERNAL_SECRET: "logos-e2e-internal-secret"
@@ -118,7 +112,7 @@ services:
     ports:
       - "${E2E_ORCHESTRATOR_PORT:-18090}:8080"
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/docs > /dev/null"]
+      test: ["CMD", "/usr/local/bin/logos-orchestrator", "--healthcheck"]
       interval: 2s
       timeout: 5s
       retries: 45

@@ -223,7 +223,7 @@ services:
       - ALL
     container_name: logos-orchestrator
     restart: unless-stopped
-    # The single uvicorn worker holds one open fd per in-flight client stream
+    # The orchestrator holds one open fd per in-flight client stream
     # plus DB/worker-websocket fds. The default soft nofile limit (1024) means
     # that under load (~1000 concurrent streams) accept() hits EMFILE, the
     # orchestrator stops accepting connections, and Traefik returns 502 for
@@ -233,11 +233,9 @@ services:
       nofile:
         soft: 262144
         hard: 262144
-    # Ready once uvicorn answers, which it does only after the startup has finished. Any HTTP answer counts: /health
-    # answers 503 while no worker is connected, and that is no reason to replace the orchestrator. The deployment of a
-    # core waits for this check, and rolls back when it does not pass.
+    # Liveness is independent of model and worker availability.
     healthcheck:
-      test: ["CMD", "curl", "-s", "-o", "/dev/null", "--max-time", "5", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "/usr/local/bin/logos-orchestrator", "--healthcheck"]
       interval: 10s
       timeout: 6s
       retries: 3

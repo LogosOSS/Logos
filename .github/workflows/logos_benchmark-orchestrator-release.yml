@@ -1,0 +1,83 @@
+---
+name: Logos - Orchestrator release comparison
+on:
+  pull_request:
+    paths:
+      - "logos-orchestrator/**"
+      - "logos-workernode/control/**"
+      - "benchmarks/orchestrator_*/**"
+      - "benchmarks/gpu_worker/**"
+      - "e2e/harness/fake_vllm/**"
+      - ".github/workflows/logos_benchmark-orchestrator-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BASE: 619d1ed078fb87f2a2bc4b43a0d3bcc50572e635
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.BASE }}
+          path: reference
+      - name: Prepare release images and benchmark template
+        run: |
+          set -eu
+          git fetch --no-tags ./reference HEAD
+          image="ghcr.io/logososs/logos-orchestrator:$BASE"
+          docker pull "$image"
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$BASE"
+          docker tag "$image" reference-controller:test
+          docker build --target benchmark-check -t benchmark-check:test -f logos-orchestrator/Dockerfile .
+          docker build --target production -t native-controller:test -f logos-orchestrator/Dockerfile .
+          docker build --target native -t native-only:test -f logos-orchestrator/Dockerfile .
+          mkdir -p "$RUNNER_TEMP/results"
+          docker image inspect reference-controller:test native-only:test native-controller:test \
+            --format '{"id":"{{.Id}}","tag":"{{index .RepoTags 0}}","bytes":{{.Size}}}' > "$RUNNER_TEMP/results/images.jsonl"
+          docker build -f reference/e2e/harness/nodesim/Dockerfile -t worker-fixture:test reference
+          docker build --target control-build -f logos-workernode/Dockerfile -t native-worker:test logos-workernode
+          id=$(docker create native-worker:test)
+          docker cp "$id:/worker" "$RUNNER_TEMP/worker"
+          docker rm "$id"
+          docker build --output "type=local,dest=$RUNNER_TEMP/aisim" benchmarks/aisim
+          compose=(docker compose -p release -f e2e/harness/stack/docker-compose.e2e.yaml)
+          "${compose[@]}" up --build -d --wait logos-db
+          "${compose[@]}" run --build --no-deps --rm migrate
+          "${compose[@]}" run --no-deps --rm seed
+          db=$("${compose[@]}" ps -q logos-db)
+          docker network create --internal release-replay
+          docker network connect --alias logos-db release-replay "$db"
+          docker exec "$db" createdb -U postgres --template logosdb logos_migration_inference
+          docker run --rm --network release-replay \
+            -e LOGOS_DB_URL=postgresql://postgres:root@logos-db:5432/logos_migration_inference \
+            -e PYTHONPATH=/app/src:/fixture -v "$PWD/e2e:/fixture:ro" \
+            -v "$PWD/benchmarks/gpu_worker/warm_inference/seed.py:/seed.py:ro" \
+            --entrypoint python reference-controller:test /seed.py
+          echo "DB_CONTAINER=$db" >> "$GITHUB_ENV"
+      - name: Measure operator requests, manual jobs and nightly recovery
+        run: |
+          set -eu
+          args=(--base "$BASE" --network release-replay --db-container "$DB_CONTAINER" --worker-image worker-fixture:test
+                --orchestrator-image reference-controller:test --candidate "$RUNNER_TEMP/worker"
+                --aisim "$RUNNER_TEMP/aisim/logos-aisim-lane" --controller-cpus 0,1 --worker-cpus 2 --client-cpus 3)
+          failed=0
+          for script in orchestrator_nightly/measure orchestrator_manual_benchmarks/compare orchestrator_nightly/lifecycle; do
+            python3 "benchmarks/$script.py" "${args[@]}" --native-orchestrator native-controller:test \
+              --output "$RUNNER_TEMP/results/$script" || failed=1
+          done
+          exit "$failed"
+      - name: Save per-arm image sizes, receipts and individual timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-release-comparison
+          path: ${{ runner.temp }}/results

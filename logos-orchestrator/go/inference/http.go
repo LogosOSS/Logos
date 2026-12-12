@@ -25,6 +25,7 @@ import (
 )
 
 type API struct {
+	Metrics                           *monitoring.Metrics
 	Live                              *monitoring.Live
 	Traces                            *monitoring.Traces
 	Gateway                           *gatewayclient.Proxy
@@ -169,6 +170,11 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	defer a.Traces.Finish(trace)
 	outcome := tracking{full: rec.level == "FULL", path: path}
 	status, reason := "error", "Request interrupted"
+	metricModel, metricProvider := "", ""
+	a.Metrics.Begin()
+	defer func() {
+		a.Metrics.Finish(metricModel, metricProvider, status, time.Since(at), outcome.counts["prompt_tokens"], outcome.counts["completion_tokens"], outcome.counts["cached_tokens"])
+	}()
 	defer func() {
 		now := time.Now()
 		tokens := outcome.counts["total_tokens"]
@@ -244,6 +250,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	for _, d := range fresh {
 		if d.provider == lease.Provider && d.name == model {
 			modelID = d.model
+			metricModel, metricProvider = d.name, d.providerName
 			break
 		}
 	}
@@ -261,6 +268,7 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(429, message)
 		return
 	}
+	a.Metrics.Scheduled(metricModel, metricProvider, beforeQueue[lease.Provider].Tier == "cold")
 	w.Header().Set("X-Request-ID", rec.request)
 	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
 	p["model"] = laneModel(r.Context(), model)

@@ -117,7 +117,7 @@ jobs:
 
       - name: Build the native release orchestrator and extract its FP32 encoder
         run: |
-          docker build -f logos-orchestrator/go/Dockerfile -t logos-overhead-orchestrator .
+          docker build --target native -f logos-orchestrator/Dockerfile -t logos-overhead-orchestrator .
           id=$(docker create logos-overhead-orchestrator)
           docker cp "$id:/usr/local/bin/logos-orchestrator" "$RUNNER_TEMP/logos-overhead-orchestrator"
           docker cp "$id:/opt/encoder" "$RUNNER_TEMP/encoder"

@@ -44,7 +44,7 @@ for mode in local cloud; do
   start python -m app.worker_model "$mode"
   probe /usr/local/bin/logos-model-relay healthcheck
   docker exec "$cid" python -c "import urllib.request; urllib.request.urlopen('http://sandbox-model-listener/healthz', timeout=3).close()"
-  docker top "$cid" -eo args | grep -q "^/usr/local/bin/logos-model-relay $mode$"
+  docker top "$cid" -eo pid,args | grep -Eq "^[[:space:]]*[0-9]+[[:space:]]+/usr/local/bin/logos-model-relay $mode$"
   finish
 done
 start python -m app.egress_proxy --worker

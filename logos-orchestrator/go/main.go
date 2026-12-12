@@ -25,8 +25,10 @@ import (
 	"logos.local/orchestrator/batchapi"
 	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/classification"
+	"logos.local/orchestrator/discovery"
 	"logos.local/orchestrator/embeddings"
 	"logos.local/orchestrator/gatewayclient"
+	"logos.local/orchestrator/grpcapi"
 	"logos.local/orchestrator/hub"
 	"logos.local/orchestrator/identity"
 	"logos.local/orchestrator/inference"
@@ -135,6 +137,7 @@ func run(ctx context.Context) error {
 		api.AllowInsecure = true
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	if err := apidocs.Routes(mux, os.Getenv("LOGOS_DOCS_ENABLED"), os.Getenv("LOGOS_DOMAIN")); err != nil {
 		return err
 	}
@@ -144,6 +147,7 @@ func run(ctx context.Context) error {
 		return err
 	}
 	health := worker.Health{Registry: api.Registry, Inventory: worker.Postgres{DB: db}, TrustedProxies: networks, Secret: os.Getenv("LOGOS_INTERNAL_SECRET"), RPM: rpm}
+	health.Cloud = gatewayclient.ReadHealth(os.Getenv("LOGOS_INFERENCE_GATEWAY_URL"), health.Secret)
 	health.Routes(mux)
 	hub.FromEnvironment(health.Secret).Routes(mux)
 	scheduler := worker.SchedulerState{Registry: api.Registry, Store: pg, Secret: health.Secret, Policy: os.Getenv("LOGOS_RESIDENCY_POLICY")}
@@ -203,7 +207,9 @@ func run(ctx context.Context) error {
 		trace.Enabled = true
 	}
 	trace.Routes(mux)
-	infer := inference.API{Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
+	metrics := monitoring.NewMetrics(os.Getenv("PROMETHEUS_API_KEY"), api.Registry, health.Cloud)
+	metrics.Routes(mux)
+	infer := inference.API{Metrics: metrics, Live: live, Traces: trace, DB: db, Auth: auth, Workers: api.Registry, ClientIP: health.ClientIP, Timeout: callTimeout, StreamIdle: idle, QueueTimeout: queueTimeout}
 	encoderDir := configured("LOGOS_ENCODER_DIR", "/opt/encoder")
 	encoderThreads, err := number("LOGOS_ENCODER_THREADS", 2, 1)
 	if err != nil {
@@ -214,7 +220,10 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("open FP32 model classifier: %w", err)
 	}
 	defer encoder.Close()
-	infer.Classifier = &classification.LiveCatalog{DB: db, Encoder: encoder}
+	classifier := &classification.LiveCatalog{DB: db, Encoder: encoder}
+	infer.Classifier = classifier
+	discover := discovery.New(db, health.Secret, classifier.Reset)
+	discover.Routes(mux)
 	infer.Gateway = upstream
 	benchmarks.Inference = &infer
 	infer.Routes(mux)
@@ -234,6 +243,7 @@ func run(ctx context.Context) error {
 	jobCtx, stopJobs := context.WithCancel(ctx)
 	var background sync.WaitGroup
 	background.Go(func() { jobs.Run(jobCtx) })
+	background.Go(func() { discover.Run(jobCtx) })
 	background.Go(func() { benchmarks.Run(jobCtx) })
 	defer func() {
 		stopJobs()
@@ -244,7 +254,15 @@ func run(ctx context.Context) error {
 		}
 		background.Wait()
 	}()
-	result := make(chan error, 1)
+	listener, err := net.Listen("tcp", configured("LOGOS_ORCHESTRATOR_GRPC_LISTEN", ":50051"))
+	if err != nil {
+		return err
+	}
+	rpc := grpcapi.New(server.Handler)
+	result := make(chan error, 2)
+	go func() { result <- rpc.Serve(listener) }()
+	defer rpc.Stop()
+	defer server.Close()
 	go func() { result <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
@@ -258,7 +276,39 @@ func run(ctx context.Context) error {
 		return err
 	}
 }
+func liveness() error {
+	host, port, err := net.SplitHostPort(configured("LOGOS_ORCHESTRATOR_LISTEN", ":8080"))
+	if err != nil {
+		return err
+	}
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	}
+	if host == "::" {
+		host = "::1"
+	}
+	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{}}
+	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/livez")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("liveness HTTP %d", res.StatusCode)
+	}
+	return nil
+}
+
 func main() {
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "--healthcheck" {
+			log.Fatal("usage: logos-orchestrator [--healthcheck]")
+		}
+		if err := liveness(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, done := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer done()
 	if err := run(ctx); err != nil {

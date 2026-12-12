@@ -159,27 +159,11 @@ services:
       dockerfile: ./logos-orchestrator/Dockerfile
     container_name: logos-orchestrator
     restart: unless-stopped
-    command:
-      [
-        "uvicorn",
-        "logos.main:app",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        "8080",
-        "--ws-ping-interval",
-        "60",
-        "--ws-ping-timeout",
-        "60",
-      ]
     depends_on:
       logos-db:
         condition: service_healthy
     volumes:
       - data_volume:/src/logos
-      - ./logos-orchestrator/src/logos/capacity:/app/src/logos/capacity:ro
-      - ./logos-orchestrator/src/logos/pipeline:/app/src/logos/pipeline:ro
-      - ./logos-orchestrator/src/logos/sdi:/app/src/logos/sdi:ro
     environment:
       LOGOS_GATEWAY_PUBLIC_ORIGIN: "${LOGOS_GATEWAY_PUBLIC_ORIGIN:-http://${LOGOS_DOMAIN:-localhost}:${LOGOS_TRAEFIK_UI_PORT:-18081}}"
       DB_PASSWORD: root

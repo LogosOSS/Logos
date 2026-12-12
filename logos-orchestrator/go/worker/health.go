@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"logos.local/orchestrator/gatewayclient"
 	"logos.local/orchestrator/identity"
 )
 
@@ -45,6 +46,7 @@ func (p Postgres) Deployments(ctx context.Context) ([]Deployment, error) {
 }
 
 type Health struct {
+	Cloud          func(context.Context) ([]gatewayclient.ProviderHealth, error)
 	Registry       *Registry
 	Inventory      Inventory
 	TrustedProxies []netip.Prefix
@@ -145,17 +147,52 @@ func (h *Health) public(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 429, map[string]string{"detail": fmt.Sprintf("RPM limit reached (%d/60s)", h.RPM)})
 		return
 	}
-	local, cloud, _ := h.view(r.Context())
-	v := map[string]string{"status": serviceState(local), "local_models": serviceState(local), "cloud_models": serviceState(cloud)}
-	code := 200
+	local, configured, _ := h.view(r.Context())
+	state := "DOWN"
+	var details []string
 	if !local {
-		code = 503
-		v["detail"] = "No local provider with a capable model is online."
-		if cloud {
-			v["detail"] += " Cloud models may still be served."
+		details = append(details, "No local provider with a capable model is online.")
+	}
+	v := map[string]any{"local_models": serviceState(local)}
+	if configured {
+		providers, e := h.Cloud(r.Context())
+		if e != nil {
+			details = append(details, "Cloud provider health is unavailable.")
 		} else {
-			v["detail"] += " No cloud models are configured."
+			down := 0
+			for _, p := range providers {
+				if p.State == "down" {
+					down++
+				}
+			}
+			v["cloud_providers_total"], v["cloud_providers_down"] = len(providers), down
+			switch {
+			case down == 0:
+				state = "UP"
+				if !local {
+					details = append(details, "Cloud models may still be served.")
+				}
+			case down < len(providers):
+				state = "DEGRADED"
+				details = append(details, "Some cloud providers are failing.")
+			default:
+				details = append(details, "Every cloud provider is failing.")
+			}
 		}
+	} else if !local {
+		details = append(details, "No cloud models are configured.")
+	}
+	code := 503
+	v["status"] = "DOWN"
+	if local && (state == "UP" || !configured) {
+		code = 200
+		v["status"] = "UP"
+	} else if local || state != "DOWN" {
+		v["status"] = "DEGRADED"
+	}
+	v["cloud_models"] = state
+	if len(details) > 0 {
+		v["detail"] = strings.Join(details, " ")
 	}
 	writeJSON(w, code, v)
 }

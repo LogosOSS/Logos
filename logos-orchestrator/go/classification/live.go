@@ -18,6 +18,12 @@ type LiveCatalog struct {
 	descriptions map[string][]float32
 }
 
+func (l *LiveCatalog) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	clear(l.descriptions)
+}
+
 func (l *LiveCatalog) Rank(ctx context.Context, p Policy, allowed map[int64]bool, prompt, system string) ([]Candidate, error) {
 	if len(allowed) == 0 {
 		return nil, nil

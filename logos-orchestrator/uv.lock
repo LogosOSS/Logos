@@ -1322,6 +1322,11 @@ dev = [
     { name = "pytest-timeout" },
 ]
 
+[package.dev-dependencies]
+benchmark-cli = [
+    { name = "guidellm", extra = ["recommended"] },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "autoflake", marker = "extra == 'dev'", specifier = "==2.3.1" },
@@ -1362,6 +1367,9 @@ requires-dist = [
     { name = "urllib3", specifier = "==2.8.0" },
 ]
 provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+benchmark-cli = [{ name = "guidellm", extras = ["recommended"], specifier = "==0.8.1" }]
 
 [[package]]
 name = "loguru"

@@ -49,6 +49,10 @@ dependencies = [
     "transformers==5.17.0",
 ]
 
+# The Go service launches this external CLI only for operator benchmark jobs.
+[dependency-groups]
+benchmark-cli = ["guidellm[recommended]==0.8.1"]
+
 [project.optional-dependencies]
 dev = [
     "black==26.10.1",

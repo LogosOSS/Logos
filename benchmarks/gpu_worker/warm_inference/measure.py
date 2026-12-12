@@ -5,6 +5,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import statistics
 import subprocess
@@ -288,6 +289,10 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                 "LOGOS_DB_URL=" + dsn,
                 "-v",
                 str(scratch) + ":/out",
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
+                "-e",
+                "HOME=/tmp",
                 "-v",
                 str(HERE) + ":/replay:ro",
                 *(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"logos.local/orchestrator/gatewayclient"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,7 +22,9 @@ func TestHealthReportsAndPermission(t *testing.T) {
 	a, b := "local", "shared"
 	r := NewRegistry(time.Minute)
 	r.sessions[1] = &session{Snapshot: Snapshot{Heartbeat: time.Now(), Capabilities: []string{a, b}, Runtime: map[string]json.RawMessage{"lanes": json.RawMessage(`[{"model":"local","runtime_state":"sleeping"}]`)}}}
-	h := Health{Registry: r, Inventory: catalogRows{d: []Deployment{{1, true, &a}, {1, true, &b}, {3, false, &b}}}, Secret: "test-secret", RPM: 2}
+	h := Health{Cloud: func(context.Context) ([]gatewayclient.ProviderHealth, error) {
+		return []gatewayclient.ProviderHealth{{Name: "fixture", State: "up"}}, nil
+	}, Registry: r, Inventory: catalogRows{d: []Deployment{{1, true, &a}, {1, true, &b}, {3, false, &b}}}, Secret: "test-secret", RPM: 2}
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	call := func(path, token string, want int) string {
