@@ -395,7 +395,7 @@ def test_remote_workspace_cannot_reach_the_local_model_gateway_in_compose(standa
         assert services[service]["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "healthcheck"]
     egress = services["logos-agent-egress-proxy"]
     assert egress["image"] == services["agent-worker"]["image"]
-    assert egress["command"] == ["python", "-m", "app.egress_proxy", "--worker"]
+    assert egress["command"] == ["/usr/local/bin/logos-model-relay", "egress"]
     assert egress["healthcheck"]["test"] == ["CMD", "/usr/local/bin/logos-model-relay", "egress-healthcheck"]
     assert set(services["agent-worker"]["networks"]) == {"control"}
     proxy = services["logos-agent-egress-proxy"]

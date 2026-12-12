@@ -89,3 +89,16 @@ docker build -t logos-egress-go:pipe-batch "$scratch/pipe-batch"
 ```
 
 To reproduce the event-loop candidate, create a disposable checkout at `877a97c27`, apply the archived patch there with `gzip -dc /path/to/this/branch/benchmarks/agent_model_relay/testdata/event_loop.patch.gz | git apply`, then build `logos-agent/model-relay/Dockerfile` and run the same three egress pairs.
+
+## Release comparison with runner-owned socket grants
+
+The production worker isolates the Core credential on the runner. Both proxies send the session ID and token digest over the same Unix socket to a synthetic runner. The fixture returns only the authorized host policy. The Python release came from `619d1ed07`, the Go proxy from `406daec86`. Both ran on the same hosted Linux/amd64 machine with two disjoint CPU pairs. In three alternating pairs each process handled 480 denied and 480 fresh allowed CONNECTs and transferred 6 GiB of byte-verified objects. The workflow retains all round results and the two image identities. [Hosted run](https://github.com/LogosOSS/Logos/actions/runs/49024896424) · [Medians and individual runs](results/egress-socket-amd64.json) · [Raw samples](results/egress-socket-amd64.jsonl.gz)
+
+| Workload | Python | Go | Change |
+| --- | ---: | ---: | ---: |
+| Denied CONNECTs/s | 4,285 | 12,470 | +191.0% |
+| Fresh allowed CONNECTs/s | 1,330 | 6,365 | +378.4% |
+| Shared HTTP/2 tunnel, MiB/s | 573.96 | 521.33 | −9.2% |
+| Four independent tunnels, MiB/s | 728.99 | 696.57 | −4.4% |
+
+Both sustained transfers were slower in Go. Both stayed within the 10% throughput threshold on this runner, and all four scenarios passed the p95 and p99 limits. The earlier arm64 results above measured the direct-to-Core grant implementation. To reproduce those historical comparisons using the current harness, add `--legacy-egress-grants` to each egress invocation. The current workflow checks out the matching socket-based baseline explicitly.

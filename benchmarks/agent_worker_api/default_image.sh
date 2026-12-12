@@ -3,7 +3,9 @@
 set -eu
 image=${1:?pass the aggregate agent image}
 cid=
+heartbeat=$(mktemp)
 cleanup() {
+  rm -f "$heartbeat"
   if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null; fi
 }
 trap cleanup EXIT
@@ -37,14 +39,17 @@ test "$(docker inspect --format '{{.State.ExitCode}}' "$cid")" = 0
 finish
 
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --tmpfs /run/logos-agent-worker:mode=0700 --memory 256m "$image" sh -ec \
-  'touch /run/logos-agent-worker/heartbeat; exec python -m app.worker --healthcheck'
+  -v "$heartbeat:/run/logos-agent-worker/heartbeat:ro" --memory 256m "$image" python -m app.worker --healthcheck
 for mode in local cloud; do
   start python -m app.worker_model "$mode"
   probe /usr/local/bin/logos-model-relay healthcheck
-  test "$(docker exec "$cid" readlink /proc/1/exe)" = /usr/local/bin/logos-model-relay
+  docker exec "$cid" python -c "import urllib.request; urllib.request.urlopen('http://sandbox-model-listener/healthz', timeout=3).close()"
+  docker top "$cid" -eo args | grep -q "^/usr/local/bin/logos-model-relay $mode$"
   finish
 done
 start python -m app.egress_proxy --worker
 probe /usr/local/bin/logos-model-relay egress-healthcheck
+finish
+start /usr/local/bin/logos-model-relay egress
+probe python -c "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"
 finish
