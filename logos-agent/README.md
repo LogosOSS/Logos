@@ -468,7 +468,7 @@ use it the way you use a person's:
 | assign it an issue | works on it and opens a pull request |
 | assign it a pull request | takes it over, on that pull request's own branch |
 | request changes on one of its pull requests | addresses that review on its branch |
-| add it as a reviewer | reviews the diff, and fixes what it found if the branch is ours |
+| add it as a reviewer | submits a review of the diff, including a summary when there are no inline findings |
 | comment on a pull request it is responsible for | reads the thread and answers (within a day of writing) |
 | mention it anywhere by name | answers there (within a day); changes code only if that is what was asked |
 
@@ -498,10 +498,15 @@ in addition to whatever CODEOWNERS already names. A reused pull request
 asks again — GitHub treats a repeat as a no-op when she is already
 requested. Empty the variable to leave only CODEOWNERS.
 
-**Team review requests count too.** Asking `logos-maintainers` or
-`logos-developers` (`LOGOS_AGENT_REVIEW_TEAMS`) is treated like asking the
-agent by name: GitHub never puts the bot login in `requested_reviewers` for
-a team request, so without this list the gesture was silent.
+**CodeRabbit writes PR summaries.** Install the CodeRabbit GitHub App for
+this repository to enable the settings in `.coderabbit.yaml`. It appends a
+summary to the description on PRs from human and agent authors. The Logos
+agent updates its own verification report when it reuses a PR.
+
+**Team review requests count too.** GitHub requests the `logos-maintainers`
+team through CODEOWNERS when a PR is ready for review. The Logos agent
+recognizes requests to either `logos-maintainers` or `logos-developers`
+(`LOGOS_AGENT_REVIEW_TEAMS`) and checks who requested the review.
 
 **A requested review is a review, not a commit.** Being added as a
 reviewer — by name or through a team — never gets the agent the branch:
