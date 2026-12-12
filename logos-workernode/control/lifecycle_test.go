@@ -197,6 +197,7 @@ func TestExplicitLaneSettingsSurviveRestartsAndModelDefaultChanges(t *testing.T)
 
 func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
 	e, c := newTestLaneEngine(t)
+	c.GPUs = "0"
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	if _, err := e.add(ctx, c, false); err != nil {
@@ -209,6 +210,8 @@ func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
 	}
 	e.mu.Lock()
 	prior := e.lanes[id]
+	// This larger node default applies on a planned placement, after recovery.
+	e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{c.Model: {"tensor_parallel_size": 2}}
 	e.mu.Unlock()
 	if err := prior.process.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -231,5 +234,9 @@ func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
 	current.release()
 	if e.lanes[id] == prior {
 		t.Fatal("crashed handle retained")
+	}
+	recovered := e.lanes[id].config
+	if recovered.GPUs != "0" || recovered.Engine.TP != 1 {
+		t.Fatalf("recovered process moved from its original GPU group: %s TP=%d", recovered.GPUs, recovered.Engine.TP)
 	}
 }

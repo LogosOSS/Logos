@@ -116,6 +116,11 @@ func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObserva
 		original.Engine = *request.inherited
 		overrides = e.cfg.Engines.VLLM.Overrides[original.Model]
 	}
+	// Compare a changed default's parallel layout before validating it against
+	// the former GPU pin. A wider default must not prevent crash recovery.
+	if replacing != nil {
+		original.GPUs = ""
+	}
 	c, err := original.WithOverrides(overrides, e.cfg.Engines.VLLM.DisableSleep)
 	if err != nil {
 		return nil, lane.Launch{}, err
@@ -124,16 +129,18 @@ func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObserva
 	if !snap.NvidiaAvailable {
 		return nil, lane.Launch{}, errors.New("vLLM lanes require nvidia-smi for GPU accounting")
 	}
+	c = c.WithAutoTP(snap, e.profiles[c.Model])
+	if replacing != nil {
+		c.GPUs = replacing.config.GPUs
+		if parallelLayoutChanged(c, replacing.config) {
+			c = replacing.config
+			if e.cfg.Engines.VLLM.DisableSleep {
+				c.Engine.Sleep = false
+			}
+		}
+	}
 	if err := compilerSetup(c, e.cfg.Worker.GPUs); err != nil {
 		return nil, lane.Launch{}, err
-	}
-	c = c.WithAutoTP(snap, e.profiles[c.Model])
-	if replacing != nil && parallelLayoutChanged(c, replacing.config) {
-		// Moving a recovered lane to another GPU group needs planned placement.
-		c = replacing.config
-		if e.cfg.Engines.VLLM.DisableSleep {
-			c.Engine.Sleep = false
-		}
 	}
 	var residents []lane.Resident
 	for _, other := range e.lanes {
