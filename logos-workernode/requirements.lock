@@ -5107,8 +5107,8 @@ uvloop==0.23.0 \
     --hash=sha256:fefea5cf8cdda9053b962ca8a90216fb0b1d40907dcb6819382b42e483e6e9f6 \
     --hash=sha256:ff7144d8167e513fe39fbb46bffb4f6f192dfb1f4b0b4e9102e1fd4f212e4747
     # via uvicorn
-vllm @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72026/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72026-cp38-abi3-manylinux_2_28_x86_64.whl \
-    --hash=sha256:5e7b655182d7948639a984bbb423c05976a9995b39c1cda71317876d82fd9279
+vllm @ https://github.com/LogosOSS/Logos/releases/download/vllm-wheel-0.35.0rc1.dev243-gc427d05c3.pr72087/vllm-0.35.0rc1.dev243%2Bgc427d05c3.pr72087-cp38-abi3-manylinux_2_28_x86_64.whl \
+    --hash=sha256:e2febf8950003c67e35118e36dad706be130edb113c5a2714eafaf99d2502b90
     # via -r image.in
 watchfiles==1.3.0 \
     --hash=sha256:000b9688fc8133037a8b075c8ebf98f32844ff8964dda61e85c1db547dafc441 \

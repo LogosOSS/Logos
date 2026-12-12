@@ -539,6 +539,25 @@
   }
 }
 
+/* The workspace a session runs in: real information, but not what tells one
+   session from another — a triggered session takes whichever copy was free. */
+.session__tag--quiet {
+  color: rgb(var(--color-typography-600));
+}
+
+/* A long issue title must not push the rest of the row out of view. */
+.session__trigger {
+  max-width: 100%;
+  color: rgb(var(--color-typography-0));
+}
+
+.session__trigger-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .session__timings {
   display: flex;
   flex-wrap: wrap;

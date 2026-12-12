@@ -12,6 +12,7 @@ public interface ModelWithPriceProjection {
     Integer getWeightQuality();
     String getTags();
     String getAliases();
+    Boolean getRecommendedDefault();
     String getDescription();
     String getProfileRatingsJson();
     BigDecimal getInputUsdPerMillion();

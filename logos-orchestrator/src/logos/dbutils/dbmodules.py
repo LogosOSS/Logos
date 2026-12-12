@@ -159,6 +159,7 @@ class Model(Base):
     weight_quality = Column(Integer)
     tags = Column(Text)
     description = Column(Text)
+    recommended_default = Column(Boolean, nullable=False, server_default="false")
 
 
 class Provider(Base):
@@ -609,6 +610,7 @@ class PermissionAuditLog(Base):
     id = Column(BigInteger, primary_key=True)
     occurred_at = Column(TIMESTAMP(timezone=True), nullable=False)
     actor_user_id = Column(Integer)
+    actor_name = Column(Text)
     actor_role = Column(Text, nullable=False)
     team_id = Column(Integer)
     team_name = Column(Text)

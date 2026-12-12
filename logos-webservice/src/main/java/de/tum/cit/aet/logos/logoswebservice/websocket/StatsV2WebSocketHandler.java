@@ -90,6 +90,7 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
         volatile Integer scopeUserId = null;
         volatile Integer scopeTeamId = null;
         volatile Integer scopeProviderId = null;
+        volatile String scopeProviderType = null;
         volatile Integer scopeApiKeyId = null;
         volatile boolean scopeErrorsOnly = false;
 
@@ -328,6 +329,7 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
         state.scopeUserId = msg.get("user_id") instanceof Number n ? n.intValue() : null;
         state.scopeTeamId = msg.get("team_id") instanceof Number n ? n.intValue() : null;
         state.scopeProviderId = msg.get("provider_id") instanceof Number n ? n.intValue() : null;
+        state.scopeProviderType = RequestLogService.readProviderType(msg);
         state.scopeApiKeyId = msg.get("api_key_id") instanceof Number n ? n.intValue() : null;
         state.scopeErrorsOnly = Boolean.TRUE.equals(msg.get("errors_only"));
     }
@@ -627,8 +629,8 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
         try {
             Map<String, Object> stats = statsService.getRequestLogStats(
                 state.timelineStart, liveEnd(state), state.targetBuckets,
-                state.scopeUserId, state.scopeTeamId, state.scopeProviderId, state.scopeApiKeyId,
-                state.scopeErrorsOnly, state.feedModelIds, state.feedStatus, state.feedProviderIds);
+                state.scopeUserId, state.scopeTeamId, state.scopeProviderId, state.scopeProviderType,
+                state.scopeApiKeyId, state.scopeErrorsOnly, state.feedModelIds, state.feedStatus, state.feedProviderIds);
             state.bucketSeconds = stats.get("bucketSeconds") instanceof Number n ? n.intValue() : 60;
 
             send(session, Map.of("type", "timeline_init", "payload", stats));
@@ -652,8 +654,8 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
         try {
             Map<String, Object> stats = statsService.getRequestLogStats(
                 state.timelineStart, liveEnd(state), state.targetBuckets,
-                state.scopeUserId, state.scopeTeamId, state.scopeProviderId, state.scopeApiKeyId,
-                state.scopeErrorsOnly, state.feedModelIds, state.feedStatus, state.feedProviderIds);
+                state.scopeUserId, state.scopeTeamId, state.scopeProviderId, state.scopeProviderType,
+                state.scopeApiKeyId, state.scopeErrorsOnly, state.feedModelIds, state.feedStatus, state.feedProviderIds);
             synchronized (state.statsLock) {
                 // Range or scope moved while the query ran: the init that moved
                 // it already carries the current aggregates.
@@ -689,7 +691,7 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
             String end = liveEnd(state);
             Map<String, Object> payload = new java.util.LinkedHashMap<>(requestLogService.getLatestRequests(
                 state.timelineStart, end, state.scopeUserId, state.scopeTeamId,
-                state.scopeProviderId, state.scopeApiKeyId, state.scopeErrorsOnly,
+                state.scopeProviderId, state.scopeProviderType, state.scopeApiKeyId, state.scopeErrorsOnly,
                 state.feedStatus, null, null, LATEST_REQUESTS_PUSH_SIZE, false,
                 state.feedModelIds, state.feedProviderIds));
             mergeLiveStreams(payload);
@@ -704,7 +706,8 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
             if (state.hasFeedFilter()) {
                 String scopeSig = requestLogService.scopeMovementSig(
                     state.timelineStart, end, state.scopeUserId, state.scopeTeamId,
-                    state.scopeProviderId, state.scopeApiKeyId, state.scopeErrorsOnly, state.feedModelIds);
+                    state.scopeProviderId, state.scopeProviderType, state.scopeApiKeyId, state.scopeErrorsOnly,
+                    state.feedModelIds);
                 if (scopeSig != null && !scopeSig.equals(state.prevScopeSig)) {
                     // The first probe after a fresh baseline (init, scope or
                     // range change re-pushed the aggregates moments ago) just
@@ -724,8 +727,8 @@ public class StatsV2WebSocketHandler extends TextWebSocketHandler {
                 if (force || rowsChanged || scopeMoved) {
                     long total = requestLogService.countFeedRows(
                         state.timelineStart, end, state.scopeUserId, state.scopeTeamId,
-                        state.scopeProviderId, state.scopeApiKeyId, state.scopeErrorsOnly, state.feedStatus,
-                        state.feedModelIds, state.feedProviderIds);
+                        state.scopeProviderId, state.scopeProviderType, state.scopeApiKeyId, state.scopeErrorsOnly,
+                        state.feedStatus, state.feedModelIds, state.feedProviderIds);
                     payload.put("total", total);
                 }
                 state.prevReqSig = sig;

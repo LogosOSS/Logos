@@ -13,9 +13,10 @@
  *   NODE_PATH=../logos-ui/node_modules node seed/capture-screenshots.cjs roles/batches.png roles/team-detail-overview.png
  *
  * The Deployments shots need seed/deployments.sql after the role seed. The shot of the running deployment adds
- * seed/deployments-running.sql for that one shot and removes the deployment again.
- * The shot of the deployment notifications also needs seed/deployment-notices.sql after seed/deployments.sql. Name
- * it to run it: roles/logos-admin-deployment-notification.png.
+ * seed/deployments-running.sql for that one shot and removes the deployment again. The Audit Log shot needs
+ * seed/deployments.sql too: it lists the seeded deployments next to the permission changes of the role seed.
+ * For roles/logos-admin-deployment-notification.png, apply seed/deployment-notices.sql after seed/deployments.sql.
+ * Pass that image path to this script to capture the deployment notifications.
  *
  * The Security incidents and Fleet security shots call no docker command. They need the agent runner API on
  * /api/agent (docs/AGENTS.md, "Stack"), seed/security-incidents.sql and seed/fleet-security.sql, applied with
@@ -577,6 +578,17 @@ const SHOTS = [
     },
   },
   {
+    // Take the recommended default over from qwen-2.5-72b-instruct. Never save.
+    file: "roles/logos-admin-model-default.png",
+    user: ADMIN,
+    go: async (p) => {
+      await p.goto(BASE + "/models");
+      await button(p, "Edit model mistral-small-3.2-24b").first().click();
+      await p.getByLabel("Recommended default model").check();
+      await p.getByText("Saving moves the default from", { exact: false }).waitFor();
+    },
+  },
+  {
     // Remove local-default, which has a team grant, and stop at the confirmation. Never confirm.
     file: "roles/logos-admin-model-alias-remove.png",
     user: ADMIN,
@@ -934,7 +946,7 @@ const SHOTS = [
   { file: "roles/logos-admin-billing.png", user: ADMIN, go: (p) => p.goto(BASE + "/billing") },
   { file: "roles/logos-admin-user-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/user-management") },
   { file: "roles/logos-admin-team-management.png", full: true, user: ADMIN, go: (p) => p.goto(BASE + "/team-management") },
-  { file: "roles/logos-admin-permission-audit.png", user: ADMIN, full: true, go: (p, ids) => p.goto(`${BASE}/permission-audit-log?team_id=${ids.team}`) },
+  { file: "roles/logos-admin-audit-log.png", user: ADMIN, full: true, go: (p) => p.goto(`${BASE}/audit-log`) },
   {
     file: "roles/logos-admin-new-team.png",
     full: true,
@@ -1253,11 +1265,11 @@ const SHOTS = [
         const status = await response.json();
         await route.fulfill({ response, json: {
           ...status,
-          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 50, ready: true },
+          workload_policy: { kind: "recent_user", username: "docs.operator", request_count: 100, ready: true },
         } });
       });
       await nightlyView(p, ids, true);
-      await p.getByText(/Each scheduled session uses the latest \d+ successful FULL requests/).waitFor();
+      await p.getByText(/Nightly benchmarks share \d+ successful FULL requests/).waitFor();
     },
     after: async (p) => {
       await p.unroute(NIGHTLY_SCHEDULE);

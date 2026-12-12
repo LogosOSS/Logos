@@ -700,10 +700,10 @@ async def test_calibration_runs_before_benchmarks_even_without_enabled_schedules
     monkeypatch.setattr(module.store, "has_recovery", lambda: False)
     monkeypatch.setattr(module.store, "has_active_benchmarks", lambda: False)
     await scheduler._cycle()
-    assert events == ["freeze", "calibration", "benchmarks"]
+    assert events == ["calibration", "benchmarks"]
 
 
-async def test_recent_user_mode_uses_fifty_frozen_requests_in_every_configuration(scheduler, monkeypatch):
+async def test_recent_user_mode_uses_one_hundred_frozen_requests_in_every_configuration(scheduler, monkeypatch):
     target, snapshot, lane = scheduler.target_lane(31)
     target["model_id"] = 1
     scheduler.target_lane = lambda pair: (target, snapshot, lane)
@@ -711,7 +711,7 @@ async def test_recent_user_mode_uses_fifty_frozen_requests_in_every_configuratio
     source = {
         "id": "a" * 64,
         "name": "Recent requests",
-        "request_count": 50,
+        "request_count": 100,
         "provenance": "production",
         "source_selection": {"username": "source.user", "user_id": 1},
     }
@@ -728,7 +728,7 @@ async def test_recent_user_mode_uses_fifty_frozen_requests_in_every_configuratio
     assert await scheduler.run_schedule(31, MagicMock())
     binding.assert_called_once_with(31, "a" * 64)
     assert len(settings_sent) == 5
-    assert all(settings.samples == 50 and settings.workload_id == source["id"] for settings in settings_sent)
+    assert all(settings.samples == 100 and settings.workload_id == source["id"] for settings in settings_sent)
     assert scheduler.saved[-1][1] == "completed"
 
 

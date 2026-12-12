@@ -376,21 +376,22 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
 | `logos-admin-models.png` | `tobias.wasner` | `/models` | `roles/logos-admin.md` |
 | `logos-admin-model-alias-move.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, alias `local-default` entered, **Move here** selected (not saved) | `roles/logos-admin.md#model-aliases` |
+| `logos-admin-model-default.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, **Recommended default model** selected, the default moves from `qwen-2.5-72b-instruct` (not saved) | `roles/logos-admin.md#recommended-default-model` |
 | `logos-admin-model-alias-remove.png` | `tobias.wasner` | `/models` — **Edit Model** of `llama-3.1-8b-instruct` without `local-default`, **Remove aliases with grants?** (not confirmed) | `roles/logos-admin.md#model-aliases` |
 | `model-requests.png` | `tobias.wasner` | **Model requests** tab with a team vote | `roles/logos-admin.md#model-requests` |
 | `model-request-license.png` | `tobias.wasner` | **License agreement** with a use policy | `roles/logos-admin.md#model-requests` |
 | `model-request-gated.png` | `tobias.wasner` | **Gated model** dialog | `roles/logos-admin.md#model-requests` |
-| `logos-admin-nightly-enable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — nightly schedule ready to enable | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Overview → Workers → Edit schedule** with nightly runs enabled | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-nightly-enable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — nightly schedule ready to enable | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Overview → Workers → Edit schedule** with nightly runs enabled | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Workers**, **Currently deployed** and **Timeline** | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-timeline-settings.png` | `tobias.wasner` | **Timeline** — open the info icon above a measurement settings change | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-benchmark-latency-recheck.png` | `tobias.wasner` | **Latency recheck** in the candidate dialog after the optional workload seed | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-saved-requests.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — manual benchmark with a saved request dataset | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-frozen-batch.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — frozen request batch plan and fixed settings | `roles/logos-admin.md#model-benchmarks` |
@@ -401,7 +402,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-comparison.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — selected parameter comparison with reference | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — run details and expanded configuration | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-glossary.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — glossary groups | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#automatic-benchmarks` |
 | `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** with two example workers at the same reasoning effort | `roles/logos-admin.md#models` |
 | `logos-admin-providers.png` | `tobias.wasner` | `/providers` — two cloud providers with their **Routing order** controls | `roles/logos-admin.md` |
@@ -428,7 +429,7 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
 | `logos-admin-team-management.png` | `tobias.wasner` | `/team-management` | `roles/logos-admin.md` |
-| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` — **Audit Log** | `roles/logos-admin.md#audit-log` |
+| `logos-admin-audit-log.png` | `tobias.wasner` | `/audit-log` | `roles/logos-admin.md#audit-log` |
 | `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, EU processing and a searched owner selected | `roles/logos-admin.md#team-privacy` |
 | `logos-admin-security-incidents.png` | `tobias.wasner` | `/agents/security` — all statuses; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-repositories.png` | `tobias.wasner` | `/agents/security` — Monitored repositories expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |

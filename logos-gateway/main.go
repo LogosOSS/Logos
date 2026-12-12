@@ -512,6 +512,10 @@ func (g *Gateway) forwardNamed(w http.ResponseWriter, r *http.Request, k gateway
 	}
 	g.cloudRequests.Add(1)
 	if err := g.cloud(w, r, k, d, outbound, arrived, bodyStream(fields)); err != nil {
-		log.Printf("cloud forward failed (provider %d): %T", d.provider, err)
+		// cloud() logs pre-response relay failures with their diagnosis.
+		var logged relayLogged
+		if !errors.As(err, &logged) {
+			log.Printf("cloud forward failed (provider %d): %T", d.provider, err)
+		}
 	}
 }

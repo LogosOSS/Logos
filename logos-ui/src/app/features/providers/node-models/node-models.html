@@ -9,7 +9,7 @@
     <div class="head-actions">
       <span class="worker-chip" [class.worker-chip--offline]="!workerOnline()" role="status">
         <span class="status-dot" [class.status-dot--warn]="!workerOnline()" aria-hidden="true"></span>
-        {{ workerOnline() ? 'Worker online' : 'Worker offline' }}
+        {{ !workerOnline() ? 'Worker offline' : workerCalibrating() ? 'Worker calibrating' : 'Worker online' }}
       </span>
       <a class="btn-secondary btn-sm" [routerLink]="['/providers', providerId(), 'node-settings']">
         <i class="pi pi-sliders-h" aria-hidden="true"></i>
@@ -78,7 +78,8 @@
 <app-modal-form [visible]="connectOpen()" (visibleChange)="$event || closeConnect()" title="Connect model">
   <div class="form-body connect-model-form">
     <p class="form-intro">
-      Add a model from the Logos catalog to this node. It shows up in the list as not calibrated.
+      Add a model from the Logos catalog to this node. It uses a stored calibration if there is one, and shows up
+      as not calibrated otherwise.
     </p>
     <div class="form-field">
       <span class="field-label" id="connect-model-label">Model <span class="required">*</span></span>

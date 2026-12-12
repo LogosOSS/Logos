@@ -81,7 +81,7 @@ async def database(monkeypatch):
                 started_at timestamptz, finished_at timestamptz, exit_code integer, error text,
                 container_id text, branch_name text, pr_url text, open_pull_request boolean,
                 deploy_to_dev boolean, screenshot_paths jsonb, no_push boolean DEFAULT FALSE,
-                trigger_kind text, trigger_ref text, reply_target text, reaction_target text,
+                trigger_kind text, trigger_ref text, trigger_title text, reply_target text, reaction_target text,
                 priority integer, priority_reason text, environment_notes text,
                 repo_url text, repo_slug text, team_repository_id integer, verification_command text,
                 repo_base_branch text, push_repo_slug text, egress_token_hash text,

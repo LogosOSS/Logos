@@ -101,6 +101,13 @@ def test_only_matching_fixed_output_budgets_are_eligible(candidate_budget):
     assert optimizer.eligible(candidate, baseline) is (candidate_budget == 100)
 
 
+def test_baseline_at_its_output_limit_requires_the_trial_to_end_the_same_way():
+    baseline, candidate = measured(1, 40), measured(2, 80, median=450)
+    baseline["metrics"]["replay_samples"][0].update(finish_reason="length", fixed_output_budget=100)
+    assert optimizer.eligible(baseline, baseline)
+    assert not optimizer.eligible(candidate, baseline)  # Trial ended with stop at the same token count.
+
+
 def test_current_policy_accepts_matching_terminal_function_calls():
     baseline, candidate = measured(1, 80), measured(2, 60, median=450)
     for run in (baseline, candidate):

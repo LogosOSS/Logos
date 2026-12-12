@@ -224,6 +224,14 @@ class SessionSummary(BaseModel):
     # ('<event-kind>'). Null for sessions a person created.
     trigger_kind: str | None = None
     trigger_ref: str | None = None
+    # The title of the issue, pull request or conversation this answers, as
+    # it was written. What the Agents page shows next to the trigger, since
+    # the reference is an id and the workspace a pooled one may be named
+    # after earlier work.
+    trigger_title: str | None = None
+    # The conversation the trigger points at, resolved against the session's
+    # repository. Null when the reference names no issue or pull request.
+    trigger_url: str | None = None
     # For a repository analysis: which linked repository and whose team it
     # is, so the session list says what is being analysed. The slug stays
     # after the link is removed; the team name does not.

@@ -15,11 +15,30 @@ export class MultiSelectComponent {
   readonly values = input<string[]>([]);
   readonly label = input.required<string>();
   readonly valuesChange = output<string[]>();
+  /**
+   * Options shown as checked without being part of `values` — group entries
+   * whose members are all selected render checked through this, while the
+   * selection and the summary keep counting the real members.
+   */
+  readonly extraChecked = input<string[]>([]);
   readonly opened = signal(false);
   readonly query = signal('');
-  readonly matches = computed(() => {
+  /**
+   * The visible rows with their group context: an entry below a group row
+   * reads as a member of it, so the template can indent members and style
+   * the group rows as headings.
+   */
+  readonly rows = computed(() => {
     const query = this.query().trim().toLocaleLowerCase();
-    return this.options().filter((option) => option.label.toLocaleLowerCase().includes(query));
+    let seenGroup = false;
+    return this.options()
+      .filter((option) => option.label.toLocaleLowerCase().includes(query))
+      .map((option) => {
+        const group = option.group === true;
+        const row = { option, member: seenGroup && !group };
+        if (group) seenGroup = true;
+        return row;
+      });
   });
   readonly summary = computed(() => {
     const values = this.values();
@@ -39,5 +58,9 @@ export class MultiSelectComponent {
     this.valuesChange.emit(
       values.includes(value) ? values.filter((item) => item !== value) : [...values, value],
     );
+  }
+
+  isChecked(value: string): boolean {
+    return this.values().includes(value) || this.extraChecked().includes(value);
   }
 }

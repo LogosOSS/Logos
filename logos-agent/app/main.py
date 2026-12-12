@@ -714,6 +714,7 @@ async def retry_session(session_id: int, principal: Principal = Depends(require_
             screenshot_paths=[],
             trigger_kind=row.get("trigger_kind"),
             trigger_ref=row.get("trigger_ref"),
+            trigger_title=row.get("trigger_title"),
             branch=row.get("branch_name"),
             reply_target=row.get("reply_target"),
             reaction_target=row.get("reaction_target"),
@@ -937,6 +938,9 @@ def _summary_fields(row: dict, worker: Status | None = None) -> dict:
         else None
     )
     fields["memory_current_bytes"] = live
+    # Resolved here rather than in the web application, which is told neither
+    # the configured repository nor the shape of a trigger reference.
+    fields["trigger_url"] = triggers.trigger_url(row.get("trigger_kind"), row.get("trigger_ref"), row.get("repo_slug"))
     if live is not None:
         # The sampler may commit a newer peak after this request's SELECT.
         fields["memory_peak_bytes"] = max(live, row.get("memory_peak_bytes") or 0)

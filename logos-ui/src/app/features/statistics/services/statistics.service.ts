@@ -139,6 +139,8 @@ export interface RequestFilter {
   userId: number | null;
   teamId: number | null;
   providerId: number | null;
+  /** 'logosnode' or 'cloud' — every provider of one kind, or null for every provider. */
+  providerType?: string | null;
   apiKeyId?: number | null;
   /** Keep only error/timeout outcomes when true. */
   errorsOnly: boolean;
@@ -201,6 +203,8 @@ export class StatisticsService {
       teamId: number | null;
       userId: number | null;
       providerId: number | null;
+      providerType?: string | null;
+      providerIds?: number[];
       apiKeyId?: number | null;
       errorsOnly: boolean;
     },
@@ -211,6 +215,8 @@ export class StatisticsService {
       team_id: scope.teamId,
       user_id: scope.userId,
       provider_id: scope.providerId,
+      provider_type: scope.providerType ?? null,
+      provider_ids: scope.providerIds ?? [],
       api_key_id: scope.apiKeyId ?? null,
       errors_only: scope.errorsOnly || null,
     }));
@@ -262,6 +268,7 @@ export class StatisticsService {
         user_id: filter.userId,
         team_id: filter.teamId,
         provider_id: filter.providerId,
+        provider_type: filter.providerType ?? null,
         api_key_id: filter.apiKeyId ?? null,
         errors_only: filter.errorsOnly || null,
         status: filter.status,

@@ -5,6 +5,8 @@ export interface AppSelectOption {
   value: string;
   label: string;
   disabled?: boolean;
+  /** Marks a row that introduces the entries below it as one group. */
+  group?: boolean;
 }
 
 @Component({

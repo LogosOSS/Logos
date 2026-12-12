@@ -231,6 +231,28 @@ grants do not load, then the dialog cannot remove an alias. Select
 
 ![The confirmation before an alias with grants is removed](/img/roles/logos-admin-model-alias-remove.png)
 
+### Recommended Default Model
+
+The recommended default model is the model that coding tools start on if the
+user selects no model. Only one model can be the recommended default. The model
+list of the API (`/v1/models`) marks this model with `"logos_default": true`.
+Only keys that can use the model see the marker.
+
+To set the recommended default model:
+
+1. Select the pencil icon (**Edit model**) of the model.
+2. Select **Recommended default model**.
+3. If another model is the default now, then a note names that model. The
+   default moves from that model when you save.
+4. Select **Save**.
+
+![Edit Model with Recommended default model selected](/img/roles/logos-admin-model-default.png)
+
+The model list shows **Default** below the name of the default model. To remove
+the default, clear **Recommended default model** and select **Save**. If no
+model is the default, or if a key cannot use it, then `claude-logos` starts on
+the first chat model in the list of the key.
+
 ### Model requests
 
 Select **Model requests** to see which models users request and how many votes each model has.
@@ -421,14 +443,16 @@ Expand **Runtime terms and other serving parameters** for less common terms.
 
 ![Grouped benchmark glossary](../static/img/roles/logos-admin-benchmark-glossary.png)
 
-### Nightly Benchmarks
+<span id="nightly-benchmarks" />
+
+### Automatic Benchmarks
 
 The **Performance** tab provides automatic benchmarks for each model/worker pair.
 Calibration runs first. Benchmarks use the remaining time.
 The configured maintenance limit controls simultaneous workers, including manual starts. The default is 1 worker.
 Schedules are off by default. Activation requires an updated, connected worker.
-See [deployment requirements](../deployment.md#nightly-benchmarks) before activation.
-See the [nightly benchmark guide](../admin/nightly-benchmarks.md) for rotation, parameter values and recovery rules.
+See [deployment requirements](../deployment.md#automatic-benchmarks) before activation.
+See the [automatic benchmark guide](../admin/automatic-benchmarks.md) for rotation, parameter values and recovery rules.
 
 1. Open a model from **Models**.
 2. Select **Performance**.
@@ -499,10 +523,10 @@ Other models on the same worker continue to serve requests.
 
 Some deployments select a user instead of a fixed dataset.
 **Request workload** shows the configured number of successful FULL requests and the username.
-All configurations use the same selection for that night.
+Before the first benchmark of the night, Logos samples 100 of the user's latest 2,000 qualifying requests. All configurations use that sample.
 The dataset controls are unavailable because the deployment setting controls this source.
 The worker shows a selection error if too few requests qualify.
-See [deployment-specific request sources](../admin/nightly-benchmarks.md#deployment-specific-request-sources) for the exact rules.
+See [deployment-specific request sources](../admin/automatic-benchmarks.md#deployment-specific-request-sources) for the exact rules.
 
 ![Automatic benchmarks with recent user requests](../static/img/roles/logos-admin-nightly-automatic-source.png)
 
@@ -840,6 +864,8 @@ The page has these parts:
   has a warning. The button is off, with a reason, when a required core or agent worker deployer is offline or a deployment is running.
 * **History.** The latest 50 deployments, each with its number, the person who
   started it and the time. Filter them by status. Click a row to open its page.
+  The [Audit Log](#audit-log) lists each deployment together with the permission
+  changes.
 * **Page of a deployment.** Click a row of the history, or **View details**, to open
   it. The page shows the status, the events of each node and, for a
   failed part, the end of the container log. A running deployment updates itself.
@@ -1005,7 +1031,7 @@ The team list shows each team’s privacy setting, owners and members.
 
 ![Teams page](/img/roles/logos-admin-team-management.png)
 
-Select the **View permission history** action beside a team to open its permission audit log.
+Select the **View permission history** action beside a team to open the [Audit Log](#audit-log).
 The log starts with that team's ID as a filter.
 
 ### Team privacy
@@ -1045,29 +1071,123 @@ Clear the option to remove automatic access. Manually granted models keep their 
 ## Audit Log
 
 Only Logos Admins can open **Audit Log** in the sidebar.
-The page shows model and provider permission changes for teams and API keys.
-Each entry shows the action, time, recorded names, IDs, actor and cause.
+The page lists the permission changes and the deployments in one history.
+The newest event is first.
 
-1. Open **Audit Log** to see changes across all teams.
-2. Enter a team, API key, model or provider ID to limit the results.
-3. Enter a local time range if necessary.
-4. Select **Apply filters**.
-5. Select **Older** or **Newer** to move through the results.
+* **Permission changes.** A grant or a removal of a model, provider or alias for a team or an API key.
+  Each entry shows the action, time, recorded names, IDs, actor and cause.
+* **Deployments.** A deployment that an admin started on the page [Deployments](#deployments) and that changed something.
+  Each entry shows the number, start time, image tag, admin and result.
 
-Select a name in the results to filter by its ID.
-Select **Clear filters** to see all changes again.
-The end of a time range excludes changes at that time.
+![Audit log with permission changes and deployments](/img/roles/logos-admin-audit-log.png)
+
+1. Open **Audit Log** to see all events.
+2. Select **Permission changes** or **Deployments** to see one kind of event.
+3. To limit permission changes, enter a team, API key, model or provider ID.
+4. If necessary, enter a local time range.
+5. Select **Apply filters**.
+6. Select **Older** or **Newer** to move through the results.
+
+Select **All events** to see both kinds again.
+Select a name in a permission change to filter by its ID.
+Select **Clear filters** to remove all filters.
+The ID fields are off when you select **Deployments**.
+A deployment has no team, API key, model or provider.
+The end of a time range excludes events at that time.
 The URL keeps the filters when you share or bookmark the page.
 
-![Permission audit log](/img/roles/logos-admin-permission-audit.png)
+### Deployments in the log
+
+Logos adds a deployment to the log only if it changed something.
+A deployment changed something if at least one deployer replaced a container, or tried to.
+The log lists these deployments:
+
+* A deployment that put a new version on a host.
+* A deployment that put a new version on a host and then rolled back to the previous version.
+* A deployment that failed after the swap began, for example because the new version did not pass the checks.
+
+The log does not list these deployments:
+
+* A deployment where every host already ran the version.
+* A deployment that stopped before the swap, for example because the host could not download the image,
+  the node did not drain, or the deployer sent no report while it downloaded the image.
+
+The page **Deployments** lists every deployment, also the ones that the log leaves out.
+A deployment that has several parts is in the log if one of its parts changed something.
+For example, the core got the new version and one worker could not download the image.
+A deployment enters the log when its first part has changed something.
+
+A deployment entry has these parts:
+
+| Column | Content |
+|---|---|
+| **WHEN / EVENT** | The number of the deployment and the time that it started. Select the number to open the page of the deployment. |
+| **WHERE** | A dash (—). A deployment has no team, API key, model or provider. |
+| **WHAT** | The image tag. A build shows the short commit hash. The line under the tag shows where the image comes from. |
+| **ACTOR** | The name of the Logos Admin who started the deployment. |
+| **CAUSE / OUTCOME** | The outcome: **Succeeded**, **Failed** or **Rolled back**. A deployment that has not ended shows **No outcome yet**. A deployment that did not succeed has more lines. |
+
+The line under the image tag has one of these values:
+
+| Line | The image is |
+|---|---|
+| **Main** | A build of the branch `main`. The tag is the commit hash. |
+| **PR #318** | A build of a pull request. The tag has the number of the pull request. |
+| **Release** | A release version, for example `1.0.2`. |
+| **Moving tag** | A tag that names no fixed build, for example `latest`. |
+
+A tag of any other form has no line.
+
+If a deployment did not succeed, the column **CAUSE / OUTCOME** shows more lines under the status:
+
+1. **Abandoned by** and the name of the admin, if an admin abandoned the deployment.
+2. What failed and where, for example **Verification failed · Docs Local Worker**.
+   The second part is the name of the deployer that reported the failure.
+3. The first line of what that deployer said.
+   The column shows 2 lines of the text.
+   Point at the text to read all of it.
+
+The first step that failed gives the lines 2 and 3.
+To see all steps, open the page of the deployment.
+The status **Rolled back** means that the host started the previous version again.
+
+The first part of line 2 has one of these values:
+
+| Phrase | Meaning |
+|---|---|
+| **Image pull failed** | The host could not download the image. Nothing changed on the host. |
+| **Drain blocked** | The node did not get its turn within the time limit (default: 2 hours), because another node was out of service. Nothing changed. |
+| **Drain timed out** | The node did not finish its requests within the time limit (default: 15 minutes). Nothing changed. |
+| **Drain state unknown** | The orchestrator stopped to answer after it closed the node to new requests. Nothing changed. |
+| **Swap failed** | The host could not replace the containers. |
+| **Verification failed** | The new version did not pass the checks. |
+| **Rollback failed** | The way back to the previous version failed too. The node needs manual action. |
+| **Internal error** | The node manager of the host had an error. |
+| **Timed out** | The deployer sent no report within the time limit (default: 30 minutes). Logos ended the step. |
+
+The log has these limits:
+
+* The log lists only deployments that an admin started on the page **Deployments**.
+  The command `node-manager deploy` does not add an entry.
+* A deployment that changed nothing is not in the log.
+  It is only on the page **Deployments**.
+* Each environment lists only its own deployments.
+  The Audit Log of Prod does not show the deployments of Dev or Test.
+* The page does not update itself.
+  Reload the page to see the outcome of a deployment that has no outcome yet.
+
+### Deleted teams and API keys
 
 If you delete a team or API key, its history remains available from **Audit Log**.
-The entries keep the names and IDs from the time of each change.
+The entries keep the names of teams, API keys, models and providers from the time of each change.
+An entry also keeps the name of the user who made the change.
+The name stays the same if you delete the user.
+It also stays the same if you restore an export that gives the ID of the user to another person.
 Deletion also records the removal of its permission grants.
 Alias grants appear with the alias name and the label **Alias**.
 If you remove an alias, then the log records the removal of its grants.
-History starts when permission auditing is enabled.
-The page does not change permissions.
+History of permission changes starts when permission auditing is enabled.
+The page does not change permissions or deployments.
 
 ## Agent Sessions
 
@@ -1103,6 +1223,9 @@ The page has these parts, from top to bottom:
 - **Session lists.** **Active**, **Queue** and **Finished** show the
   sessions. Select a session to show its details and messages. Use the
   arrows of a queued session to change its position in the queue.
+  A session that the runner started for an issue, a pull request or a review shows that trigger first.
+  The trigger shows the type, the number and the title. The session details link the trigger to GitHub.
+  The workspace name follows the trigger. The runner uses any free workspace and renames a workspace that it created.
   The session log records the worker that accepted the session.
   A queued session keeps its inference target. Its status shows if it waits for local capacity or cloud admission.
   **Queued** is the time before the session started. **Paused** adds up recorded pauses after starting,

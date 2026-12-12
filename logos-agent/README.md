@@ -179,12 +179,26 @@ repeat its work.
 Workspaces the runner creates for triggered work are named after it —
 `issue-812-oom-on-startup`, `pr-772-add-an-agent-runner` — which is also what
 appears in the branch (`logos/agent/issue-812-oom-on-startup/session-42`) and
-in the workspace list. Once their work is finished their volume is reclaimed and the workspace is
+in the workspace list. A session runs in whichever workspace was free, so a
+workspace the poller reuses is **renamed** to the request now in it: the name
+is a label, the volume behind it is not, and a pooled copy keeping the name of
+an earlier issue would label this session — and its branch — with somebody
+else's work. Only a workspace the poller created for triggered work is renamed;
+a security assessment's pool and an operator's own working copy keep the name
+they were given. A name another workspace already holds is refused, and the
+session runs in the copy under its older name. Once their work is finished their volume is reclaimed and the workspace is
 retired — the row stays, because every finished session hangs off it, and
 deleting it would take their history, the trigger references that keep
 assigned work from being done twice, and any answer still waiting to be
 delivered. An operator's own workspaces are never touched, and a retired one
 is revived if the same issue comes back.
+
+Because a workspace name only ever describes the work currently in it, the
+Agents page does not use it to say what a session is. Every session the runner
+queued itself carries the request it answers — its kind, its issue or pull
+request number, its title, and a link to the conversation — and the card leads
+with that. The workspace follows it, as the working copy rather than as the
+identity.
 
 This is enforced twice: the admission query skips workspaces that are occupied,
 and a partial unique index in the schema rejects a second active session for a
@@ -454,7 +468,7 @@ use it the way you use a person's:
 | assign it an issue | works on it and opens a pull request |
 | assign it a pull request | takes it over, on that pull request's own branch |
 | request changes on one of its pull requests | addresses that review on its branch |
-| add it as a reviewer | reviews the diff, and fixes what it found if the branch is ours |
+| add it as a reviewer | submits a review of the diff, including a summary when there are no inline findings |
 | comment on a pull request it is responsible for | reads the thread and answers (within a day of writing) |
 | mention it anywhere by name | answers there (within a day); changes code only if that is what was asked |
 
@@ -484,10 +498,15 @@ in addition to whatever CODEOWNERS already names. A reused pull request
 asks again — GitHub treats a repeat as a no-op when she is already
 requested. Empty the variable to leave only CODEOWNERS.
 
-**Team review requests count too.** Asking `logos-maintainers` or
-`logos-developers` (`LOGOS_AGENT_REVIEW_TEAMS`) is treated like asking the
-agent by name: GitHub never puts the bot login in `requested_reviewers` for
-a team request, so without this list the gesture was silent.
+**CodeRabbit writes PR summaries.** Install the CodeRabbit GitHub App for
+this repository to enable the settings in `.coderabbit.yaml`. It appends a
+summary to the description on PRs from human and agent authors. The Logos
+agent updates its own verification report when it reuses a PR.
+
+**Team review requests count too.** GitHub requests the `logos-maintainers`
+team through CODEOWNERS when a PR is ready for review. The Logos agent
+recognizes requests to either `logos-maintainers` or `logos-developers`
+(`LOGOS_AGENT_REVIEW_TEAMS`) and checks who requested the review.
 
 **A requested review is a review, not a commit.** Being added as a
 reviewer — by name or through a team — never gets the agent the branch:

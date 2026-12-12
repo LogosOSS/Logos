@@ -68,6 +68,17 @@ def comment(
     return made
 
 
+def pooled(name: str, *, workspace_id: int = 1, base_branch: str = "main") -> dict:
+    """A free workspace of the pool the poller itself created."""
+    return {
+        "id": workspace_id,
+        "name": name,
+        "active_sessions": 0,
+        "base_branch": base_branch,
+        "created_by": triggers.CREATED_BY,
+    }
+
+
 class FakeRepo:
     """The repository as the poller sees it."""
 
@@ -224,6 +235,7 @@ class FakeDb:
         )
         self.handled = set(handled)
         self.active_triggers = active_triggers
+        self.renamed: list[tuple[int, str]] = []
         self.created: list[dict] = []
         self.next_id = 100
         self.comment_mark = None
@@ -261,6 +273,15 @@ class FakeDb:
                 if workspace["id"] == workspace_id:
                     workspace["base_branch"] = base_branch
 
+        async def rename_workspace(workspace_id, name):
+            self.renamed.append((workspace_id, name))
+            if any(w["id"] != workspace_id and w.get("name") == name for w in self.workspaces):
+                return False
+            for workspace in self.workspaces:
+                if workspace["id"] == workspace_id:
+                    workspace["name"] = name
+            return True
+
         async def create_session(**kwargs):
             self.created.append(kwargs)
             self.handled.add(kwargs["trigger_ref"])
@@ -282,6 +303,7 @@ class FakeDb:
             ("list_workspaces", list_workspaces),
             ("create_workspace", create_workspace),
             ("set_workspace_base_branch", set_workspace_base_branch),
+            ("rename_workspace", rename_workspace),
             ("create_session", create_session),
         ]:
             monkeypatch.setattr(triggers.db, name, fn)
@@ -817,6 +839,95 @@ class TestWorkspaceNaming:
 
         assert len(queued) == 1
         assert fake_db.workspaces[0]["base_branch"] == "logos/agent/x/session-3"
+
+    async def test_a_reused_workspace_is_named_after_the_work_now_in_it(self, monkeypatch):
+        # A session runs in whichever copy was free. Keeping the older name
+        # would label this session — and the branch derived from the name —
+        # with the request that last used the workspace.
+        FakeRepo(assigned_issues=[issue(389, "Add role updates to the audit log")]).install(monkeypatch)
+        fake_db = FakeDb(workspaces=[pooled("fleet-scan-12")])
+        fake_db.install(monkeypatch)
+        allow_models(monkeypatch)
+
+        queued = await triggers.TriggerPoller().poll_once()
+
+        assert len(queued) == 1
+        assert fake_db.workspaces[0]["name"] == "issue-389-add-role-updates-to-the"
+
+    async def test_the_queued_session_carries_the_request_it_answers(self, monkeypatch):
+        # The workspace says where the work happens; the row says what it is
+        # for, which is what the Agents page shows.
+        FakeRepo(assigned_issues=[issue(389, "Add role updates to the audit log")]).install(monkeypatch)
+        fake_db = FakeDb()
+        fake_db.install(monkeypatch)
+        allow_models(monkeypatch)
+
+        await triggers.TriggerPoller().poll_once()
+
+        assert fake_db.created[0]["trigger_kind"] == "issue"
+        assert fake_db.created[0]["trigger_ref"] == "issue-389"
+        assert fake_db.created[0]["trigger_title"] == "Add role updates to the audit log"
+
+    async def test_a_taken_name_leaves_the_workspace_as_it_was(self, monkeypatch):
+        # The workspace already working on this issue holds its name; a
+        # second copy is not renamed onto it over a label.
+        FakeRepo(assigned_issues=[issue(389, "Add role updates to the audit log")]).install(monkeypatch)
+        fake_db = FakeDb(
+            workspaces=[
+                {"id": 1, "name": "issue-389-add-role-updates-to-the", "active_sessions": 1, "base_branch": "main"},
+                pooled("fleet-scan-12", workspace_id=2),
+            ]
+        )
+        fake_db.install(monkeypatch)
+        allow_models(monkeypatch)
+
+        queued = await triggers.TriggerPoller().poll_once()
+
+        assert len(queued) == 1
+        assert fake_db.workspaces[1]["name"] == "fleet-scan-12"
+
+    async def test_a_workspace_that_is_not_the_pollers_own_keeps_its_name(self, monkeypatch):
+        # Another runner's pool names its working copies after its own work,
+        # and an operator names their own; neither is relabelled here.
+        FakeRepo(assigned_issues=[issue(389, "Add role updates to the audit log")]).install(monkeypatch)
+        for name, created_by in [("security-12-3", "LogosOSSAgent (security)"), ("my-sandbox", "tobias.wasner")]:
+            fake_db = FakeDb(
+                workspaces=[
+                    {"id": 1, "name": name, "active_sessions": 0, "base_branch": "main", "created_by": created_by}
+                ]
+            )
+            fake_db.install(monkeypatch)
+            allow_models(monkeypatch)
+
+            await triggers.TriggerPoller().poll_once()
+
+            assert fake_db.workspaces[0]["name"] == name
+            assert fake_db.renamed == []
+
+
+class TestTriggerLinks:
+    """Where a session's card points, instead of at its workspace."""
+
+    def test_every_kind_links_to_the_conversation_it_answers(self):
+        assert triggers.trigger_url("issue", "issue-389", REPO) == f"https://github.com/{REPO}/issues/389"
+        # A review is read on the pull request it was submitted to.
+        assert triggers.trigger_url("review", "pr-772-review-9", REPO) == f"https://github.com/{REPO}/pull/772"
+        assert triggers.trigger_url("comment", "thread-12-issue-45", REPO) == f"https://github.com/{REPO}/issues/12"
+
+    def test_the_linked_repository_wins_over_the_configured_one(self):
+        assert triggers.trigger_url("issue", "issue-1", "ls1intum/hestia") == (
+            "https://github.com/ls1intum/hestia/issues/1"
+        )
+
+    def test_the_platform_repository_stands_in_for_a_session_without_one(self, monkeypatch):
+        monkeypatch.setattr(triggers, "settings", replace(triggers.settings, repo_slug=REPO))
+        assert triggers.trigger_url("issue", "issue-389", None) == f"https://github.com/{REPO}/issues/389"
+
+    def test_nothing_is_linked_when_no_conversation_is_named(self):
+        assert triggers.trigger_url(None, None, REPO) is None
+        # An analysis names a repository and a commit, not a conversation.
+        assert triggers.trigger_url("analysis", "workflow-analysis:1:scope", REPO) is None
+        assert triggers.trigger_url("issue", "issue-", REPO) is None
 
 
 class TestCommentWindow:
