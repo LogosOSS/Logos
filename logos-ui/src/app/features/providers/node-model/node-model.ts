@@ -338,6 +338,10 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The lane the question "Restart this lane with the configuration?" is about. */
+  readonly reloadAsk = signal<string | null>(null);
+  /** The lane that is being stopped and started again. */
+  readonly reloadingLane = signal<string | null>(null);
   /** The question "Retry the calibration?" is open. */
   readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
@@ -907,6 +911,42 @@ export class NodeModel implements OnInit {
         title: 'Calibration ended without a result',
         text: `${name} has no new measurement. The calibration was stopped or failed; the log of the worker has the reason.`,
       });
+    }
+  }
+
+  /** Restarts a running lane in place from the stored configuration. The admin confirmed first. */
+  async reloadLane(): Promise<void> {
+    const laneId = this.reloadAsk();
+    this.reloadAsk.set(null);
+    const id = this.providerId();
+    if (laneId === null || id === null || this.reloadingLane() !== null) {
+      return;
+    }
+    const page = this.pageKey();
+    this.reloadingLane.set(laneId);
+    this.notice.set(null);
+    try {
+      const result = await this.service.restartLane(id, laneId);
+      if (page === this.pageKey()) {
+        this.notice.set(
+          result.restarting
+            ? {
+                title: 'Lane restarting',
+                text: 'The lane starts again with the saved configuration. Reload the page once it has started to see its values.',
+              }
+            : { title: 'Lane restarted', text: 'The lane runs with the saved configuration now.' },
+        );
+      }
+    } catch (e) {
+      if (page === this.pageKey()) {
+        const reason = saveFailure(e).message.replace('The configuration could not be saved.', 'The request failed.');
+        this.notice.set({ title: 'Lane not restarted', text: reason });
+      }
+    } finally {
+      if (page === this.pageKey()) {
+        this.reloadingLane.set(null);
+        await this.tryRefresh();
+      }
     }
   }
 

@@ -101,6 +101,7 @@ describe('NodeModel', () => {
       replaceNodeConfig: vi.fn().mockResolvedValue({ provider_id: 4, config_revision: 4 }),
       calibrateModel: vi.fn().mockResolvedValue({ count: 1, message: 'started' }),
       stopCalibration: vi.fn().mockResolvedValue({ was_active: true, current_model: 'org/a' }),
+      restartLane: vi.fn().mockResolvedValue({ restarted: true }),
     };
   });
 
@@ -124,6 +125,48 @@ describe('NodeModel', () => {
   it('shows no performance link for a model outside the catalog', async () => {
     const root = await create();
     expect(root.querySelectorAll('.model-links a')).toHaveLength(1);
+  });
+
+  it('restarts a differing lane in place after the admin confirms', async () => {
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    const root = await create();
+    const button = root.querySelector('.lane-report button') as HTMLButtonElement;
+    expect(button.textContent).toContain('Restart with config');
+    button.click();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.reloadAsk()).toBe('a');
+    expect(service['restartLane']).not.toHaveBeenCalled();
+
+    await fixture.componentInstance.reloadLane();
+    expect(service['restartLane']).toHaveBeenCalledWith(4, 'a');
+    expect(fixture.componentInstance.notice()?.title).toBe('Lane restarted');
+  });
+
+  it('says why a lane was not restarted and keeps the page usable', async () => {
+    service['restartLane'].mockRejectedValue({ status: 409, error: { error: 'Worker is calibrating. The lane was not restarted.' } });
+    service['getNodeInsights'].mockResolvedValue(insights([insight({
+      configured: false,
+      deployment: { status: 'active', replicas: [
+        { lane_id: 'a', configuration: { tensor_parallel_size: 2, max_num_seqs: 4, gpu_devices: [0] } },
+      ] },
+    })]));
+    await create();
+    fixture.componentInstance.reloadAsk.set('a');
+
+    await fixture.componentInstance.reloadLane();
+
+    expect(fixture.componentInstance.notice()).toEqual({ title: 'Lane not restarted', text: 'Worker is calibrating. The lane was not restarted.' });
+    expect(fixture.componentInstance.reloadingLane()).toBeNull();
+  });
+
+  it('shows no restart button for a lane that matches the configuration', async () => {
+    const root = await create();
+    expect(root.querySelector('.lane-report button')).toBeNull();
   });
 
   it('shows each running lane in one row and compares it with the saved settings', async () => {

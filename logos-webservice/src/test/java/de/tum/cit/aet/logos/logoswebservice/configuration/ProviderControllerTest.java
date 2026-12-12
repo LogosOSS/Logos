@@ -950,6 +950,40 @@ class ProviderControllerTest {
     }
 
     @Test
+    void restartLane_rejectsNonAdmin() throws Exception {
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.testUser())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"lane_id\":\"lane-1\"}"))
+           .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void restartLane_requiresProviderAndLane() throws Exception {
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001}"))
+           .andExpect(status().isBadRequest())
+           .andExpect(jsonPath("$.error").value("provider_id and lane_id are required"));
+    }
+
+    @Test
+    void restartLane_forwardsTheLaneToWorkerAdminClient() throws Exception {
+        when(workerAdminClient.restartLane(6001, "lane-1"))
+            .thenReturn(ResponseEntity.ok(Map.of("restarted", true)));
+
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/restart")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"lane_id\":\"lane-1\"}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.restarted").value(true));
+
+        verify(workerAdminClient).restartLane(6001, "lane-1");
+    }
+
+    @Test
     void stopCalibration_bindsSnakeCaseProviderIdFromRequestBody() throws Exception {
         // StopCalibrationRequestDTO.providerId() must actually be populated
         // from the UI's snake_case "provider_id" body — a prior review

@@ -1257,8 +1257,14 @@ class LaneManager:
         require_idle: bool = False,
         force_restart: bool = False,
         nightly_gpu_budget: bool = False,
+        from_node_config: bool = False,
     ) -> LaneStatus:
         """Apply partial updates to an existing lane (stop-then-start if restart needed).
+
+        With *from_node_config* a forced restart without values also takes over
+        the node's current overrides for a lane whose values an earlier
+        reconfiguration had set explicitly; those values stop winning once the
+        restart has succeeded.
 
         A lane pinned to its GPUs that keeps them is reconfigured holding only
         the lane and those GPUs, so requests and actions on other lanes go on
@@ -1275,6 +1281,7 @@ class LaneManager:
                         force_restart=force_restart,
                         held_gpus=gpus,
                         nightly_gpu_budget=nightly_gpu_budget,
+                        from_node_config=from_node_config,
                     )
                     if status is not _NEEDS_WHOLE_LOCK:
                         return status
@@ -1282,7 +1289,11 @@ class LaneManager:
             raise NightlyGpuBudgetUnavailable(f"lane {lane_id} cannot be restarted within its pinned GPU group")
         async with self._lock:
             return await self._reconfigure_unlocked(
-                lane_id, updates, require_idle=require_idle, force_restart=force_restart
+                lane_id,
+                updates,
+                require_idle=require_idle,
+                force_restart=force_restart,
+                from_node_config=from_node_config,
             )
 
     def _pinned_gpus(self, lane_id: str) -> frozenset[int] | None:
@@ -1302,6 +1313,7 @@ class LaneManager:
         force_restart: bool,
         held_gpus: frozenset[int] | None = None,
         nightly_gpu_budget: bool = False,
+        from_node_config: bool = False,
     ) -> Any:
         """The body of reconfigure_lane.
 
@@ -1330,7 +1342,9 @@ class LaneManager:
         if not changed:
             # A forced restart without new values runs under today's overrides,
             # even if they change the layout; benchmark candidates keep theirs.
-            current_data = self._refresh_node_overrides(lane_id, current, topology=True).model_dump()
+            current_data = self._refresh_node_overrides(
+                lane_id, current, topology=True, ignore_explicit=from_node_config
+            ).model_dump()
 
         parallel_changed = False
         if current.vllm_config is not None and current_data.get("vllm_config"):
@@ -1392,6 +1406,8 @@ class LaneManager:
                 await self._restart_lane_unlocked(lane_id, new_lc, scoped=held_gpus is not None)
             if not changed:
                 self._settle_node_overrides(lane_id)
+                if from_node_config:
+                    self._explicit_lanes.discard(lane_id)
             if changed:
                 # Applied: its values now win over the node's overrides.
                 self._explicit_lanes.add(lane_id)
@@ -2088,14 +2104,16 @@ class LaneManager:
         self._known_sleep_state[lane_id] = sleep_state
         self._sleep_state_generation[lane_id] = self._sleep_state_generation.get(lane_id, 0) + 1
 
-    def _refresh_node_overrides(self, lane_id: str, lane_config: LaneConfig, *, topology: bool = False) -> LaneConfig:
+    def _refresh_node_overrides(
+        self, lane_id: str, lane_config: LaneConfig, *, topology: bool = False, ignore_explicit: bool = False
+    ) -> LaneConfig:
         """The config of a restart without new values, under today's overrides.
 
         The baseline it would leave is only staged: a restart that is rejected
         or fails must leave the lane's record as it was. An automatic restart
         keeps the parallel layout it has; only a planned one may change it.
         """
-        if lane_id in self._explicit_lanes:
+        if lane_id in self._explicit_lanes and not ignore_explicit:
             return lane_config
         config, baseline = self._resolve_model_vllm_overrides(lane_config, lane_id)
         if not topology and _parallel_layout(config) != _parallel_layout(lane_config):
@@ -3971,6 +3989,8 @@ class LaneManager:
                 raise
 
             # Success
+            # The replacement process starts awake, whatever the old one was.
+            self._forget_sleep_state(lane_id)
             self._handles[lane_id] = new_handle
             self._starting_deadlines[lane_id] = asyncio.get_running_loop().time() + _RESTART_TIMEOUT
 

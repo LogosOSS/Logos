@@ -141,6 +141,16 @@ public class OrchestratorWorkerAdminClient {
         return post("/internal/logosnode/lanes/sleep", Map.of("provider_id", providerId, "lane_id", laneId));
     }
 
+    /**
+     * Restarts a lane in place from the stored node configuration. It keeps its
+     * id, GPUs and lock. The orchestrator refuses during a benchmark, a
+     * calibration or maintenance, and when the lane does not drain; a start
+     * that takes longer than its answer budget returns 202.
+     */
+    public ResponseEntity<Map> restartLane(int providerId, String laneId) {
+        return post("/internal/logosnode/lanes/restart", Map.of("provider_id", providerId, "lane_id", laneId));
+    }
+
     public ResponseEntity<Map> wakeLane(int providerId, String laneId) {
         return post("/internal/logosnode/lanes/wake", Map.of("provider_id", providerId, "lane_id", laneId));
     }
