@@ -1,0 +1,141 @@
+package inference
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"logos.local/orchestrator/classification"
+	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/worker"
+)
+
+type fixtureEncoder struct{}
+
+func (fixtureEncoder) Encode(context.Context, string) ([]float32, error) {
+	v := make([]float32, 384)
+	v[0] = 1
+	return v, nil
+}
+
+func TestCacheAndVirtualRoutingUseCurrentDeploymentGrants(t *testing.T) {
+	dsn := os.Getenv("LOGOS_ORCHESTRATOR_TEST_DSN")
+	if dsn == "" {
+		t.Skip("requires a migrated orchestrator test database")
+	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var database string
+	if err := db.QueryRow("SELECT current_database()").Scan(&database); err != nil || database != "logos_orchestrator_test" {
+		t.Fatal(database, err)
+	}
+
+	name := fmt.Sprintf("fixture-routing-%d", time.Now().UnixNano())
+	insert := func(query string, args ...any) int {
+		t.Helper()
+		var id int
+		if err := db.QueryRow(query, args...).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	team := insert("INSERT INTO teams(name) VALUES($1) RETURNING id", name)
+	defer db.Exec("DELETE FROM teams WHERE id=$1", team)
+	key := identity.Caller{Team: &team, LogLevel: "BILLING", ID: insert("INSERT INTO api_keys(name,key_value,team_id,use_custom_permissions) VALUES($1,$1,$2,true) RETURNING id", name, team)}
+	defer db.Exec("DELETE FROM api_keys WHERE id=$1", key.ID)
+	model := insert("INSERT INTO models(name) VALUES($1) RETURNING id", name)
+	defer db.Exec("DELETE FROM models WHERE id=$1", model)
+	provider := insert("INSERT INTO providers(name,auth_name,auth_format,provider_type,privacy_level) VALUES($1,'','{}','logosnode','LOCAL') RETURNING id", name)
+	defer db.Exec("DELETE FROM providers WHERE id=$1", provider)
+	exec("INSERT INTO model_provider(model_id,provider_id) VALUES($1,$2)", model, provider)
+	exec("INSERT INTO api_key_model_permissions(api_key_id,model_id) VALUES($1,$2)", key.ID, model)
+	exec("INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES($1,$2)", key.ID, provider)
+	scope := fmt.Sprintf("team:%d:help", team)
+	defer db.Exec("DELETE FROM answer_cache WHERE context_id=$1", scope)
+	defer db.Exec("DELETE FROM log_entry WHERE api_key_id=$1", key.ID)
+	seed := func(question string) {
+		exec(`INSERT INTO answer_cache(context_id,question_raw,question_normalized,embedding,intent,answer_template,source)
+VALUES($1,$2,$2,array_prepend(1::real,array_fill(0::real,ARRAY[383])),'help','stored answer','seed')`, scope, question)
+	}
+	for _, q := range []string{"question", "another question"} {
+		seed(q)
+	}
+	a := API{DB: db, Workers: worker.NewRegistry(time.Minute), Classifier: &classification.LiveCatalog{DB: db, Encoder: fixtureEncoder{}}}
+	raw, _ := json.Marshal(map[string]any{"model": name, "messages": []any{map[string]string{"role": "user", "content": "question"}}})
+	request := func(h http.Header, modelName string, hit bool) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		r.Header = h.Clone()
+		w := httptest.NewRecorder()
+		_, served := a.cachedAnswer(w, r, key, "v1/chat/completions", raw, modelName, time.Now(), time.Minute)
+		if served != hit || (w.Header().Get("X-Logos-Cache") == "hit") != hit || strings.Contains(w.Body.String(), "stored answer") != hit {
+			t.Fatalf("hit=%t, want %t; HTTP %d %s", served, hit, w.Code, w.Body)
+		}
+	}
+	h := http.Header{"Logos-Context": {"help"}}
+	request(h, name, false)
+	seed("third question")
+	request(h, name, true)
+	h.Set("Logos-Logging", "FULL")
+	request(h, name, true)
+	var count, full int
+	if err := db.QueryRow("SELECT count(*),count(response_payload) FROM log_entry WHERE api_key_id=$1 AND cache_hit AND cost_finalized AND settled_cost_micro_cents=0", key.ID).Scan(&count, &full); err != nil || count != 2 || full != 1 {
+		t.Fatal(count, full, err)
+	}
+	var hits int
+	if err := db.QueryRow("SELECT sum(hit_count) FROM answer_cache WHERE context_id=$1", scope).Scan(&hits); err != nil || hits != 2 {
+		t.Fatal(hits, err)
+	}
+	h.Set("Logos-Context", "unrelated")
+	request(h, name, false)
+	h.Set("Logos-Context", "help")
+	h.Set("Policy", "-1")
+	request(h, name, false)
+	h.Del("Policy")
+	h.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~%d", model, provider))
+	request(h, name, true)
+	h.Set("X-Logos-Gateway-Local-Deployment", fmt.Sprintf("%d/~0", model))
+	request(h, name, false)
+	h.Del("X-Logos-Gateway-Local-Deployment")
+	exec("UPDATE providers SET reserved=true WHERE id=$1", provider)
+	request(h, name, false)
+	exec("INSERT INTO team_provider_permissions(team_id,provider_id) VALUES($1,$2)", team, provider)
+	request(h, name, true)
+	exec("DELETE FROM api_key_provider_permissions WHERE api_key_id=$1 AND provider_id=$2", key.ID, provider)
+	request(h, name, false)
+	request(h, "", false)
+
+	cloud := insert("INSERT INTO providers(name,auth_name,auth_format,provider_type,privacy_level) VALUES($1,'','{}','cloud','CLOUD_NOT_IN_EU_BY_US_PROVIDER') RETURNING id", name+"-cloud")
+	defer db.Exec("DELETE FROM providers WHERE id=$1", cloud)
+	exec("INSERT INTO model_provider(model_id,provider_id) VALUES($1,$2)", model, cloud)
+	exec("INSERT INTO api_key_provider_permissions(api_key_id,provider_id) VALUES($1,$2)", key.ID, cloud)
+	request(h, name, false)
+	virtual := "logos-v1.0__policy_default=false__policy_privacy=LOCAL"
+	request(h, virtual, false)
+	request(h, "logos-v1", true)
+	if ds, f := a.choices(t.Context(), key, h, "logos-v1", nil, ""); f != nil || len(ds) != 1 || ds[0].provider != int64(cloud) || !ds[0].pinCloud {
+		t.Fatal(ds, f)
+	}
+	if ds, f := a.choices(t.Context(), key, h, virtual, nil, ""); f == nil || f.code != 404 || len(ds) != 0 {
+		t.Fatal(ds, f)
+	}
+	if ds, f := a.choices(t.Context(), key, h, name, map[string]any{"model": virtual}, ""); f == nil || f.code != 404 || len(ds) != 0 {
+		t.Fatal("lost virtual policy on revalidation", ds, f)
+	}
+}

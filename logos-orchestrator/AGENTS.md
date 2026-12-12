@@ -1,6 +1,12 @@
 # AGENTS.md — logos-orchestrator
 
-Python 3.13 / FastAPI / Uvicorn service: the LLM proxy core — authentication, classification, scheduling, provider routing, request logging.
+The release container runs the Go HTTP and gRPC server in `go/`. The `go/inference`, `go/worker`, and `go/nightly` packages handle routing, GPU worker connections and operator benchmarks. PostgreSQL schema changes belong in `logos-webservice`. GuideLLM runs as a child process for benchmarks.
+
+Run `go test -race ./...` from `go/`. Set `LOGOS_ORCHESTRATOR_TEST_DSN` to a disposable migrated PostgreSQL database to include integration tests. Build the production image from the repository root with `docker build -f logos-orchestrator/Dockerfile .`.
+
+## Python reference implementation
+
+The following sections describe the Python reference used by the parity suites and before-and-after measurements.
 
 - **Dependencies**: `uv` (lockfile `uv.lock`, committed). Requirements are declared in `[project].dependencies` (dev tools in the `dev` extra), which is the form both `uv` and Dependabot edit; `poetry-core` remains only as the build backend, so there is no `poetry.lock` — installs go through `uv sync --locked`, never a resolving `uv pip install`.
 - **DB**: PostgreSQL 17 via SQLAlchemy 2.x raw SQL (`text()`, NOT the ORM query API). Schema owned by `logos-webservice` (Liquibase) — this service has no migration tooling.

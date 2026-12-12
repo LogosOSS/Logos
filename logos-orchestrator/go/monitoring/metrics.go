@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 )
 
 type Metrics struct {
+	scheduling
 	registry                               *prometheus.Registry
 	total, cold, prompt, generated, cached *prometheus.CounterVec
 	duration, contextTokens                *prometheus.HistogramVec
@@ -47,6 +49,8 @@ func NewMetrics(secret string, workers *worker.Registry, cloud func(context.Cont
 	m.duration = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "logos_request_duration_seconds", Help: "End-to-end request duration from enqueue to completion", Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600}}, []string{"model", "provider", "status"})
 	m.contextTokens = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "logos_request_context_tokens", Help: "Context window used by a completed request", Buckets: []float64{256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288}}, []string{"model"})
 	m.registry.MustRegister(m.duration, m.contextTokens, m.inflight)
+	m.registerScheduling()
+	workers.RegisterSchedulerMetrics(m.registry)
 	return m
 }
 
@@ -112,49 +116,70 @@ func (m *Metrics) scrape(w http.ResponseWriter, r *http.Request) {
 		families[f.GetName()] = f
 	}
 	workers, queue := m.workers.MetricsSnapshot()
-	gauge := func(name, help, k, v string, value float64) {
+	gauge := func(name, help string, value float64, labels ...string) {
 		if families[name] == nil {
 			families[name] = &dto.MetricFamily{Name: proto.String(name), Help: proto.String(help), Type: dto.MetricType_GAUGE.Enum()}
 		}
 		metric := &dto.Metric{Gauge: &dto.Gauge{Value: proto.Float64(value)}}
-		if k != "" {
-			metric.Label = []*dto.LabelPair{{Name: proto.String(k), Value: proto.String(v)}}
+		for i := 0; i < len(labels); i += 2 {
+			metric.Label = append(metric.Label, &dto.LabelPair{Name: proto.String(labels[i]), Value: proto.String(labels[i+1])})
 		}
 		families[name].Metric = append(families[name].Metric, metric)
 	}
-	gauge("logos_queue_depth", "Current total queue depth across all providers", "", "", float64(queue))
-	gauge("logos_worker_nodes_connected", "Number of connected worker nodes", "", "", float64(len(workers)))
+	gauge("logos_queue_depth", "Current total queue depth across all providers", float64(queue))
+	gauge("logos_worker_nodes_connected", "Number of connected worker nodes", float64(len(workers)))
 	lanes := map[string]int{}
+	for _, d := range m.workers.DemandSnapshot() {
+		gauge("logos_demand_score", "Current decaying demand score", d.Score, "model", d.Model)
+		gauge("logos_demand_raw_count", "Cumulative observed bookings", float64(d.Count), "model", d.Model)
+	}
+	latencies := m.workers.LatencySnapshot()
+	ids := map[int64]bool{}
+	for _, l := range latencies {
+		ids[l.Provider] = true
+	}
+	for _, s := range workers {
+		ids[s.Provider] = true
+	}
+	names := m.workers.ProviderLabels(r.Context(), slices.Collect(maps.Keys(ids)))
+	label := func(id int64) string {
+		if name := names[id]; name != "" {
+			return name
+		}
+		return strconv.FormatInt(id, 10)
+	}
+	for _, l := range latencies {
+		metric := l.Metric
+		if metric == "prefill_per_token" {
+			metric = "prefill_s_per_token"
+		}
+		labels := []string{"model", l.Model, "provider", label(l.Provider), "metric", metric}
+		gauge("logos_latency_store_learned_seconds", "Learned mean latency per model and provider", l.Seconds, labels...)
+		gauge("logos_latency_store_observation_count", "Number of observations used for the learned latency", float64(l.Count), labels...)
+	}
 	var used, free float64
 	for _, s := range workers {
-		var state []struct {
-			State string `json:"runtime_state"`
+		signals := engineSignals(s)
+		used += signals.used
+		free += signals.free
+		for state, n := range signals.states {
+			lanes[state] += n
 		}
-		_ = json.Unmarshal(s.Runtime["lanes"], &state)
-		for _, l := range state {
-			key := l.State
-			if key == "" {
-				key = "unknown"
+		for model, rates := range signals.rates {
+			if rates.prefixN > 0 {
+				gauge("logos_prefix_cache_hit_rate", "Prefix-cache hit rate across a model's lanes", rates.prefixSum/float64(rates.prefixN), "model", model, "provider", label(s.Provider))
 			}
-			lanes[key]++
+			if rates.drafted > 0 {
+				gauge("logos_mtp_acceptance_rate", "Accepted fraction of speculative draft tokens", rates.accepted/rates.drafted, "model", model, "provider", label(s.Provider))
+			}
 		}
-		var devices struct {
-			Total float64 `json:"total_memory_mb"`
-		}
-		var capacity struct {
-			Free float64 `json:"free_memory_mb"`
-		}
-		_ = json.Unmarshal(s.Runtime["devices"], &devices)
-		_ = json.Unmarshal(s.Runtime["capacity"], &capacity)
-		used += devices.Total - capacity.Free
-		free += capacity.Free
 		mergeWorker(families, s.ID, s.Text)
 	}
 	for _, k := range slices.Sorted(maps.Keys(lanes)) {
-		gauge("logos_worker_lanes_by_state", "Number of worker lanes in each state", "state", k, float64(lanes[k]))
+		gauge("logos_worker_lanes_by_state", "Number of worker lanes in each state", float64(lanes[k]), "state", k)
 	}
-	gauge("logos_worker_vram_used_mb", "Effective used VRAM across connected workers", "", "", used)
-	gauge("logos_worker_vram_free_mb", "Free VRAM across connected workers", "", "", free)
+	gauge("logos_worker_vram_used_mb", "Effective used VRAM across connected workers", used)
+	gauge("logos_worker_vram_free_mb", "Free VRAM across connected workers", free)
 	if providers, e := m.cloud(r.Context()); e == nil {
 		values := map[string]bool{}
 		for _, p := range providers {
@@ -165,7 +190,7 @@ func (m *Metrics) scrape(w http.ResponseWriter, r *http.Request) {
 			if values[k] {
 				value = 0
 			}
-			gauge("logos_cloud_provider_up", "Cloud provider availability observed by the gateway", "provider", k, value)
+			gauge("logos_cloud_provider_up", "Cloud provider availability observed by the gateway", value, "provider", k)
 		}
 	}
 	var buf bytes.Buffer
@@ -202,4 +227,68 @@ func mergeWorker(families map[string]*dto.MetricFamily, id, raw string) {
 			old.Metric = append(old.Metric, f.Metric...)
 		}
 	}
+}
+
+type engineRate struct {
+	prefixSum, accepted, drafted float64
+	prefixN                      int
+}
+type engineStats struct {
+	used, free float64
+	states     map[string]int
+	rates      map[string]engineRate
+}
+
+func engineSignals(s worker.WorkerMetrics) engineStats {
+	out := engineStats{states: map[string]int{}, rates: map[string]engineRate{}}
+	var devices struct {
+		Used  *float64 `json:"used_memory_mb"`
+		Free  *float64 `json:"free_memory_mb"`
+		Total float64  `json:"total_memory_mb"`
+	}
+	var capacity struct {
+		Free      float64 `json:"free_memory_mb"`
+		Effective float64 `json:"total_effective_vram_mb"`
+	}
+	_ = json.Unmarshal(s.Runtime["devices"], &devices)
+	_ = json.Unmarshal(s.Runtime["capacity"], &capacity)
+	out.free = capacity.Free
+	if devices.Free != nil {
+		out.free = *devices.Free
+	}
+	out.used = max(0, devices.Total-out.free)
+	if devices.Used != nil {
+		out.used = *devices.Used
+	} else if devices.Total <= 0 {
+		out.used = capacity.Effective
+	}
+	var lanes []struct {
+		State   string `json:"runtime_state"`
+		Model   string `json:"model"`
+		Metrics struct {
+			Prefix   *float64 `json:"prefix_cache_hit_rate"`
+			Drafted  float64  `json:"mtp_draft_tokens_total"`
+			Accepted float64  `json:"mtp_accepted_tokens_total"`
+		} `json:"backend_metrics"`
+	}
+	_ = json.Unmarshal(s.Runtime["lanes"], &lanes)
+	for _, l := range lanes {
+		state := l.State
+		if state == "" {
+			state = "unknown"
+		}
+		out.states[state]++
+		if l.Model == "" {
+			continue
+		}
+		r := out.rates[l.Model]
+		if l.Metrics.Prefix != nil {
+			r.prefixSum += *l.Metrics.Prefix
+			r.prefixN++
+		}
+		r.drafted += l.Metrics.Drafted
+		r.accepted += l.Metrics.Accepted
+		out.rates[l.Model] = r
+	}
+	return out
 }

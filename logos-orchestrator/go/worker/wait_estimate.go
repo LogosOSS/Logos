@@ -7,14 +7,17 @@ import (
 )
 
 type Readiness struct {
-	Seconds float64
-	Tier    string
-	Warmth  int
+	Seconds, Queue, Overhead, Learned, Prefill, Reclaim float64
+	Tier                                                string
+	Warmth                                              int
 }
 
 // ReadinessFor estimates queue and load time from the same worker status used
 // to grant capacity. A model on a disconnected or reserved node is ineligible.
 func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) {
+	return r.Estimate(provider, model, 0)
+}
+func (r *Registry) Estimate(provider int64, model string, prompt int) (Readiness, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s, err := r.active(provider)
@@ -40,6 +43,9 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 		}
 	}
 	if parallel > 0 {
+		if learned := r.latency[latencyKey{model, provider, "e2e"}].seconds; learned > 0 {
+			service = learned
+		}
 		if service <= 0 {
 			service = 3
 		}
@@ -48,7 +54,8 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 		if inUse >= 1 {
 			warmth = 1 + depth + int(queued)
 		}
-		return Readiness{(float64(depth) + queued + max(0, inUse-parallel)) * service / parallel, "warm", warmth}, true
+		queue := (float64(depth) + queued + max(0, inUse-parallel)) * service / parallel
+		return r.applyLearned(Readiness{Seconds: queue, Queue: queue, Tier: "warm", Warmth: warmth}, provider, model, prompt), true
 	}
 	if r.coldDisabled || r.ColdGuards == nil {
 		return Readiness{}, false
@@ -68,14 +75,20 @@ func (r *Registry) ReadinessFor(provider int64, model string) (Readiness, bool) 
 		if l, ok := s.residency.lane(proposal.lane); ok && busyLane(s, l) {
 			seconds += 27
 		}
-		return Readiness{seconds + 3*float64(depth), tier, warmth}, true
+		queue := 3 * float64(depth)
+		overhead := 45.
+		if tier == "sleeping_reclaim" {
+			overhead = 2.5
+		}
+		return r.applyLearned(Readiness{Queue: queue, Overhead: overhead, Reclaim: seconds - overhead, Tier: tier, Warmth: warmth}, provider, model, prompt), true
 	}
-	estimate := Readiness{45, "cold", -1}
+	estimate := Readiness{Seconds: 45, Overhead: 45, Tier: "cold", Warmth: -1}
 	if p.action == "wake_lane" {
-		estimate = Readiness{2.5, "sleeping", 0}
+		estimate = Readiness{Seconds: 2.5, Overhead: 2.5, Tier: "sleeping"}
 	}
-	estimate.Seconds += 3 * math.Max(0, float64(depth))
-	return estimate, true
+	estimate.Queue = 3 * math.Max(0, float64(depth))
+	estimate.Seconds += estimate.Queue
+	return r.applyLearned(estimate, provider, model, prompt), true
 }
 
 func (r *Registry) ExpectedWait(provider int64, model string) (float64, bool) {

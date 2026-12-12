@@ -8,10 +8,10 @@ import (
 
 // Take the estimate before queueing. A request that had to start an engine
 // will see a ready lane at dispatch, even if it originally selected a cold one.
-func (a *API) readiness(providers []int64, model string) map[int64]worker.Readiness {
+func (a *API) readiness(providers []int64, model string, prompt int) map[int64]worker.Readiness {
 	observed := make(map[int64]worker.Readiness, len(providers))
 	for _, provider := range providers {
-		if state, ok := a.Workers.ReadinessFor(provider, model); ok {
+		if state, ok := a.Workers.Estimate(provider, model, prompt); ok {
 			observed[provider] = state
 		}
 	}

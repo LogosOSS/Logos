@@ -59,7 +59,8 @@ def fetch_graph(destination):
 
 
 if __name__ == "__main__":
+    destination = Path("/opt/encoder")
     if sys.argv[1] == "graph":
-        fetch_graph(Path(sys.argv[2]))
+        fetch_graph(destination)
     else:
-        extract(sys.argv[1], Path(sys.argv[2]))
+        extract(sys.argv[1], destination)

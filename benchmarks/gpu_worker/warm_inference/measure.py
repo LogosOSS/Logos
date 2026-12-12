@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import tempfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +28,7 @@ def container(name, options):
     try:
         yield
     except Exception:
-        subprocess.run(["docker", "logs", "--tail", "20", cid], check=False)
+        subprocess.run(["docker", "logs", "--tail", "160", cid], check=False)
         raise
     finally:
         docker("rm", "-f", cid)
@@ -40,6 +41,23 @@ def database(args, name):
         yield "postgresql://postgres:root@logos-db:5432/" + name
     finally:
         docker("exec", args.db_container, "dropdb", "-U", "postgres", name)
+
+
+@contextlib.contextmanager
+def arm_receipt(args, arm, index):
+    output = getattr(args, "arm_output", None)
+    if output is None:
+        yield
+        return
+    try:
+        yield
+    except (subprocess.CalledProcessError, ValueError, TimeoutError) as error:
+        # Keep timings from independent arms when the released reference cannot
+        # complete a contract. The comparison still fails on any incomplete pair.
+        failure = {"arm": arm, "round": index, "error": type(error).__name__}
+        if isinstance(error, subprocess.CalledProcessError):
+            failure["exit_code"] = error.returncode
+        (output / f"{index}-{arm}-error.json").write_text(json.dumps(failure) + "\n")
 
 
 def run(args, scratch, *, workload=None, native_protocols=False):
@@ -63,7 +81,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         arms = ["python"] if args.reference_only else ["go"]
     client_script = "client.py"
     worker_memory = []
-    if args.cold:
+    if args.cold or (workload and workload.name == "lifecycle_client.py"):
         meminfo = scratch / "simulated-meminfo"
         meminfo.write_text("MemTotal: 536870912 kB\nMemAvailable: 268435456 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
         worker_memory = [
@@ -82,10 +100,16 @@ def run(args, scratch, *, workload=None, native_protocols=False):
         client_script = "batch_client.py"
     elif args.inventory or args.catalog:
         client_script = "inventory_client.py"
-    for arm in arms:
+    # Keep every session in the same maintenance day, away from the midnight cutoff.
+    nightly_zone = "Etc/GMT-6" if datetime.now(timezone.utc).hour < 12 else "Etc/GMT+6"
+    for index, arm in enumerate(arms, 1):
         random = uuid.uuid4().hex[:12]
         name = "warm-stack-" + random
-        with database(args, "logos_migration_inference_" + random) as dsn, contextlib.ExitStack() as stack:
+        with (
+            arm_receipt(args, arm, index),
+            database(args, "logos_migration_inference_" + random) as dsn,
+            contextlib.ExitStack() as stack,
+        ):
             common = ["--network", args.network, "--cpus", "2", "-e", "HF_HUB_OFFLINE=1"]
             controller = args.orchestrator_image
             server_code = ["-v", str(reference) + ":/app/src:ro"]
@@ -102,7 +126,7 @@ def run(args, scratch, *, workload=None, native_protocols=False):
             if workload and workload.name == "lifecycle_client.py":
                 # Both arms already have calibrated model profiles. A fresh calibration
                 # competes for the only GPU in the nightly continuation replay.
-                server_code += ["-e", "LOGOS_CALIB_ENABLED=false"]
+                server_code += ["-e", "LOGOS_CALIB_ENABLED=false", "-e", "LOGOS_MAINTENANCE_TIMEZONE=" + nightly_zone]
             trust = []
             if getattr(args, "cloud_peer", None):
                 peer = name + "-cloud"
@@ -333,6 +357,8 @@ def run(args, scratch, *, workload=None, native_protocols=False):
                 flush=True,
             )
             runs.append({"arm": arm, **data})
+            if getattr(args, "arm_output", None):
+                (args.arm_output / f"{index}-{arm}.json").write_text(json.dumps(runs[-1]) + "\n")
     return runs
 
 

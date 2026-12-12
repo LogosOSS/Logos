@@ -95,6 +95,8 @@ def main(workload=None, summarize_rounds=summarize):
             shutil.copy2(getattr(args, arg), snapshot)
             setattr(args, arg, snapshot)
             binaries[arg] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        args.arm_output = args.output / "arms"
+        args.arm_output.mkdir(parents=True, exist_ok=True)
         rounds = run(
             args,
             scratch,
@@ -115,7 +117,19 @@ def main(workload=None, summarize_rounds=summarize):
             path.relative_to(scratch / "harness").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted((scratch / "harness").rglob("*.py"))
         }
+    expected = 1 if args.reference_only or args.smoke else 6
+    if len(rounds) != expected:
+        raise SystemExit(f"Only {len(rounds)}/{expected} arms completed. See arm receipts and the workload log.")
     metrics, medians, failures = summarize_rounds(rounds)
+    non_comparable = {}
+    if args.media:
+        if any(row["arm"] == "python" and row["speech_contract"]["exact_replies"] != 65 for row in rounds):
+            non_comparable["speech"] = "The released reference returned different bytes or content type."
+            # Only compare speed when both implementations deliver the requested audio.
+            failures = [key for key in failures if not key.startswith("speech_")]
+        for row in rounds:
+            if row["arm"] == "go" and row["speech_contract"]["exact_replies"] != 65:
+                failures.append("speech response byte or content-type mismatch")
     if args.structured and any(r["arm"] == "go" and r["unstreamed_probe"]["http"] != 200 for r in rounds):
         failures.append("unstreamed job did not return its score")
     args.output.mkdir(parents=True, exist_ok=True)
@@ -127,6 +141,7 @@ def main(workload=None, summarize_rounds=summarize):
         "median": medians,
         "settled": sum(r["settled_requests"] for r in rounds),
         "regressions": failures,
+        "non_comparable": non_comparable,
         "images": images,
         "reference_source_trees": source_trees,
         "go_worker_sha256": binaries.get("candidate"),

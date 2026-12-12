@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -58,7 +59,8 @@ func providerSignals(rt telemetry) telemetry {
 	return out
 }
 
-func p95Bucket(hist telemetry) any {
+func p95Bucket(hist telemetry) any { return bucketQuantile(hist, .95) }
+func bucketQuantile(hist telemetry, quantile float64) any {
 	type bucket struct{ bound, count float64 }
 	var buckets []bucket
 	for k, v := range hist {
@@ -71,7 +73,7 @@ func p95Bucket(hist telemetry) any {
 	if len(buckets) == 0 || buckets[len(buckets)-1].count <= 0 {
 		return nil
 	}
-	want := buckets[len(buckets)-1].count * .95
+	want := buckets[len(buckets)-1].count * quantile
 	var previous bucket
 	for _, b := range buckets {
 		if b.count >= want {
@@ -257,6 +259,7 @@ func (r *Registry) persistSample(ctx context.Context, s *session, raw map[string
 		}
 		rt[k] = field
 	}
+	latencyErr := r.observeLatencies(ctx, s, rt)
 	signals, loaded := runtimeSample(rt)
 	dev, cap := section(rt, "devices"), section(rt, "capacity")
 	used, total := num(dev["used_memory_mb"]), num(dev["total_memory_mb"])
@@ -302,5 +305,5 @@ func (r *Registry) persistSample(ctx context.Context, s *session, raw map[string
 		s.lastSampleStamp = ts
 		s.lastSample = time.Now()
 	}
-	return err
+	return errors.Join(latencyErr, err)
 }

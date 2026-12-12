@@ -86,6 +86,7 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	preferred := r.prefix.lookup(keys, time.Now())
 	if len(r.warmQueue[model]) == 0 {
 		if lease := r.acquireWarmLocked(providers, model, tokens, preferred, benchmarkPermit(ctx)); lease != nil {
+			r.recordPrefix(keys, preferred, lease.Provider)
 			r.prefix.record(keys, lease.Provider, time.Now())
 			r.mu.Unlock()
 			return lease, nil
@@ -93,10 +94,14 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 	}
 	w := &warmWaiter{arrived: time.Now(), ctx: ctx, providers: providers, tokens: tokens, priority: priority, preferred: preferred}
 	r.enqueueWarm(model, w)
+	if r.metrics != nil {
+		r.metrics.holds.WithLabelValues("worker_capacity").Inc()
+	}
 	for {
 		r.dispatchWarm(model)
 		if err := ctx.Err(); err != nil {
 			lease := w.lease
+			r.recordPrefix(keys, preferred, 0)
 			r.mu.Unlock()
 			if lease != nil {
 				lease.Release()
@@ -104,6 +109,10 @@ func (r *Registry) AcquireQueued(ctx context.Context, providers []int64, model s
 			return nil, err
 		}
 		if w.lease != nil {
+			r.recordPrefix(keys, preferred, w.lease.Provider)
+			if r.metrics != nil {
+				r.metrics.wait.Observe(time.Since(w.arrived).Seconds())
+			}
 			r.prefix.record(keys, w.lease.Provider, time.Now())
 			r.mu.Unlock()
 			return w.lease, nil

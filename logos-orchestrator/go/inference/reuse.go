@@ -3,12 +3,13 @@ package inference
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"logos.local/gateway/answerreuse"
-	"logos.local/orchestrator/catalog"
 	"logos.local/orchestrator/identity"
+	"logos.local/orchestrator/protocols"
 )
 
 // A hit needs a current grant but does not reserve a lane or consume model quota.
@@ -42,17 +43,18 @@ func (a *API) cachedAnswer(w http.ResponseWriter, r *http.Request, c identity.Ca
 		return nil, false
 	}
 	ctx := r.Context()
-	if requested != "" || pin != nil {
+	if (requested != "" && !protocols.VirtualModel(requested)) || pin != nil {
 		eligible, problem := a.choices(ctx, c, r.Header, requested, nil, "")
 		if problem != nil || len(eligible) == 0 || eligible[0].kind != "logosnode" {
 			return nil, false
 		}
 	} else {
-		if _, problem := resolvePolicy(ctx, a.DB, r.Header, c); problem != nil {
+		p, problem := resolvePolicy(ctx, a.DB, r.Header, c)
+		if problem != nil || protocols.VirtualModel(requested) && p.applyVirtual(requested, len(r.Header.Values("Policy")) != 0) != nil {
 			return nil, false
 		}
-		permitted, err := (catalog.Postgres{DB: a.DB}).Models(ctx, c.ID)
-		if err != nil || len(permitted) == 0 {
+		permitted, problem := allowedDeployments(ctx, a.DB, c.ID)
+		if problem != nil || !slices.ContainsFunc(permitted, p.allows) {
 			return nil, false
 		}
 	}

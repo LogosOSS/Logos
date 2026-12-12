@@ -75,6 +75,10 @@ def run(args):
                 "expected_workload_id": None,
             },
         )
+        view = post("overview", {})
+        candidate = next(row for row in view["schedules"] if row["model_provider_id"] == pair)
+        if candidate["state"] == "blocked":
+            raise ValueError(f"Nightly target is blocked: {candidate['reason']}")
         cur.execute(
             """UPDATE nightly_benchmarks SET last_run_date=(now() AT TIME ZONE %s)::date,
             last_run_window_revision=window_revision,status='continuing',
@@ -105,7 +109,11 @@ def run(args):
             cur.execute(
                 "SELECT status,result_payload,error_message FROM jobs WHERE environment='model-provider-benchmark'"
             )
-            raise TimeoutError((state, report, cur.fetchall()))
+            jobs = cur.fetchall()
+            cur.execute(
+                "SELECT (SELECT count(*) FROM maintenance_benchmark),(SELECT count(*) FROM maintenance_calibration)"
+            )
+            raise TimeoutError((state, report, jobs, cur.fetchone(), post("overview", {}), post("window/status", {})))
         end = time.monotonic_ns()
         cur.execute(
             """SELECT j.id,j.status,b.configuration,b.metrics,b.sample_size FROM jobs j

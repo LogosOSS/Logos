@@ -216,6 +216,41 @@ func testTriggerQueueSQL(t *testing.T, d database) {
 	if err != nil || len(known) != 1 || !known[c.ref] {
 		t.Fatal(known, err)
 	}
+	var workspaceID int64
+	if err := d.QueryRow("SELECT workspace_id FROM agent_sessions WHERE id=$1", id).Scan(&workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(label, want string) {
+		t.Helper()
+		tx, err := d.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		got, err := reserveTriggerWorkspace(ctx, tx, repo, base, label)
+		if err != nil || got != workspaceID {
+			t.Fatal(label, got, workspaceID, err)
+		}
+		var name string
+		if err := tx.QueryRow("SELECT name FROM agent_workspaces WHERE id=$1", got).Scan(&name); err != nil || name != repo.prefix()+want {
+			t.Fatal(name, want, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec("UPDATE agent_sessions SET status='succeeded' WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	reserve("renamed", "renamed")
+	if _, err := d.Exec("INSERT INTO agent_workspaces(name,base_branch,created_by,volume_name) VALUES($1,'another','operator',$2)", repo.prefix()+"occupied", freshVolume()); err != nil {
+		t.Fatal(err)
+	}
+	reserve("occupied", "renamed")
+	if _, err := d.Exec("UPDATE agent_workspaces SET created_by='operator' WHERE id=$1", workspaceID); err != nil {
+		t.Fatal(err)
+	}
+	reserve("untouched", "renamed")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if !d.commentWindow(ctx, repo, now).Equal(now.Add(-24 * time.Hour)) {
 		t.Fatal("wrong fresh lookback")

@@ -20,7 +20,8 @@ func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	if !ok {
 		return false
 	}
-	if _, ok := dst.(*net.TCPConn); !ok {
+	target, ok := dst.(*net.TCPConn)
+	if !ok {
 		return false
 	}
 	raw, err := source.SyscallConn()
@@ -36,6 +37,15 @@ func copyTCPStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 	// End each splice turn after a bounded amount of data so a bulk download
 	// cannot monopolize a worker thread while other tunnels are ready.
 	const quantum = 128 << 10
+	// Bound unsent data on the downstream socket so one long response cannot
+	// fill the transmit queue ahead of every other ready tunnel. This leaves
+	// the TCP window and data already in flight under kernel autotuning.
+	const tcpNotSentLowAt = 25 // TCP_NOTSENT_LOWAT in linux/tcp.h
+	if out, err := target.SyscallConn(); err == nil {
+		_ = out.Control(func(fd uintptr) {
+			_ = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpNotSentLowAt, quantum)
+		})
+	}
 	limited := io.LimitedReader{R: source}
 	next := idleTimeout
 	source.SetReadDeadline(time.Now().Add(next))

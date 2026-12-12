@@ -7,9 +7,10 @@ import (
 )
 
 type WorkerMetrics struct {
-	ID      string
-	Runtime map[string]json.RawMessage
-	Text    string
+	Provider int64
+	ID       string
+	Runtime  map[string]json.RawMessage
+	Text     string
 }
 
 func (r *Registry) MetricsSnapshot() ([]WorkerMetrics, int) {
@@ -18,7 +19,7 @@ func (r *Registry) MetricsSnapshot() ([]WorkerMetrics, int) {
 	result := make([]WorkerMetrics, 0, len(r.sessions))
 	for _, s := range r.sessions {
 		if time.Since(s.Heartbeat) <= r.stale {
-			result = append(result, WorkerMetrics{s.Worker, maps.Clone(s.Runtime), s.metricsText})
+			result = append(result, WorkerMetrics{s.Provider, s.Worker, maps.Clone(s.Runtime), s.metricsText})
 		}
 	}
 	queued := 0

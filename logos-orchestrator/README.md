@@ -1,6 +1,6 @@
 # logos-orchestrator
 
-Python FastAPI service — LLM gateway, proxy, scheduling, and capacity management.
+The Go orchestrator handles local GPU scheduling, automatic model selection, worker connections, request accounting and benchmark jobs. Its release image includes the external GuideLLM command for operator benchmarks.
 
 See the root [README](../README.md) for the full project overview.
 

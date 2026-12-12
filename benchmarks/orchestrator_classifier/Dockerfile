@@ -3,13 +3,13 @@ COPY logos-orchestrator/go/embeddings/fetch_runtime.py /fetch.py
 
 FROM download AS native-library
 ARG TARGETARCH
-RUN python /fetch.py "$TARGETARCH" /opt/encoder
+RUN python /fetch.py "$TARGETARCH"
 
 FROM download AS fetch-graph
-RUN python /fetch.py graph /opt/graph
+RUN python /fetch.py graph
 
 FROM scratch AS graph
-COPY --from=fetch-graph /opt/graph/ /
+COPY --from=fetch-graph /opt/encoder/ /
 COPY logos-gateway/licenses/Apache-2.0.txt /LICENSE-model
 
 FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS build

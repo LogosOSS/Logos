@@ -111,10 +111,13 @@ func (r *Registry) stream(ctx context.Context, provider int64, action string, pa
 		r.mu.Lock()
 		delete(s.streams, id)
 		s.buffered -= q.buffered
-		cancel := sent && !q.ended && s.canCancel && r.sessions[provider] == s
+		cancel := sent && !q.ended && r.sessions[provider] == s
+		supported := s.canCancel
 		r.mu.Unlock()
-		if cancel {
-			go cancelCommand(s, id)
+		if cancel && supported {
+			go r.cancelCommand(s, id)
+		} else if cancel && r.metrics != nil {
+			r.metrics.cancellation.WithLabelValues("unsupported").Inc()
 		}
 	}()
 	if err := s.conn.Write(ctx, websocket.MessageText, wire); err != nil {

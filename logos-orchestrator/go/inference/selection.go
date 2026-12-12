@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"logos.local/gateway/modelnames"
 	"logos.local/orchestrator/classification"
@@ -202,25 +203,21 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 	if bad != nil {
 		return nil, bad
 	}
-	rows, err := db.QueryContext(ctx, candidatesSQL, c.ID)
-	if err != nil {
-		return nil, &fault{503, "Deployment catalog unavailable"}
+	original, _ := payload["model"].(string)
+	if saved := protocols.JobVirtualModel(ctx); saved != "" {
+		original = saved
 	}
-	defer rows.Close()
-	var all []deployment
-	for rows.Next() {
-		var d deployment
-		var raw []byte
-		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &raw); err != nil {
-			return nil, &fault{503, "Deployment catalog unavailable"}
-		}
-		if err := json.Unmarshal(raw, &d.aliases); err != nil {
-			return nil, &fault{503, "Deployment catalog unavailable"}
-		}
-		all = append(all, d)
+	if protocols.VirtualModel(model) {
+		original, model = model, ""
 	}
-	if rows.Err() != nil {
-		return nil, &fault{503, "Deployment catalog unavailable"}
+	if protocols.VirtualModel(original) {
+		if bad := p.applyVirtual(original, len(h.Values("Policy")) != 0); bad != nil {
+			return nil, bad
+		}
+	}
+	all, bad := allowedDeployments(ctx, db, c.ID)
+	if bad != nil {
+		return nil, bad
 	}
 	if problem := checkImageTools(payload, all); problem != nil {
 		return nil, problem
@@ -269,7 +266,9 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		}
 		user, system := prompts(payload)
 		p.weights.Cost = float64(p.cost)
+		rankStart := time.Now()
 		ranked, err := a.Classifier.Rank(ctx, classification.Policy{Threshold: p.weights, Priority: p.priority}, granted, user, system)
+		a.Metrics.Classified(rankStart, len(ranked))
 		if err != nil {
 			return nil, &fault{503, "Model classification unavailable"}
 		}
@@ -279,6 +278,14 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		selected := bestReadyModel(all, ranked, p, a.Workers.ExpectedWait)
 		if selected.model == 0 {
 			return nil, &fault{503, "No eligible deployment is ready for this request"}
+		}
+		if preferred := ranked[0].ModelID; preferred != selected.model {
+			for _, d := range all {
+				if d.model == preferred {
+					a.Metrics.LatentDemand(d.name)
+					break
+				}
+			}
 		}
 		model = selected.name
 		if selected.kind == "cloud" {
@@ -314,4 +321,28 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		return nil, &fault{404, "No permitted deployment for this model"}
 	}
 	return eligible, nil
+}
+
+func allowedDeployments(ctx context.Context, db *sql.DB, keyID int) ([]deployment, *fault) {
+	rows, err := db.QueryContext(ctx, candidatesSQL, keyID)
+	if err != nil {
+		return nil, &fault{503, "Deployment catalog unavailable"}
+	}
+	defer rows.Close()
+	var all []deployment
+	for rows.Next() {
+		var d deployment
+		var raw []byte
+		if err := rows.Scan(&d.model, &d.name, &d.provider, &d.providerName, &d.kind, &d.privacy, &d.cost, &raw); err != nil {
+			return nil, &fault{503, "Deployment catalog unavailable"}
+		}
+		if err := json.Unmarshal(raw, &d.aliases); err != nil {
+			return nil, &fault{503, "Deployment catalog unavailable"}
+		}
+		all = append(all, d)
+	}
+	if rows.Err() != nil {
+		return nil, &fault{503, "Deployment catalog unavailable"}
+	}
+	return all, nil
 }

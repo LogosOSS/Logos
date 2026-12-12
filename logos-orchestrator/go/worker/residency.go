@@ -31,6 +31,7 @@ func newResidencyPolicy() residencyPolicy {
 }
 
 type modelDemand struct {
+	count   uint64
 	score   float64
 	updated time.Time
 	recent  []time.Time
@@ -108,7 +109,7 @@ func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) 
 	if a := s.residency.ages[id]; a != nil {
 		a.lastUse = now
 	}
-	if r.planner.mode == "simple" || r.planner.mode == "" {
+	if (r.planner.mode == "simple" || r.planner.mode == "") && r.metrics == nil {
 		return
 	}
 	if r.demand == nil {
@@ -119,6 +120,7 @@ func (r *Registry) recordUseLocked(s *session, id, model string, now time.Time) 
 		d = &modelDemand{}
 		r.demand[model] = d
 	}
+	d.count++
 	score := d.value(now, r.planner.cycle)
 	d.recent = slices.DeleteFunc(d.recent, func(t time.Time) bool { return now.Sub(t) > 10*time.Second })
 	d.recent = append(d.recent, now)
@@ -166,7 +168,11 @@ func (r *Registry) residencyLoop(s *session) {
 		}
 		r.reconcileLockedLanes(s)
 		r.mu.Lock()
-		r.residencyCycle(s, time.Now())
+		start := time.Now()
+		r.residencyCycle(s, start)
+		if r.metrics != nil {
+			r.metrics.cycle.Observe(time.Since(start).Seconds())
+		}
 		r.mu.Unlock()
 	}
 }

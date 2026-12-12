@@ -161,6 +161,8 @@ func (a *API) dispatch(ctx context.Context, job work) (result any, failure strin
 	if err != nil || payload == nil {
 		return nil, "Invalid stored job body"
 	}
+	requested, _ := payload["model"].(string)
+	ctx = protocols.WithJobVirtualModel(ctx, requested)
 	payload["model"] = doc.Model
 	payload["stream"] = false
 	delete(payload, "stream_options")

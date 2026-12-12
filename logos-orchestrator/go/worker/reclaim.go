@@ -287,6 +287,13 @@ func (r *Registry) runResidency(s *session, a *residencyAction) {
 		changed := r.warmChanged
 		r.mu.Unlock()
 		if confirmed {
+			if r.metrics != nil {
+				action := "stop"
+				if a.command == "sleep_lane" {
+					action = "sleep"
+				}
+				r.metrics.actions.WithLabelValues(action).Inc()
+			}
 			success = true
 			return
 		}

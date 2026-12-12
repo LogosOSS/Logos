@@ -168,7 +168,7 @@ func TestFencedRecoveryAndKeyScopedResults(t *testing.T) {
 		calls.Add(1)
 		b, err := io.ReadAll(r.Body)
 		p, e := decodeObject(b)
-		if err != nil || e != nil || r.URL.Path != "/v1/chat/completions" || p["model"] != "local" || protocols.JobModel(r.Context()) != 4 || p["input"] != "A\x00B" || p["stream"] != false || p["stream_options"] != nil || r.Header.Get("X-Logos-Gateway-Local-Deployment") != "4/~3,5" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || caller.ID != 1 {
+		if err != nil || e != nil || r.URL.Path != "/v1/chat/completions" || p["model"] != "local" || protocols.JobVirtualModel(r.Context()) != "logos-v1__policy_default=false_privacy=LOCAL" || protocols.JobModel(r.Context()) != 4 || p["input"] != "A\x00B" || p["stream"] != false || p["stream_options"] != nil || r.Header.Get("X-Logos-Gateway-Local-Deployment") != "4/~3,5" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || caller.ID != 1 {
 			t.Error("wrong resumed execution scope", p, err, e)
 		}
 		publicJSON(w, 200, map[string]string{"answer": "ok\x00!"})
@@ -176,7 +176,7 @@ func TestFencedRecoveryAndKeyScopedResults(t *testing.T) {
 	api := New(db, &identity.Public{Store: keys}, keys, localTarget, execute, nil, nil)
 	m := http.NewServeMux()
 	api.Routes(m)
-	const body = `{"model":"local","stream":true,"stream_options":{},"input":"A\u0000B"}`
+	const body = `{"model":"logos-v1__policy_default=false_privacy=LOCAL","stream":true,"stream_options":{},"input":"A\u0000B"}`
 	submit := func() int64 {
 		t.Helper()
 		resp := request(m, "POST", "/jobs/v1/chat/completions", "fixture-private", body)

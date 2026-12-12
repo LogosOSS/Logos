@@ -228,12 +228,14 @@ async def _serve(stop: asyncio.Event) -> None:
 if __name__ == "__main__":
     # Installed deployers can retain the previous module command while adopting a new image.
     native = "/usr/local/bin/logos-agent-worker"
-    if os.path.isfile(native):
-        os.execv(native, [native, *sys.argv[1:]])
     if sys.argv[1:] == ["--healthcheck"]:
+        if os.path.isfile(native):
+            os.execv(native, [native, "--healthcheck"])
         sys.exit(0 if _HEALTH.exists() and 0 <= time.time() - _HEALTH.stat().st_mtime < 30 else 1)
     if sys.argv[1:]:
         raise SystemExit("usage: python -m app.worker [--healthcheck]")
+    if os.path.isfile(native):
+        os.execv(native, [native])
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(run())

@@ -177,6 +177,13 @@ func (r *Registry) runCold(s *session, p *coldProposal) {
 		return
 	}
 	fail = r.waitForCold(ctx, s, p) != nil
+	if !fail {
+		action := "load"
+		if p.action == "wake_lane" {
+			action = "wake"
+		}
+		r.recordLoad(s, p.model, action)
+	}
 }
 func (r *Registry) waitForCold(ctx context.Context, s *session, p *coldProposal) error {
 	// The command reply can acknowledge a still-starting engine. Wait for a

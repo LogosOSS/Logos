@@ -46,6 +46,9 @@ type Snapshot struct {
 }
 
 type Registry struct {
+	latencyDB                    *sql.DB
+	latency                      map[latencyKey]latencyValue
+	metrics                      *SchedulerMetrics
 	CalibrationDB                *sql.DB
 	journalHolds                 map[int64]JournalHold
 	manualLoads                  map[coldKey]*manualLoad
@@ -81,27 +84,30 @@ type Registry struct {
 }
 
 type session struct {
-	lastSample      time.Time
-	lastSampleStamp string
-	benchmark       *BenchmarkReservation
-	bookedModels    map[string]int
-	metricsText     string
-	restoreWake     chan struct{}
-	restoreRetry    map[string]time.Time
-	lockUpdates     map[string]lockRevision
-	extra           *coldProposal
-	residency       residencyState
-	cold            *coldProposal
-	coldCache       coldCache
-	warm            warmState
-	profileStatus   chan Frame
-	actions         map[string]bool
-	refresh         nodeRefresh
-	profileDigest   [32]byte
-	calibration     calibrationProgress
-	catalogSynced   bool
-	connected       time.Time
-	calibrating     bool
+	laneHistory          map[laneProcess]laneHistory
+	residencyMetricModel string
+	lastModelSwitch      time.Time
+	lastSample           time.Time
+	lastSampleStamp      string
+	benchmark            *BenchmarkReservation
+	bookedModels         map[string]int
+	metricsText          string
+	restoreWake          chan struct{}
+	restoreRetry         map[string]time.Time
+	lockUpdates          map[string]lockRevision
+	extra                *coldProposal
+	residency            residencyState
+	cold                 *coldProposal
+	coldCache            coldCache
+	warm                 warmState
+	profileStatus        chan Frame
+	actions              map[string]bool
+	refresh              nodeRefresh
+	profileDigest        [32]byte
+	calibration          calibrationProgress
+	catalogSynced        bool
+	connected            time.Time
+	calibrating          bool
 	Snapshot
 	canCancel bool
 	conn      *websocket.Conn
@@ -508,16 +514,28 @@ func (r *Registry) commandObserved(ctx context.Context, provider int64, action s
 		r.mu.Lock()
 		canCancel := s.canCancel
 		r.mu.Unlock()
-		if canCancel {
-			go cancelCommand(s, id)
+		if action != "cancel_command" && canCancel {
+			go r.cancelCommand(s, id)
 		}
 		return Frame{}, ctx.Err()
 	}
 }
 
-func cancelCommand(s *session, id string) {
+func (r *Registry) cancelCommand(s *session, id string) {
 	ctx, done := context.WithTimeout(s.life, time.Second)
 	defer done()
-	b, _ := json.Marshal(map[string]any{"type": "command", "cmd_id": randomID(), "action": "cancel_command", "params": map[string]string{"target_cmd_id": id}})
-	_ = s.conn.Write(ctx, websocket.MessageText, b)
+	reply, err := r.commandObserved(ctx, s.Provider, "cancel_command", map[string]any{"target_cmd_id": id}, s, nil, nil)
+	if r.metrics != nil {
+		outcome := "failed"
+		var result struct {
+			Cancelled *bool `json:"cancelled"`
+		}
+		if err == nil && reply.Success && json.Unmarshal(reply.Result, &result) == nil && result.Cancelled != nil {
+			outcome = "already_done"
+			if *result.Cancelled {
+				outcome = "aborted"
+			}
+		}
+		r.metrics.cancellation.WithLabelValues(outcome).Inc()
+	}
 }

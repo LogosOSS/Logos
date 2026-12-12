@@ -92,7 +92,8 @@ func TestConcurrentOperatorReplacementUsesCompareAndSwap(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if <-wins == <-wins {
+	first, second := <-wins, <-wins
+	if first == second {
 		t.Fatal("expected exactly one write")
 	}
 	cfg, e := store.Config(ctx, id)

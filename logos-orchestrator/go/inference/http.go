@@ -242,7 +242,12 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		queueTimeout = clientTimeout
 	}
 	acquire, stop := context.WithTimeout(r.Context(), queueTimeout)
-	beforeQueue := a.readiness(providers, model)
+	beforeQueue := a.readiness(providers, model, promptEstimate(p))
+	for _, d := range choices {
+		if _, ok := beforeQueue[d.provider]; !ok {
+			a.Metrics.Unavailable(d.name, d.providerName)
+		}
+	}
 	track := a.Workers.Track(rec.request, choices[0].model, providers[0], key.ID, choices[0].priority.Value)
 	defer track.Finish()
 	acquire = a.Workers.WithPrefix(acquire, key.ID, choices[0].model, p)
@@ -254,6 +259,9 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = "timeout"
+			a.Metrics.SchedulingDecision("timeout")
+		} else {
+			a.Metrics.SchedulingDecision("no_capacity")
 		}
 		fail(503, "No ready GPU lane before the request deadline")
 		return
@@ -291,7 +299,10 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		fail(429, message)
 		return
 	}
-	a.Metrics.Scheduled(metricModel, metricProvider, beforeQueue[lease.Provider].Tier == "cold")
+	state, estimated := beforeQueue[lease.Provider]
+	a.Metrics.Scheduled(metricModel, metricProvider, state.Tier == "cold")
+	a.Metrics.SchedulingDecision("scheduled")
+	a.Metrics.Prediction(metricModel, metricProvider, state)
 	w.Header().Set("X-Request-ID", rec.request)
 	decisionHeaders(w.Header(), beforeQueue[lease.Provider])
 	p["model"] = laneModel(r.Context(), model)
@@ -310,6 +321,13 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 			upload.Set("response_format", "verbose_json")
 		}
 		p = upload.WorkerPayload()
+	}
+	if stream {
+		defer func() {
+			if outcome.first != nil {
+				a.Metrics.FirstContent(metricProvider, state, outcome.first.Sub(queueStart), !estimated && len(beforeQueue) > 0)
+			}
+		}()
 	}
 	params := map[string]any{"lane_id": lease.Lane, "request_path": path, "payload": p}
 	if !stream {

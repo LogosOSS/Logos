@@ -24,8 +24,9 @@ def request(client, base, op, level):
     if op == "speech":
         res = client.post(url, headers=headers, json={"model": MODEL, "input": SPOKEN, "voice": "fixture"})
         res.raise_for_status()
-        assert res.content == b"RIFF\x00\xff" + hashlib.sha256(SPOKEN.encode()).digest()
-        assert res.headers["content-type"].split(";")[0] == "audio/wav"
+        media = res.headers.get("content-type", "").split(";")[0]
+        exact = res.content == b"RIFF\x00\xff" + hashlib.sha256(SPOKEN.encode()).digest() and media == "audio/wav"
+        receipt = {"exact": exact, "media": media, "sha256": hashlib.sha256(res.content).hexdigest()}
     else:
         res = client.post(
             url,
@@ -35,7 +36,7 @@ def request(client, base, op, level):
         )
         res.raise_for_status()
         assert res.json()["text"] == op + " " + hashlib.sha256(SAMPLE).hexdigest()
-    return [0, time.monotonic_ns() - start]
+    return [0, time.monotonic_ns() - start], receipt if op == "speech" else None
 
 
 def run(args):
@@ -44,13 +45,16 @@ def run(args):
         database, start = cur.fetchone()
         assert database.startswith("logos_migration_inference_")
         wait_for_lane(client, args.orchestrator)
-        samples, elapsed = {}, {}
+        samples, elapsed, speech = {}, {}, []
         for op in OPERATIONS:
-            request(client, args.orchestrator, op, "FULL")
+            _, warmup = request(client, args.orchestrator, op, "FULL")
             since = time.monotonic_ns()
             with concurrent.futures.ThreadPoolExecutor(max_workers=args.clients) as pool:
-                samples[op] = list(pool.map(lambda _: request(client, args.orchestrator, op, "BILLING"), range(64)))
+                measured = list(pool.map(lambda _: request(client, args.orchestrator, op, "BILLING"), range(64)))
             elapsed[op] = time.monotonic_ns() - since
+            samples[op] = [timing for timing, _ in measured]
+            if op == "speech":
+                speech = [warmup, *(receipt for _, receipt in measured)]
         expected = 65 * len(OPERATIONS)
         for _ in range(100):
             cur.execute(
@@ -75,7 +79,16 @@ def run(args):
         assert not any(
             "content_base64" in json.dumps(row) or "synthetic-private-upload" in json.dumps(row) for row in full
         )
-        return {"samples_ns": samples, "elapsed_ns": elapsed, "settled_requests": len(logs), "metered_uploads": 130}
+        return {
+            "samples_ns": samples,
+            "elapsed_ns": elapsed,
+            "settled_requests": len(logs),
+            "metered_uploads": 130,
+            "speech_contract": {
+                "exact_replies": sum(row["exact"] for row in speech),
+                "responses": sorted({(row["media"], row["sha256"]) for row in speech}),
+            },
+        }
 
 
 if __name__ == "__main__":

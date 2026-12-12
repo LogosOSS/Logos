@@ -127,6 +127,9 @@ func run(ctx context.Context) error {
 	api.Registry.Capabilities = pg
 	api.Registry.ColdGuards = pg
 	api.Registry.CalibrationDB = db
+	if err := api.Registry.LoadLatency(ctx, db); err != nil {
+		return fmt.Errorf("load scheduling latency observations: %w", err)
+	}
 	api.Registry.ProbeLogs = pg
 	for _, conf := range []struct {
 		key   string
