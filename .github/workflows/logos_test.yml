@@ -100,7 +100,9 @@ jobs:
         working-directory: logos-orchestrator
         env:
           NIGHTLY_TEST_DB_URL: postgresql://postgres@127.0.0.1:15432/postgres
-        run: .venv/bin/coverage run --append --source=src,../scripts -m pytest --noconftest tests/integration/benchmarks/test_nightly_store.py -q
+        run: >-
+          .venv/bin/coverage run --append --source=src,../scripts -m pytest --noconftest -q
+          tests/integration/benchmarks/test_nightly_store.py tests/integration/benchmarks/test_recent_requests.py
 
       - name: Run worker-node Tests
         # Files excluded from CI (run pre-merge locally instead):

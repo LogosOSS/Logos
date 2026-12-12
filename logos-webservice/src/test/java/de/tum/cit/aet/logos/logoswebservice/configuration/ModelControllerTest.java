@@ -350,6 +350,50 @@ class ModelControllerTest {
     }
 
     @Test
+    void updateModelInfo_keepsOneRecommendedDefault() throws Exception {
+        for (int id : new int[] {5001, 5002}) {
+            mvc.perform(post("/logosdb/update_model_info")
+                    .with(TestJwt.logosAdmin())
+                    .contentType("application/json")
+                    .content("{\"model_id\":" + id + ",\"recommended_default\":true}"))
+               .andExpect(status().isOk());
+        }
+        // Flagging the second model moves the flag; it never sits on both.
+        mvc.perform(post("/logosdb/get_models")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$[?(@.id == 5001)].recommended_default").value(false))
+           .andExpect(jsonPath("$[?(@.id == 5002)].recommended_default").value(true));
+
+        // An edit without the field leaves the flag alone.
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"description\":\"still the default\"}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(true));
+
+        mvc.perform(post("/logosdb/update_model_info")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"model_id\":5002,\"recommended_default\":false}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_model")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"id\":5002}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.recommended_default").value(false));
+    }
+
+    @Test
     void updateModelInfo_replacesAndClearsAliases() throws Exception {
         mvc.perform(post("/logosdb/update_model_info")
                 .with(TestJwt.logosAdmin())

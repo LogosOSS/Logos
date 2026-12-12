@@ -89,6 +89,32 @@
   }
 }
 
+.default-badge {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-text-accent));
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.default-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-0));
+  cursor: pointer;
+}
+
+.default-move-hint {
+  color: rgb(var(--color-text-accent));
+}
+
 .desc-text, .tags-text {
   display: block;
   font-size: var(--font-size-md);

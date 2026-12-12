@@ -170,6 +170,15 @@ public class ModelService {
         if (req.profileRatings() != null) {
             model.setProfileRatings(ModelProfileRatings.normalize(req.profileRatings()));
         }
+        if (Boolean.TRUE.equals(req.recommendedDefault())) {
+            // Clear the other model before this one is flushed: the partial
+            // unique index allows one flagged model at a time. The alias
+            // namespace lock above serializes concurrent model edits.
+            modelRepository.clearRecommendedDefaultExcept(model.getId());
+            model.setRecommendedDefault(true);
+        } else if (Boolean.FALSE.equals(req.recommendedDefault())) {
+            model.setRecommendedDefault(false);
+        }
         ensureNameDoesNotCollideWithAlias(req.name());
         ensureNameIsUniqueAcrossModels(req.name(), req.modelId());
         modelRepository.save(model);
@@ -301,6 +310,7 @@ public class ModelService {
             map.put("profile_ratings", m.getProfileRatings() != null ? m.getProfileRatings() : Map.of());
             map.put("tags", m.getTags());
             map.put("aliases", listAliases(m.getId()));
+            map.put("recommended_default", m.isRecommendedDefault());
             map.put("description", m.getDescription());
             return map;
         });
@@ -478,6 +488,7 @@ public class ModelService {
         m.put("profile_ratings", parseProfileRatings(p.getProfileRatingsJson()));
         m.put("tags", p.getTags());
         m.put("aliases", p.getAliases());
+        m.put("recommended_default", Boolean.TRUE.equals(p.getRecommendedDefault()));
         m.put("description", p.getDescription());
         m.put("input_usd_per_million", p.getInputUsdPerMillion());
         m.put("output_usd_per_million", p.getOutputUsdPerMillion());

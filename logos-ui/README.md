@@ -15,8 +15,8 @@ setting. The rotation prioritizes pairs with the oldest attempts, starting with
 pairs that have never run. Worker availability and the time remaining in the
 window determine which pairs run.
 
-See the [illustrated admin walkthrough](../docs/roles/logos-admin.md#nightly-benchmarks)
-and the [benchmark guide](../docs/admin/nightly-benchmarks.md) for scheduling,
+See the [illustrated admin walkthrough](../docs/roles/logos-admin.md#automatic-benchmarks)
+and the [benchmark guide](../docs/admin/automatic-benchmarks.md) for scheduling,
 workloads and recovery.
 
 ## Development server

@@ -34,6 +34,9 @@ public class Model {
     @Column(name = "profile_ratings", columnDefinition = "jsonb", nullable = false)
     private Map<String, Integer> profileRatings = Map.of();
 
+    @Column(name = "recommended_default", nullable = false)
+    private boolean recommendedDefault = false;
+
     public Integer getId() { return id; }
     public String getName() { return name; }
     public Integer getWeightLatency() { return weightLatency; }
@@ -43,6 +46,7 @@ public class Model {
     public String getTags() { return tags; }
     public String getDescription() { return description; }
     public Map<String, Integer> getProfileRatings() { return profileRatings; }
+    public boolean isRecommendedDefault() { return recommendedDefault; }
 
     public void setName(String name) { this.name = name; }
     public void setWeightLatency(Integer w) { this.weightLatency = w; }
@@ -51,6 +55,7 @@ public class Model {
     public void setWeightQuality(Integer w) { this.weightQuality = w; }
     public void setTags(String tags) { this.tags = tags; }
     public void setDescription(String description) { this.description = description; }
+    public void setRecommendedDefault(boolean recommendedDefault) { this.recommendedDefault = recommendedDefault; }
     public void setProfileRatings(Map<String, Integer> profileRatings) {
         this.profileRatings = profileRatings != null ? profileRatings : Map.of();
     }
