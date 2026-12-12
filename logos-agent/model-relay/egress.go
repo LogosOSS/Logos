@@ -368,7 +368,7 @@ func copyTunnel(dst, src net.Conn, reader io.Reader) {
 	// This avoids resetting runtime timers for every TLS record.
 	lastRead := time.Now()
 	src.SetReadDeadline(lastRead.Add(tunnelTimeout))
-	buffer := make([]byte, 256*1024)
+	buffer := make([]byte, 32*1024)
 	for {
 		n, readErr := reader.Read(buffer)
 		if n > 0 {

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -88,5 +89,45 @@ func TestRuntimeSampleHandlesUnknownTelemetry(t *testing.T) {
 		if got := sampleCacheBytes(tc.v); got != tc.n {
 			t.Fatal(tc, got)
 		}
+	}
+}
+
+func TestLearnedLatencySurvivesRestartAndCountsOnlyNewSamples(t *testing.T) {
+	db, _ := testdb.Open(t)
+	if _, err := db.Exec("CREATE TABLE latency_observations (LIKE public.latency_observations INCLUDING ALL)"); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry(time.Minute)
+	if err := r.LoadLatency(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	s := session{Snapshot: Snapshot{Provider: 17}}
+	hist := func(one, total int) telemetry { return telemetry{"1": one, "3": total, "+Inf": total} }
+	sample := func(histogram telemetry) telemetry {
+		return telemetry{"lanes": []any{telemetry{"model": "fixture", "lane_id": "warm", "process": telemetry{"pid": 8}, "last_cold_load_s": 18.,
+			"backend_metrics": telemetry{"tpot_histogram": histogram, "e2e_latency_histogram": hist(0, 4), "last_prefill_s": 2., "last_prefill_tokens": 100., "ttft_histogram": hist(2, 4)}}}}
+	}
+	for _, h := range []telemetry{hist(4, 4), hist(4, 4), hist(2, 5), hist(4, 8)} {
+		if err := r.observeLatencies(t.Context(), &s, sample(h)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := NewRegistry(time.Minute)
+	if err := other.LoadLatency(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	if len(other.LatencySnapshot()) != 4 {
+		t.Fatal(other.LatencySnapshot())
+	}
+	learned := other.latency[latencyKey{"fixture", 17, "ttft"}]
+	if learned.count != 2 || math.Abs(learned.seconds-.8) > 1e-8 {
+		t.Fatal(learned)
+	}
+	estimate := other.applyLearned(Readiness{Tier: "cold", Overhead: 45, Queue: 1}, 17, "fixture", 100)
+	if math.Abs(estimate.Seconds-21.8) > 1e-8 || estimate.Overhead != 18 || estimate.Prefill != 2 {
+		t.Fatal(estimate)
+	}
+	if got := other.applyLearned(Readiness{Tier: "cold", Overhead: 45}, 17, "different", 100); got.Seconds != 45 {
+		t.Fatal(got)
 	}
 }

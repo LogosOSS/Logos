@@ -59,3 +59,38 @@ func TestWorkerHistogramsKeepIndependentSamples(t *testing.T) {
 		}
 	}
 }
+
+func TestPrometheusScrapeDistinguishesSchedulingEstimatesAndObservedFirstTokens(t *testing.T) {
+	m := NewMetrics("fixture", worker.NewRegistry(time.Minute), func(context.Context) ([]gatewayclient.ProviderHealth, error) { return nil, nil })
+	state := worker.Readiness{Tier: "warm", Seconds: 2.5, Queue: 1.5, Prefill: 1}
+	m.Classified(time.Now(), 2)
+	m.Unavailable("sample", "other")
+	m.LatentDemand("alternate")
+	m.SchedulingDecision("scheduled")
+	m.Prediction("sample", "node", state)
+	m.FirstContent("node", state, 3*time.Second, false)
+	m.FirstContent("other", state, 4*time.Second, true)
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	response := httptest.NewRecorder()
+	m.scrape(response, req)
+	if response.Code != 200 {
+		t.Fatal(response.Code)
+	}
+	for _, want := range []string{
+		"logos_classification_candidates_sum 2", "logos_classification_duration_seconds_count 1",
+		`logos_scheduling_tier_total{model="sample",provider="node",tier="warm"} 1`,
+		`logos_scheduling_unavailable_total{model="sample",provider="other"} 1`,
+		`logos_demand_latent_total{model="alternate"} 1`, `logos_scheduling_decisions_total{result="scheduled"} 1`,
+		`logos_ettft_components_seconds_sum{component="queue_wait",model="sample",provider="node",tier="warm"} 1.5`,
+		`logos_ettft_accuracy_seconds_sum{provider="node",tier="warm"} 0.5`,
+		"logos_ettft_rerouted_outcomes_total 1",
+	} {
+		if !strings.Contains(response.Body.String(), want) {
+			t.Error(want)
+		}
+	}
+	if strings.Contains(response.Body.String(), `logos_ettft_accuracy_seconds_count{provider="other"`) {
+		t.Fatal("rerouted token changed prediction accuracy")
+	}
+}

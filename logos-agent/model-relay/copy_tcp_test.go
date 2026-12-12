@@ -1,8 +1,7 @@
-//go:build linux && (amd64 || arm64)
-
 package main
 
 import (
+	"bytes"
 	"io"
 	"net"
 	"testing"
@@ -29,7 +28,7 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 	return dialed, accepted
 }
 
-func TestSpliceTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
+func TestTCPForwarderTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
 	const timeout = 300 * time.Millisecond
 	writer, source := tcpPair(t)
 	reader, target := tcpPair(t)
@@ -52,9 +51,31 @@ func TestSpliceTimesOutOnlyAfterAnIdlePeriod(t *testing.T) {
 	select {
 	case handled := <-done:
 		if !handled {
-			t.Fatal("Linux fast path was not used")
+			t.Fatal("TCP stream was not handled")
 		}
 	case <-time.After(3 * timeout):
 		t.Fatal("idle stream did not time out")
+	}
+}
+
+func TestPartialTLSRecordBatchIsFlushedWithoutAnotherWrite(t *testing.T) {
+	writer, source := tcpPair(t)
+	reader, target := tcpPair(t)
+	done := make(chan bool, 1)
+	go func() { done <- copyTCPStream(target, source, source, time.Minute) }()
+	payload := bytes.Repeat([]byte{0xae}, 18<<10)
+	if _, err := writer.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	reader.SetReadDeadline(time.Now().Add(time.Second))
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(reader, got); err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("partial record was not flushed", err)
+	}
+	writer.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("origin closure did not stop the copy")
 	}
 }

@@ -1,5 +1,3 @@
-//go:build linux && (amd64 || arm64)
-
 package main
 
 import (
@@ -15,7 +13,7 @@ import (
 	"time"
 )
 
-func TestKernelTunnelHalfCloseAndRevocation(t *testing.T) {
+func TestTCPTunnelHalfCloseAndRevocation(t *testing.T) {
 	for _, mode := range []string{"half close", "grant revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			var grant atomic.Pointer[egressGrant]

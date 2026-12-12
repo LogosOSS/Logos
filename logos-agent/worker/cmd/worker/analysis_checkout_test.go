@@ -142,3 +142,35 @@ func TestAnalysisIngestUsesRunnerOwnedCommitProof(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestFleetConfigurationStopsOnRevokedReadOnlyKey(t *testing.T) {
+	t.Setenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "runner-checkout-token")
+	row := record{"id": 8, "trigger_kind": "security-fleet", "trigger_ref": "inventory:configuration", "repo_slug": "example/project"}
+	fixture := followupFixture(t, row)
+	row["no_push"] = true
+	calls := 0
+	fixture.s.w.core.http.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
+		var args record
+		if err := json.NewDecoder(req.Body).Decode(&args); err != nil {
+			return nil, err
+		}
+		if filepath.Base(req.URL.Path) != "fleet_configuration_key" || args["session_id"] != float64(8) {
+			t.Fatalf("unexpected key request %s %v", req.URL, args)
+		}
+		calls++
+		return response(200, nil), nil
+	})
+	dir := t.TempDir()
+	key := filepath.Join(dir, "deploy_key")
+	if err := os.WriteFile(key, []byte("expired fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{"LOGOS_REPO_URL": checkoutURL(row)}
+	err := fixture.s.prepareRepository(t.Context(), jobFiles{id: 8, stateDir: dir}, row, "", nil, vars)
+	if err == nil || calls != 1 || vars["GITHUB_TOKEN"] != "" {
+		t.Fatal(err, calls)
+	}
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Fatal("expired file retained", err)
+	}
+}

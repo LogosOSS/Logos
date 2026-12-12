@@ -27,14 +27,13 @@ type schedule struct {
 }
 
 func (a *API) schedules(ctx context.Context, overview bool) ([]schedule, error) {
-	order := "n.last_run_date NULLS FIRST,CASE WHEN n.status IN('continuing','waiting_for_capacity') THEN n.updated_at END NULLS FIRST,n.model_provider_id"
-	join := "LEFT JOIN"
-	if overview {
-		join = "JOIN"
-		order = "n.last_run_date NULLS FIRST,n.model_provider_id"
-	}
 	rows, e := a.DB.QueryContext(ctx, `SELECT n.model_provider_id,coalesce(mp.model_id,0),coalesce(mp.provider_id,0),coalesce(p.name,''),coalesce(m.name,''),n.enabled,coalesce(n.last_run_date::text,''),n.status,n.window_revision,n.last_run_window_revision,n.updated_at,n.recovery,n.optimizer,n.report
- FROM nightly_benchmarks n `+join+" model_provider mp ON mp.id=n.model_provider_id "+join+" models m ON m.id=mp.model_id "+join+" providers p ON p.id=mp.provider_id ORDER BY "+order)
+ FROM nightly_benchmarks n LEFT JOIN model_provider mp ON mp.id=n.model_provider_id
+ LEFT JOIN models m ON m.id=mp.model_id LEFT JOIN providers p ON p.id=mp.provider_id
+ WHERE NOT $1 OR (m.id IS NOT NULL AND p.id IS NOT NULL)
+ ORDER BY n.last_run_date NULLS FIRST,
+   CASE WHEN NOT $1 AND n.status IN ('continuing','waiting_for_capacity') THEN n.updated_at END NULLS FIRST,
+   n.model_provider_id`, overview)
 	if e != nil {
 		return nil, e
 	}

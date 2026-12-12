@@ -56,6 +56,14 @@ Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and u
 
 A third Linux candidate gathered up to four 32 KiB buffers per nonblocking `recvmmsg` and sent each batch with `writev`. The real TCP tests passed for idle timeout, half-close and revocation of an active grant. Across three alternating pairs, throughput on one multiplexed HTTP/2 tunnel fell from 1,473.31 to 1,298.03 MiB/s (11.9%). Across four independent CONNECT/TLS sessions it fell from 1,922.35 to 1,553.29 MiB/s (19.2%). Both exceed the 10% regression limit. Reproduce in a separate checkout with `gzip -dc benchmarks/agent_model_relay/testdata/recvmmsg.patch.gz | git apply`, then build the relay and run the paired egress benchmark below. [Complete comparison](results/egress-recvmmsg-comparison.json) · [Request samples](results/egress-recvmmsg-samples.jsonl.gz)
 
+### Release comparison with Unix-socket grants
+
+The reference and candidate use the same Unix-socket grant service and TLS peer. Each of three alternating pairs measured fresh CONNECTs, denials, one multiplexed HTTP/2 tunnel and four independent tunnels. The last two scenarios each verified 2,048 objects of 512 KiB per arm per round.
+
+Using buffered writes towards the origin and splice towards the client passed all gates on amd64. On arm64, four-tunnel p99 increased from 5.835 to 6.895 ms. [amd64 results](results/egress-asymmetric-amd64-comparison.json) · [arm64 results](results/egress-asymmetric-arm64-comparison.json)
+
+Limiting the kernel's unsent queue to 128 KiB raised four-tunnel p99 from 6.401 to 7.412 ms on amd64 and from 5.145 to 6.853 ms on arm64. Four-tunnel throughput fell from 741.97 to 656.49 MiB/s on amd64 and changed from 788.14 to 789.70 MiB/s on arm64. Median fresh CONNECT throughput rose from 1,265 to 4,719/s on amd64 and from 1,178 to 3,466/s on arm64. [amd64 results](results/egress-lowat-amd64.json) · [arm64 results](results/egress-lowat-arm64.json)
+
 ## Reproduction
 
 Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.

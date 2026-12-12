@@ -118,6 +118,7 @@ func (l *Live) Tagged(next http.Handler) http.Handler {
 			return
 		}
 		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
 		l.mu.Lock()
 		if l.tags == nil {
 			l.tags = make(map[string]map[*context.CancelFunc]bool)
@@ -128,7 +129,6 @@ func (l *Live) Tagged(next http.Handler) http.Handler {
 		l.tags[tag][&cancel] = true
 		l.mu.Unlock()
 		defer func() {
-			cancel()
 			l.mu.Lock()
 			defer l.mu.Unlock()
 			delete(l.tags[tag], &cancel)

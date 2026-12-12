@@ -76,6 +76,16 @@ func testCheckoutSQL(t *testing.T, d database) {
 	}
 	read("worker", "null")
 	fleet(`"synthetic test content"`)
+	if _, err := d.workerRead(ctx, "other", "fleet_configuration_key", map[string]any{"session_id": "163"}); !errors.Is(err, errNotAssigned) {
+		t.Fatal("unassigned worker could read configuration key", err)
+	}
+	if _, err := d.Exec("UPDATE team_repository_credentials SET revoked_at=now()"); err != nil {
+		t.Fatal(err)
+	}
+	fleet("null")
+	if _, err := d.Exec("UPDATE team_repository_credentials SET revoked_at=NULL"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.Exec("INSERT INTO team_repositories(id,team_id) VALUES(344,34)"); err != nil {
 		t.Fatal(err)
 	}

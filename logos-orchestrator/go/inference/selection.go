@@ -275,7 +275,11 @@ func (a *API) choices(ctx context.Context, c identity.Caller, h http.Header, mod
 		if len(ranked) == 0 {
 			return nil, &fault{404, "No permitted deployment for this request"}
 		}
-		selected := bestReadyModel(all, ranked, p, a.Workers.ExpectedWait)
+		promptTokens := promptEstimate(payload)
+		selected := bestReadyModel(all, ranked, p, func(provider int64, model string) (float64, bool) {
+			state, ok := a.Workers.Estimate(provider, model, promptTokens)
+			return state.Seconds, ok
+		})
 		if selected.model == 0 {
 			return nil, &fault{503, "No eligible deployment is ready for this request"}
 		}
