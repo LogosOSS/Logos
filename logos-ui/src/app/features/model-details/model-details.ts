@@ -410,9 +410,9 @@ const OBSERVED_REASON_DESCRIPTIONS: Record<string, ReasonDescription> = {
   'requires-trust-remote-code': {
     label: 'Requires trust_remote_code (observed)',
     description:
-      'This repository ships custom modeling code. The worker retries ' +
-      'automatically with --trust-remote-code; if this is still shown, ' +
-      'that retry failed too — see the full log.',
+      'This repository ships custom modeling code, which vLLM only runs with ' +
+      '--trust-remote-code. Logos never sets that flag itself: an admin allows ' +
+      'it for this model in its settings on the worker.',
     domain: DOMAIN_MODEL_RESOLUTION,
     needle: 'contains custom code which must be executed',
   },

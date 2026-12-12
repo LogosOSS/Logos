@@ -51,6 +51,9 @@ import {
   BATCHING_FLAGS,
   BATCHING_KEYS,
   flagValueOf,
+  COMMIT_HASH,
+  hasBareFlag,
+  pinnedCommit,
   describePlacement,
   describeRecommendation,
   entrySettings,
@@ -61,6 +64,8 @@ import {
   mbToGb,
   placementFigures,
   storedSettings,
+  TRUST_REMOTE_CODE_FLAG,
+  withRemoteCodeApproval,
   withFlag,
 } from './node-model-format';
 
@@ -352,6 +357,72 @@ export class NodeModel implements OnInit {
   readonly calibrating = computed(() => this.insight()?.calibrating ?? false);
   readonly outdated = computed(() => this.insight()?.calibration.status === 'outdated');
   readonly unsupported = computed(() => this.insight()?.calibration.status === 'unsupported');
+  /** The worker stopped the calibration because vLLM needs the custom code of this model, which only an admin allows. */
+  readonly remoteCodeRequired = computed(
+    () => this.unsupported() && this.insight()?.calibration.reason === 'requires-trust-remote-code',
+  );
+  /** Whether the model's own arguments allow custom code: the draft while editing, the stored ones otherwise. */
+  readonly remoteCodeAllowed = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return hasBareFlag(draft.values['extra_args'] ?? '', TRUST_REMOTE_CODE_FLAG);
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) && stored.map(String).includes(TRUST_REMOTE_CODE_FLAG);
+  });
+  /** The commit the model's arguments pin: the draft while editing, the stored ones otherwise; '' for none. */
+  private readonly pinnedRemoteCommit = computed(() => {
+    const draft = this.adv();
+    if (draft) {
+      return pinnedCommit(draft.values['extra_args'] ?? '');
+    }
+    const stored = storedSettings(this.entry())['extra_args'];
+    return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
+  });
+  /** The commit an approval is stored for, or '' when the stored arguments do not allow custom code. */
+  readonly approvedCommit = computed(() => {
+    const stored = storedSettings(this.entry())['extra_args'];
+    if (!Array.isArray(stored) || !stored.map(String).includes(TRUST_REMOTE_CODE_FLAG)) {
+      return '';
+    }
+    return pinnedCommit(stored.map(String).join('\n'));
+  });
+  /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
+  readonly latestCommit = signal('');
+  readonly commitLookupFailed = signal(false);
+  readonly commitInput = signal('');
+  /** The commit the approval is about: the one pinned once allowed, else the one the admin reviews. */
+  readonly reviewedCommit = computed(() => {
+    const pinned = this.pinnedRemoteCommit();
+    if (this.remoteCodeAllowed() && pinned) {
+      return pinned;
+    }
+    const typed = this.commitInput().trim().toLowerCase();
+    return COMMIT_HASH.test(typed) ? typed : this.latestCommit();
+  });
+  readonly reviewedCommitUrl = computed(() => {
+    const commit = this.reviewedCommit();
+    return commit ? `https://huggingface.co/${this.modelName()}/commit/${commit}` : '';
+  });
+  /** The commit an admin declined for this model; it is not offered again, a later one is. */
+  readonly rejectedCommit = signal('');
+  readonly rejecting = signal(false);
+  readonly rejectError = signal<string | null>(null);
+  /** The newest commit when the approved model is pinned to an older one and nobody declined it, else ''. */
+  readonly newerCommit = computed(() => {
+    const approved = this.approvedCommit();
+    const latest = this.latestCommit();
+    return approved && latest && latest !== approved && latest !== this.rejectedCommit() ? latest : '';
+  });
+  readonly newerCommitUrl = computed(() => {
+    const newer = this.newerCommit();
+    return newer ? `https://huggingface.co/${this.modelName()}/compare/${this.approvedCommit()}...${newer}` : '';
+  });
+  /** Whether the draft already pins the newer commit, so the admin only has to save. */
+  readonly newerCommitPinned = computed(() => !!this.newerCommit() && this.pinnedRemoteCommit() === this.newerCommit());
+  readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
+  /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
+  readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
   private readonly failureBanner = viewChild<ElementRef<HTMLElement>>('failureBanner');
 
   /** A calibrated model can be placed while its worker can check the list. */
@@ -451,6 +522,15 @@ export class NodeModel implements OnInit {
           this.noteCalibrationEnd();
         }
       });
+    });
+    effect((onCleanup) => {
+      const model = this.modelName();
+      if (!model || !(this.remoteCodeRequired() || this.approvedCommit())) {
+        return;
+      }
+      const request = new AbortController();
+      onCleanup(() => request.abort());
+      untracked(() => void this.lookUpCommit(model, request.signal));
     });
     effect((onCleanup) => {
       if (!this.calibrating()) {
@@ -768,6 +848,81 @@ export class NodeModel implements OnInit {
 
   gpuUsedPct(gpu: NodeGpuInsight): number {
     return gpu.total_mb ? Math.min(100, ((gpu.used_mb ?? 0) / gpu.total_mb) * 100) : 0;
+  }
+
+  /** The switch of the approval: it edits the arguments of this model only; saving the settings applies it. */
+  setRemoteCode(allowed: boolean): void {
+    const commit = this.reviewedCommit();
+    if (allowed && !COMMIT_HASH.test(commit)) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', allowed, commit));
+  }
+
+  private async loadRejection(model: string): Promise<void> {
+    try {
+      const answer = await this.service.getRemoteCodeRejection(model);
+      this.rejectedCommit.set(answer.commit ?? '');
+    } catch {
+      // Without the answer the admin is offered the commit again: asking twice does no harm.
+      this.rejectedCommit.set('');
+    }
+  }
+
+  /** Decline the newer commit for every admin: no more offers for it, a later commit asks again. */
+  async rejectNewerCommit(): Promise<void> {
+    const newer = this.newerCommit();
+    if (!newer || this.rejecting()) {
+      return;
+    }
+    this.rejecting.set(true);
+    this.rejectError.set(null);
+    try {
+      await this.service.rejectRemoteCodeCommit(this.modelName(), newer);
+      this.rejectedCommit.set(newer);
+    } catch {
+      this.rejectError.set('The decision could not be saved. Try again.');
+    } finally {
+      this.rejecting.set(false);
+    }
+  }
+
+  /** Pin the newer commit in the draft: the admin reviewed the changes, and saving applies the approval. */
+  approveNewerCommit(): void {
+    const newer = this.newerCommit();
+    if (!newer) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', true, newer));
+  }
+
+  /** Ask the Hub for the newest commit of the repository, so the admin reviews a concrete state of the code. */
+  private async lookUpCommit(model: string, signal: AbortSignal): Promise<void> {
+    this.latestCommit.set('');
+    this.commitLookupFailed.set(false);
+    try {
+      // A plain request: the Logos session must not reach another site.
+      const response = await fetch(`https://huggingface.co/api/models/${model}`, { signal });
+      const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
+      if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
+        this.latestCommit.set(sha);
+        if (this.approvedCommit()) {
+          await this.loadRejection(model);
+        }
+      } else {
+        this.commitLookupFailed.set(true);
+      }
+    } catch {
+      if (!signal.aborted) {
+        this.commitLookupFailed.set(true);
+      }
+    }
   }
 
   setAdv(key: string, value: string): void {

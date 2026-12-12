@@ -100,6 +100,7 @@ from logos.pipeline.inference_response import decode_worker_response, job_respon
 from logos.pipeline.latency_store import LatencyStore
 from logos.pipeline.pipeline import PipelineRequest, RequestPipeline, queue_role_rank
 from logos.queue.priority_queue import PriorityQueueManager
+from logos.remote_code_updates import RemoteCodeUpdateChecker
 from logos.request_content import (
     force_non_streaming_payload,
     is_audio_upload_path,
@@ -264,6 +265,7 @@ _maintenance_coordinator: Optional[MaintenanceCoordinator] = None
 _pipeline: Optional[RequestPipeline] = None
 _azure_deployment_sync: Optional[AzureDeploymentSyncService] = None
 _cloud_model_sync: Optional[CloudModelSyncService] = None
+_remote_code_checker: Optional[RemoteCodeUpdateChecker] = None
 
 
 def _record_azure_rate_limits(
@@ -807,6 +809,8 @@ async def lifespan(app: FastAPI):
                 await _azure_deployment_sync.stop()
             if _cloud_model_sync:
                 await _cloud_model_sync.stop()
+            if _remote_code_checker:
+                await _remote_code_checker.stop()
             if _grpc_server:
                 await _grpc_server.stop(0)
             # Async jobs run as background tasks and finish their terminal writes by
@@ -1285,6 +1289,11 @@ async def start_pipeline():
         ),
     )
     await _cloud_model_sync.start()
+
+    # Every morning: has a repository approved to run custom code moved past the pinned commit?
+    global _remote_code_checker
+    _remote_code_checker = RemoteCodeUpdateChecker(_resolve_provider_name)
+    await _remote_code_checker.start()
 
     logger.info(
         "Request Pipeline Initialized with ClassificationCorrectingScheduler " "(planner=%s, ettft=%s)",

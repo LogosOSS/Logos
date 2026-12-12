@@ -1521,6 +1521,218 @@ describe('NodeModel', () => {
     });
   });
 
+  describe('approving custom model code', () => {
+    const COMMIT = 'a'.repeat(40);
+    const hub = (answer: unknown) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: answer !== null, json: async () => answer }));
+    beforeEach(() => hub({ sha: COMMIT }));
+    afterEach(() => vi.unstubAllGlobals());
+
+    const waiting = () =>
+      insights([
+        insight({
+          row: false,
+          configured: false,
+          model_id: 9,
+          calibration: { status: 'unsupported', reason: 'requires-trust-remote-code', results: [] },
+        }),
+      ]);
+    const approval = (root: HTMLElement) => root.querySelector<HTMLInputElement>('.approval input[role="switch"]');
+
+    it('asks for the approval instead of offering a retry', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+
+      expect(root.textContent).toContain('Custom model code needs your approval');
+      expect(approval(root)!.checked).toBe(false);
+      expect(root.textContent).not.toContain('Retry calibration');
+    });
+
+    it('does not show the approval for another reason', async () => {
+      service['getNodeInsights'].mockResolvedValue(
+        insights([
+          insight({
+            row: false,
+            configured: false,
+            calibration: { status: 'unsupported', reason: 'unsupported-architecture', results: [] },
+          }),
+        ]),
+      );
+
+      expect(approval(await create())).toBeNull();
+    });
+
+    it('shows the commit it found on the Hub and links to the page of that commit', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+
+      expect(globalThis.fetch).toHaveBeenCalledWith('https://huggingface.co/api/models/org/a', expect.anything());
+      const link = root.querySelector<HTMLAnchorElement>('.banner--approval a');
+      expect(link!.href).toBe(`https://huggingface.co/org/a/commit/${COMMIT}`);
+      expect(root.textContent).toContain(COMMIT);
+    });
+
+    it('pins the reviewed commit next to the flag in the arguments of this model only, and takes the flag out again', async () => {
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      approval(root)!.click();
+      fixture.detectChanges();
+
+      expect(page.editing()).toBe(true);
+      const lines = page.adv()!.values['extra_args'].split('\n');
+      expect(lines).toEqual(expect.arrayContaining(['--trust-remote-code', `--revision=${COMMIT}`, `--code-revision=${COMMIT}`]));
+      expect(page.remoteCodeAllowed()).toBe(true);
+
+      page.setRemoteCode(false);
+      expect(page.adv()!.values['extra_args'].split('\n')).not.toContain('--trust-remote-code');
+      expect(page.remoteCodeAllowed()).toBe(false);
+    });
+
+    it('cannot be switched on before there is a full commit hash', async () => {
+      hub(null);
+      service['getNodeInsights'].mockResolvedValue(waiting());
+      const root = await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      expect(approval(root)!.disabled).toBe(true);
+      page.setRemoteCode(true);
+      expect(page.remoteCodeAllowed()).toBe(false);
+
+      page.commitInput.set('abc123');
+      expect(page.canAllowRemoteCode()).toBe(false);
+      page.commitInput.set(COMMIT.toUpperCase());
+      expect(page.canAllowRemoteCode()).toBe(true);
+    });
+
+    it('is switched off while the worker is offline', async () => {
+      service['getNodeInsights'].mockResolvedValue({ ...waiting(), worker: { online: false, supports_actions: {}, config_revision: 3 } });
+
+      expect(approval(await create())!.disabled).toBe(true);
+    });
+  });
+
+  describe('a newer commit of an approved model', () => {
+    const PINNED = 'a'.repeat(40);
+    const NEWER = 'b'.repeat(40);
+    const approvedConfig = (): NodeConfig => ({
+      ...config,
+      entries: [
+        {
+          ...config.entries[0],
+          overrides: {
+            ...config.entries[0].overrides,
+            extra_args: ['--trust-remote-code', `--revision=${PINNED}`, `--code-revision=${PINNED}`],
+          },
+        },
+      ],
+    });
+    const hub = (sha: string) =>
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ sha }) }));
+    afterEach(() => vi.unstubAllGlobals());
+    beforeEach(() => {
+      service['getRemoteCodeRejection'] = vi.fn().mockResolvedValue({ commit: null });
+      service['rejectRemoteCodeCommit'] = vi.fn().mockResolvedValue({ commit: NEWER });
+    });
+
+    it('offers the newer commit with a link to the changes, and keeps the pinned one until it is approved', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+      const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('.banner--approval a')).map((a) => a.href);
+      expect(links).toContain(`https://huggingface.co/org/a/compare/${PINNED}...${NEWER}`);
+      expect(fixture.componentInstance.editing()).toBe(false);
+    });
+
+    it('pins the newer commit in the draft only when the admin approves it', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      await create();
+      await settle();
+      const page = fixture.componentInstance;
+
+      page.approveNewerCommit();
+
+      const lines = page.adv()!.values['extra_args'].split('\n');
+      expect(lines).toEqual(expect.arrayContaining(['--trust-remote-code', `--revision=${NEWER}`, `--code-revision=${NEWER}`]));
+      expect(lines).not.toContain(`--revision=${PINNED}`);
+      expect(page.newerCommitPinned()).toBe(true);
+    });
+
+    it('offers to approve or reject the new commit', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.banner--approval .approval-row button'));
+      expect(buttons.map((b) => b.textContent!.trim())).toEqual(['Approve new commit', 'Reject new commit']);
+    });
+
+    it('stops offering the commit for good once it is rejected, for every admin', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      await fixture.componentInstance.rejectNewerCommit();
+      fixture.detectChanges();
+
+      expect(service['rejectRemoteCodeCommit']).toHaveBeenCalledWith('org/a', NEWER);
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
+    });
+
+    it('does not offer a commit that was rejected before', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['getRemoteCodeRejection'].mockResolvedValue({ commit: NEWER });
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
+    });
+
+    it('offers a commit that is newer than the one that was rejected', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['getRemoteCodeRejection'].mockResolvedValue({ commit: 'c'.repeat(40) });
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+    });
+
+    it('keeps the banner and says so when the decision cannot be saved', async () => {
+      hub(NEWER);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      service['rejectRemoteCodeCommit'].mockRejectedValue(new Error('down'));
+      const root = await create();
+      await settle();
+
+      await fixture.componentInstance.rejectNewerCommit();
+      fixture.detectChanges();
+
+      expect(root.textContent).toContain('A newer commit of this model is available');
+      expect(root.textContent).toContain('The decision could not be saved');
+    });
+
+    it('says nothing while the pinned commit is the newest', async () => {
+      hub(PINNED);
+      service['getNodeConfig'].mockResolvedValue(approvedConfig());
+      const root = await create();
+      await settle();
+
+      expect(root.textContent).not.toContain('A newer commit of this model is available');
+    });
+  });
+
   describe('several measured tensor-parallel sizes', () => {
     const twoSizes = () => {
       const base = insight();

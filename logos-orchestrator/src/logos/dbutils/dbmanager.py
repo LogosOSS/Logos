@@ -2414,9 +2414,12 @@ class DBManager:
         )
         return True, int(snapshot.id)
 
-    def clear_calibration_unsupported(self, provider_id: int, model_name: str) -> Optional[int]:
+    def clear_calibration_unsupported(
+        self, provider_id: int, model_name: str, only_reason: Optional[str] = None
+    ) -> Optional[int]:
         """Drop a node's unsupported verdict; returns the new sync_revision.
 
+        With ``only_reason`` the verdict is dropped only when it carries that reason.
         The caller commits.
         """
         row = self.session.execute(
@@ -2427,9 +2430,11 @@ class DBManager:
                     updated_at = CURRENT_TIMESTAMP
                 WHERE provider_id = :provider_id AND model_name = :model_name
                   AND (profile->>'calibration_unsupported') IS NOT NULL
+                  AND (CAST(:only_reason AS text) IS NULL
+                       OR profile->>'calibration_unsupported_reason' = CAST(:only_reason AS text))
                 RETURNING sync_revision
             """),
-            {"provider_id": provider_id, "model_name": model_name},
+            {"provider_id": provider_id, "model_name": model_name, "only_reason": only_reason},
         ).fetchone()
         return int(row.sync_revision) if row is not None else None
 
@@ -2456,6 +2461,119 @@ class DBManager:
             params["model_names"] = list(model_names)
         rows = self.session.execute(text(sql + " RETURNING model_name"), params).fetchall()
         return [str(r.model_name) for r in rows]
+
+    def forget_deleted_model(self, model_name: str) -> Tuple[List[int], Dict[int, List[str]]]:
+        """Drop a model that left the catalog from every node's configuration and profiles.
+
+        The nodes keep the model by name, apart from the catalog, so deleting it there does not reach them.
+        Each node that stored a configuration for it loses that row and gets a new configuration revision, so the
+        worker takes the shorter list. The profiles of the name are emptied like a reset: a node's list shows a model
+        that holds a calibration. Calibrations shared between nodes stay.
+
+        Returns the nodes whose configuration changed, and the models whose profile was emptied per node.
+        The caller commits.
+        """
+        rows = self.session.execute(
+            text("DELETE FROM node_model_config WHERE model_name = :name RETURNING provider_id"),
+            {"name": model_name},
+        ).fetchall()
+        configured = sorted({int(row.provider_id) for row in rows})
+        if configured:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": configured},
+            )
+        profiled = self.session.execute(
+            text("SELECT DISTINCT provider_id FROM model_profiles WHERE model_name = :name"), {"name": model_name}
+        ).fetchall()
+        reset: Dict[int, List[str]] = {}
+        for provider_id in sorted(int(row.provider_id) for row in profiled):
+            reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
+        return configured, reset
+
+    def remote_code_entries(self) -> List[Dict[str, Any]]:
+        """Every stored configuration row whose own arguments carry --trust-remote-code."""
+        rows = self.session.execute(text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE jsonb_exists(COALESCE(overrides->'extra_args', '[]'::jsonb), '--trust-remote-code')
+                   OR jsonb_exists(COALESCE(capability->'extra_args', '[]'::jsonb), '--trust-remote-code')
+                ORDER BY provider_id, model_name
+            """)).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def remote_code_rejections(self, model_names: List[str]) -> Dict[str, str]:
+        """The commit an admin declined per model; the application server owns the table."""
+        rows = self.session.execute(
+            text("SELECT model_name, commit_hash FROM remote_code_rejection WHERE model_name = ANY(:names)"),
+            {"names": list(model_names)},
+        ).fetchall()
+        return {str(row.model_name): str(row.commit_hash) for row in rows}
+
+    def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
+        """The stored configuration rows of the given models on every node but one."""
+        rows = self.session.execute(
+            text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE model_name = ANY(:names) AND provider_id <> :pid
+                ORDER BY provider_id, position, id
+            """),
+            {"names": list(model_names), "pid": exclude_provider_id},
+        ).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def update_node_entries(self, entries: List[Dict[str, Any]], updated_by: Optional[int]) -> List[int]:
+        """Rewrite the capability and overrides of stored rows; each node it touches gets a new configuration revision.
+
+        Every entry names ``provider_id`` and ``model_name`` and carries the new ``capability`` and ``overrides``.
+        Returns the nodes that changed. The caller commits.
+        """
+        for entry in entries:
+            self.session.execute(
+                text("""
+                    UPDATE node_model_config
+                    SET capability = CAST(:capability AS jsonb), overrides = CAST(:overrides AS jsonb),
+                        updated_by = :updated_by, updated_at = CURRENT_TIMESTAMP
+                    WHERE provider_id = :pid AND model_name = :model_name
+                """),
+                {
+                    "pid": entry["provider_id"],
+                    "model_name": entry["model_name"],
+                    "capability": json.dumps(entry["capability"]),
+                    "overrides": json.dumps(entry["overrides"]),
+                    "updated_by": updated_by,
+                },
+            )
+        changed = sorted({int(entry["provider_id"]) for entry in entries})
+        if changed:
+            self.session.execute(
+                text(
+                    "UPDATE node_config_state SET config_revision = config_revision + 1 "
+                    "WHERE provider_id = ANY(:pids)"
+                ),
+                {"pids": changed},
+            )
+        return changed
 
     def get_node_config(self, provider_id: int) -> Dict[str, Any]:
         """A node's configured models in list order, with its revision.

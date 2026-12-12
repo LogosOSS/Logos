@@ -71,7 +71,7 @@ from logos_worker_node.request_content import (
     validate_media_references,
 )
 from logos_worker_node.runtime import build_runtime_status
-from logos_worker_node.vllm_compat import DEFAULT_VLLM
+from logos_worker_node.vllm_compat import DEFAULT_VLLM, REASON_REQUIRES_TRUST_REMOTE_CODE
 from logos_worker_node.vllm_metrics_export import collect_vllm_metrics_text
 
 logger = logging.getLogger("logos_worker_node.logos_bridge")
@@ -2147,6 +2147,18 @@ class LogosBridgeClient:
         )
         self._record_calibration_probe_log(model_name, result, None)
 
+    def _model_allows_remote_code(self, model_name: str) -> bool:
+        """True when the model's own configuration carries ``--trust-remote-code``.
+
+        Worker-wide arguments do not count: the admin enables it per model.
+        """
+        from logos_worker_node.node_config import plans_from_entries  # noqa: PLC0415
+
+        logos = self._app.state.config.logos
+        entries = [e for e in (logos.node_entries or []) if e["model_name"] == model_name]
+        plans = plans_from_entries(entries, [])
+        return any("--trust-remote-code" in (plan.get("extra_args") or []) for plan in plans)
+
     def _list_uncalibrated_models(self, log_skips: bool = True) -> list[str]:
         """Pick configured models that still need calibration.
 
@@ -2192,6 +2204,15 @@ class LogosBridgeClient:
                     )
                 continue
             profile = model_profiles.get_profile(model_name)
+            if (
+                profile is not None
+                and profile.calibration_unsupported
+                and profile.calibration_unsupported_reason == REASON_REQUIRES_TRUST_REMOTE_CODE
+                and self._model_allows_remote_code(model_name)
+            ):
+                # The admin enabled the flag for this model: the verdict no longer holds.
+                model_profiles.mark_calibration_unsupported(model_name, False)
+                profile = model_profiles.get_profile(model_name)
             if profile is not None and profile.calibration_unsupported:
                 continue
             sleep_na = bool(profile is not None and profile.sleep_mode_disabled)

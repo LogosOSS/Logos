@@ -829,3 +829,125 @@
 }
 
 :host-context([data-theme="dark"]) .lane { --lane-diff-text: rgb(var(--color-warning)); }
+
+.banner--approval {
+  b {
+    margin-bottom: 4px;
+  }
+}
+
+.approval-text {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: rgb(var(--color-typography-700));
+
+  & + & {
+    margin-top: 6px;
+  }
+}
+
+.approval-commit {
+  width: min(100%, 46ch);
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-900));
+  background: rgb(var(--color-background-0));
+  border: 1px solid rgb(var(--color-outline-300));
+  border-radius: 6px;
+}
+
+// A link to the code on the Hub: underlined and in the accent colour.
+.banner--approval .commit-link {
+  color: rgb(var(--color-primary-500));
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-all;
+
+  code {
+    color: inherit;
+  }
+
+  &:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid rgb(var(--color-primary-500));
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+}
+
+.approval-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(var(--color-warning) / 0.3);
+}
+
+.approval {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+
+  // A switch: the native checkbox keeps its role and keyboard handling, only its look changes.
+  input {
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 38px;
+    height: 22px;
+    margin: 0;
+    border-radius: 999px;
+    border: 1px solid rgb(var(--color-outline-300));
+    background: rgb(var(--color-background-0));
+    cursor: inherit;
+    transition: background-color 0.15s, border-color 0.15s;
+
+    &::before {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: rgb(var(--color-typography-700));
+      transition: transform 0.15s, background-color 0.15s;
+    }
+
+    &:checked {
+      border-color: rgb(var(--color-warning));
+      background: rgb(var(--color-warning));
+
+      &::before {
+        transform: translateX(16px);
+        background: rgb(var(--color-background-0));
+      }
+    }
+
+    &:focus-visible {
+      outline: 2px solid rgb(var(--color-warning));
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+    }
+  }
+}
+
+// Two classes: the page's `.banner span` would otherwise set the colour of the label.
+.banner--approval .approval-label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-typography-0));
+}

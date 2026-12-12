@@ -281,11 +281,13 @@ public class ModelService {
 
     @Transactional
     public Map<String, Object> deleteModel(Integer id) {
-        if (!modelRepository.existsById(id)) {
-            throw new IllegalArgumentException("Model not found: " + id);
-        }
+        Model model = modelRepository.findById(id)
+            .orElseThrow(() -> new IllegalArgumentException("Model not found: " + id));
+        String name = model.getName();
         permissionAudit.withCause("direct", () -> weightService.rebalanceAfterDelete(id));
         orchestratorNotificationService.notifyRefresh(true);
+        // The nodes know the model by name, apart from the catalog: they drop it only when told.
+        orchestratorNotificationService.notifyModelDeleted(name);
         return Map.of("result", "Deleted Model");
     }
 

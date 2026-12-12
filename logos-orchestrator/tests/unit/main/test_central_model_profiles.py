@@ -115,7 +115,7 @@ class _FakeDB:
             }
         ]
 
-    def clear_calibration_unsupported(self, provider_id, model_name):
+    def clear_calibration_unsupported(self, provider_id, model_name, only_reason=None):
         self.cleared.append((provider_id, model_name))
         return 4
 
@@ -857,3 +857,157 @@ def test_the_removed_age_limit_variable_is_reported(monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         type(profile_sync)()
     assert any("LOGOS_SHARED_PROFILE_MAX_AGE_DAYS" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_saved_model_that_allows_remote_code_lifts_its_verdict_and_closes_the_notification(monkeypatch):
+    pushed, resolved, cleared = [], [], []
+
+    async def _push(provider_id, model_names=None, calibration_key_hashes=None):
+        pushed.append((provider_id, model_names))
+
+    async def _resolve(notification_type, match):
+        resolved.append((notification_type, match))
+
+    def _clear(provider_id, model_name, only_reason=None):
+        cleared.append((provider_id, model_name, only_reason))
+        return 4
+
+    monkeypatch.setattr(logosnode_mod.profile_sync, "push_profiles", _push)
+    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _resolve)
+    monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", _clear)
+
+    await logosnode_mod._approve_remote_code(
+        7,
+        [
+            {"model_name": "acme/custom", "capability": {}, "overrides": {"extra_args": ["--trust-remote-code"]}},
+            {"model_name": "acme/plain", "capability": {}, "overrides": {}},
+        ],
+    )
+
+    assert cleared == [(7, "acme/custom", "requires-trust-remote-code")]
+    assert pushed == [(7, ["acme/custom"])]
+    assert resolved == [("trust_remote_code_required", {"model": "acme/custom", "provider_id": 7})]
+
+
+SHA = "a" * 40
+OTHER_SHA = "b" * 40
+
+
+def _entry(model, *args, provider_id=None):
+    entry = {"model_name": model, "capability": {}, "overrides": {"extra_args": list(args)} if args else {}}
+    return {**entry, "provider_id": provider_id} if provider_id is not None else entry
+
+
+def _approved(model, sha=SHA, provider_id=None):
+    return _entry(model, "--trust-remote-code", f"--revision={sha}", f"--code-revision={sha}", provider_id=provider_id)
+
+
+class _ConfigDB:
+    """Stands in for DBManager: the rows other workers hold, and what is written back."""
+
+    def __init__(self, elsewhere):
+        self.elsewhere = elsewhere
+        self.updates = []
+        self.session = type("S", (), {"commit": lambda self: None})()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def other_node_entries(self, model_names, exclude_provider_id):
+        return [e for e in self.elsewhere if e["model_name"] in model_names and e["provider_id"] != exclude_provider_id]
+
+    def update_node_entries(self, entries, updated_by):
+        self.updates = entries
+        return sorted({e["provider_id"] for e in entries})
+
+    def user_exists(self, user_id):
+        return True
+
+
+def _stub_spread(monkeypatch, db):
+    pushed, approved = [], []
+
+    async def _push(provider_id):
+        pushed.append(provider_id)
+
+    async def _approve(provider_id, rows):
+        approved.append((provider_id, [r["model_name"] for r in rows]))
+
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)
+    monkeypatch.setattr(logosnode_mod, "_push_node_config", _push)
+    monkeypatch.setattr(logosnode_mod, "_approve_remote_code", _approve)
+    return pushed, approved
+
+
+def test_a_model_another_worker_runs_with_custom_code_takes_the_flag_and_the_commit_over(monkeypatch):
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: _ConfigDB([_approved("acme/custom", provider_id=2)]))
+    rows = [_entry("acme/custom"), _entry("acme/plain")]
+
+    withdrawn = logosnode_mod._carry_remote_code(1, rows, [_entry("acme/custom")])
+
+    assert withdrawn == {}
+    assert rows[0]["overrides"]["extra_args"] == ["--trust-remote-code", f"--revision={SHA}", f"--code-revision={SHA}"]
+    assert rows[1] == _entry("acme/plain")
+
+
+def test_a_worker_pinned_to_another_commit_does_not_take_the_approval_over(monkeypatch):
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: _ConfigDB([_approved("acme/custom", provider_id=2)]))
+    rows = [_entry("acme/custom", f"--revision={OTHER_SHA}")]
+
+    logosnode_mod._carry_remote_code(1, rows, [_entry("acme/custom", f"--revision={OTHER_SHA}")])
+
+    assert rows == [_entry("acme/custom", f"--revision={OTHER_SHA}")]
+
+
+def test_removing_the_flag_on_one_worker_withdraws_its_commit_instead_of_taking_it_back(monkeypatch):
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: _ConfigDB([_approved("acme/custom", provider_id=2)]))
+    rows = [_entry("acme/custom", f"--revision={SHA}")]
+
+    withdrawn = logosnode_mod._carry_remote_code(1, rows, [_approved("acme/custom")])
+
+    assert withdrawn == {"acme/custom": SHA}
+    assert rows == [_entry("acme/custom", f"--revision={SHA}")]
+
+
+def test_a_new_commit_replaces_the_approval_of_the_old_one(monkeypatch):
+    monkeypatch.setattr(logosnode_mod, "DBManager", lambda: _ConfigDB([]))
+    rows = [_approved("acme/custom", OTHER_SHA)]
+
+    withdrawn = logosnode_mod._carry_remote_code(1, rows, [_approved("acme/custom", SHA)])
+
+    assert withdrawn == {"acme/custom": SHA}
+
+
+async def test_allowing_a_commit_on_one_worker_approves_it_where_no_other_commit_is_pinned(monkeypatch):
+    db = _ConfigDB(
+        [
+            _entry("acme/custom", provider_id=2),
+            _approved("acme/custom", provider_id=3),
+            _entry("acme/custom", f"--revision={OTHER_SHA}", provider_id=4),
+        ]
+    )
+    pushed, approved = _stub_spread(monkeypatch, db)
+
+    await logosnode_mod._spread_remote_code(1, [_approved("acme/custom")], {}, 5)
+
+    assert [u["provider_id"] for u in db.updates] == [2]
+    assert db.updates[0]["overrides"]["extra_args"] == [
+        "--trust-remote-code",
+        f"--revision={SHA}",
+        f"--code-revision={SHA}",
+    ]
+    assert pushed == [2] and approved == [(2, ["acme/custom"])]
+
+
+async def test_withdrawing_a_commit_removes_the_flag_only_where_that_commit_is_pinned(monkeypatch):
+    db = _ConfigDB([_approved("acme/custom", provider_id=2), _approved("acme/custom", OTHER_SHA, provider_id=3)])
+    pushed, approved = _stub_spread(monkeypatch, db)
+
+    await logosnode_mod._spread_remote_code(1, [_entry("acme/custom", f"--revision={SHA}")], {"acme/custom": SHA}, 5)
+
+    assert [u["provider_id"] for u in db.updates] == [2]
+    assert "--trust-remote-code" not in db.updates[0]["overrides"]["extra_args"]
+    assert pushed == [2] and approved == [(2, ["acme/custom"])]

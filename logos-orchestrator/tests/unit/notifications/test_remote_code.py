@@ -1,0 +1,142 @@
+import sys
+
+import pytest
+
+from logos.model_profile_sync import ModelProfileSyncService
+from logos.node_settings import settings_errors
+from logos.notifications import remote_code
+
+sync_mod = sys.modules["logos.model_profile_sync"]
+REASON = "requires-trust-remote-code"
+
+
+def test_only_the_models_own_arguments_allow_custom_code():
+    assert remote_code.entry_allows_remote_code(
+        {"capability": {}, "overrides": {"extra_args": ["--trust-remote-code"]}}
+    )
+    assert remote_code.entry_allows_remote_code(
+        {"capability": {"extra_args": ["--trust-remote-code"]}, "overrides": {}}
+    )
+    assert not remote_code.entry_allows_remote_code({"capability": {}, "overrides": {"extra_args": ["--max-num-seqs"]}})
+    assert not remote_code.entry_allows_remote_code({"capability": {}, "overrides": {}})
+
+
+def test_the_verdict_is_recognized_by_its_reason():
+    assert remote_code.verdict_is_remote_code(
+        {"calibration_unsupported": True, "calibration_unsupported_reason": REASON}
+    )
+    assert not remote_code.verdict_is_remote_code(
+        {"calibration_unsupported": True, "calibration_unsupported_reason": "invalid-repo-id"}
+    )
+    assert not remote_code.verdict_is_remote_code({"calibration_unsupported_reason": REASON})
+    assert not remote_code.verdict_is_remote_code(None)
+
+
+def test_the_notification_goes_to_the_logos_admins_with_the_model_and_node():
+    notification = remote_code.remote_code_notification(7, "node-a", "acme/custom")
+
+    assert notification["notification_type"] == "trust_remote_code_required"
+    assert notification["targets"] == [{"kind": "role", "role": "logos_admin"}]
+    assert notification["payload"] == {"provider_id": 7, "node": "node-a", "model": "acme/custom"}
+    assert "acme/custom" in notification["title"]
+
+
+def test_the_worker_wide_arguments_refuse_the_flag():
+    assert settings_errors({"global_extra_args": ["--trust-remote-code"]})
+    assert settings_errors({"global_extra_args": ["--trust-remote-code=true"]})
+    assert settings_errors({"global_extra_args": ["--max-num-seqs", "8"]}) == []
+
+
+@pytest.fixture
+def emitted(monkeypatch):
+    calls = []
+
+    async def emit(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(sync_mod, "emit_notification", emit)
+    monkeypatch.setattr(sync_mod, "_resolve_provider_name", lambda provider_id: "node-a")
+    return calls
+
+
+def _sample(profile):
+    return {"runtime_payload": {"model_profiles": {"acme/custom": profile}}}
+
+
+async def test_a_verdict_is_announced_once_and_again_after_it_was_lifted(emitted):
+    service = ModelProfileSyncService()
+    verdict = {"calibration_unsupported": True, "calibration_unsupported_reason": REASON, "sync_revision": 4}
+
+    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    assert len(emitted) == 1
+    assert emitted[0]["event_key"] == "trust-remote-code:7:acme/custom:4"
+
+    await service._announce_remote_code_verdicts(7, _sample({"sync_revision": 5}))
+    await service._announce_remote_code_verdicts(7, _sample({**verdict, "sync_revision": 6}))
+    assert [call["event_key"] for call in emitted] == [
+        "trust-remote-code:7:acme/custom:4",
+        "trust-remote-code:7:acme/custom:6",
+    ]
+
+
+async def test_a_lost_delivery_is_tried_again_with_the_next_status(monkeypatch):
+    results = iter([False, True])
+    calls = []
+
+    async def emit(**kwargs):
+        calls.append(kwargs)
+        return next(results)
+
+    monkeypatch.setattr(sync_mod, "emit_notification", emit)
+    monkeypatch.setattr(sync_mod, "_resolve_provider_name", lambda provider_id: "node-a")
+    service = ModelProfileSyncService()
+    verdict = {"calibration_unsupported": True, "calibration_unsupported_reason": REASON, "sync_revision": 1}
+
+    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    await service._announce_remote_code_verdicts(7, _sample(verdict))
+    await service._announce_remote_code_verdicts(7, _sample(verdict))
+
+    assert len(calls) == 2
+
+
+SHA = "c" * 40
+
+
+def test_the_approval_pins_one_commit_and_replaces_other_revisions():
+    plain = {"model_name": "m", "capability": {}, "overrides": {"extra_args": ["--max-num-seqs", "--revision=main"]}}
+    allowed = remote_code.with_remote_code(plain, True, SHA)
+    assert allowed["overrides"]["extra_args"] == [
+        "--max-num-seqs",
+        "--trust-remote-code",
+        f"--revision={SHA}",
+        f"--code-revision={SHA}",
+    ]
+    assert remote_code.pinned_commit(allowed) == SHA
+    assert remote_code.with_remote_code(allowed, True, SHA) is None
+    assert remote_code.with_remote_code(plain, True) is None
+
+
+def test_an_entry_pinned_to_another_commit_is_not_approved_for_this_one():
+    other = {"capability": {}, "overrides": {"extra_args": ["--revision", "d" * 40]}}
+    assert remote_code.with_remote_code(other, True, SHA) is None
+
+
+def test_withdrawing_removes_the_flag_only_for_the_commit_it_names():
+    allowed = remote_code.with_remote_code({"capability": {}, "overrides": {}}, True, SHA)
+    assert remote_code.with_remote_code(allowed, False, "d" * 40) is None
+    withdrawn = remote_code.with_remote_code(allowed, False, SHA)
+    assert not remote_code.entry_allows_remote_code(withdrawn)
+    assert remote_code.pinned_commit(withdrawn) == SHA
+    assert remote_code.with_remote_code(allowed, False) is not None
+
+
+def test_the_flag_needs_a_full_commit_hash_that_the_code_revision_repeats():
+    flag = "--trust-remote-code"
+    assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": []}}) == []
+    for revision in ([], ["--revision=main"], ["--revision", SHA[:12]]):
+        assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": [flag, *revision]}})
+    assert remote_code.pin_errors({"capability": {}, "overrides": {"extra_args": [flag, "--revision", SHA]}}) == []
+    mismatch = {"capability": {}, "overrides": {"extra_args": [flag, f"--revision={SHA}", "--code-revision=main"]}}
+    assert remote_code.pin_errors(mismatch)

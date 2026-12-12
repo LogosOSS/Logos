@@ -32,6 +32,10 @@ def settings_errors(settings: Mapping[str, Any]) -> list[str]:
             errors.append(f"global_extra_args: at most {_ARG_LIMIT} arguments")
         elif any(not a.startswith("-") and not _continues_a_flag(args, i) for i, a in enumerate(args)):
             errors.append("global_extra_args: every argument starts with - (or is the value of the one before)")
+    if isinstance(args, list) and any(
+        a == "--trust-remote-code" or str(a).startswith("--trust-remote-code=") for a in args
+    ):
+        errors.append("global_extra_args: --trust-remote-code is allowed per model only, in the model's own arguments")
     pool = settings.get("gpu_devices")
     if "gpu_devices" in settings and not (isinstance(pool, str) and _GPU_POOL.match(pool.strip())):
         errors.append('gpu_devices: use "all", "none" or GPU numbers like "0,1"')

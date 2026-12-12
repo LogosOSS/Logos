@@ -256,3 +256,51 @@ async def test_retry_of_a_model_too_large_for_the_node_starts_nothing(monkeypatc
     assert "needs more memory" in result["message"]
     assert result["verdict_cleared"] is True
     registry.send_command.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_is_forgotten_by_every_node_and_the_workers_are_told(monkeypatch):
+    from logos.dbutils.dbrequest import ModelDeletedRequest
+
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
+    db = MagicMock()
+    db.forget_deleted_model.return_value = ([3, 7], {9: ["org/gone"]})
+    db_cls = MagicMock()
+    db_cls.return_value.__enter__.return_value = db
+    monkeypatch.setattr(internal_mod, "DBManager", db_cls)
+    pushed_profiles, pushed_configs = [], []
+
+    async def push_profiles(provider_id, models):
+        pushed_profiles.append((provider_id, models))
+
+    async def push_config(provider_id):
+        pushed_configs.append(provider_id)
+
+    monkeypatch.setattr(internal_mod.profile_sync, "push_profiles", push_profiles)
+    monkeypatch.setattr(internal_mod, "push_node_config", push_config)
+
+    result = await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name=" org/gone "), _request())
+
+    db.forget_deleted_model.assert_called_once_with("org/gone")
+    db.session.commit.assert_called_once()
+    assert pushed_profiles == [(9, ["org/gone"])]
+    assert pushed_configs == [3, 7]
+    assert result == {"status": "ok", "nodes": [3, 7]}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_model_needs_the_internal_secret_and_a_name(monkeypatch):
+    from fastapi import HTTPException
+
+    from logos.dbutils.dbrequest import ModelDeletedRequest
+
+    monkeypatch.setattr(internal_mod, "_INTERNAL_SECRET", "secret")
+    unauthorized = MagicMock()
+    unauthorized.headers.get = lambda key, default="": default
+    with pytest.raises(HTTPException) as refused:
+        await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name="org/gone"), unauthorized)
+    assert refused.value.status_code in (401, 403)
+
+    with pytest.raises(HTTPException) as empty:
+        await internal_mod.internal_model_deleted(ModelDeletedRequest(model_name="  "), _request())
+    assert empty.value.status_code == 400
