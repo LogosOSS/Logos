@@ -19,6 +19,19 @@ All four scenarios passed the latency and throughput gates. The six runs settled
 
 The p95 time to first streamed content fell from 90.17 to 51.69 ms for Messages and from 108.65 to 54.18 ms for Responses. The lane generated fixed native events with no artificial per-token delay.
 
+## Public audio
+
+Run the same command with `--media` to exercise multipart transcription and translation and JSON-input speech synthesis. The fixture checks the uploaded bytes by digest, the returned media type and speech bytes, per-upload duration accounting and both logging levels. Three alternating Python/Go pairs settled all 1,170 requests, including 780 uploads metered at 2,051 ms each. [Paired results](results/audio-release/results.json) · [Raw samples and response digests](results/audio-release/samples.json.gz)
+
+| Four concurrent clients | Completion p95, Python → Go | Completion p99, Python → Go | Requests/s, Python → Go |
+| --- | ---: | ---: | ---: |
+| Transcription | 85.70 → 86.22 ms | 95.65 → 90.35 ms | 60.38 → 59.95 |
+| Translation | 139.49 → 80.79 ms | 180.73 → 85.50 ms | 55.97 → 61.68 |
+
+Both multipart operations passed the existing latency and throughput gates. The released Python worker returned JSON on all 195 speech requests. Go returned the expected WAV bytes on all 195. The different outputs preclude a speech latency comparison.
+
+A second hosted run repeated all six arms and 1,170 accounting checks. Transcription p95 was 65.67 → 65.46 ms. Translation p95 was 62.02 → 67.34 ms (+8.6%). Both multipart operations stayed within the original gates. Together the runs verified 390 exact Go WAV responses and 390 differing reference responses. Translation latency varied between runners. [Repeat results](results/audio-release-repeat/results.json) · [Repeat samples and response digests](results/audio-release-repeat/samples.json.gz)
+
 ## Reproduction
 
 Use the [warm-worker fixture](../gpu_worker/warm_inference/README.md#reproduction) to prepare the internal Docker network, database template, Python images, native controller image, GPU worker binary and AISim launcher. Run from the repository root with three disjoint CPU pairs available in your Docker engine. Use `--before --smoke` for the Python functional check, `--smoke` for Go, or omit both for all six arms.

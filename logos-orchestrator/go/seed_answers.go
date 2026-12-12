@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lib/pq"
@@ -97,6 +98,33 @@ func verifySeedOwner(ctx context.Context, tx *sql.Tx, team, key int) error {
 	return err
 }
 
+// The operator CLI accepts its optional input file before, between or after flags.
+func seedInputPath(flags *flag.FlagSet, args []string) (string, error) {
+	var files []string
+	if end := slices.Index(args, "--"); end >= 0 {
+		files = append(files, args[end+1:]...)
+		args = args[:end]
+	}
+	for len(args) > 0 {
+		if err := flags.Parse(args); err != nil {
+			return "", err
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		files = append(files, flags.Arg(0))
+		args = flags.Args()[1:]
+	}
+	switch len(files) {
+	case 0:
+		return "-", nil
+	case 1:
+		return files[0], nil
+	default:
+		return "", errors.New("specify at most one seed file")
+	}
+}
+
 func seedAnswers(ctx context.Context, args []string, input io.Reader, output, diagnostics io.Writer) error {
 	flags := flag.NewFlagSet("logos-orchestrator seed-answers", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
@@ -107,7 +135,8 @@ func seedAnswers(ctx context.Context, args []string, input io.Reader, output, di
 		fmt.Fprintln(diagnostics, "Usage: logos-orchestrator seed-answers (--team-id ID | --key-id ID) --context NAME [FILE|-]")
 		flags.PrintDefaults()
 	}
-	if err := flags.Parse(args); err != nil {
+	path, err := seedInputPath(flags, args)
+	if err != nil {
 		return err
 	}
 	owners := 0
@@ -116,8 +145,8 @@ func seedAnswers(ctx context.Context, args []string, input io.Reader, output, di
 			owners++
 		}
 	})
-	if owners != 1 || (*team <= 0 && *key <= 0) || flags.NArg() > 1 {
-		return errors.New("specify exactly one positive --team-id or --key-id and at most one file")
+	if owners != 1 || (*team <= 0 && *key <= 0) {
+		return errors.New("specify exactly one positive --team-id or --key-id")
 	}
 	scope, err := answerreuse.Scope(http.Header{"Logos-Context": {*name}}, *team, *key)
 	if err != nil {
@@ -126,8 +155,8 @@ func seedAnswers(ctx context.Context, args []string, input io.Reader, output, di
 	if scope == "" {
 		return errors.New("--context must not be blank")
 	}
-	if flags.NArg() == 1 && flags.Arg(0) != "-" {
-		file, err := openSeedFile(flags.Arg(0))
+	if path != "-" {
+		file, err := openSeedFile(path)
 		if err != nil {
 			return err
 		}

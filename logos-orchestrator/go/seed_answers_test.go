@@ -23,6 +23,9 @@ func TestSeedAnswersRejectsInvalidInputBeforeConnecting(t *testing.T) {
 		{[]string{"--team-id", "1", "--key-id", "2"}, "", "exactly one"},
 		{[]string{"--team-id", "0", "--key-id", "2"}, "", "exactly one"},
 		{[]string{"--team-id", "1", "--context", "  "}, "", "blank"},
+		{[]string{"-", "--team-id", "1", "--context", "shop"}, "invalid", "line 1"},
+		{[]string{"first", "--team-id=1", "--context=shop", "--", "-second"}, "", "at most one"},
+		{[]string{"--team-id=1", "--context=shop", "--", "--missing-file"}, "", "--missing-file"},
 		{[]string{"--key-id", "1", "--context", "a\x01b"}, "", "control characters"},
 		{[]string{"--team-id", "1", "--context", "shop"}, "\n{\"question\":\"{{id}}\",\"intent\":\"track\",\"answer\":\"ok\"}", "line 2"},
 	} {
@@ -85,9 +88,16 @@ func TestSeedAnswersUsesLiveEncoderAndScopedStorage(t *testing.T) {
 		out.Reset()
 		return seedAnswers(ctx, []string{owner, id, "--context", name, file}, strings.NewReader(input), &out, io.Discard)
 	}
-	for i, want := range []string{"stored 3, already present 1", "stored 0, already present 4"} {
-		if err := run("--team-id", "501", "answers.jsonl", ""); err != nil || !strings.Contains(out.String(), want) {
-			t.Fatalf("import %d: %s (%v)", i, out.String(), err)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--team-id", "501", "answers.jsonl", "--context", name}, "stored 3, already present 1"},
+		{[]string{"answers.jsonl", "--team-id", "501", "--context", name}, "stored 0, already present 4"},
+	} {
+		out.Reset()
+		if err := seedAnswers(ctx, tc.args, strings.NewReader(""), &out, io.Discard); err != nil || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("import %v: %s (%v)", tc.args, out.String(), err)
 		}
 	}
 	encoder, err := openEncoder()
