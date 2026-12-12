@@ -12,7 +12,24 @@ import (
 	"logos.local/worker/settings"
 )
 
+// New lanes inherit per-model defaults. A deliberate reconfiguration takes
+// ownership of the effective engine settings until that lane is removed.
+type laneStart struct {
+	lane.Config
+	inherited *lane.Options
+	restore   bool // Rollback starts the exact saved configuration.
+}
+
+func inheritedLane(c lane.Config) laneStart {
+	return laneStart{Config: c, inherited: &c.Engine}
+}
+
+func (l *managedLane) restartConfig() laneStart {
+	return laneStart{Config: l.config, inherited: l.inherited}
+}
+
 type managedLane struct {
+	inherited        *lane.Options
 	calibrationID    int
 	profileState     string
 	logs             *recentOutput

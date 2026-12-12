@@ -108,6 +108,29 @@ def check_accounting(cur, start_id, expected, model=MODEL):
     return settled
 
 
+def check_benchmark_receipts(cur, provider, model_id, job, expected):
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        cur.execute(
+            """SELECT count(*),count(*) FILTER(WHERE
+              l.api_key_id IS NULL AND l.team_id IS NULL AND l.user_id IS NULL
+              AND l.result_status='success' AND l.cost_finalized AND l.provider_id=%s AND l.model_id=%s
+              AND l.environment='model-provider-benchmark'
+              AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                  WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count>0)
+              AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
+                  WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0))
+              FROM log_entry l WHERE l.benchmark_job_id=%s""",
+            (provider, model_id, job),
+        )
+        settled, good = cur.fetchone()
+        if settled == good == expected:
+            return settled
+        time.sleep(0.025)
+    else:
+        raise RuntimeError(f"expected {expected} finalized token receipts for this job, got {good}/{settled}")
+
+
 def run(args):
     with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db, db.cursor() as cur, httpx.Client(timeout=60) as client:
         cur.execute("SELECT current_database(),coalesce(max(id),0) FROM log_entry")

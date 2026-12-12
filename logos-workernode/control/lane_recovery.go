@@ -68,7 +68,7 @@ func (e *laneEngine) recoverLanes(ctx context.Context, now time.Time) {
 	for _, l := range lanes {
 		err := e.stop(l)
 		if err == nil {
-			_, err = e.spawn(ctx, l.config, l.static, nil, true, true, l)
+			_, err = e.spawn(ctx, l.restartConfig(), l.static, nil, true, true, l)
 		}
 		e.mu.Lock()
 		if e.lanes[l.config.LaneID()] == l {

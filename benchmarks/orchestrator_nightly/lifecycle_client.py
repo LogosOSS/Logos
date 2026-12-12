@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import psycopg2
-from client import ADMIN, HEADERS, MODEL, PROVIDER, wait_for_lane
+from client import ADMIN, HEADERS, MODEL, PROVIDER, check_benchmark_receipts, wait_for_lane
 
 INTERNAL = {"Authorization": "Bearer warm-lane-replay"}
 BASE = "/internal/model_benchmarks/nightly/"
@@ -34,11 +34,11 @@ def run(args):
             return response.json()
 
         cur.execute(
-            "SELECT mp.id FROM model_provider mp JOIN models m ON m.id=mp.model_id "
+            "SELECT mp.id,m.id FROM model_provider mp JOIN models m ON m.id=mp.model_id "
             "WHERE mp.provider_id=%s AND m.name=%s",
             (PROVIDER, MODEL),
         )
-        pair = cur.fetchone()[0]
+        pair, model_id = cur.fetchone()
         payload = {
             "model": MODEL,
             "messages": [{"role": "user", "content": "Synthetic nightly fixture"}],
@@ -151,7 +151,8 @@ def run(args):
         results = cur.fetchall()
         if len(results) < 2 or first_journal is None:
             raise ValueError(("insufficient measured workloads", state, report, results))
-        for _, status, config, metrics, count in results:
+        settled = 0
+        for job, status, config, metrics, count in results:
             if (
                 status != "success"
                 or config["workload"]["id"] != frozen["id"]
@@ -159,6 +160,7 @@ def run(args):
                 or metrics["request_totals"] != {"successful": 1, "incomplete": 0, "total": 1, "errored": 0}
             ):
                 raise ValueError(("invalid measurements", state, report, results))
+            settled += check_benchmark_receipts(cur, PROVIDER, model_id, job, 1 + count)
         by_kind = [entry["kind"] for entry in report if entry.get("status") == "success"]
         assert by_kind[:2] == ["baseline", "trial"] and len(by_kind) == len(results)
         cur.execute(
@@ -185,7 +187,8 @@ def run(args):
         return {
             "samples_ns": {"journal_to_restored": [[0, latency]]},
             "elapsed_ns": {"journal_to_restored": latency},
-            "settled_requests": len(results),
+            "settled_requests": settled,
+            "completed_jobs": len(results),
             "activation_wait_ns": first_journal - started,
             "restored_lane_served": True,
             "measurements": [

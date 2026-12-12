@@ -100,17 +100,23 @@ func (e *laneEngine) reservePortLocked() (int, error) {
 	}
 	return 0, errors.New("no available lane port")
 }
-func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObservation, replacing *managedLane) (*managedLane, lane.Launch, error) {
+func (e *laneEngine) claim(request laneStart, static bool, budget *budgetObservation, replacing *managedLane) (*managedLane, lane.Launch, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	id := original.LaneID()
+	id := request.LaneID()
 	if e.lanes[id] != replacing {
 		return nil, lane.Launch{}, fmt.Errorf("lane %q already exists", id)
 	}
 	if limit := e.cfg.Worker.MaxLanes; replacing == nil && limit > 0 && len(e.lanes) >= limit {
 		return nil, lane.Launch{}, fmt.Errorf("MAX_LANES limit reached (%d)", limit)
 	}
-	c, err := original.WithOverrides(e.cfg.Engines.VLLM.Overrides[original.Model], e.cfg.Engines.VLLM.DisableSleep)
+	original := request.Config
+	var overrides map[string]any
+	if request.inherited != nil && !request.restore {
+		original.Engine = *request.inherited
+		overrides = e.cfg.Engines.VLLM.Overrides[original.Model]
+	}
+	c, err := original.WithOverrides(overrides, e.cfg.Engines.VLLM.DisableSleep)
 	if err != nil {
 		return nil, lane.Launch{}, err
 	}
@@ -122,6 +128,13 @@ func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObse
 		return nil, lane.Launch{}, err
 	}
 	c = c.WithAutoTP(snap, e.profiles[c.Model])
+	if replacing != nil && parallelLayoutChanged(c, replacing.config) {
+		// Moving a recovered lane to another GPU group needs planned placement.
+		c = replacing.config
+		if e.cfg.Engines.VLLM.DisableSleep {
+			c.Engine.Sleep = false
+		}
+	}
 	var residents []lane.Resident
 	for _, other := range e.lanes {
 		if other == replacing {
@@ -165,7 +178,7 @@ func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObse
 			return nil, lane.Launch{}, err
 		}
 	}
-	l := &managedLane{config: c, port: port, static: static, state: "starting", sleeping: "unsupported", done: make(chan struct{}), launch: time.Now()}
+	l := &managedLane{config: c, inherited: request.inherited, port: port, static: static, state: "starting", sleeping: "unsupported", done: make(chan struct{}), launch: time.Now()}
 	l.calibrationID, _ = nodeInt(e.profiles[c.Model]["calibration_id"])
 	l.engineSignature = engineSignature(e.cfg.Engines.VLLM)
 	_, l.blockedFields = launchControls(append(slices.Clone(e.cfg.Engines.VLLM.Args), c.Engine.Args...))
@@ -187,12 +200,12 @@ func (e *laneEngine) claim(original lane.Config, static bool, budget *budgetObse
 	return l, launch, nil
 }
 func (e *laneEngine) add(ctx context.Context, c lane.Config, static bool) (map[string]any, error) {
-	return e.start(ctx, c, static, nil)
+	return e.start(ctx, inheritedLane(c), static, nil)
 }
-func (e *laneEngine) start(ctx context.Context, c lane.Config, static bool, budget *budgetObservation) (map[string]any, error) {
+func (e *laneEngine) start(ctx context.Context, c laneStart, static bool, budget *budgetObservation) (map[string]any, error) {
 	return e.spawn(ctx, c, static, budget, true, true, nil)
 }
-func (e *laneEngine) spawn(ctx context.Context, c lane.Config, static bool, budget *budgetObservation, tryShards, tryCache bool, replacing *managedLane) (map[string]any, error) {
+func (e *laneEngine) spawn(ctx context.Context, c laneStart, static bool, budget *budgetObservation, tryShards, tryCache bool, replacing *managedLane) (map[string]any, error) {
 	l, launch, err := e.claim(c, static, budget, replacing)
 	if err != nil {
 		return nil, err
@@ -542,6 +555,12 @@ func (e *laneEngine) Close() {
 		e.stop(l)
 	}
 }
+func parallelLayoutChanged(a, b lane.Config) bool {
+	before, errA := a.GPUCount(nil)
+	after, errB := b.GPUCount(nil)
+	return errA != nil || errB != nil || a.Engine.TP != b.Engine.TP || before != after
+}
+
 func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]any) (map[string]any, error) {
 	e.mu.Lock()
 	l := e.lanes[id]
@@ -554,6 +573,7 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 		return nil, errors.New("a static or busy lane cannot be reconfigured")
 	}
 	old := l.config
+	previous := l.restartConfig()
 	st := e.laneStatusLocked(l)
 	e.mu.Unlock()
 	updates := object(p["updates"])
@@ -565,9 +585,6 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	_ = json.Unmarshal(b, &raw)
 	if opts := object(updates["vllm_config"]); opts != nil {
 		maps.Copy(object(raw["vllm_config"]), opts)
-		if _, ok := opts["tensor_parallel_size"]; ok {
-			raw["auto_tensor_parallel"] = false
-		}
 	}
 	for k, v := range updates {
 		if _, known := raw[k]; known && k != "vllm_config" && v != nil {
@@ -578,11 +595,18 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 	if err != nil {
 		return nil, err
 	}
+	if parallelLayoutChanged(old, desired) {
+		desired.AutoTP = false
+	}
 	if desired.LaneID() != id {
 		return nil, errors.New("reconfiguration changed lane identity")
 	}
 	if p["force_restart"] != true && !needsRestart(old, desired) && (p["require_idle"] != true || reflect.DeepEqual(old.Engine, desired.Engine)) {
 		return st, nil
+	}
+	next := laneStart{Config: desired}
+	if reflect.DeepEqual(desired, old) {
+		next = previous
 	}
 	var minimum map[int]float64
 	nightly, _ := p["nightly_gpu_budget"].(bool)
@@ -607,7 +631,7 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 		budget, err = e.observeBudget(ctx, 0, minimum)
 	}
 	if err == nil {
-		st, err = e.start(ctx, desired, false, budget)
+		st, err = e.start(ctx, next, false, budget)
 	}
 	if err != nil {
 		var restore *budgetObservation
@@ -616,7 +640,8 @@ func (e *laneEngine) reconfigure(ctx context.Context, id string, p map[string]an
 			restore, restoreErr = e.observeBudget(ctx, 0, minimum)
 		}
 		if restoreErr == nil {
-			_, restoreErr = e.start(ctx, old, false, restore)
+			previous.restore = true
+			_, restoreErr = e.start(ctx, previous, false, restore)
 		}
 		if restoreErr != nil {
 			return nil, fmt.Errorf("reconfiguration failed: %v; restore failed: %w", err, restoreErr)

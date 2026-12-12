@@ -147,9 +147,9 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 		e.mu.Unlock()
 		return nil, errors.New("a GPU reservation blocks replacing the lane set")
 	}
-	old := map[string]lane.Config{}
+	old := map[string]laneStart{}
 	for id, l := range e.lanes {
-		old[id] = l.config
+		old[id] = l.restartConfig()
 		if l.static {
 			next[id] = l.config
 		}
@@ -159,14 +159,15 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 	if maxLanes > 0 && len(next) > maxLanes {
 		return nil, fmt.Errorf("MAX_LANES limit reached (%d)", maxLanes)
 	}
-	var removed, added []lane.Config
+	var removed []laneStart
+	var added []lane.Config
 	actions := []map[string]string{}
 	errs := []string{}
 	applyOne := func() error {
 		for _, id := range slices.Sorted(maps.Keys(old)) {
 			c, present := next[id]
 			before := old[id]
-			if present && !needsRestart(before, c) {
+			if present && !needsRestart(before.Config, c) {
 				actions = append(actions, map[string]string{"action": "unchanged", "lane_id": id, "model": c.Model, "details": ""})
 				continue
 			}
@@ -181,10 +182,14 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 		for _, id := range slices.Sorted(maps.Keys(next)) {
 			c := next[id]
 			before, present := old[id]
-			if present && !needsRestart(before, c) {
+			if present && !needsRestart(before.Config, c) {
 				continue
 			}
-			if _, err := e.add(ctx, c, false); err != nil {
+			request := inheritedLane(c)
+			if present {
+				request = laneStart{Config: c}
+			}
+			if _, err := e.start(ctx, request, false, nil); err != nil {
 				return err
 			}
 			added = append(added, c)
@@ -208,7 +213,8 @@ func (e *laneEngine) apply(ctx context.Context, desired []lane.Config) (map[stri
 			}
 		}
 		for _, c := range removed {
-			if _, err := e.add(ctx, c, false); err != nil {
+			c.restore = true
+			if _, err := e.start(ctx, c, false, nil); err != nil {
 				errs = append(errs, err.Error())
 				rolled = false
 			}
@@ -275,7 +281,7 @@ func (e *laneEngine) Command(ctx context.Context, action string, p map[string]an
 			if err != nil {
 				return nil, err
 			}
-			return e.start(ctx, c, false, budget)
+			return e.start(ctx, inheritedLane(c), false, budget)
 		}
 		return e.add(ctx, c, false)
 	case "check_nightly_gpu_budget":

@@ -143,6 +143,58 @@ func TestLiveLaneDrainsTelemetryAndFailureRollback(t *testing.T) {
 	ln.Close()
 }
 
+func TestExplicitLaneSettingsSurviveRestartsAndModelDefaultChanges(t *testing.T) {
+	e, c := newTestLaneEngine(t)
+	c.Engine.MaxSeqs = 12
+	e.cfg.Engines.VLLM.Overrides = map[string]map[string]any{c.Model: {"max_num_seqs": 256}}
+	e.cfg.Engines.VLLM.DisableSleep = true
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	laneID := c.LaneID()
+	check := func(status map[string]any, err error, want int) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := status["lane_config"].(lane.Config)
+		if got.Engine.MaxSeqs != want || got.Engine.Sleep {
+			t.Fatalf("worker confirmed max_num_seqs=%d sleep=%v, want %d with sleep disabled", got.Engine.MaxSeqs, got.Engine.Sleep, want)
+		}
+	}
+	status, err := e.add(ctx, c, false)
+	check(status, err, 256)
+	// A forced restart of an untouched lane picks up current defaults, including removals.
+	delete(e.cfg.Engines.VLLM.Overrides, c.Model)
+	status, err = e.reconfigure(ctx, laneID, map[string]any{"force_restart": true})
+	check(status, err, 12)
+	e.cfg.Engines.VLLM.Overrides[c.Model] = map[string]any{"max_num_seqs": 256}
+	status, err = e.reconfigure(ctx, laneID, map[string]any{"force_restart": true})
+	check(status, err, 256)
+	trial := map[string]any{"require_idle": true, "updates": map[string]any{"vllm_config": map[string]any{"max_num_seqs": 128}}}
+	status, err = e.reconfigure(ctx, laneID, trial)
+	check(status, err, 128)
+	status, err = e.reconfigure(ctx, laneID, map[string]any{"force_restart": true})
+	check(status, err, 128)
+	failed := map[string]any{"require_idle": true, "updates": map[string]any{"vllm_config": map[string]any{
+		"extra_args": []string{"fail-model"},
+	}}}
+	if _, err := e.reconfigure(ctx, laneID, failed); err == nil {
+		t.Fatal("unlaunchable trial succeeded")
+	}
+	e.mu.Lock()
+	restored := e.lanes[laneID]
+	if restored == nil {
+		e.mu.Unlock()
+		t.Fatal("rollback lost the serving lane")
+	}
+	status = e.laneStatusLocked(restored)
+	e.mu.Unlock()
+	check(status, nil, 128)
+	trial["updates"] = map[string]any{"vllm_config": map[string]any{"max_num_seqs": 256}}
+	status, err = e.reconfigure(ctx, laneID, trial)
+	check(status, err, 256)
+}
+
 func TestCrashRecoveryOwnsTheReplacementAndLateRequestRelease(t *testing.T) {
 	e, c := newTestLaneEngine(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 import psycopg2
-from client import MODEL, PROVIDER, wait_for_lane
+from client import MODEL, PROVIDER, check_benchmark_receipts, wait_for_lane
 
 HEADERS = {"Authorization": "Bearer warm-lane-replay"}
 
@@ -120,26 +120,7 @@ def run(args):
         assert dataset == "requests/" + work and size == len(rows)
         assert metrics["request_totals"] == {"successful": size, "total": size, "incomplete": 0, "errored": 0}
         assert [x["source_log_id"] for x in metrics["replay_samples"]] == [r["source_log_id"] for r in rows]
-        until = time.monotonic() + 10
-        while time.monotonic() < until:
-            cur.execute(
-                """SELECT count(*),count(*) FILTER(WHERE
-                  l.api_key_id IS NULL AND l.team_id IS NULL AND l.user_id IS NULL
-                  AND l.result_status='success' AND l.cost_finalized AND l.provider_id=%s AND l.model_id=%s
-                  AND l.environment='model-provider-benchmark'
-                  AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
-                      WHERE u.log_entry_id=l.id AND t.name='completion_tokens' AND u.token_count>0)
-                  AND EXISTS (SELECT FROM usage_tokens u JOIN token_types t ON t.id=u.type_id
-                      WHERE u.log_entry_id=l.id AND t.name='prompt_tokens' AND u.token_count>0))
-                  FROM log_entry l WHERE l.benchmark_job_id=%s""",
-                (PROVIDER, model_id, job),
-            )
-            settled, good = cur.fetchone()
-            if settled == good == 1 + size:
-                break
-            time.sleep(0.025)
-        else:
-            raise RuntimeError(f"expected {size + 1} finalized token receipts for this job, got {good}/{settled}")
+        settled = check_benchmark_receipts(cur, PROVIDER, model_id, job, 1 + size)
         until = time.monotonic() + 5
         while time.monotonic() < until:
             cur.execute("SELECT count(*) FROM maintenance_benchmark WHERE job_id=%s", (job,))
