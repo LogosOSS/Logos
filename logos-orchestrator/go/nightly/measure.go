@@ -50,52 +50,47 @@ func (x *execution) awaitJob(ctx context.Context, id int64, done <-chan struct{}
 		case <-done:
 			return x.jobResult(ctx, id)
 		case <-t.C:
-			completed, total, last, measuring := x.api.manualProgress(id)
-			state, e := x.api.statusRow(ctx, x.pair)
-			if e != nil {
+			if err := x.checkRunningJob(ctx, id, started, time.Now(), &cutoffChecked); err != nil {
 				cancel()
-				return 0, e
-			}
-			now := time.Now()
-			reason := ""
-			switch {
-			case !x.held(ctx):
-				reason = "lease_lost"
-			case state["enabled"] != true || numeric(state["window_revision"]) != numeric(state["last_run_window_revision"]):
-				reason = "disabled"
-			case !measuring && now.Sub(started) >= 15*time.Minute:
-				reason = "preparation_timeout"
-			case measuring && now.Sub(last) >= 5*time.Minute:
-				reason = "stalled"
-			case !cutoffChecked:
-				active, err := x.api.canStart(ctx, now)
-				if err != nil {
-					cancel()
-					return 0, err
-				}
-				w, err := x.api.readWindow(ctx)
-				if err != nil {
-					cancel()
-					return 0, err
-				}
-				start, _, err := w.bounds(now)
-				if err != nil {
-					cancel()
-					return 0, err
-				}
-				if !active || start.Format(time.DateOnly) != str(state["last_run_date"]) {
-					cutoffChecked = true
-					if !measuring || completed*2 < total {
-						reason = "window_closed_below_half"
-					}
-				}
-			}
-			if reason != "" {
-				cancel()
-				return 0, stopped(reason)
+				return 0, err
 			}
 		}
 	}
+}
+
+func (x *execution) checkRunningJob(ctx context.Context, id int64, started, now time.Time, cutoffChecked *bool) error {
+	completed, total, last, measuring := x.api.manualProgress(id)
+	state, err := x.api.statusRow(ctx, x.pair)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !x.held(ctx):
+		return stopped("lease_lost")
+	case state["enabled"] != true || numeric(state["window_revision"]) != numeric(state["last_run_window_revision"]):
+		return stopped("disabled")
+	case !measuring && now.Sub(started) >= 15*time.Minute:
+		return stopped("preparation_timeout")
+	case measuring && now.Sub(last) >= 5*time.Minute:
+		return stopped("stalled")
+	case *cutoffChecked:
+		return nil
+	}
+	w, err := x.api.readWindow(ctx)
+	if err != nil {
+		return err
+	}
+	start, end, err := w.bounds(now)
+	if err != nil {
+		return err
+	}
+	if now.Before(start) || !now.Before(end) || start.Format(time.DateOnly) != str(state["last_run_date"]) {
+		*cutoffChecked = true
+		if !measuring || completed*2 < total {
+			return stopped("window_closed_below_half")
+		}
+	}
+	return nil
 }
 func (x *execution) remaining(ctx context.Context) (time.Duration, error) {
 	w, e := x.api.readWindow(ctx)
