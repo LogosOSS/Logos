@@ -100,6 +100,7 @@ from logos.pipeline.inference_response import decode_worker_response, job_respon
 from logos.pipeline.latency_store import LatencyStore
 from logos.pipeline.pipeline import PipelineRequest, RequestPipeline, queue_role_rank
 from logos.queue.priority_queue import PriorityQueueManager
+from logos.remote_code_updates import RemoteCodeUpdateChecker
 from logos.request_content import (
     force_non_streaming_payload,
     is_audio_upload_path,
@@ -119,7 +120,6 @@ from logos.request_content import (
 from logos.responses import extract_model, extract_service_tier, get_client_ip, request_setup
 from logos.sdi.azure_deployment_sync import AzureDeploymentSyncService
 from logos.sdi.azure_facade import AzureSchedulingDataFacade
-from logos.remote_code_updates import RemoteCodeUpdateChecker
 from logos.sdi.cloud_model_sync import CloudModelSyncService
 from logos.sdi.logosnode_facade import LogosNodeSchedulingDataFacade
 from logos.sdi.providers.azure_provider import extract_azure_deployment_name
