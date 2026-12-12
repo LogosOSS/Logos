@@ -4,10 +4,8 @@ import { roleGuard } from './core/auth/guards/role.guard';
 import { hasKeysGuard } from './core/auth/guards/has-keys.guard';
 import { hasTeamGuard } from './core/auth/guards/has-team.guard';
 import { ALL_ROLES } from './shared/constants/roles';
-import { devPreviewRoutes } from './dev-preview/dev-preview.routes'; // TEMPORARY
 
 export const routes: Routes = [
-  ...devPreviewRoutes, // TEMPORARY
   {
     path: '',
     pathMatch: 'full',
