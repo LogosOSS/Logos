@@ -54,6 +54,12 @@ public enum NotificationType {
      * once the model allows the flag.
      */
     trust_remote_code_required,
+    /**
+     * The repository of a model approved to run custom code has a commit newer than the pinned one (audience:
+     * Logos admin). The payload carries {@code model}, {@code provider_id}, {@code pinned} and {@code latest}; it is
+     * resolved once an admin decides about the commit by approving a commit or withdrawing the approval.
+     */
+    trust_remote_code_update,
     /** Successful cloud requests settled with an estimated charge. */
     cloud_billing_fallback,
     /** Successful cloud requests for which a complete charge is unknown. */

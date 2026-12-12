@@ -32,13 +32,17 @@ export function notificationTarget(item: AppNotification) {
       label: 'Review license',
     };
   }
-  if (item.type === 'trust_remote_code_required') {
+  if (item.type === 'trust_remote_code_required' || item.type === 'trust_remote_code_update') {
     const payload = (item.payload ?? {}) as Record<string, unknown>;
     const provider = identifier(payload['provider_id']);
     const model = payload['model'];
     if (provider === null || typeof model !== 'string' || model.trim() === '') return null;
-    // The model page of the worker, where the approval is a switch.
-    return { commands: ['/providers', provider, 'models'], queryParams: { model }, label: 'Review model' };
+    // The model page of the worker, where the approval is a switch and a newer commit is offered.
+    return {
+      commands: ['/providers', provider, 'models'],
+      queryParams: { model },
+      label: item.type === 'trust_remote_code_update' ? 'Review newer commit' : 'Review model',
+    };
   }
   if (item.type !== 'benchmark_result_ready' || !item.payload || typeof item.payload !== 'object') return null;
   const payload = item.payload as Record<string, unknown>;

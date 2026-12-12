@@ -379,6 +379,14 @@ export class NodeModel implements OnInit {
     const stored = storedSettings(this.entry())['extra_args'];
     return Array.isArray(stored) ? pinnedCommit(stored.map(String).join('\n')) : '';
   });
+  /** The commit an approval is stored for, or '' when the stored arguments do not allow custom code. */
+  readonly approvedCommit = computed(() => {
+    const stored = storedSettings(this.entry())['extra_args'];
+    if (!Array.isArray(stored) || !stored.map(String).includes(TRUST_REMOTE_CODE_FLAG)) {
+      return '';
+    }
+    return pinnedCommit(stored.map(String).join('\n'));
+  });
   /** The newest commit of the repository on the Hub, or what the admin typed when the Hub cannot say. */
   readonly latestCommit = signal('');
   readonly commitLookupFailed = signal(false);
@@ -394,8 +402,24 @@ export class NodeModel implements OnInit {
   });
   readonly reviewedCommitUrl = computed(() => {
     const commit = this.reviewedCommit();
-    return commit ? `https://huggingface.co/${this.modelName()}/tree/${commit}` : '';
+    return commit ? `https://huggingface.co/${this.modelName()}/commit/${commit}` : '';
   });
+  /** The commit an admin declined for this model; it is not offered again, a later one is. */
+  readonly rejectedCommit = signal('');
+  readonly rejecting = signal(false);
+  readonly rejectError = signal<string | null>(null);
+  /** The newest commit when the approved model is pinned to an older one and nobody declined it, else ''. */
+  readonly newerCommit = computed(() => {
+    const approved = this.approvedCommit();
+    const latest = this.latestCommit();
+    return approved && latest && latest !== approved && latest !== this.rejectedCommit() ? latest : '';
+  });
+  readonly newerCommitUrl = computed(() => {
+    const newer = this.newerCommit();
+    return newer ? `https://huggingface.co/${this.modelName()}/compare/${this.approvedCommit()}...${newer}` : '';
+  });
+  /** Whether the draft already pins the newer commit, so the admin only has to save. */
+  readonly newerCommitPinned = computed(() => !!this.newerCommit() && this.pinnedRemoteCommit() === this.newerCommit());
   readonly commitsUrl = computed(() => `https://huggingface.co/${this.modelName()}/commits/main`);
   /** The switch can be turned on only for a full commit hash; turning it off is always possible. */
   readonly canAllowRemoteCode = computed(() => this.remoteCodeAllowed() || COMMIT_HASH.test(this.reviewedCommit()));
@@ -501,7 +525,7 @@ export class NodeModel implements OnInit {
     });
     effect((onCleanup) => {
       const model = this.modelName();
-      if (!this.remoteCodeRequired() || !model) {
+      if (!model || !(this.remoteCodeRequired() || this.approvedCommit())) {
         return;
       }
       const request = new AbortController();
@@ -838,6 +862,46 @@ export class NodeModel implements OnInit {
     this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', allowed, commit));
   }
 
+  private async loadRejection(model: string): Promise<void> {
+    try {
+      const answer = await this.service.getRemoteCodeRejection(model);
+      this.rejectedCommit.set(answer.commit ?? '');
+    } catch {
+      // Without the answer the admin is offered the commit again: asking twice does no harm.
+      this.rejectedCommit.set('');
+    }
+  }
+
+  /** Decline the newer commit for every admin: no more offers for it, a later commit asks again. */
+  async rejectNewerCommit(): Promise<void> {
+    const newer = this.newerCommit();
+    if (!newer || this.rejecting()) {
+      return;
+    }
+    this.rejecting.set(true);
+    this.rejectError.set(null);
+    try {
+      await this.service.rejectRemoteCodeCommit(this.modelName(), newer);
+      this.rejectedCommit.set(newer);
+    } catch {
+      this.rejectError.set('The decision could not be saved. Try again.');
+    } finally {
+      this.rejecting.set(false);
+    }
+  }
+
+  /** Pin the newer commit in the draft: the admin reviewed the changes, and saving applies the approval. */
+  approveNewerCommit(): void {
+    const newer = this.newerCommit();
+    if (!newer) {
+      return;
+    }
+    if (!this.editing()) {
+      this.startEdit();
+    }
+    this.setAdv('extra_args', withRemoteCodeApproval(this.adv()?.values['extra_args'] ?? '', true, newer));
+  }
+
   /** Ask the Hub for the newest commit of the repository, so the admin reviews a concrete state of the code. */
   private async lookUpCommit(model: string, signal: AbortSignal): Promise<void> {
     this.latestCommit.set('');
@@ -848,6 +912,9 @@ export class NodeModel implements OnInit {
       const sha = response.ok ? ((await response.json()) as { sha?: string }).sha : undefined;
       if (typeof sha === 'string' && COMMIT_HASH.test(sha)) {
         this.latestCommit.set(sha);
+        if (this.approvedCommit()) {
+          await this.loadRejection(model);
+        }
       } else {
         this.commitLookupFailed.set(true);
       }

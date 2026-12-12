@@ -119,6 +119,7 @@ from logos.request_content import (
 from logos.responses import extract_model, extract_service_tier, get_client_ip, request_setup
 from logos.sdi.azure_deployment_sync import AzureDeploymentSyncService
 from logos.sdi.azure_facade import AzureSchedulingDataFacade
+from logos.remote_code_updates import RemoteCodeUpdateChecker
 from logos.sdi.cloud_model_sync import CloudModelSyncService
 from logos.sdi.logosnode_facade import LogosNodeSchedulingDataFacade
 from logos.sdi.providers.azure_provider import extract_azure_deployment_name
@@ -264,6 +265,7 @@ _maintenance_coordinator: Optional[MaintenanceCoordinator] = None
 _pipeline: Optional[RequestPipeline] = None
 _azure_deployment_sync: Optional[AzureDeploymentSyncService] = None
 _cloud_model_sync: Optional[CloudModelSyncService] = None
+_remote_code_checker: Optional[RemoteCodeUpdateChecker] = None
 
 
 def _record_azure_rate_limits(
@@ -807,6 +809,8 @@ async def lifespan(app: FastAPI):
                 await _azure_deployment_sync.stop()
             if _cloud_model_sync:
                 await _cloud_model_sync.stop()
+            if _remote_code_checker:
+                await _remote_code_checker.stop()
             if _grpc_server:
                 await _grpc_server.stop(0)
             # Async jobs run as background tasks and finish their terminal writes by
@@ -1285,6 +1289,11 @@ async def start_pipeline():
         ),
     )
     await _cloud_model_sync.start()
+
+    # Every morning: has a repository approved to run custom code moved past the pinned commit?
+    global _remote_code_checker
+    _remote_code_checker = RemoteCodeUpdateChecker(_resolve_provider_name)
+    await _remote_code_checker.start()
 
     logger.info(
         "Request Pipeline Initialized with ClassificationCorrectingScheduler " "(planner=%s, ettft=%s)",

@@ -132,4 +132,5 @@
     <include file="liquibase/changelog/137_lane_displacement_restored.xml"/>
     <include file="liquibase/changelog/138_lane_displacement_trim.xml"/>
     <include file="liquibase/changelog/139_agent_session_trigger_title.xml"/>
+    <include file="liquibase/changelog/140_remote_code_rejection.xml"/>
 </databaseChangeLog>

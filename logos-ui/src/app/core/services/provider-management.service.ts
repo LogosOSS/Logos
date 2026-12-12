@@ -141,6 +141,20 @@ export class ProviderManagementService {
     );
   }
 
+  /** The commit an admin declined for a model that runs custom code; null when none was. */
+  getRemoteCodeRejection(modelName: string): Promise<{ commit: string | null }> {
+    return firstValueFrom(
+      this.http.post<{ commit: string | null }>('/api/logosdb/remote_code/rejection', { model_name: modelName }),
+    );
+  }
+
+  /** Decline a commit: the model is not offered it again, until the repository has a newer one. */
+  rejectRemoteCodeCommit(modelName: string, commit: string): Promise<{ commit: string }> {
+    return firstValueFrom(
+      this.http.post<{ commit: string }>('/api/logosdb/remote_code/reject', { model_name: modelName, commit }),
+    );
+  }
+
   /** Measured and benchmarked values next to the models of a logosnode. */
   getNodeInsights(providerId: number): Promise<NodeInsights> {
     return firstValueFrom(this.http.post<NodeInsights>('/api/logosdb/node_config/insights', { provider_id: providerId }));

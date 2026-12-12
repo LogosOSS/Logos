@@ -1182,7 +1182,10 @@ async def _spread_remote_code(
                 if model in withdrawn:
                     current = remote_code.with_remote_code(current, False, withdrawn[model]) or current
                 if model in allowed:
-                    current = remote_code.with_remote_code(current, True, allowed[model]) or current
+                    moved_from = (
+                        withdrawn.get(model) if remote_code.pinned_commit(entry) == withdrawn.get(model) else None
+                    )
+                    current = remote_code.with_remote_code(current, True, allowed[model], moved_from) or current
                 if current is not entry:
                     updates.append(current)
             touched = db.update_node_entries(updates, _stored_author(db, updated_by))
@@ -1253,6 +1256,9 @@ async def save_node_config(
     await _push_node_config(provider_id)
     await _approve_remote_code(provider_id, rows)
     await _spread_remote_code(provider_id, rows, withdrawn, updated_by)
+    for model in withdrawn:
+        # The admin decided about the commit: the notice of a newer one is done for every admin.
+        await resolve_notifications("trust_remote_code_update", {"model": model})
     return {"provider_id": provider_id, "config_revision": revision}
 
 

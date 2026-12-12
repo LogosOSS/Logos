@@ -225,6 +225,23 @@ class NotificationServiceTest {
     }
 
     @Test
+    void resolvedRemoteCodeUpdateStopsCountingAsUnreadForEveryAdminOnAnyWorker() {
+        service.publish(new PublishNotificationRequestDTO(
+            "trust_remote_code_update", "A newer commit", null,
+            Map.of("model", "acme/custom", "provider_id", 7, "pinned", "a".repeat(40), "latest", "b".repeat(40)),
+            "orchestrator", null, List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN))));
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        // Another model does not close it.
+        service.resolveRemoteCodeUpdates("other/model");
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(4);
+
+        service.resolveRemoteCodeUpdates("ACME/custom");
+
+        assertThat(service.unreadCount(1003, "logos_admin", TEAM)).isEqualTo(3);
+    }
+
+    @Test
     void markAllRead_skipsResolvedGatedRequests() {
         service.publish(new PublishNotificationRequestDTO(
             "gated_model_requested", "Gated model requested", null, Map.of("model", "acme/gated"),

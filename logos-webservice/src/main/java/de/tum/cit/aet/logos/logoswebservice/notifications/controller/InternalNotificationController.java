@@ -61,7 +61,10 @@ public class InternalNotificationController {
         }
     }
 
-    /** Resolve the open remote-code approval notices of one model on one worker. */
+    /**
+     * Resolve the open remote-code notices of one model: the approvals of one worker ({@code
+     * trust_remote_code_required}) or the newer-commit notices of the model ({@code trust_remote_code_update}).
+     */
     @PostMapping("/notifications/resolve")
     public ResponseEntity<?> resolve(
             @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -69,10 +72,13 @@ public class InternalNotificationController {
         if (!authorized(authorization)) {
             return ResponseEntity.status(401).body(Map.of("error", "unauthorized"));
         }
-        if (!"trust_remote_code_required".equals(request.type())) {
+        if ("trust_remote_code_required".equals(request.type())) {
+            service.resolveRemoteCodeApprovals(request.model(), request.providerId());
+        } else if ("trust_remote_code_update".equals(request.type())) {
+            service.resolveRemoteCodeUpdates(request.model());
+        } else {
             return ResponseEntity.badRequest().body(Map.of("error", "unsupported type"));
         }
-        service.resolveRemoteCodeApprovals(request.model(), request.providerId());
         return ResponseEntity.ok(Map.of("status", "accepted"));
     }
 

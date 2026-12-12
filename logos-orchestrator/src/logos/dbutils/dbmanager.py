@@ -2494,6 +2494,33 @@ class DBManager:
             reset[provider_id] = self.reset_model_profiles(provider_id, [model_name])
         return configured, reset
 
+    def remote_code_entries(self) -> List[Dict[str, Any]]:
+        """Every stored configuration row whose own arguments carry --trust-remote-code."""
+        rows = self.session.execute(text("""
+                SELECT provider_id, model_name, capability, overrides
+                FROM node_model_config
+                WHERE jsonb_exists(COALESCE(overrides->'extra_args', '[]'::jsonb), '--trust-remote-code')
+                   OR jsonb_exists(COALESCE(capability->'extra_args', '[]'::jsonb), '--trust-remote-code')
+                ORDER BY provider_id, model_name
+            """)).fetchall()
+        return [
+            {
+                "provider_id": int(row.provider_id),
+                "model_name": str(row.model_name),
+                "capability": _json_object(row.capability) or {},
+                "overrides": _json_object(row.overrides) or {},
+            }
+            for row in rows
+        ]
+
+    def remote_code_rejections(self, model_names: List[str]) -> Dict[str, str]:
+        """The commit an admin declined per model; the application server owns the table."""
+        rows = self.session.execute(
+            text("SELECT model_name, commit_hash FROM remote_code_rejection WHERE model_name = ANY(:names)"),
+            {"names": list(model_names)},
+        ).fetchall()
+        return {str(row.model_name): str(row.commit_hash) for row in rows}
+
     def other_node_entries(self, model_names: List[str], exclude_provider_id: int) -> List[Dict[str, Any]]:
         """The stored configuration rows of the given models on every node but one."""
         rows = self.session.execute(

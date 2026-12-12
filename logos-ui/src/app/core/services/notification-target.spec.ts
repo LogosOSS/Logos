@@ -225,3 +225,15 @@ describe('Remote-code approval notifications', () => {
     expect(notificationTarget(notice(null))).toBeNull();
   });
 });
+
+
+describe('Newer-commit notifications', () => {
+  it('opens the model page of the worker that runs the pinned commit', () => {
+    const item = { type: 'trust_remote_code_update', payload: { provider_id: 7, model: 'acme/custom' } } as AppNotification;
+    expect(notificationTarget(item)).toEqual({
+      commands: ['/providers', 7, 'models'],
+      queryParams: { model: 'acme/custom' },
+      label: 'Review newer commit',
+    });
+  });
+});

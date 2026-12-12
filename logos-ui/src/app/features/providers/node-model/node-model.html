@@ -192,23 +192,23 @@
         <div>
           <b>Custom model code needs your approval</b>
           <p class="approval-text">
-            This model requires <code>--trust-remote-code</code>: vLLM would run Python code from its repository.
-            Allowing it pins the model to the commit you reviewed, so later changes of the repository need a new approval.
+            This model requires <code>--trust-remote-code</code>. Allowing it pins the model to the commit you reviewed,
+            so later changes of the repository need a new approval.
           </p>
-          @if (reviewedCommit(); as commit) {
-            <p class="approval-text">
-              Reviewed commit
-              <a [href]="reviewedCommitUrl()" target="_blank" rel="noopener noreferrer"><code>{{ commit }}</code></a>
-            </p>
-          } @else if (commitLookupFailed()) {
-            <p class="approval-text">
+          <p class="approval-text">
+            Commit:
+            @if (reviewedCommit(); as commit) {
+              <a class="commit-link" [href]="reviewedCommitUrl()" target="_blank" rel="noopener noreferrer">
+                <code>{{ commit }}</code>
+              </a>
+            } @else if (commitLookupFailed()) {
               The Hub did not answer for this repository. Open its
-              <a [href]="commitsUrl()" target="_blank" rel="noopener noreferrer">commits</a>, review the code and paste the full
-              40-character commit hash.
-            </p>
-          } @else {
-            <p class="approval-text">Looking up the newest commit …</p>
-          }
+              <a class="commit-link" [href]="commitsUrl()" target="_blank" rel="noopener noreferrer">commits</a>, review the code and paste the
+              full 40-character commit hash.
+            } @else {
+              Looking up the newest commit …
+            }
+          </p>
           @if (!remoteCodeAllowed() && commitLookupFailed()) {
             <input
               class="approval-commit"
@@ -234,6 +234,43 @@
               <span class="approval-label">Allow custom code for this model</span>
             </label>
           </div>
+        </div>
+      </div>
+    }
+
+    @if (newerCommit(); as newer) {
+      <div class="banner banner--approval" role="status">
+        <div>
+          <b>A newer commit of this model is available</b>
+          <p class="approval-text">
+            This model runs custom code pinned to commit
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + approvedCommit()" target="_blank" rel="noopener noreferrer"><code>{{ approvedCommit() }}</code></a>.
+            The repository has moved on to
+            <a class="commit-link" [href]="'https://huggingface.co/' + modelName() + '/commit/' + newer" target="_blank" rel="noopener noreferrer"><code>{{ newer }}</code></a>
+            (<a class="commit-link" [href]="newerCommitUrl()" target="_blank" rel="noopener noreferrer">changes</a>).
+            It is not loaded unless you review its code and approve it; until then the pinned commit stays in use.
+          </p>
+          <div class="approval-row">
+            <button
+              type="button"
+              class="btn-primary"
+              [disabled]="!canEditSettings() || saving() || rejecting() || newerCommitPinned()"
+              (click)="approveNewerCommit()"
+            >
+              {{ newerCommitPinned() ? 'Save the settings to apply it' : 'Approve new commit' }}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              [disabled]="saving() || rejecting() || newerCommitPinned()"
+              (click)="rejectNewerCommit()"
+            >
+              Reject new commit
+            </button>
+          </div>
+          @if (rejectError(); as problem) {
+            <p class="approval-text" role="alert">{{ problem }}</p>
+          }
         </div>
       </div>
     }

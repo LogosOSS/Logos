@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/140_remote_code_rejection.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- The newest commit an admin declined to approve for a model that runs custom code.
+         The page of the model stops offering that commit and the daily check stops announcing it; a later
+         commit is a new question. The orchestrator only reads this table. -->
+    <changeSet id="140-remote-code-rejection" author="logos">
+        <preConditions onFail="MARK_RAN">
+            <not><tableExists tableName="remote_code_rejection"/></not>
+        </preConditions>
+        <sql><![CDATA[
+            CREATE TABLE remote_code_rejection (
+                model_name TEXT PRIMARY KEY,
+                commit_hash TEXT NOT NULL CHECK (commit_hash ~ '^[0-9a-f]{40}$'),
+                rejected_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                rejected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+        ]]></sql>
+        <rollback>
+            <sql>DROP TABLE IF EXISTS remote_code_rejection;</sql>
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

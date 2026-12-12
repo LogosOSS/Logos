@@ -72,6 +72,11 @@ def _without(args: list[str], flags: tuple[str, ...]) -> list[str]:
     return kept
 
 
+def is_commit(value: str) -> bool:
+    """Whether the value is a full commit hash."""
+    return bool(_COMMIT.fullmatch(value))
+
+
 def pinned_commit(entry: dict[str, Any]) -> str | None:
     """The full commit hash the entry pins as ``--revision``; None for no pin or a branch, tag or short hash."""
     value = _value_of(_args(entry), REVISION_FLAG)
@@ -92,17 +97,22 @@ def pin_errors(entry: dict[str, Any]) -> list[str]:
     return []
 
 
-def with_remote_code(entry: dict[str, Any], allowed: bool, commit: str | None = None) -> dict[str, Any] | None:
+def with_remote_code(
+    entry: dict[str, Any], allowed: bool, commit: str | None = None, replacing: str | None = None
+) -> dict[str, Any] | None:
     """The entry with the approval of ``commit`` set or withdrawn, or None when nothing changes for it.
 
     Allowing pins the commit and sets the flag; an entry that pins another commit is left alone, its worker needs
-    its own approval. Withdrawing removes the flag only from an entry that carries ``commit`` (any, when None).
+    its own approval, unless that commit is the one ``replacing`` names: the approval moves to the new commit.
+    Withdrawing removes the flag only from an entry that carries ``commit`` (any, when None).
     """
     current = _value_of(_args(entry), REVISION_FLAG)
     capability = dict(entry.get("capability") or {})
     overrides = dict(entry.get("overrides") or {})
     if allowed:
-        if commit is None or (current is not None and current != commit and _COMMIT.fullmatch(current)):
+        if commit is None or (
+            current is not None and current not in (commit, replacing) and _COMMIT.fullmatch(current)
+        ):
             return None
         if entry_allows_remote_code(entry) and current == commit:
             return None
@@ -124,6 +134,25 @@ def with_remote_code(entry: dict[str, Any], allowed: bool, commit: str | None = 
             if "extra_args" in settings:
                 settings["extra_args"] = [a for a in settings["extra_args"] or [] if a != FLAG]
     return {**entry, "capability": capability, "overrides": overrides}
+
+
+def update_event_key(model: str, latest: str) -> str:
+    """One notice per model and newest commit, however often the check runs."""
+    return f"trust-remote-code-update:{model}:{latest}"
+
+
+def update_notification(provider_id: int, node: str, model: str, pinned: str, latest: str) -> dict[str, Any]:
+    """The arguments of ``emit_notification`` for an approved model whose repository has a newer commit."""
+    return {
+        "notification_type": "trust_remote_code_update",
+        "title": f"{model} has a newer commit"[:_MAX_TITLE_CHARS],
+        "body": (
+            f"{node} runs commit {pinned[:12]}, the newest is {latest[:12]}. "
+            "Review the changes and approve the new commit, or leave the pinned one."
+        ),
+        "payload": {"provider_id": provider_id, "node": node, "model": model, "pinned": pinned, "latest": latest},
+        "targets": _LOGOS_ADMINS,
+    }
 
 
 def event_key(provider_id: int, model: str, sync_revision: int) -> str:

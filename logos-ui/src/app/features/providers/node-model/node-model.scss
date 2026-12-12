@@ -862,10 +862,13 @@
 
 .approval-text {
   margin: 0;
-  max-width: 78ch;
   font-size: var(--font-size-sm);
   line-height: 1.5;
   color: rgb(var(--color-typography-700));
+
+  & + & {
+    margin-top: 6px;
+  }
 }
 
 .approval-commit {
@@ -878,6 +881,29 @@
   background: rgb(var(--color-background-0));
   border: 1px solid rgb(var(--color-outline-300));
   border-radius: 6px;
+}
+
+// A link to the code on the Hub: underlined and in the accent colour.
+.banner--approval .commit-link {
+  color: rgb(var(--color-primary-500));
+  font-weight: var(--font-weight-semibold);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  word-break: break-all;
+
+  code {
+    color: inherit;
+  }
+
+  &:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  &:focus-visible {
+    outline: 2px solid rgb(var(--color-primary-500));
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
 }
 
 .approval-row {
