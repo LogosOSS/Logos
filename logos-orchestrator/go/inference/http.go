@@ -462,8 +462,8 @@ func (a *API) execute(w http.ResponseWriter, r *http.Request, path string, key i
 		if outcome.full {
 			outcome.response, _ = json.Marshal(map[string]any{"binary_response": true, "content_type": binaryMedia, "size": binarySize})
 		}
-	} else if err == nil {
-		err = outcome.end()
+	} else {
+		err = outcome.end(r.Context(), err)
 	}
 	if err != nil {
 		reason = err.Error()

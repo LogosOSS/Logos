@@ -1,7 +1,9 @@
 package inference
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"logos.local/orchestrator/classification"
 	"math"
 	"net/http"
@@ -21,12 +23,12 @@ func TestUsageAcrossChunkBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := tr.end(); err != nil || tr.first == nil || tr.counts["total_tokens"] != 13 || tr.text.String() != "hello" {
+	if err := tr.end(t.Context(), nil); err != nil || tr.first == nil || tr.counts["total_tokens"] != 13 || tr.text.String() != "hello" {
 		t.Fatalf("invalid result %v, %v", tr.counts, err)
 	}
 	early := tracking{}
 	_ = early.feed([]byte("data: {\"choices\":[]}\n\n"))
-	if early.end() == nil {
+	if early.end(t.Context(), nil) == nil {
 		t.Fatal("truncated stream settled as success")
 	}
 }
@@ -172,5 +174,47 @@ func TestModelSelectionBalancesReadinessWithinPolicy(t *testing.T) {
 		if got.model != tc.want {
 			t.Errorf("%+v => %d", tc, got.model)
 		}
+	}
+}
+
+func TestSettlementWhenTheClientClosesAnEventStream(t *testing.T) {
+	client, cancel := context.WithCancel(t.Context())
+	cancel()
+	const usage = "data: {\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\n"
+	const done = "data: [DONE]\n\n"
+	const messages = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	failed := tracking{path: "v1/responses", full: true}
+	if err := failed.feed([]byte("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := failed.end(client, context.Canceled); err == nil || errors.Is(err, context.Canceled) {
+		t.Fatalf("provider error followed by a client close: %v", err)
+	}
+	providerErr := errors.New("worker transport failed")
+	for _, tc := range []struct {
+		name, path, events   string
+		ctx                  context.Context
+		transferErr, wantErr error
+	}{
+		{"chat closed after done", "v1/chat/completions", usage + done, client, context.Canceled, nil},
+		{"messages closed after stop", "v1/messages", messages, client, context.Canceled, nil},
+		{"chat closed before done", "v1/chat/completions", usage, client, context.Canceled, context.Canceled},
+		{"independent worker cancellation", "v1/chat/completions", usage + done, t.Context(), context.Canceled, context.Canceled},
+		{"worker error", "v1/chat/completions", usage + done, client, providerErr, providerErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := tracking{path: tc.path, full: true}
+			if err := tr.feed([]byte(tc.events)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tr.end(tc.ctx, tc.transferErr); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("stream completion: got %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil && (tr.counts["prompt_tokens"] != 3 || tr.counts["completion_tokens"] != 2 || len(tr.response) == 0) {
+				t.Fatalf("missing final response or provider counts: %+v", tr.observation)
+			}
+		})
 	}
 }

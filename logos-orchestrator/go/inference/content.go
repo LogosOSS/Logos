@@ -2,6 +2,7 @@ package inference
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -260,7 +261,13 @@ func (t *tracking) feed(raw []byte) error {
 		}
 	}
 }
-func (t *tracking) end() error {
+func (t *tracking) end(ctx context.Context, transferErr error) error {
+	// A client may close after receiving the protocol terminator but before
+	// the worker sends its separate stream_end acknowledgement.
+	clientClosedAfterTerminal := t.terminal && ctx.Err() == context.Canceled && errors.Is(transferErr, context.Canceled)
+	if transferErr != nil && !clientClosedAfterTerminal {
+		return transferErr
+	}
 	if len(t.pending) > 0 {
 		if err := t.feed([]byte{'\n'}); err != nil {
 			return err

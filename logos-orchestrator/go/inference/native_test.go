@@ -41,7 +41,7 @@ func TestLocalNativeStreamsMatchPythonAccumulator(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				err := tr.end()
+				err := tr.end(t.Context(), nil)
 				if (err == nil) != (v.Terminal && !v.Failed) || tr.terminal != v.Terminal || tr.failed != v.Failed || tr.text.String() != v.Text {
 					t.Fatalf("size %d: terminal %t failed %t text %q err %v", size, tr.terminal, tr.failed, tr.text.String(), err)
 				}
@@ -65,7 +65,7 @@ func TestNativeMultilineAndErrorWithNoData(t *testing.T) {
 	if err := tr.feed([]byte(": heartbeat\n\nevent: response.output_text.delta\ndata: {\ndata: \"delta\":\"piece\"}\n\nevent: error\n\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := tr.end(); err == nil || tr.first == nil || len(tr.response) != 0 {
+	if err := tr.end(t.Context(), nil); err == nil || tr.first == nil || len(tr.response) != 0 {
 		t.Fatal(err, tr.first, string(tr.response))
 	}
 }
