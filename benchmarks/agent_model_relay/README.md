@@ -124,4 +124,13 @@ Yielding after each write of up to 64 KiB passed all four scenarios on amd64 in 
 
 Fresh allowed CONNECTs rose from 1,252 to 4,300/s and from 1,219 to 3,725/s in the two arm64 runs. The compressed samples contain 26,496 per-request timings per architecture and comparison. [First amd64](results/egress-per-write-amd64.json) · [First arm64](results/egress-per-write-arm64.json) · [Repeat amd64](results/egress-per-write-repeat-amd64.json) · [Repeat arm64](results/egress-per-write-repeat-arm64.json) · [First workflow run](https://github.com/LogosOSS/Logos/actions/runs/49043172809/attempts/1) · [Independent repeat](https://github.com/LogosOSS/Logos/actions/runs/49043172809/attempts/2)
 
-The next candidate still flushes each read immediately and allows up to 256 KiB of sustained forwarding between scheduler yields. In eight local macOS/arm64 replays per interval, the median four-tunnel p99 was 1.433 ms with a yield after every write and 1.388 ms at 256 KiB. Their worst round p99s were 2.133 and 3.265 ms respectively. The local Go-only experiment uses no Python baseline. The paired Linux workflow supplies the release decision.
+The 256 KiB candidate flushes each read immediately and allows up to 256 KiB of sustained forwarding between scheduler yields. In eight local macOS/arm64 replays per interval, the median four-tunnel p99 was 1.433 ms with a yield after every write and 1.388 ms at 256 KiB. Their worst round p99s were 2.133 and 3.265 ms respectively. The local Go-only experiment uses no Python baseline. The paired Linux workflow supplies the release decision.
+
+On native Linux, the 256 KiB interval passed all four scenarios twice on amd64. On arm64, both runs passed the admission, denial and single-tunnel checks. Four independent tunnels met the p99 limit once and exceeded it in the second comparison, despite higher throughput in both.
+
+| Four independent tunnels on arm64 | Python p95 | Go p95 | Python p99 | Go p99 | p99 limit | Throughput, Python → Go |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First comparison | 4.126 ms | 4.866 ms | 5.504 ms | 6.432 ms | 6.504 ms | 800.23 → 816.19 MiB/s |
+| Independent repeat | 3.873 ms | 4.792 ms | 5.071 ms | 6.943 ms | 6.071 ms | 816.00 → 831.59 MiB/s |
+
+Both runs used `b415b3020` and the same released Python source. Fresh allowed CONNECTs rose from 1,170 to 3,610/s and from 1,208 to 3,901/s on arm64. Three pairs on each architecture checked every object. [First amd64](results/egress-256k-amd64.json) · [First arm64](results/egress-256k-arm64.json) · [Repeat amd64](results/egress-256k-repeat-amd64.json) · [Repeat arm64](results/egress-256k-repeat-arm64.json) · [First workflow run](https://github.com/LogosOSS/Logos/actions/runs/49045082887/attempts/1) · [Independent repeat](https://github.com/LogosOSS/Logos/actions/runs/49045082887/attempts/2)
