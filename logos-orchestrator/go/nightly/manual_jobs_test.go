@@ -150,6 +150,42 @@ func TestNativeFrozenReplayAccountsEachInputInOriginalOrder(t *testing.T) {
 	}
 }
 
+func TestFrozenReplayCompletesAtTheTerminalEvent(t *testing.T) {
+	for _, tc := range []struct {
+		operation string
+		events    []string
+	}{
+		{"chat/completions", []string{
+			`{"choices":[{"finish_reason":"stop","delta":{"content":"ok"}}],"usage":{"completion_tokens":2}}`,
+			"[DONE]",
+		}},
+		{"messages", []string{
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+			`{"type":"message_stop"}`,
+		}},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, event := range tc.events {
+					fmt.Fprintf(w, "data: %s\n\n", event)
+				}
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}))
+			defer peer.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			sample, err := replayOne(ctx, peer.URL, "model", make(http.Header), data{
+				"source_log_id": int64(1), "operation": tc.operation, "body": data{},
+			})
+			if err != nil || sample.Tokens != 2 || sample.Reason != "stop" {
+				t.Fatalf("completed stream: tokens=%d reason=%q err=%v", sample.Tokens, sample.Reason, err)
+			}
+		})
+	}
+}
+
 func TestExternalGuideLLMPrivateScenarioCleanupAndCancellation(t *testing.T) {
 	bin := t.TempDir()
 	state := t.TempDir()

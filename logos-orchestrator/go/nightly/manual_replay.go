@@ -201,7 +201,8 @@ func replayOne(ctx context.Context, base, model string, h http.Header, row data)
 	reader := &io.LimitedReader{R: res.Body, N: 64 << 20}
 	scan := bufio.NewScanner(reader)
 	scan.Buffer(make([]byte, 8192), 8<<20)
-	for scan.Scan() {
+	// Providers may leave the HTTP response open after the terminal SSE event.
+	for !p.terminal && scan.Scan() {
 		if line, ok := strings.CutPrefix(scan.Text(), "data:"); ok {
 			if e = p.observe(strings.TrimSpace(line), time.Since(start).Seconds()); e != nil {
 				return sample, e
