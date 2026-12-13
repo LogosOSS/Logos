@@ -9,10 +9,11 @@ import (
 	"time"
 )
 
-// Forward each read immediately, then give ready peers a chance to deliver
-// their data or HTTP/2 control frames before a bulk tunnel reads again.
+// Flush short reads immediately. During sustained transfers, yield after
+// forwarding 256 KiB so other tunnels can deliver data and control frames.
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
 	var buffer [64 << 10]byte
+	var forwarded int
 	lastActivity := time.Now()
 	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
 		return
@@ -24,7 +25,11 @@ func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duratio
 				return
 			}
 			lastActivity = time.Now()
-			runtime.Gosched()
+			forwarded += n
+			if forwarded >= 256<<10 {
+				runtime.Gosched()
+				forwarded = 0
+			}
 		}
 		if readErr != nil {
 			deadline := lastActivity.Add(idleTimeout)
