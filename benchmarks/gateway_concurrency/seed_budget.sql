@@ -3,7 +3,7 @@
 --   psql "$LOGOS_DB_URL" -v bench_budget_rows=200000 -f seed_budget.sql
 --
 -- seed.sql leaves every budget NULL on purpose, so the concurrency ramp
--- measures the executor pool and nothing else. That also means the budget
+-- measures relay concurrency independently of budget checks. That also means the budget
 -- check never runs in those legs, and log_entry stays empty. A budget
 -- refresh that re-prices a key's whole month is free on an empty table and
 -- expensive on a production-sized one, so neither of those legs can see it.

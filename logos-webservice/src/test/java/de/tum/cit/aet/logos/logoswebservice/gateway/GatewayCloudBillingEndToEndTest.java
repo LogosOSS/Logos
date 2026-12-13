@@ -2,6 +2,9 @@ package de.tum.cit.aet.logos.logoswebservice.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -24,12 +27,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,11 +57,15 @@ import de.tum.cit.aet.logos.logoswebservice.identity.entity.ApiKeyType;
  * request leaves in the database — the cost the budget actually reads.
  */
 @SpringBootTest
+@AutoConfigureMockMvc
 @Testcontainers
 class GatewayCloudBillingEndToEndTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    MockMvc mvc;
 
     @Autowired
     GatewayCloudAccounting accounting;
@@ -65,6 +75,9 @@ class GatewayCloudBillingEndToEndTest {
 
     @MockitoBean
     JwtDecoder jwtDecoder;
+
+    @Autowired
+    ProviderSpendCapService providerSpend;
 
     @Autowired
     @org.springframework.beans.factory.annotation.Qualifier("gatewayResponseExecutor")
@@ -89,6 +102,7 @@ class GatewayCloudBillingEndToEndTest {
         registry.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
         registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
+        registry.add("logos.orchestrator.internal-secret", () -> "local-spend-test-secret");
     }
 
     private static final AtomicInteger SEQ = new AtomicInteger(1);
@@ -143,6 +157,103 @@ class GatewayCloudBillingEndToEndTest {
         if (upstream != null) {
             upstream.stop(0);
         }
+    }
+
+    @Test
+    void softCapUsesExistingFinalizedCostsAndLetsAnAdmittedRequestFinish() throws Exception {
+        Fixture f = seedPricedDeployment();
+        String modelName = "fixture-model-for-provider-cap";
+        jdbc.update("UPDATE models SET name = ? WHERE id = ?", modelName, f.modelId());
+        jdbc.update("INSERT INTO model_provider (model_id, provider_id) VALUES (?, ?)", f.modelId(), f.providerId());
+        jdbc.update("UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = ?",
+            f.key().teamId());
+        jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (?, ?)",
+            f.key().teamId(), f.modelId());
+        jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (?, ?)",
+            f.key().teamId(), f.providerId());
+        jdbc.update("""
+            INSERT INTO provider_spend_policies (provider_id, effective_month, limit_micro_cents)
+            VALUES (?, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 740)
+            """, f.providerId());
+        providerSpend.refresh();
+
+        mvc.perform(get("/internal/provider-spend/status")).andExpect(MockMvcResultMatchers.status().isUnauthorized());
+        var allowed = mvc.perform(get("/internal/provider-spend/status").header("Authorization", "Bearer local-spend-test-secret"))
+            .andExpect(MockMvcResultMatchers.status().isOk()).andReturn();
+        var initial = MAPPER.readTree(allowed.getResponse().getContentAsString());
+        assertThat(initial.path("blocked_provider_ids")).noneMatch(id -> id.asInt() == f.providerId());
+        assertThat(initial.path("valid_for_ms").asLong()).isBetween(1L, 5000L);
+
+        responseBody = "{";
+        responseTail = """
+            "usage":{"prompt_tokens":37,"completion_tokens":0,"total_tokens":37}}
+            """;
+        responseTailRelease = new java.util.concurrent.CountDownLatch(1);
+        String key = jdbc.queryForObject("SELECT key_value FROM api_keys WHERE id = ?", String.class, f.key().id());
+        String payload = """
+            {"model":"%s","messages":[{"role":"user","content":"hello"}]}
+            """.formatted(modelName);
+        var first = mvc.perform(post("/openai/chat/completions").header("Authorization", "Bearer " + key)
+            .contentType("application/json").content(payload)).andReturn();
+        jdbc.update("UPDATE provider_spend_policies SET limit_micro_cents = 0 WHERE provider_id = ?", f.providerId());
+        providerSpend.refresh();
+        responseTailRelease.countDown();
+        mvc.perform(asyncDispatch(first)).andExpect(MockMvcResultMatchers.status().isOk());
+        assertThat(seenRequestBody.get()).isNotEmpty();
+
+        int logId = jdbc.queryForObject("SELECT id FROM log_entry WHERE api_key_id = ?", Integer.class, f.key().id());
+        assertThat(status(logId)).isEqualTo("success");
+        assertThat(usageTokens(logId)).containsEntry("prompt_tokens", 37);
+        jdbc.update("UPDATE provider_spend_policies SET limit_micro_cents = 740 WHERE provider_id = ?", f.providerId());
+        providerSpend.refresh();
+        seenRequestBody.set(null);
+        mvc.perform(post("/openai/chat/completions").header("Authorization", "Bearer " + key)
+            .contentType("application/json").content(payload)).andExpect(MockMvcResultMatchers.status().isPaymentRequired());
+        assertThat(seenRequestBody.get()).isNull();
+        var blocked = mvc.perform(get("/internal/provider-spend/status").header("Authorization", "Bearer local-spend-test-secret"))
+            .andExpect(MockMvcResultMatchers.status().isOk()).andReturn();
+        var blockedIds = MAPPER.readTree(blocked.getResponse().getContentAsString()).path("blocked_provider_ids");
+        assertThat(blockedIds).anyMatch(id -> id.asInt() == f.providerId());
+    }
+
+    @Test
+    void enablingAgainReadsPreviouslyFinalizedCostsInTheUtcMonthExactlyOnce() {
+        Fixture f = seedPricedDeployment();
+        var now = jdbc.queryForObject("SELECT statement_timestamp()", java.time.OffsetDateTime.class)
+            .withOffsetSameInstant(java.time.ZoneOffset.UTC);
+        var month = now.toLocalDate().withDayOfMonth(1);
+        var start = month.atStartOfDay().atOffset(java.time.ZoneOffset.UTC);
+        var end = month.plusMonths(1).atStartOfDay().atOffset(java.time.ZoneOffset.UTC);
+        jdbc.update("""
+            INSERT INTO log_entry (provider_id, timestamp_request, result_status, cost_finalized, settled_cost_micro_cents)
+            VALUES (?, ?, 'success', true, 100),
+                   (?, ?, 'timeout', true, 50),
+                   (?, ?, 'error', true, 999),
+                   (?, ?, 'success', true, 999),
+                   (?, ?, 'success', false, 999),
+                   (?, ?, NULL, true, 999),
+                   (?, ?, 'success', true, NULL)
+            """, f.providerId(), start, f.providerId(), start, f.providerId(), start.minusNanos(1000),
+            f.providerId(), end, f.providerId(), start, f.providerId(), start, f.providerId(), start);
+        assertThat(providerSpend.recordedCosts(f.providerId(), month)).isEqualByComparingTo("150");
+
+        providerSpend.refresh();
+        providerSpend.check(f.providerId());
+        jdbc.update("INSERT INTO provider_spend_policies VALUES (?, ?, 150)", f.providerId(), month);
+        providerSpend.refresh();
+        assertThatThrownBy(() -> providerSpend.check(f.providerId())).hasMessageContaining("402");
+
+        jdbc.update("UPDATE provider_spend_policies SET limit_micro_cents = NULL WHERE provider_id = ?", f.providerId());
+        providerSpend.refresh();
+        providerSpend.check(f.providerId());
+        jdbc.update("""
+            INSERT INTO log_entry (provider_id, timestamp_request, result_status, cost_finalized, settled_cost_micro_cents)
+            VALUES (?, ?, 'success', true, 100)
+            """, f.providerId(), start);
+        jdbc.update("UPDATE provider_spend_policies SET limit_micro_cents = 250 WHERE provider_id = ?", f.providerId());
+        providerSpend.refresh();
+        assertThat(providerSpend.recordedCosts(f.providerId(), month)).isEqualByComparingTo("250");
+        assertThatThrownBy(() -> providerSpend.check(f.providerId())).hasMessageContaining("402");
     }
 
     @ParameterizedTest
@@ -641,10 +752,24 @@ class GatewayCloudBillingEndToEndTest {
         runForward(f, requestBody(false));
 
         assertThat(cost(logId)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(logId)).isEqualTo("fallback_missing_price");
         assertThat(usageTokens(logId)).containsEntry("prompt_tokens", 1000);
     }
 
     // ------------------------------------------------------- fallback paths
+
+    @Test
+    void measuredAmountsAtZeroAndAtTheReservationHaveNoBillingIssue() throws Exception {
+        responseBody = "{\"usage\":{\"prompt_tokens\":1000}}";
+        for (long tariff : List.of(0L, RESERVATION)) {
+            Fixture f = seedUnpricedDeployment();
+            seedPrice(f.modelId(), f.providerId(), "billed_input_uncached", tariff);
+            int logId = admit(f);
+            runForward(f, requestBody(false));
+            assertThat(cost(logId)).isEqualTo(tariff);
+            assertThat(billingIssue(logId)).isNull();
+        }
+    }
 
     @Test
     void streamWithoutUsage_keepsTheReservationRatherThanBillingNothing() throws Exception {
@@ -661,6 +786,7 @@ class GatewayCloudBillingEndToEndTest {
         runForward(f, requestBody(true));
 
         assertThat(cost(logId)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(logId)).isEqualTo("fallback_missing_usage");
         assertThat(usageTokens(logId)).isEmpty();
         assertThat(status(logId)).isEqualTo("success");
     }
@@ -866,6 +992,158 @@ class GatewayCloudBillingEndToEndTest {
             Integer.class, f.key().id());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void existingKeyCanCallConfirmedEuAliasUntilTeamTightensPrivacy(boolean custom) throws Exception {
+        Fixture f = seedPricedDeployment();
+        String alias = "regional-" + f.modelId();
+        jdbc.update("INSERT INTO model_aliases (model_id, alias) VALUES (?, ?)", f.modelId(), alias);
+        jdbc.update("INSERT INTO model_provider (model_id, provider_id) VALUES (?, ?)", f.modelId(), f.providerId());
+        jdbc.update("UPDATE providers SET privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER' WHERE id = ?", f.providerId());
+        jdbc.update("UPDATE teams SET privacy_scope = 'EU', default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = ?", f.key().teamId());
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = ? WHERE id = ?", custom, f.key().id());
+        if (custom) {
+            jdbc.update("INSERT INTO api_key_model_permissions (api_key_id, model_id) VALUES (?, ?)", f.key().id(), f.modelId());
+            jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (?, ?)", f.key().id(), f.providerId());
+        } else {
+            jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (?, ?)", f.key().teamId(), f.modelId());
+            jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (?, ?)", f.key().teamId(), f.providerId());
+        }
+        String key = jdbc.queryForObject("SELECT key_value FROM api_keys WHERE id = ?", String.class, f.key().id());
+        var request = post("/openai/chat/completions")
+            .header("Authorization", "Bearer " + key).contentType("application/json")
+            .content("{\"model\":\"" + alias + "\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}");
+        mvc.perform(request).andExpect(MockMvcResultMatchers.status().isNotFound());
+        assertThat(seenRequestBody.get()).isNull();
+        jdbc.update("UPDATE providers SET eu_processing_verified = true WHERE id = ?", f.providerId());
+        var result = mvc.perform(request).andReturn();
+        mvc.perform(asyncDispatch(result))
+            .andExpect(MockMvcResultMatchers.status().isOk());
+        assertThat(seenRequestBody.getAndSet(null)).isNotEmpty();
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = ?", f.key().teamId());
+        mvc.perform(request).andExpect(MockMvcResultMatchers.status().isNotFound());
+        assertThat(seenRequestBody.get()).isNull();
+    }
+
+    private void grantModels(Fixture f, int... modelIds) {
+        jdbc.update("UPDATE teams SET default_cloud_rpm_limit=0, default_cloud_tpm_limit=0 WHERE id=?", f.key().teamId());
+        jdbc.update("INSERT INTO team_provider_permissions(team_id, provider_id) VALUES (?,?)",
+            f.key().teamId(), f.providerId());
+        for (int id : modelIds) {
+            jdbc.update("INSERT INTO model_provider(model_id,provider_id) VALUES (?,?)", id, f.providerId());
+            jdbc.update("INSERT INTO team_model_permissions(team_id,model_id) VALUES (?,?)", f.key().teamId(), id);
+        }
+    }
+
+    private JsonNode imageCall(Fixture f, String path, String body) throws Exception {
+        String key = jdbc.queryForObject("SELECT key_value FROM api_keys WHERE id=?", String.class, f.key().id());
+        var result = mvc.perform(post(path).header("Authorization", "Bearer " + key)
+            .contentType("application/json").content(body)).andReturn();
+        return MAPPER.readTree(mvc.perform(asyncDispatch(result)).andExpect(MockMvcResultMatchers.status().isOk())
+            .andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test
+    void directImageLedgerAndClientPriceIncludeImageOutputTokens() throws Exception {
+        Fixture f = seedPricedDeployment();
+        grantModels(f, f.modelId());
+        seedPrice(f.modelId(), f.providerId(), "billed_output_image_tokens", 300000);
+        responseBody = """
+            {"data":[{"b64_json":"test"}],"usage":{"input_tokens":7,"output_tokens":7,
+            "output_tokens_details":{"image_tokens":5,"text_tokens":2}}}
+            """;
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/images/generations", "{\"model\":\"" + model + "\",\"prompt\":\"circle\"}");
+        int log = latestLogId(f);
+        assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(1880 / 100_000_000.0);
+        assertThat(settledCost(log)).isEqualTo(1880L);
+        assertThat(cost(log)).isEqualTo(1880L);
+        assertThat(usageTokens(log)).containsEntry("completion_image_tokens", 5);
+    }
+
+    @Test
+    void imageToolSharesOneLogWithChatAndUsesItsOwnPrices() throws Exception {
+        Fixture f = seedPricedDeployment();
+        String image = "image-tool-" + f.modelId();
+        int toolId = jdbc.queryForObject("INSERT INTO models(name) VALUES(?) RETURNING id", Integer.class, image);
+        grantModels(f, f.modelId(), toolId);
+        seedPrice(toolId, f.providerId(), "billed_input_uncached", 11000);
+        seedPrice(toolId, f.providerId(), "billed_output_text", 13000);
+        seedPrice(toolId, f.providerId(), "billed_output_image_tokens", 23000);
+        responseBody = """
+            {"output":[{"type":"image_generation_call","result":"test"}],"usage":{"input_tokens":2,"output_tokens":3},
+            "tool_usage":{"image_gen":{"input_tokens":7,"output_tokens":7,"output_tokens_details":{"text_tokens":2,"image_tokens":5}}}}
+            """;
+        String chat = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/responses", """
+            {"model":"%s","input":"circle","tools":[{"type":"image_generation","model":"%s"}]}
+            """.formatted(chat, image));
+        int log = latestLogId(f);
+        assertThat(response.path("usage").path("cost").asDouble()).isEqualTo(618 / 100_000_000.0);
+        assertThat(cost(log)).isEqualTo(618L);
+        assertThat(usageTokens(log)).containsEntry("prompt_tokens", 2).containsEntry("completion_tokens", 3);
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,model_id}' FROM log_entry WHERE id=?",
+            Integer.class, log)).isEqualTo(toolId);
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,quantities,completion_image_tokens}' FROM log_entry WHERE id=?",
+            String.class, log)).isEqualTo("5");
+    }
+
+    @Test
+    void unpricedImageToolBooksOneEstimateForTheEntireResponse() throws Exception {
+        Fixture f = seedPricedDeployment();
+        String image = "image-tool-" + f.modelId();
+        int toolId = jdbc.queryForObject("INSERT INTO models(name) VALUES(?) RETURNING id", Integer.class, image);
+        grantModels(f, f.modelId(), toolId);
+        responseBody = """
+            {"output":[{"type":"image_generation_call","result":"test"}],"usage":{"input_tokens":2,"output_tokens":3}}
+            """;
+        String chat = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/responses", """
+            {"model":"%s","input":"circle","tools":[{"type":"image_generation","model":"%s"}]}
+            """.formatted(chat, image));
+        int log = latestLogId(f);
+        assertThat(response.path("usage").has("cost")).isFalse();
+        assertThat(cost(log)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(log)).isEqualTo("fallback_missing_price");
+        assertThat(jdbc.queryForObject("SELECT classification_statistics #>> '{billing,image_tool,quantities,billed_output_images}'"
+            + " FROM log_entry WHERE id=?", String.class, log)).isEqualTo("1");
+    }
+
+    @Test
+    void reportedZeroUsageKeepsZeroClientAndLedgerCostEvenWithoutPrices() throws Exception {
+        Fixture f = seedDeployment("FULL", false);
+        grantModels(f, f.modelId());
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        responseBody = """
+            {"choices":[],"service_tier":"flex","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+            """;
+        JsonNode response = imageCall(f, "/v1/chat/completions", """
+            {"model":"%s","messages":[{"role":"user","content":"hello"}]}
+            """.formatted(model));
+        assertThat(response.path("usage").path("cost").isNumber()).isTrue();
+        assertThat(response.path("usage").path("cost").doubleValue()).isZero();
+        int log = latestLogId(f);
+        assertThat(serviceTier(log)).isEqualTo("flex");
+        assertThat(MAPPER.readTree(responsePayload(log)).path("usage").path("total_tokens").intValue()).isZero();
+        assertThat(cost(log)).isZero();
+        assertThat(billingIssue(log)).isNull();
+    }
+
+    @Test
+    void imageWithoutRatesBooksTheEstimateAndOmitsTheUnmeasuredClientPrice() throws Exception {
+        Fixture f = seedUnpricedDeployment();
+        grantModels(f, f.modelId());
+        responseBody = "{\"data\":[{\"b64_json\":\"test\"}]}";
+        String model = jdbc.queryForObject("SELECT name FROM models WHERE id=?", String.class, f.modelId());
+        JsonNode response = imageCall(f, "/v1/images/generations", "{\"model\":\"" + model + "\",\"prompt\":\"circle\"}");
+        int log = latestLogId(f);
+        assertThat(response.path("usage").has("cost")).isFalse();
+        assertThat(settledCost(log)).isEqualTo(RESERVATION);
+        assertThat(cost(log)).isEqualTo(RESERVATION);
+        assertThat(billingIssue(log)).isEqualTo("fallback_missing_price");
+        assertThat(jdbc.queryForObject("SELECT cost_finalized FROM log_entry WHERE id=?", Boolean.class, log)).isTrue();
+    }
+
     private Fixture seedPricedDeployment() {
         return seedPricedDeployment("BILLING");
     }
@@ -946,6 +1224,10 @@ class GatewayCloudBillingEndToEndTest {
     private Long settledCost(int logEntryId) {
         return jdbc.queryForObject(
             "SELECT settled_cost_micro_cents FROM log_entry WHERE id = ?", Long.class, logEntryId);
+    }
+
+    private String billingIssue(int logEntryId) {
+        return jdbc.queryForObject("SELECT classification_statistics #>> '{billing,issue}' FROM log_entry WHERE id=?", String.class, logEntryId);
     }
 
     private String status(int logEntryId) {

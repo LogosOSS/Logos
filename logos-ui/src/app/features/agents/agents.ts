@@ -18,20 +18,47 @@ import {
   AgentRunnerMode,
   AgentEvent,
   AgentInstructions,
+  AgentInferenceMode,
+  AgentInferenceSettings,
+  AgentInferenceSelection,
   AgentModels,
+  AgentRepository,
   AgentSession,
   AgentSessionStatus,
+  SessionMessages,
   AgentTriggers,
   AgentWorkspace,
+  AgentWorkspaceStorage,
   isActive,
 } from '../../shared/models/agent.model';
 import { SelectComponent, AppSelectOption } from '../../shared/components/select/select';
+import { ErrorMessageComponent } from '../../shared/components/error-message/error-message';
+import { SessionMessagesComponent } from './session-messages';
+import { AgentWorkspaces } from './agent-workspaces';
+import { taskPreview } from './agent-task';
 
 /** How often the list and the open session are refreshed while work is live. */
 const POLL_MS = 4000;
+const STORAGE_POLL_MS = 60_000;
 
 /** Cap on rendered slot cells so a misreported ceiling cannot flood the page. */
 const SLOT_CELL_LIMIT = 64;
+
+/** The issue or pull request a trigger reference names, e.g. `issue-389`. */
+const TRIGGER_NUMBER = /^(?:issue|pr|thread)-(\d+)/;
+
+/** How each kind of trigger is named on the page. */
+const TRIGGER_KINDS: Record<string, string> = {
+  issue: 'Issue',
+  review: 'Review',
+  'review-request': 'Review request',
+  takeover: 'Pull request',
+  comment: 'Comment',
+};
+
+function triggerKindLabel(kind: string): string {
+  return TRIGGER_KINDS[kind] ?? kind;
+}
 
 /**
  * Scale category counts into `limit` cells, preserving composition.
@@ -72,7 +99,10 @@ export function scaleSlotCounts(parts: number[], limit: number): number[] {
 @Component({
   selector: 'app-agents',
   standalone: true,
-  imports: [CommonModule, FormsModule, SelectComponent, RouterLink],
+  imports: [
+    CommonModule, FormsModule, SelectComponent, ErrorMessageComponent, RouterLink,
+    SessionMessagesComponent, AgentWorkspaces,
+  ],
   templateUrl: './agents.html',
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: './agents.scss',
@@ -87,15 +117,47 @@ export class Agents implements OnInit {
 
   /** The template binds a numeric workspace id to the select's string value. */
   readonly String = String;
+  readonly isActive = isActive;
+  readonly taskPreview = taskPreview;
+  private lastSessionRequest = signal(0);
+  private refreshSequence = 0;
+  private appliedSequence = 0;
+  private storagePending = false;
+  private readonly mib = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+  formatRam(bytes: number | null | undefined): string {
+    if (bytes == null) return 'Unavailable';
+    const value = bytes / 1024 ** 2;
+    return value > 0 && value < 0.1 ? '<0.1 MiB' : this.mib.format(value) + ' MiB';
+  }
+
+  liveRam(session: AgentSession): number | null {
+    // Expire the last response if polling stalls while the page stays open.
+    return this.now() - this.lastSessionRequest() < 3 * POLL_MS ? session.memory_current_bytes ?? null : null;
+  }
 
   // ── data ─────────────────────────────────────────────────────────────────
   sessions = signal<AgentSession[]>([]);
   workspaces = signal<AgentWorkspace[]>([]);
+  workspaceStorage = signal<AgentWorkspaceStorage | null>(null);
+  repositories = signal<AgentRepository[]>([]);
   capacity = signal<AgentCapacity | null>(null);
   models = signal<AgentModels | null>(null);
   triggers = signal<AgentTriggers | null>(null);
   controls = signal<AgentControls | null>(null);
   controlBusy = signal(false);
+  readonly inference = signal<AgentInferenceSettings | null>(null);
+  readonly inferenceLoading = signal(false);
+  readonly inferenceBusy = signal(false);
+  readonly inferenceLoadError = signal(false);
+  readonly inferenceSaveError = signal(false);
+  readonly inferenceSaved = signal(false);
+  readonly inferenceMode = signal<AgentInferenceMode>('local');
+  readonly inferenceModel = signal('');
+  readonly inferenceModeOptions: AppSelectOption[] = [
+    { value: 'local', label: 'Local' },
+    { value: 'cloud', label: 'Cloud' },
+  ];
   loading = signal(true);
   error = signal<string | null>(null);
   analyzingAll = signal(false);
@@ -104,6 +166,11 @@ export class Agents implements OnInit {
   // ── selected session ─────────────────────────────────────────────────────
   selectedId = signal<number | null>(null);
   events = signal<AgentEvent[]>([]);
+  messageSnapshot = signal<SessionMessages | null>(null);
+  messageError = signal(false);
+  private messageRequest: object | null = null;
+  private messageReadAt = 0;
+  private messagesFinal = false;
   private lastEventId = 0;
 
   selected = computed(() => {
@@ -114,10 +181,13 @@ export class Agents implements OnInit {
   // ── new-session form ─────────────────────────────────────────────────────
   showForm = signal(false);
   formWorkspaceId = signal<number | null>(null);
+  /** Null works on the platform repository. */
+  formRepositoryId = signal<number | null>(null);
   formTask = signal('');
+  readonly formRam = signal('');
   formModel = signal<string | null>(null);
   formOpenPr = signal(true);
-  formDeploy = signal(false);
+  formNoPush = signal(false);
   formScreenshots = signal('');
   submitting = signal(false);
   formError = signal<string | null>(null);
@@ -126,32 +196,38 @@ export class Agents implements OnInit {
   pauseReason = signal('');
   /** What is typed in the limit field, until it is applied. */
   limitDraft = signal('');
+  /** What is typed in the memory field, until it is applied. */
+  memoryDraft = signal('');
 
   /**
    * What the slider stands at: the value being dragged if there is one,
-   * otherwise the limit in force — the override, or the configured value
-   * when nothing overrides it.
+   * otherwise the ceiling in force.
    */
   readonly limitShown = computed(() => {
     const draft = this.limitDraft().trim();
     if (draft !== '' && Number.isFinite(Number(draft))) return Number(draft);
-    const state = this.controls();
-    return state?.max_parallel_override ?? state?.max_parallel_configured ?? 0;
+    return this.controls()?.max_parallel ?? 0;
   });
 
   /**
-   * How far the slider goes. The configured value is the normal working
-   * point, so the scale reaches past it without running to the schema's
-   * hundred, which no deployment has the capacity for.
+   * How far the slider goes: the most sessions the host's memory budget
+   * holds with the current memory per session. The slider lowers the
+   * ceiling from there; it cannot raise it.
    */
-  readonly limitCeiling = computed(() => {
-    const state = this.controls();
-    const configured = state?.max_parallel_configured ?? 10;
-    // Never below what is actually set: a stored override of 80 against a
-    // scale that stops at 20 would show 80 in the label, clamp the control
-    // to 20, and lower the limit on the first touch of it.
-    const inForce = Math.max(state?.max_parallel_override ?? 0, this.limitShown());
-    return Math.min(100, Math.max(20, configured * 2, inForce));
+  readonly limitCeiling = computed(() => this.controls()?.max_parallel_available ?? 0);
+
+  /** The memory field: what is being typed, otherwise the memory in force. */
+  readonly memoryShown = computed(() => {
+    const draft = this.memoryDraft().trim();
+    if (draft !== '') return draft;
+    return String(this.controls()?.session_memory_mb ?? '');
+  });
+
+  /** How much of the memory budget the sessions have reserved, 0 to 100. */
+  readonly memoryPercent = computed(() => {
+    const ctl = this.controls();
+    if (!ctl?.memory_budget_mb) return 0;
+    return Math.min(100, Math.max(0, (ctl.memory_reserved_mb / ctl.memory_budget_mb) * 100));
   });
   creatingWorkspace = signal(false);
 
@@ -164,14 +240,72 @@ export class Agents implements OnInit {
     })),
   );
 
+  /** The platform repository first, then every linked repository with the agent enabled. */
+  readonly repositoryOptions = computed<AppSelectOption[]>(() => [
+    { value: '', label: 'LogosOSS/Logos (platform repository)' },
+    ...this.repositories().map((r) => ({
+      value: String(r.id),
+      label: `${r.repo_slug} (${r.branch})`,
+    })),
+  ]);
+
   /**
-   * Only locally served models are offered: agent work runs on capacity the
-   * platform already pays for, never on cloud tokens. The runner refuses
-   * anything else anyway, so offering more would only invite a rejection.
+   * The runner deploys and screenshots only the platform repository, so
+   * both options are off for a linked repository.
    */
+  readonly linkedRepositorySelected = computed(() => this.formRepositoryId() !== null);
+
+  /** A local deployment with no global override keeps the legacy per-session picker. */
+  readonly mayPickSessionModel = computed(() => {
+    const state = this.inference();
+    return !this.inferenceLoading() && !!state && state.mode === 'local' && state.model === null;
+  });
+
   readonly modelOptions = computed<AppSelectOption[]>(() =>
     (this.models()?.models ?? []).map((name) => ({ value: name, label: name })),
   );
+
+  readonly cloudSelectionInvalid = computed(() => {
+    const state = this.inference();
+    return state?.mode === 'cloud' && state.cloud_selection_valid === false;
+  });
+
+  readonly inferencePinLabel = computed(() => {
+    const state = this.inference();
+    if (this.inferenceLoading() || !state?.model) return null;
+    const target = state.cloud_options.find(option =>
+      option.provider_id === state.provider_id && option.model_id === state.model_id,
+    );
+    return state.mode === 'local' ? `${state.model} (Local)` :
+      `${state.model} (${target?.provider_name ?? 'Cloud'})`;
+  });
+
+  readonly inferenceModelOptions = computed<AppSelectOption[]>(() => {
+    const state = this.inference();
+    if (!state) return [];
+    return this.inferenceMode() === 'cloud'
+      ? [{ value: '', label: 'Select a provider and model', disabled: true },
+        ...state.cloud_options.map(target => ({ value: this.targetKey(target), label: `${target.provider_name} · ${target.model}` }))]
+      : [{ value: '', label: 'Runner default (per-session model)' },
+        ...state.local_models.map(name => ({ value: name, label: name }))];
+  });
+
+  readonly chosenCloudTarget = computed(() => this.inference()?.cloud_options.find(
+    target => this.targetKey(target) === this.inferenceModel(),
+  ));
+
+  readonly canSaveInference = computed(() => {
+    const state = this.inference();
+    if (!state || this.inferenceLoading() || this.inferenceBusy() || this.inferenceLoadError()) return false;
+    const mode = this.inferenceMode();
+    const model = this.inferenceModel();
+    if (mode === 'cloud') {
+      return !!this.chosenCloudTarget() &&
+        (mode !== state.mode || model !== this.targetKey(state) || this.cloudSelectionInvalid());
+    }
+    return (!model || state.local_models.includes(model)) &&
+      (mode !== state.mode || model !== (state.model ?? ''));
+  });
 
   readonly modelPlaceholder = computed(() => {
     const models = this.models();
@@ -180,8 +314,26 @@ export class Agents implements OnInit {
     return 'Pick a model';
   });
 
+  readonly formRamMax = computed(() => {
+    const controls = this.controls();
+    if (controls?.memory_budget_mb == null) return null;
+    return Math.min(1_048_576, controls.memory_budget_mb, controls.host_memory_mb ?? Infinity);
+  });
+
+  readonly formRamError = computed(() => {
+    const text = this.formRam().trim();
+    if (!text) return null;
+    const max = this.formRamMax();
+    if (max === null || max < 512) return 'Custom limits are unavailable on this runner.';
+    if (!/^\d+$/.test(text) || Number(text) < 512 || Number(text) > max) {
+      return 'Enter a whole number between 512 and ' + max.toLocaleString('en-US') + ' MiB.';
+    }
+    return null;
+  });
+
   readonly canSubmit = computed(
-    () => this.formWorkspaceId() !== null && this.formTask().trim().length >= 8,
+    () => this.formWorkspaceId() !== null && this.formTask().trim().length >= 8 &&
+      !this.formRamError() && !this.cloudSelectionInvalid(),
   );
 
   // ── grouped view ─────────────────────────────────────────────────────────
@@ -190,6 +342,18 @@ export class Agents implements OnInit {
     this.sessions().filter((s) => isActive(s.status) && s.status !== 'queued'),
   );
   finishedSessions = computed(() => this.sessions().filter((s) => !isActive(s.status)));
+
+  readonly showLocalCapacity = computed(() =>
+    this.inference()?.mode !== 'cloud' || this.queuedSessions().some(session => !this.isCloudSession(session)),
+  );
+
+  readonly showCloudAdmission = computed(() =>
+    this.inference()?.mode === 'cloud' || this.queuedSessions().some(session => this.isCloudSession(session)),
+  );
+
+  private isCloudSession(session: AgentSession): boolean {
+    return session.inference_provider_id != null || session.inference_model_id != null;
+  }
 
   loadPercent = computed(() => Math.round((this.capacity()?.load ?? 0) * 100));
 
@@ -239,7 +403,7 @@ export class Agents implements OnInit {
    * ceiling a count of workspaces — so the list can say which one rather
    * than only that it is taken.
    */
-  private readonly occupants = computed(() => {
+  readonly occupants = computed(() => {
     const byWorkspace = new Map<number, AgentSession>();
     for (const session of this.activeSessions()) {
       if (!byWorkspace.has(session.workspace_id)) byWorkspace.set(session.workspace_id, session);
@@ -247,18 +411,16 @@ export class Agents implements OnInit {
     return byWorkspace;
   });
 
-  occupantOf(workspace: AgentWorkspace): AgentSession | undefined {
-    return this.occupants().get(workspace.id);
-  }
-
   // ── lifecycle ────────────────────────────────────────────────────────────
   async ngOnInit(): Promise<void> {
     this.now.set(Date.now());
     const clock = setInterval(() => this.now.set(Date.now()), 1000);
     const timer = setInterval(() => void this.tick(), POLL_MS);
+    const storageTimer = setInterval(() => void this.loadWorkspaceStorage(), STORAGE_POLL_MS);
     this.destroyRef.onDestroy(() => {
       clearInterval(clock);
       clearInterval(timer);
+      clearInterval(storageTimer);
       this.stopStream();
       this.resetScreenshots();
     });
@@ -289,12 +451,21 @@ export class Agents implements OnInit {
   }
 
   async refresh(options: { quiet?: boolean } = {}): Promise<void> {
-    if (!options.quiet) this.loading.set(true);
+    const inferenceRefresh = options.quiet ? null : this.loadInferenceSettings();
+    if (!options.quiet) {
+      this.loading.set(true);
+      void this.loadWorkspaceStorage();
+    }
     try {
+      const sequence = ++this.refreshSequence;
+      const requestedAt = Date.now();
       const [sessions, workspaces] = await Promise.all([
         this.agentService.getSessions(),
         this.agentService.getWorkspaces(),
       ]);
+      if (sequence < this.appliedSequence) return;
+      this.appliedSequence = sequence;
+      this.lastSessionRequest.set(requestedAt);
       this.sessions.set(sessions);
       this.workspaces.set(workspaces);
       this.error.set(null);
@@ -302,12 +473,24 @@ export class Agents implements OnInit {
         this.formWorkspaceId.set(workspaces[0].id);
       }
       await this.loadCapacity();
-      if (!options.quiet) await this.loadModelsAndTriggers();
-      if (this.selectedId() !== null) await this.loadEvents();
+      if (!options.quiet) await Promise.all([this.loadModelsAndTriggers(), inferenceRefresh]);
+      if (this.selectedId() !== null) await Promise.all([this.loadEvents(), this.loadMessages()]);
     } catch {
       this.error.set('Could not reach the agent runner.');
     } finally {
       this.loading.set(false);
+    }
+  }
+
+  private async loadWorkspaceStorage(): Promise<void> {
+    if (this.storagePending) return;
+    this.storagePending = true;
+    try {
+      this.workspaceStorage.set(await this.agentService.getWorkspaceStorage());
+    } catch {
+      this.workspaceStorage.set(null);
+    } finally {
+      this.storagePending = false;
     }
   }
 
@@ -324,7 +507,7 @@ export class Agents implements OnInit {
       const state = await this.agentService.getControls();
       this.controls.set(state);
       if (!this.controlBusy()) {
-        this.limitDraft.set(String(state.max_parallel_override ?? ''));
+        this.limitDraft.set('');
         this.pauseReason.set(state.mode_reason);
       }
     } catch {
@@ -362,6 +545,39 @@ export class Agents implements OnInit {
   });
 
   /**
+   * Set the memory of each session started from now on, in MiB. An empty
+   * field goes back to the deployment's default. Sessions already running
+   * keep the memory they were started with.
+   */
+  async applyMemory(value: string): Promise<void> {
+    if (this.controlBusy()) return;
+    const trimmed = value.trim();
+    let body: { session_memory_mb?: number; clear_session_memory_mb?: boolean };
+    if (trimmed === '') {
+      body = { clear_session_memory_mb: true };
+    } else {
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed) || parsed < 512) {
+        this.memoryDraft.set('');
+        this.error.set('The memory per session must be at least 512 MiB.');
+        return;
+      }
+      body = { session_memory_mb: Math.round(parsed) };
+    }
+    this.controlBusy.set(true);
+    try {
+      const state = await this.agentService.setControls(body);
+      this.controls.set(state);
+      this.memoryDraft.set('');
+      await this.refresh({ quiet: true });
+    } catch (err: unknown) {
+      this.error.set(this.messageOf(err, 'Could not change the memory per session.'));
+    } finally {
+      this.controlBusy.set(false);
+    }
+  }
+
+  /**
    * Change how many sessions may run at once, from now on.
    *
    * Called when the field is left or Enter is pressed, never on each
@@ -379,21 +595,91 @@ export class Agents implements OnInit {
       if (!Number.isFinite(parsed)) {
         // Nothing to send: an unparseable field is a typo, not an
         // instruction, and null would silently mean "no change".
-        this.limitDraft.set(String(this.controls()?.max_parallel_override ?? ''));
+        this.limitDraft.set('');
         return;
       }
-      body = { max_parallel: Math.max(0, Math.min(100, Math.round(parsed))) };
+      const available = this.controls()?.max_parallel_available ?? 100;
+      const limit = Math.max(0, Math.min(available, Math.round(parsed)));
+      // The maximum is not an override: at the top of the scale the ceiling
+      // follows the memory budget again.
+      body = limit >= available ? { clear_max_parallel: true } : { max_parallel: limit };
     }
     this.controlBusy.set(true);
     try {
       const state = await this.agentService.setControls(body);
       this.controls.set(state);
-      this.limitDraft.set(String(state.max_parallel_override ?? ''));
+      this.limitDraft.set('');
       await this.refresh({ quiet: true });
     } catch (err: unknown) {
       this.error.set(this.messageOf(err, 'Could not change the session limit.'));
     } finally {
       this.controlBusy.set(false);
+    }
+  }
+
+  private targetKey(target: Pick<AgentInferenceSelection, 'provider_id' | 'model_id'>): string {
+    return `${target.provider_id}:${target.model_id}`;
+  }
+
+  private resetInferenceDraft(state: AgentInferenceSettings): void {
+    this.inferenceMode.set(state.mode);
+    this.inferenceModel.set(state.mode === 'cloud' ? this.targetKey(state) : (state.model ?? ''));
+  }
+
+  async loadInferenceSettings(preserveDraft = false): Promise<void> {
+    if (this.inferenceLoading() || this.inferenceBusy()) return;
+    const keepDraft = preserveDraft && this.canSaveInference();
+    this.inferenceLoading.set(true);
+    this.inferenceLoadError.set(false);
+    try {
+      const state = await this.agentService.getInferenceSettings();
+      this.inference.set(state);
+      if (!keepDraft) this.resetInferenceDraft(state);
+    } catch {
+      this.inference.set(null);
+      this.inferenceLoadError.set(true);
+    } finally {
+      this.inferenceLoading.set(false);
+    }
+  }
+
+  selectInferenceMode(value: string | null): void {
+    if (value !== 'local' && value !== 'cloud') return;
+    const state = this.inference();
+    this.inferenceMode.set(value);
+    this.inferenceModel.set(state?.mode === value
+      ? (value === 'cloud' ? this.targetKey(state) : (state.model ?? ''))
+      : '');
+    this.inferenceSaveError.set(false);
+    this.inferenceSaved.set(false);
+  }
+
+  selectInferenceModel(model: string | null): void {
+    this.inferenceModel.set(model ?? '');
+    this.inferenceSaveError.set(false);
+    this.inferenceSaved.set(false);
+  }
+
+  async saveInference(): Promise<void> {
+    if (!this.canSaveInference()) return;
+    const mode = this.inferenceMode();
+    const target = mode === 'cloud' ? this.chosenCloudTarget() : undefined;
+    const model = mode === 'cloud' ? (target?.model ?? null) : (this.inferenceModel() || null);
+    this.inferenceBusy.set(true);
+    this.inferenceSaveError.set(false);
+    this.inferenceSaved.set(false);
+    try {
+      const state = await this.agentService.setInferenceSettings({
+        mode, model, provider_id: target?.provider_id ?? null, model_id: target?.model_id ?? null,
+      });
+      this.inference.set(state);
+      this.resetInferenceDraft(state);
+      this.inferenceSaved.set(true);
+      void this.loadCapacity();
+    } catch {
+      this.inferenceSaveError.set(true);
+    } finally {
+      this.inferenceBusy.set(false);
     }
   }
 
@@ -404,6 +690,16 @@ export class Agents implements OnInit {
       this.models.set(await this.agentService.getModels());
     } catch {
       this.models.set(null);
+    }
+    try {
+      this.repositories.set(await this.agentService.getRepositories());
+    } catch {
+      // Without the list, only the platform repository is offered.
+      this.repositories.set([]);
+    }
+    const repositoryId = this.formRepositoryId();
+    if (repositoryId !== null && !this.repositories().some((r) => r.id === repositoryId)) {
+      this.formRepositoryId.set(null);
     }
     try {
       this.triggers.set(await this.agentService.getTriggers());
@@ -419,6 +715,11 @@ export class Agents implements OnInit {
 
   // ── session selection ────────────────────────────────────────────────────
   async select(session: AgentSession): Promise<void> {
+    this.messageRequest = null;
+    this.messageReadAt = 0;
+    this.messagesFinal = false;
+    this.messageSnapshot.set(null);
+    this.messageError.set(false);
     if (this.selectedId() === session.id) {
       this.selectedId.set(null);
       this.events.set([]);
@@ -431,7 +732,7 @@ export class Agents implements OnInit {
     this.lastEventId = 0;
     this.stopStream();
     this.resetScreenshots();
-    await this.loadEvents();
+    await Promise.all([this.loadEvents(), this.loadMessages()]);
     // The load is asynchronous, and the selection may have moved on while
     // it ran. Opening the stream anyway would leave a connection nobody
     // holds the handle to — untracked, unabortable, and read by the server
@@ -467,6 +768,7 @@ export class Agents implements OnInit {
           this.lastEventId = event.id;
           this.events.update((existing) => [...existing, event]);
           if (event.kind === 'screenshot') void this.loadScreenshots();
+          if (event.kind === 'log' && Date.now() - this.messageReadAt >= 500) void this.loadMessages();
         }
       } catch {
         // Aborted, refused, or dropped: the poll keeps the page correct, so
@@ -643,6 +945,28 @@ export class Agents implements OnInit {
     }
   }
 
+  private async loadMessages(): Promise<void> {
+    const id = this.selectedId();
+    if (id === null || this.messageRequest || this.messagesFinal) return;
+    const session = this.selected();
+    const terminal = !!session && !isActive(session.status);
+    const request = {};
+    this.messageRequest = request;
+    this.messageReadAt = Date.now();
+    try {
+      const snapshot = await this.agentService.getMessages(id);
+      if (this.messageRequest === request) {
+        this.messageSnapshot.set(snapshot);
+        this.messagesFinal = terminal;
+        this.messageError.set(false);
+      }
+    } catch {
+      if (this.messageRequest === request) this.messageError.set(true);
+    } finally {
+      if (this.messageRequest === request) this.messageRequest = null;
+    }
+  }
+
   /** Flatten log events into displayable lines, newest last. */
   logLines = computed(() => {
     const lines: string[] = [];
@@ -652,7 +976,8 @@ export class Agents implements OnInit {
         lines.push(...(payload.lines ?? []));
       } else if (event.kind === 'capacity') {
         const payload = event.payload as { decision?: string; reason?: string };
-        lines.push(`— runner ${payload.decision}: ${payload.reason}`);
+        const decision = payload.decision === 'pause_end' ? 'pause ended' : payload.decision;
+        lines.push(`— runner ${decision}: ${payload.reason}`);
       } else if (event.kind === 'error') {
         const payload = event.payload as { message?: string };
         lines.push(`!! ${payload.message ?? 'error'}`);
@@ -731,11 +1056,13 @@ export class Agents implements OnInit {
   openForm(): void {
     this.showForm.set(true);
     this.formError.set(null);
+    void this.loadInferenceSettings(true);
   }
 
   closeForm(): void {
     this.showForm.set(false);
     this.formTask.set('');
+    this.formRam.set('');
     this.formScreenshots.set('');
     this.formError.set(null);
   }
@@ -773,20 +1100,26 @@ export class Agents implements OnInit {
     this.submitting.set(true);
     this.formError.set(null);
     try {
-      const paths = this.formScreenshots()
-        .split(/[\s,]+/)
-        .map((p) => p.trim())
-        .filter((p) => p.length > 0);
+      const repositoryId = this.formRepositoryId();
+      const linked = repositoryId !== null;
+      const privateSession = this.formNoPush();
+      const paths = linked || privateSession
+        ? []
+        : this.formScreenshots()
+            .split(/[\s,]+/)
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0);
 
       const session = await this.agentService.createSession({
         workspace_id: workspaceId,
         task: this.formTask().trim(),
-        // Left null when nothing was picked: the runner then uses its own
-        // default, which is the single local model where there is only one.
-        model: this.formModel(),
-        open_pull_request: this.formOpenPr(),
-        deploy_to_dev: this.formDeploy(),
+        // The runner is the authority for a configured inference target.
+        ...(this.mayPickSessionModel() ? { model: this.formModel() } : {}),
+        open_pull_request: !privateSession && this.formOpenPr(),
+        no_push: privateSession,
         screenshot_paths: paths,
+        team_repository_id: repositoryId,
+        ...(this.formRam().trim() ? { memory_override_mb: Number(this.formRam()) } : {}),
       });
       this.sessions.update((list) => [session, ...list]);
       this.closeForm();
@@ -811,11 +1144,19 @@ export class Agents implements OnInit {
     this.formWorkspaceId.set(Number(id));
   }
 
+  selectRepositoryById(id: string): void {
+    const repositoryId = id ? Number(id) : null;
+    this.formRepositoryId.set(repositoryId);
+    if (repositoryId !== null) {
+      this.formScreenshots.set('');
+    }
+  }
+
   selectModel(name: string): void {
     this.formModel.set(name || null);
   }
 
-  /** Queue an analysis of every linked team repository, regardless of commit. */
+  /** Queue an analysis of linked team repositories with automatic analysis enabled. */
   async analyzeAllRepositories(): Promise<void> {
     if (this.analyzingAll()) return;
     this.analyzingAll.set(true);
@@ -845,6 +1186,27 @@ export class Agents implements OnInit {
     return session.team_name ? `${session.team_name} · ${session.repo_slug}` : session.repo_slug;
   }
 
+  /**
+   * What a session answers: the request itself rather than the workspace it
+   * landed in. A triggered session reuses any free workspace, so the
+   * workspace name says nothing about the work — the issue number and title
+   * do, whichever copy it runs in.
+   *
+   * Null for a session nobody triggered, and for an analysis, which the list
+   * labels with its repository instead. `url` is the conversation on GitHub
+   * the runner resolved the trigger against; null when it names no issue or
+   * pull request, and then the label stands on its own.
+   */
+  triggerOf(session: AgentSession): { label: string; url: string | null } | null {
+    const kind = session.trigger_kind;
+    if (!kind || kind === 'analysis') return null;
+    const number = TRIGGER_NUMBER.exec(session.trigger_ref ?? '')?.[1];
+    if (!number) return null;
+    const title = (session.trigger_title ?? '').trim();
+    const label = `${triggerKindLabel(kind)} #${number}${title ? ` · ${title}` : ''}`;
+    return { label, url: session.trigger_url ?? null };
+  }
+
   // ── presentation helpers ─────────────────────────────────────────────────
   statusClass(status: AgentSessionStatus): string {
     return `status status--${status}`;
@@ -853,8 +1215,13 @@ export class Agents implements OnInit {
   statusLabel(session: AgentSession): string {
     if (session.status === 'queued') {
       const capacity = this.capacity();
-      // A queued session with no capacity is waiting on purpose, not stuck.
-      if (capacity && !capacity.may_start) return 'queued · waiting for capacity';
+      // The persisted pin, not the current environment default, decides admission.
+      if (this.isCloudSession(session)) {
+        if (capacity?.remote_may_start === false) return 'queued · waiting for cloud admission';
+        if (capacity?.remote_may_start == null) return 'queued · cloud admission unavailable';
+      } else if (capacity && !capacity.may_start) {
+        return 'queued · waiting for local capacity';
+      }
     }
     if (session.status === 'finalizing') {
       // The agent is done; the runner is committing and pushing the work.
@@ -864,8 +1231,21 @@ export class Agents implements OnInit {
   }
 
   duration(session: AgentSession): string {
-    if (!session.started_at) return '—';
-    return this.elapsed(session.started_at, session.finished_at);
+    if (!session.started_at || (session.status === 'paused' && !session.paused_since)) return '—';
+    const elapsed = (session.finished_at ? Date.parse(session.finished_at) : this.now()) - Date.parse(session.started_at);
+    return this.formatElapsed(elapsed - this.pausedMilliseconds(session));
+  }
+
+  pausedDuration(session: AgentSession): string | null {
+    const paused = this.pausedMilliseconds(session);
+    if (session.status === 'paused' && !session.paused_since && paused === 0) return '—';
+    return paused > 0 || session.status === 'paused' ? this.formatElapsed(paused) : null;
+  }
+
+  private pausedMilliseconds(session: AgentSession): number {
+    const start = session.status === 'paused' && session.paused_since ? Date.parse(session.paused_since) : Number.NaN;
+    const current = Number.isFinite(start) ? Math.max(0, this.now() - start) : 0;
+    return Math.max(0, session.paused_seconds ?? 0) * 1000 + current;
   }
 
   queueDuration(session: AgentSession): string {
@@ -877,18 +1257,33 @@ export class Agents implements OnInit {
     return session.finished_at ? this.elapsed(session.finished_at) : '—';
   }
 
+  reportAge(session: AgentSession): string {
+    return session.progress_reported_at ? this.elapsed(session.progress_reported_at) : '—';
+  }
+
+  progressEta(session: AgentSession): string {
+    const percent = session.progress_percent;
+    const atReport = session.progress_active_s;
+    if (!percent || percent >= 100 || atReport == null || atReport <= 0 ||
+        (session.status !== 'running' && session.status !== 'paused')) return '';
+    const currentInterval = session.active_since && session.status === 'running'
+      ? Math.max(0, (this.now() - Date.parse(session.active_since)) / 1000) : 0;
+    const since = Math.max(0, (session.active_seconds ?? 0) + currentInterval - atReport);
+    const remaining = atReport * (100 - percent) / percent - since;
+    if (remaining <= 0 || since >= 2 * 600) return 'Awaiting updated estimate';
+    return `About ${Math.ceil(remaining / 60)} min of active work left`;
+  }
+
   private elapsed(start: string, end: string | null = null): string {
-    const milliseconds = (end ? Date.parse(end) : this.now()) - Date.parse(start);
+    return this.formatElapsed((end ? Date.parse(end) : this.now()) - Date.parse(start));
+  }
+
+  private formatElapsed(milliseconds: number): string {
     if (!Number.isFinite(milliseconds)) return '—';
     const seconds = Math.max(0, Math.floor(milliseconds / 1000));
     if (seconds < 60) return `${seconds}s`;
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
     return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
-  }
-
-  taskPreview(task: string): string {
-    const firstLine = task.split('\n')[0].trim();
-    return firstLine.length > 110 ? `${firstLine.slice(0, 110)}…` : firstLine;
   }
 
   private messageOf(err: unknown, fallback: string): string {

@@ -1,0 +1,114 @@
+<button type="button" class="nightly-tile" [class.nightly-tile--selected]="selected()"
+  [attr.aria-pressed]="selected()" aria-controls="performance-deployment performance-timeline"
+  (click)="selectionChange.emit()">
+  <i class="pi pi-server nightly-tile__icon" aria-hidden="true"></i>
+  <span class="nightly-tile__content">
+    <span class="nightly-tile__name">{{ providerName }}</span>
+    <span class="nightly-tile__connection">{{ connectionLabel() }}</span>
+    <span class="nightly__status">
+      <span class="status-dot" [class.status-dot--gray]="!state()?.enabled && !showRecoveryWarning"
+        [class.status-dot--warn]="showRecoveryWarning" aria-hidden="true"></span>
+      <span>
+        @if (state(); as status) {
+          <span class="nightly__status-label">Auto benchmarks {{ status.enabled ? 'enabled' : 'disabled' }}</span>
+          @if (showRecoveryWarning) { · Recovery pending }
+        } @else {
+          {{ error() ? 'Status unavailable' : 'Loading…' }}
+        }
+      </span>
+    </span>
+  </span>
+  @if (selected()) { <i class="pi pi-check nightly-tile__check" aria-hidden="true"></i> }
+</button>
+
+<ng-template #details>
+  <section class="nightly" id="nightly-panel-{{ pairId }}" [attr.aria-labelledby]="'nightly-worker-' + pairId">
+    <div class="nightly__heading">
+      <div>
+        <h4 id="nightly-worker-{{ pairId }}">{{ providerName }}</h4>
+        @if (window; as timing) {
+          <p class="nightly__summary">
+            <a routerLink="/statistics" [queryParams]="{ tab: 'maintenance' }">Maintenance window</a>
+            · {{ timing.start }}–{{ timing.end }} · {{ timing.timezone }}
+          </p>
+        }
+      </div>
+      @if (state()) {
+        <div class="nightly__actions">
+          @if (state()?.enabled) {
+            <button type="button" (click)="requestDisable()" [disabled]="saving()" aria-haspopup="dialog">
+              Disable automatic benchmarks
+            </button>
+          } @else {
+            <button type="button" class="nightly__toggle" (click)="toggleNightly()" [disabled]="saving() || !!enableBlocker"
+              [attr.aria-describedby]="enableBlocker ? 'nightly-blocker-' + pairId : null">
+              Enable automatic benchmarks
+            </button>
+          }
+        </div>
+      }
+    </div>
+    @if (showRecoveryWarning) { <p role="alert">Worker recovery is pending. Automatic benchmarks are paused.</p> }
+    @if (enableBlocker; as reason) { <p class="nightly__summary" id="nightly-blocker-{{ pairId }}" role="status">{{ reason }}</p> }
+    @if (error() && !confirming()) { <p role="alert">{{ error() }}</p> }
+    @if (state(); as status) {
+      @if (status.enabled && status.status !== 'scheduled' && !showRecoveryWarning) {
+        <p class="nightly__summary" role="status">{{ statusLabel(status.status) }}</p>
+      }
+      <div class="nightly__workload">
+        @if (automaticSource) {
+          <strong>Request workload</strong>
+          <p class="nightly__summary">Nightly benchmarks share {{ status.workload_policy?.request_count }} successful FULL requests from {{ status.workload_policy?.username }}. New samples are drawn at random from the latest 2,000 just before the first benchmark.</p>
+          @if (status.workload_policy?.error; as failure) { <p role="alert">{{ failure }}</p> }
+        } @else {
+          <strong>Request workload</strong>
+          <p class="nightly__active-workload">{{ activeWorkloadLabel() }}</p>
+          <details #datasetEditor class="nightly__dataset-picker" (toggle)="datasetEditor.open || discardWorkloadEdits()">
+            <summary>Change dataset</summary>
+            @let group = selectedGroup;
+            <label for="nightly-workload-{{ pairId }}">Dataset source</label>
+            <select #workloadPicker id="nightly-workload-{{ pairId }}" (change)="selectGroup(workloadPicker.value)" [disabled]="sourceLocked">
+              <option value="" [selected]="!group && selectedWorkload === null">Hugging Face · GSM8K</option>
+              @if (workloadGroups().length) {
+                <optgroup label="Saved datasets">
+                  @for (family of workloadGroups(); track family.key) {
+                    <option [value]="family.key" [selected]="group?.key === family.key">
+                      {{ family.choices.length === 1 ? family.choices[0].label : family.name + ' · ' + family.choices.length + ' snapshots' }}
+                    </option>
+                  }
+                </optgroup>
+              }
+              <option value="recent" [selected]="selectedWorkload === 'recent'">Recent FULL request logs</option>
+            </select>
+            @if (group && group.choices.length > 1) {
+              <label for="nightly-snapshot-{{ pairId }}">Saved snapshot</label>
+              <select id="nightly-snapshot-{{ pairId }}" [ngModel]="selectedSnapshot" (ngModelChange)="selectWorkload($event)" [disabled]="sourceLocked">
+                <option value="" disabled>Choose a snapshot</option>
+                @for (choice of group.choices; track choice.id) {
+                  <option [value]="choice.id">{{ choice.snapshotLabel }}</option>
+                }
+              </select>
+            }
+            @if (selectedWorkload === 'recent') {
+              <label>Requests to include
+                <select [(ngModel)]="lookbackDays" [disabled]="sourceLocked">
+                  <option [ngValue]="null">Latest 100 requests</option>
+                  <option [ngValue]="1">Last 24 hours</option><option [ngValue]="3">Last 3 days</option><option [ngValue]="7">Last 7 days</option>
+                </select>
+              </label>
+              <p class="nightly__summary">Saves up to {{ lookbackDays === null ? 100 : 500 }} successful requests for this model with full logging.</p>
+            }
+            @if (sourceEdited) { <button type="button" (click)="saveSource()" [disabled]="sourceLocked">{{ selectedWorkload === 'recent' ? 'Create and apply dataset' : 'Apply dataset' }}</button> }
+            @if (sourceNotice()) { <p role="status">{{ sourceNotice() }}</p> }
+          </details>
+        }
+      </div>
+    }
+  </section>
+  <app-modal-confirm [visible]="confirming()" (visibleChange)="!saving() && confirming.set($event)"
+    title="Disable automatic benchmarks?" message="This cancels any active automatic benchmark and restores the worker’s previous lane setup."
+    confirmLabel="Disable" [equalWidthActions]="true" [danger]="true" icon="pi-moon"
+    [loading]="saving()" [dismissible]="!saving()" (confirmed)="confirmDisable()">
+    @if (error()) { <p modal-error role="alert">{{ error() }}</p> }
+  </app-modal-confirm>
+</ng-template>

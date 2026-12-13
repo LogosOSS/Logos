@@ -49,6 +49,8 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from session_activity import SessionActivity, redact_output
+
 WORKSPACE = Path("/workspace")
 CHECKOUT = WORKSPACE / "repo"
 SSH_KNOWN_HOSTS = Path("/logos/ssh_known_hosts")
@@ -114,15 +116,7 @@ def _redact(cmd: list[str]) -> list[str]:
     readable by the agent itself, so a token must never reach it — neither in
     a URL nor in a bare argument.
     """
-    token = os.environ.get("GITHUB_TOKEN", "")
-
-    def scrub(part: str) -> str:
-        if token and token in part:
-            part = part.replace(token, "***")
-        # Generic credential-in-URL shape: https://user:password@host
-        return re.sub(r"(://[^/:\s]+:)[^@\s]+(@)", r"\1***\2", part)
-
-    return [scrub(c) for c in cmd]
+    return [redact_output(part) for part in cmd]
 
 
 def _without_auto_maintenance(cmd: list[str]) -> list[str]:
@@ -364,6 +358,44 @@ def _clear_checkout() -> None:
         CHECKOUT.unlink()
 
 
+def _push_remote() -> str:
+    """The remote the session branch lives on.
+
+    ``origin`` when the agent account may push to the repository. When it
+    may not, the runner names the account's own fork, and the branch is
+    pushed there and proposed to the repository from it.
+    """
+    return "push" if os.environ.get("LOGOS_PUSH_REPO_URL", "").strip() else "origin"
+
+
+def _add_push_remote() -> None:
+    url = os.environ.get("LOGOS_PUSH_REPO_URL", "").strip()
+    if url:
+        run(["git", "remote", "add", "push", url], cwd=CHECKOUT, quiet=True)
+
+
+def _base_remote(base_branch: str, branch: str) -> str:
+    """Where to fetch the base: a fork for prior agent work, else the repository.
+
+    Continued work starts from the session's own branch, or — as the runner
+    says — from an earlier agent branch the workspace published; with a fork
+    both live there rather than on the repository.
+    """
+    checkout_fork = os.environ.get("LOGOS_CHECKOUT_FORK_URL", "").strip()
+    if checkout_fork:
+        # Fetch by URL so a private checkout never configures a fork push remote.
+        return checkout_fork
+    if _push_remote() == "push" and (base_branch == branch or _flag("LOGOS_SESSION_BASE_ON_FORK")):
+        return "push"
+    return "origin"
+
+
+def _pull_request_head(branch: str) -> str:
+    """How the pull request names its head: ``owner:branch`` from a fork."""
+    slug = os.environ.get("LOGOS_PUSH_REPO_SLUG", "").strip()
+    return f"{slug.split('/', 1)[0]}:{branch}" if slug else branch
+
+
 def _rebuild_git_metadata(repo_url: str) -> None:
     """Replace all agent-owned Git metadata before authenticated operations.
 
@@ -380,6 +412,7 @@ def _rebuild_git_metadata(repo_url: str) -> None:
         shutil.rmtree(git_dir)
     run(["git", "init", "--quiet"], cwd=CHECKOUT, quiet=True)
     run(["git", "remote", "add", "origin", repo_url], cwd=CHECKOUT, quiet=True)
+    _add_push_remote()
 
 
 def _remote_default_branch() -> str | None:
@@ -402,7 +435,7 @@ _DEEPEN_STEP = 250
 _MAX_HISTORY_DEPTH = 5000
 
 
-def _deepen_until_merge_base(default: str, base: str) -> None:
+def _deepen_until_merge_base(default: str, base: str, base_remote: str = "origin") -> None:
     """Make `git merge-base origin/<default> HEAD` resolvable, or fail.
 
     A reviewing session is handed a diff against the default branch
@@ -436,7 +469,7 @@ def _deepen_until_merge_base(default: str, base: str) -> None:
         # tracks a single branch, so a bare `fetch --deepen` grows only that
         # one, and a single fetch naming both stops deepening the second line
         # once the first has reached the commits they share.
-        run(["git", "fetch", f"--deepen={_DEEPEN_STEP}", "origin", base], cwd=CHECKOUT)
+        run(["git", "fetch", f"--deepen={_DEEPEN_STEP}", base_remote, base], cwd=CHECKOUT)
         run(
             ["git", "fetch", f"--deepen={_DEEPEN_STEP}", "origin", f"{default}:refs/remotes/origin/{default}"],
             cwd=CHECKOUT,
@@ -483,27 +516,46 @@ def prepare_checkout(repo_url: str, base_branch: str, branch: str, token: str) -
     # There is no remote-tracking branch for such a ref, which is the point:
     # the checkout is the code under discussion and there is nothing here to
     # push back to.
+    pinned = os.environ.get("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "")
+    if pinned and not re.fullmatch(r"[0-9a-f]{40}", pinned):
+        raise RuntimeError("invalid pinned workflow analysis SHA")
     reading = base_branch.startswith("refs/")
+    base_remote = _base_remote(base_branch, branch)
+    forked_base = base_remote != "origin"
     cloned = not (CHECKOUT / ".git").is_dir()
     if cloned:
         log(f"cloning {repo_url} at {base_branch}")
         CHECKOUT.parent.mkdir(parents=True, exist_ok=True)
         _clear_checkout()
         clone = ["git", "clone", "--depth", "50"]
-        if not reading:
+        if not reading and not forked_base and not pinned:
             # A ref is not a branch name; the clone takes the default head
             # and the fetch below moves it to what was asked for.
             clone += ["--branch", base_branch]
         run([*clone, repo_url, str(CHECKOUT)])
+        _add_push_remote()
     else:
         log("reusing existing checkout; rebuilding trusted git metadata")
         _rebuild_git_metadata(repo_url)
-    if reading or not cloned:
-        run(["git", "fetch", "--depth", "50", "origin", base_branch], cwd=CHECKOUT)
+    if not pinned and (reading or not cloned or forked_base):
+        run(["git", "fetch", "--depth", "50", base_remote, base_branch], cwd=CHECKOUT)
         # Discard whatever a previous session left behind: a session starts
         # from the base it was given, never from another session's leftovers.
-        run(["git", "reset", "--hard", "FETCH_HEAD" if reading else f"origin/{base_branch}"], cwd=CHECKOUT)
+        exact = reading or forked_base
+        run(["git", "reset", "--hard", "FETCH_HEAD" if exact else f"origin/{base_branch}"], cwd=CHECKOUT)
         run(["git", "clean", "-fdx"], cwd=CHECKOUT, check=False)
+
+    if pinned:
+        # Fetch the commit object itself even if the linked branch or the tag
+        # moved after scheduling. No fallback to the branch tip.
+        run(["git", "fetch", "--depth", "1", "--no-tags", "origin", pinned], cwd=CHECKOUT)
+        if require_checkout_ref("FETCH_HEAD") != pinned:
+            raise RuntimeError("fetched a different commit than the pinned analysis SHA")
+        run(["git", "reset", "--hard", pinned], cwd=CHECKOUT)
+        run(["git", "clean", "-fdx"], cwd=CHECKOUT)
+        _configure_git_identity()
+        run(["git", "checkout", "-B", branch], cwd=CHECKOUT)
+        return
 
     # The task a reviewing agent is given tells it to run
     # `git diff origin/<default>...HEAD` — and that ref is not in every
@@ -537,7 +589,7 @@ def prepare_checkout(repo_url: str, base_branch: str, branch: str, token: str) -
     # alone is still a usable working copy, and there is nothing to deepen
     # toward.
     if default_available:
-        _deepen_until_merge_base(default, base_branch)
+        _deepen_until_merge_base(default, base_branch, base_remote)
 
 
 def agent_login() -> str:
@@ -624,7 +676,7 @@ def _prepared_branch_sha() -> str:
 def _remote_branch_sha(branch: str) -> str:
     """Read an exact branch tip, distinguishing absence from a fetch failure."""
     ref = f"refs/heads/{branch}"
-    process = run(["git", "ls-remote", "--exit-code", "origin", ref], cwd=CHECKOUT, check=False, quiet=True)
+    process = run(["git", "ls-remote", "--exit-code", _push_remote(), ref], cwd=CHECKOUT, check=False, quiet=True)
     if process.returncode == 2:
         return ""
     if process.returncode != 0:
@@ -664,13 +716,20 @@ def finalize_checkout(repo_url: str, base_branch: str, branch: str, token: str) 
     # trusted baseline from the remote instead of trusting its local name.
     _rebuild_git_metadata(repo_url)
     _install_git_askpass(token)
-    run(["git", "fetch", "--depth", "50", "origin", baseline], cwd=CHECKOUT)
+    fetched = run(["git", "fetch", "--depth", "50", "origin", baseline], cwd=CHECKOUT, check=False)
+    if fetched.returncode != 0 and _push_remote() == "push":
+        # Continued work on the fork: the prepared commit lives there.
+        run(["git", "fetch", "--depth", "50", "push", baseline], cwd=CHECKOUT)
+    elif fetched.returncode != 0:
+        raise RuntimeError("could not fetch the prepared checkout SHA")
     if _ref_sha("FETCH_HEAD") != baseline:
         raise RuntimeError("the fetched commit does not match the prepared checkout SHA")
     run(["git", "update-ref", f"refs/heads/{branch}", baseline], cwd=CHECKOUT, quiet=True)
     if _remote_branch_sha(branch):
+        # Kept under refs/remotes/origin/ whichever remote holds it: the
+        # lease check reads the published tip from there.
         run(
-            ["git", "fetch", "--depth", "50", "origin", f"{branch}:refs/remotes/origin/{branch}"],
+            ["git", "fetch", "--depth", "50", _push_remote(), f"{branch}:refs/remotes/origin/{branch}"],
             cwd=CHECKOUT,
             quiet=True,
         )
@@ -766,6 +825,27 @@ _INTERRUPTIONS = (
     "econnreset",
 )
 
+
+def _is_cli_request_timeout(text: str) -> bool:
+    """Recognise the CLI's distinct timeout diagnostic, not generic tool errors."""
+    text = text.strip().lower()
+    return text.startswith("request timed out. if the api is slow to answer,") and "api_timeout_ms" in text
+
+
+def _assistant_reports_cli_request_timeout(event: dict) -> bool:
+    message = event.get("message")
+    if event.get("type") != "assistant" or event.get("parent_tool_use_id") or not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+        and _is_cli_request_timeout(block["text"])
+        for block in content
+    )
+
+
 # What the runner appends to whenever it freezes this session, in the
 # runner's state directory the runner mounts into us read-only. The
 # authoritative signal, and the reason the list above is no longer
@@ -805,6 +885,11 @@ def _agent_command(prompt: str, *, resuming: bool) -> list[str]:
         "--permission-mode",
         "bypassPermissions",
     ]
+    hook = {"type": "command", "command": "python3 /usr/local/lib/session_activity.py", "timeout": 3}
+    cmd += [
+        "--settings",
+        json.dumps({"hooks": {name: [{"hooks": [hook]}] for name in ("PostToolUse", "PostToolUseFailure")}}),
+    ]
     if resuming:
         # Same conversation, same working directory: the agent keeps what it
         # has already read and done instead of starting the task again.
@@ -833,7 +918,7 @@ def _pauses_so_far() -> int:
         return 0
 
 
-def _drive_agent(cmd: list[str]) -> tuple[int, dict[str, object], bool, bool]:
+def _drive_agent(cmd: list[str], activity: SessionActivity | None = None) -> tuple[int, dict[str, object], bool, bool]:
     """Run one invocation.
 
     Returns its exit code, its usage, whether it was cut off, and whether
@@ -845,6 +930,7 @@ def _drive_agent(cmd: list[str]) -> tuple[int, dict[str, object], bool, bool]:
     pauses_before = _pauses_so_far()
     process = subprocess.Popen(cmd, cwd=CHECKOUT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     assert process.stdout is not None
+    root = ""
     for line in process.stdout:
         line = line.rstrip("\n")
         if not line:
@@ -856,8 +942,21 @@ def _drive_agent(cmd: list[str]) -> tuple[int, dict[str, object], bool, bool]:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            print(line, flush=True)
+            interrupted = interrupted or _is_cli_request_timeout(line)
+            print(redact_output(line), flush=True)
             continue
+        if not isinstance(event, dict):
+            continue
+        interrupted = interrupted or _assistant_reports_cli_request_timeout(event)
+        if (
+            not root
+            and event.get("type") == "system"
+            and event.get("subtype") == "init"
+            and not event.get("parent_tool_use_id")
+        ):
+            root = event.get("session_id") or ""
+        if activity is not None:
+            activity.observe(event, root)
         _render_event(event)
         if event.get("type") == "result":
             usage = event
@@ -881,6 +980,7 @@ def run_agent(task: str) -> dict[str, object]:
     threw away everything it had done: hours of work, uncommitted, in a
     checkout the next session resets.
     """
+    activity = SessionActivity()
     prompt = build_prompt(task)
     started = time.monotonic()
     # A conversation restored by the preparation phase is this workspace's
@@ -920,7 +1020,7 @@ def run_agent(task: str) -> dict[str, object]:
         # review that just came in — into the conversation that did the
         # earlier rounds. A later run carries only "you were cut off".
         text = CONTINUE_PROMPT if attempt > 0 else prompt
-        code, run_usage, interrupted, frozen = _drive_agent(_agent_command(text, resuming=resuming))
+        code, run_usage, interrupted, frozen = _drive_agent(_agent_command(text, resuming=resuming), activity)
         run_in, run_out, run_cost = usage_totals(run_usage)
         if not run_usage:
             # Cut off before it could report: what the assistant events
@@ -1041,9 +1141,9 @@ def _render_event(event: dict) -> None:
         message = (event.get("message") or {}) if isinstance(event.get("message"), dict) else {}
         for block in message.get("content") or []:
             if block.get("type") == "text" and block.get("text", "").strip():
-                print(block["text"].strip(), flush=True)
+                print(redact_output(block["text"].strip()), flush=True)
             elif block.get("type") == "tool_use":
-                print(_tool_line(block), flush=True)
+                print(redact_output(_tool_line(block)), flush=True)
         _report_usage(message)
     elif kind == "result":
         subtype = event.get("subtype", "")
@@ -1257,7 +1357,7 @@ def commit_and_push(branch: str, task: str) -> int:
     log(f"committing {len(files)} changed file(s)")
     run(["git", "commit", "-m", _commit_subject(task)], cwd=CHECKOUT)
     expected = _prepared_branch_sha()
-    run(["git", "push", f"--force-with-lease=refs/heads/{branch}:{expected}", "origin", branch], cwd=CHECKOUT)
+    run(["git", "push", f"--force-with-lease=refs/heads/{branch}:{expected}", _push_remote(), branch], cwd=CHECKOUT)
     return len(files)
 
 
@@ -1310,42 +1410,101 @@ def _as_subject(text: str) -> str:
 
 
 def _closed_issues(closes: str) -> str:
-    """The pull request's body, and nothing else.
-
-    The issue the work closes, named the way GitHub reads the reference:
-    merging the pull request closes it. The number is the session's own — the
-    issue it was assigned — carried in by the runner, not read out of the
-    task: the task renders the issue's body and its conversation, and those
-    name other issues all the time, a "see #948" pointer among them. A
-    pointer is not an authorization to close, so the body names only what the
-    runner says the session is the work on. Empty when there is no number,
-    which is also the safe default: never close a reference nobody gave. What
-    the change does belongs in the commit subject; why it was made belongs to
-    whoever picks it up.
-    """
-    number = closes.strip().lstrip("#")
-    if not number.isdigit():
-        return ""
-    return f"closes #{number}"
+    """Only the runner can name the assigned issues that merging the PR closes."""
+    numbers = [part.strip().lstrip("#") for part in closes.split(",")]
+    return "\n".join(f"closes #{number}" for number in numbers if number.isdigit())
 
 
-def _pull_request_body() -> str:
-    """The assigned issue and the runner's verification result."""
-    body = _closed_issues(os.environ.get("LOGOS_SESSION_CLOSES", ""))
+_REPORT_START = "<!-- logos-agent:report -->"
+_REPORT_END = "<!-- /logos-agent:report -->"
+_MANAGED_REPORT = re.compile(rf"^{_REPORT_START}\r?\n.*?^{_REPORT_END}(?=\r?$)", re.MULTILINE | re.DOTALL)
+# Previous workspace images published this exact report without boundary markers.
+_LEGACY_REPORT = re.compile(
+    r"^(?:closes #\d+\n)*\n?## Verification\n\n"
+    r"(?:Offline compile/type checks|Build and test command): \*\*(?:passed|failed)\*\*\."
+    r"(?:\n\n```text\n(?:(?!```)[\s\S])*?\n```)?"
+    r"(?:\n\nDraft: fix the reported failure or unavailable dependencies before requesting review\.)?"
+    r"\n\n<sub>🤖 Written by [^\n<]+ · Logos agent session \d+</sub>$",
+    re.MULTILINE,
+)
+
+
+def _pull_request_body(existing: str = "") -> str:
+    """Refresh the runner's report while preserving the surrounding PR description."""
+    closes = _closed_issues(os.environ.get("LOGOS_SESSION_CLOSES", ""))
     verification = os.environ.get("LOGOS_SESSION_VERIFICATION", "")
+    disclosure = os.environ.get("LOGOS_SESSION_DISCLOSURE", "").strip()
+    sections = [closes]
     if verification:
-        output = os.environ.get("LOGOS_SESSION_VERIFICATION_OUTPUT", "").replace("```", "'''")
-        label = (
-            "Build and test command"
-            if os.environ.get("LOGOS_VERIFICATION_MODE") == "repository"
-            else "Offline compile/type checks"
-        )
-        body += f"\n\n## Verification\n\n{label}: **{verification}**."
-        if output:
-            body += f"\n\n```text\n{output}\n```"
+        output = os.environ.get("LOGOS_SESSION_VERIFICATION_OUTPUT", "")
+        repository = os.environ.get("LOGOS_VERIFICATION_MODE") == "repository"
+        label = "Build and test command" if repository else "Offline compile/type checks"
+        status = f"{label}: **{verification}**."
+        if (
+            verification == "passed"
+            and not repository
+            and output.endswith("[verify] No changed Java or Angular service; no compile check selected.")
+        ):
+            status = "No changed Java or Angular service required an offline compile check."
+        sections.append(f"## Verification\n\n{status}")
         if verification != "passed":
-            body += "\n\nDraft: fix the reported failure or unavailable dependencies before requesting review."
-    return body
+            # Use indented code so diagnostic text cannot end its own block.
+            tail = output.splitlines()[-12:]
+            if tail:
+                sections.append("\n".join(f"    {line}" for line in tail))
+            sections.append("Draft: fix the reported failure or unavailable dependencies before requesting review.")
+    sections.append(disclosure)
+    report = "\n\n".join(section for section in sections if section)
+    if verification:
+        report = f"{_REPORT_START}\n{report}\n{_REPORT_END}"
+
+    previous = _MANAGED_REPORT.search(existing) or _LEGACY_REPORT.search(existing)
+    if previous:
+        return existing[: previous.start()] + report + existing[previous.end() :]
+    return "\n\n".join(part for part in (existing, report) if part)
+
+
+class ClosedPullRequest(Exception):
+    def __init__(self, number: int):
+        self.number = number
+        super().__init__(f"Pull request #{number} was closed; stopping publication on its branch.")
+
+
+def _branch_pull_request(slug: str, branch: str, base: str) -> dict | None:
+    """Find the latest PR for this exact head repository, branch and target, including closed PRs."""
+    owner = (os.environ.get("LOGOS_PUSH_REPO_SLUG") or slug).split("/", 1)[0]
+    response = run(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            f"repos/{slug}/pulls",
+            "-f",
+            f"head={owner}:{branch}",
+            "-f",
+            f"base={base}",
+            "-f",
+            "state=all",
+            "-f",
+            "sort=created",
+            "-f",
+            "direction=desc",
+            "-F",
+            "per_page=1",
+        ],
+        cwd=CHECKOUT,
+        quiet=True,
+    )
+    pulls = json.loads(response.stdout)
+    if pulls == []:
+        return None
+    pr = pulls[0]
+    if pr["state"] == "closed":
+        raise ClosedPullRequest(pr["number"])
+    if pr["state"] != "open":
+        raise RuntimeError("could not establish the pull request state")
+    return pr
 
 
 def open_pull_request(branch: str, base_branch: str, task: str) -> str | None:
@@ -1354,9 +1513,29 @@ def open_pull_request(branch: str, base_branch: str, task: str) -> str | None:
         log("no repository slug configured; skipping pull request")
         return None
     title = _commit_subject(task)
-    body = _pull_request_body()
     verification = os.environ.get("LOGOS_SESSION_VERIFICATION", "")
     reviewers = _pr_reviewers()
+    # Read again after the push. Reviewers can close the PR or edit its
+    # description while verification or publication is in progress.
+    pr = _branch_pull_request(slug, branch, base_branch)
+    if pr:
+        edit_cmd = ["gh", "pr", "edit", str(pr["number"]), "--repo", slug, "--title", title]
+        current_body = pr["body"] or ""
+        updated_body = _pull_request_body(current_body)
+        if updated_body != current_body:
+            edit_cmd.extend(["--body", updated_body])
+        for login in reviewers:
+            edit_cmd.extend(["--add-reviewer", login])
+        refreshed = run(edit_cmd, cwd=CHECKOUT, check=False, quiet=True)
+        url = pr["html_url"]
+        if refreshed.returncode == 0:
+            log(f"reused existing pull request {url} and refreshed its title")
+        else:
+            log(f"reused existing pull request {url}; could not refresh its title")
+            if verification:
+                raise RuntimeError("could not update the pull request verification report")
+        return url
+
     create_cmd = [
         "gh",
         "pr",
@@ -1366,85 +1545,21 @@ def open_pull_request(branch: str, base_branch: str, task: str) -> str | None:
         "--base",
         base_branch,
         "--head",
-        branch,
+        _pull_request_head(branch),
         "--title",
         title,
-        # Present rather than absent: `gh` prompts for a body it was
-        # not given, and a session has no terminal to prompt at.
-        # Empty when the session has no issue to close.
         "--body",
-        body,
+        _pull_request_body(),
     ]
     if verification != "passed":
         create_cmd.append("--draft")
     for login in reviewers:
-        # One flag per login: `gh` accepts repeated `--reviewer`, and a
-        # comma-joined value is easy to misread as a single login.
         create_cmd.extend(["--reviewer", login])
-    process = run(
-        create_cmd,
-        cwd=CHECKOUT,
-        check=False,
-    )
-    if process.returncode != 0:
-        # An existing pull request for this branch is not a failure: a retried
-        # session reuses it. A retry usually changed what the change does —
-        # "refuse it" becomes "serve it" — so bring the title and body back in
-        # line with the commit subject this run wrote. Without this the pull
-        # request keeps the first run's words: the one titled "Refuse X" that,
-        # after its second round, is the one that serves X.
-        existing = run(
-            ["gh", "pr", "view", branch, "--repo", slug, "--json", "number", "url"],
-            cwd=CHECKOUT,
-            check=False,
-            quiet=True,
-        )
-        try:
-            info = json.loads(existing.stdout)
-        except ValueError:
-            info = {}
-        number = info.get("number")
-        if not number:
-            fail("could not open a pull request")
-            return None
-        edit_cmd = [
-            "gh",
-            "pr",
-            "edit",
-            str(number),
-            "--repo",
-            slug,
-            "--title",
-            title,
-            "--body",
-            body,
-        ]
-        for login in reviewers:
-            # Asking again is a no-op when they are already requested —
-            # which is what makes a reused pull request safe to refresh.
-            edit_cmd.extend(["--add-reviewer", login])
-        refreshed = run(
-            edit_cmd,
-            cwd=CHECKOUT,
-            check=False,
-            quiet=True,
-        )
-        url = str(info.get("url") or "")
-        if refreshed.returncode == 0:
-            log(f"reused existing pull request {url} and refreshed its title")
-        else:
-            # The pull request exists and the code is pushed; only its words
-            # could not be brought in line. Say so rather than claim a refresh
-            # that did not happen, but still hand over the link.
-            log(f"reused existing pull request {url}; could not refresh its title")
-            if verification:
-                raise RuntimeError("could not update the pull request verification report")
-        return url or None
-
-    for line in process.stdout.splitlines():
-        if line.startswith("https://"):
-            return line.strip()
-    return None
+    process = run(create_cmd, cwd=CHECKOUT, check=False)
+    if process.returncode:
+        fail("could not open a pull request")
+        return None
+    return next((line.strip() for line in process.stdout.splitlines() if line.startswith("https://")), None)
 
 
 def _pr_reviewers() -> list[str]:
@@ -1499,11 +1614,22 @@ def _checkout_comparison(base_branch: str, branch: str, branch_sha: str) -> tupl
     is authoritative when one exists. Otherwise the runner can retain the
     original target across a successful push whose PR creation failed.
     """
-    if not branch_sha:
-        return require_checkout_ref("HEAD"), base_branch
     target = ""
+    if not branch_sha:
+        if _base_remote(base_branch, branch) == "origin":
+            return require_checkout_ref("HEAD"), base_branch
+        # New work started from an earlier agent branch that exists only on
+        # the fork: the pull request cannot target that branch on the
+        # repository, so it targets the repository's branch, compared from
+        # where the two lines meet.
+        target = (
+            os.environ.get("LOGOS_SESSION_REPOSITORY_BRANCH", "").strip()
+            or os.environ.get("LOGOS_SESSION_PR_BASE_BRANCH", "").strip()
+            or _remote_default_branch()
+            or ""
+        )
     slug = os.environ.get("LOGOS_REPO_SLUG", "").strip()
-    if slug:
+    if slug and branch_sha:
         response = run(
             ["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "baseRefName"],
             cwd=CHECKOUT,
@@ -1529,7 +1655,7 @@ def _checkout_comparison(base_branch: str, branch: str, branch_sha: str) -> tupl
         raise RuntimeError("could not establish the comparison branch for the existing session branch")
     run(["git", "check-ref-format", f"refs/heads/{target}"], cwd=CHECKOUT, quiet=True)
     run(["git", "fetch", "--depth", "50", "origin", f"{target}:refs/remotes/origin/{target}"], cwd=CHECKOUT)
-    _deepen_until_merge_base(target, base_branch)
+    _deepen_until_merge_base(target, base_branch, _base_remote(base_branch, branch))
     comparison = run(["git", "merge-base", f"origin/{target}", "HEAD"], cwd=CHECKOUT, quiet=True).stdout.strip()
     return comparison, target
 
@@ -1542,6 +1668,36 @@ def require_checkout_ref(ref: str) -> str:
     return sha
 
 
+def prepare_empty_checkout(base_branch: str, branch: str) -> None:
+    """Give an evidence-only session an empty repository and nothing else.
+
+    No remote, no credential and no network: the commit exists only so the
+    session has a valid HEAD to anchor to.
+    """
+    _reset_agent_home()
+    _forget_conversation()
+    if CHECKOUT.is_symlink() or CHECKOUT.is_file():
+        CHECKOUT.unlink()
+    elif CHECKOUT.exists():
+        shutil.rmtree(CHECKOUT)
+    CHECKOUT.mkdir(parents=True)
+    run(["git", "init", "-b", branch], cwd=CHECKOUT)
+    run(
+        [
+            "git",
+            "-c",
+            "user.name=LogosOSSAgent",
+            "-c",
+            "user.email=agent@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Evidence-only session",
+        ],
+        cwd=CHECKOUT,
+    )
+
+
 def run_prepare(result: Result) -> None:
     """Trusted phase one: bring the working copy to a trusted state.
 
@@ -1551,12 +1707,26 @@ def run_prepare(result: Result) -> None:
     checked out is reported, so a review can be anchored to the code that
     was actually read.
     """
-    repo_url = require_env("LOGOS_REPO_URL")
     base_branch = os.environ.get("LOGOS_SESSION_BASE_BRANCH", "main")
     branch = require_env("LOGOS_SESSION_BRANCH")
+    if _flag("LOGOS_SESSION_NO_CHECKOUT"):
+        prepare_empty_checkout(base_branch, branch)
+        head = _ref_sha("HEAD")
+        result.data["checkout_sha"] = head
+        result.data["checkout_branch_sha"] = ""
+        result.data["checkout_comparison_sha"] = head
+        result.data["checkout_pr_base_branch"] = base_branch
+        return
+    repo_url = require_env("LOGOS_REPO_URL")
     token = os.environ.get("GITHUB_TOKEN", "")
     prepare_checkout(repo_url, base_branch, branch, token)
     result.data["checkout_sha"] = _ref_sha("HEAD")
+    pinned = os.environ.get("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "")
+    if pinned:
+        if result.data["checkout_sha"] != pinned:
+            raise RuntimeError("prepared checkout does not match the pinned analysis SHA")
+        result.data.update(checkout_branch_sha="", checkout_comparison_sha=pinned, checkout_pr_base_branch=base_branch)
+        return
     result.data["checkout_branch_sha"] = _remote_branch_sha(branch)
     if result.data["checkout_branch_sha"] and result.data["checkout_branch_sha"] != result.data["checkout_sha"]:
         raise RuntimeError("the existing session branch differs from the prepared checkout; prepare its current tip")
@@ -1629,25 +1799,18 @@ def run_snapshot(result: Result) -> None:
     )
     result.data["candidate_paths"] = [path for path in process.stdout.split("\0") if path]
     result.data["candidate_tree"] = run(["git", "write-tree"], cwd=CHECKOUT, quiet=True).stdout.strip()
+    if not result.data["candidate_paths"]:
+        result.data["comparison_tree"] = _ref_sha(f"{comparison}^{{tree}}")
 
 
-def _draft_existing_pull_request(branch: str) -> None:
+def _draft_existing_pull_request(slug: str, pr: dict) -> None:
     """Make an existing PR a draft before an unverified commit can reach it."""
-    slug = os.environ.get("LOGOS_REPO_SLUG", "").strip()
-    if not slug:
-        raise RuntimeError("cannot publish failed verification without a repository for a draft PR")
-    response = run(
-        ["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open", "--json", "number,isDraft"],
-        cwd=CHECKOUT,
-        quiet=True,
-    )
-    for pr in json.loads(response.stdout):
-        if not pr.get("isDraft"):
-            run(["gh", "pr", "ready", str(pr["number"]), "--repo", slug, "--undo"], cwd=CHECKOUT)
-        run(
-            ["gh", "pr", "edit", str(pr["number"]), "--repo", slug, "--body", _pull_request_body()],
-            cwd=CHECKOUT,
-        )
+    if not pr["draft"]:
+        run(["gh", "pr", "ready", str(pr["number"]), "--repo", slug, "--undo"], cwd=CHECKOUT)
+    current_body = pr["body"] or ""
+    body = _pull_request_body(current_body)
+    if body != current_body:
+        run(["gh", "pr", "edit", str(pr["number"]), "--repo", slug, "--body", body], cwd=CHECKOUT, quiet=True)
 
 
 def run_finalize(result: Result) -> None:
@@ -1683,8 +1846,13 @@ def run_finalize(result: Result) -> None:
     if actual_tree != expected_tree:
         raise RuntimeError("checkout changed after verification; refusing to push")
     _validate_branch_lease(branch, actual_tree)
-    if verification == "failed":
-        _draft_existing_pull_request(branch)
+    slug = os.environ.get("LOGOS_REPO_SLUG", "").strip()
+    if verification == "failed" and not slug:
+        raise RuntimeError("cannot publish failed verification without a repository for a draft PR")
+    if slug:
+        pr = _branch_pull_request(slug, branch, pr_base_branch)
+        if verification == "failed" and pr:
+            _draft_existing_pull_request(slug, pr)
     count = commit_and_push(branch, task)
     result.data["files_changed"] = count
     result.data["committed"] = count > 0
@@ -1724,6 +1892,9 @@ def main() -> int:
             run_finalize(result)
         else:
             run_agent_phase(result)
+    except ClosedPullRequest as exc:
+        log(str(exc))
+        result.data["closed_pr_number"] = exc.number
     except Exception as exc:
         fail(str(exc))
         result.data["error"] = str(exc)

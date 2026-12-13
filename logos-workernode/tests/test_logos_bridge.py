@@ -1293,7 +1293,7 @@ def _make_app_for_calibration(tmp_path, *, vllm_disable_sleep=False, per_model_o
     lane_manager.destroy_all = AsyncMock(return_value=None)
     # Calibration-session GPU-slice guard: the session holds a
     # power-of-two slice and frees only the lanes on it, keeping leftover lanes.
-    lane_manager.begin_calibration_session = MagicMock(return_value=frozenset({0, 1}))
+    lane_manager.acquire_calibration_gpu_reservation = AsyncMock(return_value=frozenset({0, 1}))
     lane_manager.destroy_lanes_on_gpus = AsyncMock(return_value=1)
     lane_manager.end_calibration_session = MagicMock()
     app.state.lane_manager = lane_manager
@@ -1336,7 +1336,7 @@ async def test_start_calibration_session_returns_ok_and_runs_in_background(tmp_p
     # The slice is only held and freed when there is at least one model to
     # calibrate; an empty configured_models list ends the session before that.
     app.state.lane_manager.destroy_all.assert_not_awaited()
-    app.state.lane_manager.begin_calibration_session.assert_not_called()
+    app.state.lane_manager.acquire_calibration_gpu_reservation.assert_not_awaited()
     app.state.lane_manager.destroy_lanes_on_gpus.assert_not_awaited()
 
 
@@ -1735,10 +1735,10 @@ def test_list_uncalibrated_skips_calibration_unsupported(tmp_path):
     assert client._list_uncalibrated_models() == ["good/model"]  # noqa: SLF001
 
 
-def test_list_uncalibrated_skips_sleep_disabled_models_already_measured(tmp_path):
-    """A model whose worker config forbids sleep and that already has
-    base_residency measured has nothing more to calibrate — the sleep
-    fields are N/A by design."""
+def test_list_uncalibrated_skips_sleep_disabled_models_already_calibrated(tmp_path):
+    """A model whose worker config forbids sleep and that is already
+    calibrated has nothing more to calibrate — the sleep fields are N/A
+    by design."""
     from logos_worker_node.model_profiles import ModelProfileRecord
 
     app = _make_app_for_calibration(tmp_path, vllm_disable_sleep=True)
@@ -1751,7 +1751,28 @@ def test_list_uncalibrated_skips_sleep_disabled_models_already_measured(tmp_path
     client = LogosBridgeClient(app, cfg)
     app.state.model_profiles._profiles["openai/gpt-oss-120b"] = ModelProfileRecord(
         base_residency_mb=91203.0,
+        residency_source="calibrated",
+        kv_cache_to_max_model_len_pairs=[{"kv_mb": 1.0, "max_model_len": 2}],
         sleep_mode_disabled=True,
+    )
+
+    assert client._list_uncalibrated_models() == []  # noqa: SLF001
+
+
+def test_list_uncalibrated_skips_a_metal_calibration_without_pairs(tmp_path, monkeypatch):
+    from logos_worker_node.model_profiles import ModelProfileRecord
+
+    monkeypatch.setattr("logos_worker_node.logos_bridge.is_metal_backend", lambda: True)
+    app = _make_app_for_calibration(tmp_path, vllm_disable_sleep=True)
+    cfg = LogosConfig(
+        enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=["mlx/model"]
+    )
+    client = LogosBridgeClient(app, cfg)
+    app.state.model_profiles._profiles["mlx/model"] = ModelProfileRecord(
+        residency_source="calibrated",
+        base_residency_mb=16680.0,
+        sleep_mode_disabled=True,
+        kv_cache_to_max_model_len_pairs=None,
     )
 
     assert client._list_uncalibrated_models() == []  # noqa: SLF001
@@ -1929,10 +1950,48 @@ async def test_session_frees_calibrating_slice_before_calibrating(tmp_path, monk
 
     # The session holds the slice and frees only the lanes on it — never the
     # whole node (which would idle the leftover GPUs for the session).
-    app.state.lane_manager.begin_calibration_session.assert_called_once()
+    app.state.lane_manager.acquire_calibration_gpu_reservation.assert_awaited_once()
     app.state.lane_manager.destroy_lanes_on_gpus.assert_awaited_once_with(frozenset({0, 1}))
     app.state.lane_manager.destroy_all.assert_not_awaited()
     app.state.lane_manager.end_calibration_session.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["conflict", "unknown", "drain", "escaped_pin"])
+async def test_calibration_never_launches_probe_without_confirmed_drained_slice(tmp_path, monkeypatch, failure):
+    from logos_worker_node import config as _wcfg
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    app = _make_app_for_calibration(tmp_path)
+    manager = app.state.lane_manager
+    if failure == "conflict":
+        manager.acquire_calibration_gpu_reservation.side_effect = RuntimeError("nightly reservation")
+    elif failure == "unknown":
+        manager.acquire_calibration_gpu_reservation.return_value = frozenset()
+    elif failure == "drain":
+        manager.destroy_lanes_on_gpus.side_effect = RuntimeError("cannot drain")
+    else:
+        monkeypatch.setattr(
+            "logos_worker_node.node_config.plans_from_app_config",
+            lambda cfg: [{"model": "some/model", "gpu_devices": "2"}],
+        )
+    probe = MagicMock()
+    monkeypatch.setattr("logos_worker_node.calibration.calibrate_with_tp_escalation", probe)
+    cfg = LogosConfig(
+        enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=["some/model"]
+    )
+    client = LogosBridgeClient(app, cfg)
+    assert (await client._handle_start_calibration_session({"sleep_level": 1}))["ok"] is True
+    await _drain_session(client)
+
+    probe.assert_not_called()
+    assert any(event.event == "calibration_session_cancelled" for event in manager._event_log)
+    if failure == "conflict":
+        manager.end_calibration_session.assert_not_called()
+    else:
+        manager.end_calibration_session.assert_called_once()
+    if failure != "drain":
+        manager.destroy_lanes_on_gpus.assert_not_awaited()
 
 
 # ── HF compatibility precheck ─────────────────────────────────────────────────
@@ -2306,6 +2365,38 @@ async def test_run_compatibility_precheck_skips_vram_fit_on_metal_backend(tmp_pa
     assert response["per_gpu_total_mb"] is None
     assert response["unsupported_reason"] is None
     vram_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_precheck_sizes_vram_without_the_host_resident_table(tmp_path, monkeypatch):
+    """Weights that vLLM keeps in host memory neither raise the TP nor the GPU residency."""
+    from logos_worker_node import config as _wcfg
+    from logos_worker_node.hf_model_info import HfModelMetadata
+
+    monkeypatch.setattr(_wcfg, "STATE_DIR", tmp_path)
+    app = _make_app_for_calibration(tmp_path)
+    cfg = LogosConfig(enabled=True, logos_url="https://logos.example", shared_key="secret", configured_models=[])
+    client = LogosBridgeClient(app, cfg)
+    gib = 1024 * 1024 * 1024
+
+    monkeypatch.setattr(
+        "logos_worker_node.hf_model_info.fetch_hf_model_metadata",
+        lambda *a, **k: HfModelMetadata(
+            weight_bytes=106 * gib, host_resident_bytes=38 * gib, kv_per_token_bytes=81920, source="hf"
+        ),
+    )
+    monkeypatch.setattr(
+        "logos_worker_node.calibration.query_gpu_vram",
+        lambda *a, **k: {i: {"total_mb": 97887.0, "used_mb": 0.0, "free_mb": 97887.0} for i in range(2)},
+    )
+
+    response = await client._execute_command("run_compatibility_precheck", {"model": "org/ngram"})  # noqa: SLF001
+
+    assert response["fit_tp_idle"] == 1
+    assert response["weight_bytes"] == 68 * gib
+    profile = app.state.model_profiles.get_profile("org/ngram")
+    assert profile.base_residency_mb == 68 * 1024
+    assert profile.disk_size_bytes == 106 * gib
 
 
 @pytest.mark.asyncio

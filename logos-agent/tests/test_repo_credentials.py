@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 
+import pytest
 from app import repo_credentials
 
 
@@ -19,7 +20,36 @@ def test_aes_key_accepts_url_safe_alphabet(monkeypatch):
     assert key == raw
 
 
-def test_aes_key_rejects_without_secret(monkeypatch):
+def test_aes_key_rejects_without_secret(monkeypatch, tmp_path):
     monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
     monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", tmp_path / "missing.key")
     assert repo_credentials._aes_key() is None
+
+
+def test_aes_key_reads_generated_key_file(monkeypatch, tmp_path):
+    raw = bytes(range(32))
+    key_file = tmp_path / "aes.key"
+    key_file.write_text(base64.b64encode(raw).decode("ascii") + "\n", encoding="ascii")
+    monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
+    monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", key_file)
+    assert repo_credentials._aes_key() == raw
+
+
+def test_aes_key_rejects_malformed_key_file(monkeypatch, tmp_path):
+    key_file = tmp_path / "aes.key"
+    key_file.write_text(base64.b64encode(bytes(16)).decode("ascii"), encoding="ascii")
+    monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
+    monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", key_file)
+    with pytest.raises(ValueError, match="32 bytes"):
+        repo_credentials._aes_key()
+
+
+def test_decrypt_pem_without_key_names_the_missing_sources(monkeypatch, tmp_path):
+    monkeypatch.delenv(repo_credentials.ENV_KEY, raising=False)
+    monkeypatch.delenv(repo_credentials.ENV_DEV_FALLBACK, raising=False)
+    monkeypatch.setattr(repo_credentials, "KEY_FILE", tmp_path / "missing.key")
+    with pytest.raises(ValueError, match="does not exist"):
+        repo_credentials.decrypt_pem("Y2lwaGVydGV4dA==")

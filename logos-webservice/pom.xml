@@ -6,7 +6,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.2</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
@@ -40,7 +40,7 @@
             <dependency>
                 <groupId>org.testcontainers</groupId>
                 <artifactId>testcontainers-bom</artifactId>
-                <version>1.21.4</version>
+                <version>2.0.5</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -48,6 +48,19 @@
     </dependencyManagement>
 
     <dependencies>
+          <!-- Declare the WAR extraction tool so the SBOM includes the JAR shipped by the Boot packager. -->
+          <dependency>
+              <groupId>org.springframework.boot</groupId>
+              <artifactId>spring-boot-jarmode-tools</artifactId>
+              <scope>runtime</scope>
+              <exclusions>
+                  <!-- The executable WAR already contains the launcher classes. -->
+                  <exclusion>
+                      <groupId>org.springframework.boot</groupId>
+                      <artifactId>spring-boot-loader</artifactId>
+                  </exclusion>
+              </exclusions>
+          </dependency>
           <dependency>
               <groupId>org.springframework.boot</groupId>
               <artifactId>spring-boot-starter-web</artifactId>
@@ -74,8 +87,9 @@
               <scope>runtime</scope>
           </dependency>
           <dependency>
-              <groupId>org.springframework.boot</groupId>
-              <artifactId>spring-boot-starter-data-redis</artifactId>
+              <groupId>io.valkey.springframework.boot</groupId>
+              <artifactId>spring-boot-starter-data-valkey</artifactId>
+              <version>2.0.1</version>
           </dependency>
           <dependency>
               <groupId>com.fasterxml.jackson.core</groupId>
@@ -96,7 +110,7 @@
           <dependency>
               <groupId>com.github.dasniko</groupId>
               <artifactId>testcontainers-keycloak</artifactId>
-              <version>3.9.1</version>
+              <version>4.4.1</version>
               <scope>test</scope>
           </dependency>
           <dependency>
@@ -111,15 +125,15 @@
           </dependency>
           <dependency>
               <groupId>org.testcontainers</groupId>
-              <artifactId>junit-jupiter</artifactId>
+              <artifactId>testcontainers-junit-jupiter</artifactId>
               <scope>test</scope>
           </dependency>
           <dependency>
               <groupId>org.testcontainers</groupId>
-              <artifactId>postgresql</artifactId>
+              <artifactId>testcontainers-postgresql</artifactId>
               <scope>test</scope>
           </dependency>
-          <!-- redis module ships GenericContainer helpers; image pinned in tests -->
+          <!-- GenericContainer for the Valkey integration test; image pinned in test -->
           <dependency>
               <groupId>org.testcontainers</groupId>
               <artifactId>testcontainers</artifactId>
@@ -140,11 +154,26 @@
                 <directory>${project.basedir}/../keycloak</directory>
                 <targetPath>keycloak</targetPath>
             </testResource>
+            <testResource>
+                <directory>${project.basedir}/../e2e/harness/stack</directory>
+                <targetPath>e2e</targetPath>
+                <includes>
+                    <include>docker-compose.e2e.yaml</include>
+                </includes>
+            </testResource>
         </testResources>
         <plugins>
             <plugin>
+                <groupId>org.cyclonedx</groupId>
+                <artifactId>cyclonedx-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <!-- Maven already includes the declared jarmode-tools dependency. -->
+                    <includeTools>false</includeTools>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

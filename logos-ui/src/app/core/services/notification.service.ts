@@ -10,8 +10,11 @@ export type NotificationType =
   | 'model_request_succeeded'
   | 'batch_job_finished'
   | 'budget_hit'
+  | 'cloud_billing_fallback'
+  | 'cloud_billing_unknown'
   | 'new_models_available'
   | 'model_access_requested'
+  | 'gated_model_requested'
   | 'benchmark_result_ready'
   | 'calibration_failed';
 
@@ -53,8 +56,13 @@ export const NOTIFICATION_TYPE_META: Record<string, NotificationTypeMeta> = {
   model_request_succeeded: { label: 'Model available', icon: 'pi-check-circle', tone: 'success' },
   batch_job_finished: { label: 'Batch finished', icon: 'pi-list-check', tone: 'success' },
   budget_hit: { label: 'Budget reached', icon: 'pi-wallet', tone: 'warning' },
+  cloud_billing_fallback: { label: 'Fallback estimate', icon: 'pi-calculator', tone: 'warning' },
+  cloud_billing_unknown: { label: 'Unpriced usage', icon: 'pi-question-circle', tone: 'error' },
   new_models_available: { label: 'New models', icon: 'pi-sparkles', tone: 'primary' },
   model_access_requested: { label: 'Access request', icon: 'pi-key', tone: 'primary' },
+  gated_model_requested: { label: 'Gated model', icon: 'pi-exclamation-triangle', tone: 'warning' },
+  model_license_review: { label: 'License review', icon: 'pi-file', tone: 'primary' },
+  team_model_license_review: { label: 'License review', icon: 'pi-file', tone: 'primary' },
   benchmark_result_ready: { label: 'Benchmark', icon: 'pi-chart-bar', tone: 'primary' },
   calibration_failed: { label: 'Calibration failed', icon: 'pi-exclamation-triangle', tone: 'error' },
 };
@@ -75,6 +83,8 @@ export function buildNotificationWsUrl(token: string): string {
 const POLL_INTERVAL_MS = 60_000;
 const MAX_BACKOFF_MS = 60_000;
 const KEEPALIVE_MS = 25_000;
+/** Same-origin channel over which sibling tabs announce read-state changes. */
+const SYNC_CHANNEL = 'logos-notifications-reads';
 
 /**
  * The user's notifications: inbox reads and read markers over REST, plus a
@@ -86,6 +96,11 @@ const KEEPALIVE_MS = 25_000;
  * down. Components subscribe to `latest` for pushed items and read
  * `unreadCount` for the badge; both are shared, so the bell and the inbox
  * page never disagree.
+ *
+ * Read-state changes happen in exactly one browser tab, and the socket never
+ * carries them, so a tab that changes them announces the change on a small
+ * same-origin `BroadcastChannel` and the sibling tabs re-read the server
+ * count. That keeps the badge next to the bell in step across open tabs.
  */
 @Injectable({ providedIn: 'root' })
 export class NotificationService {
@@ -106,6 +121,7 @@ export class NotificationService {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private syncChannel: BroadcastChannel | null = null;
   /**
    * Bumped by every count read. Only the newest read may set the badge, so a
    * slow response cannot overwrite a later push or read.
@@ -151,6 +167,7 @@ export class NotificationService {
       .then(() => {
         notification.read = true;
         this.adjustUnreadCount((n) => n - 1);
+        this.announceReadChange();
       })
       .finally(() => this.pendingReads.delete(notification.id));
     this.pendingReads.set(notification.id, request);
@@ -162,12 +179,14 @@ export class NotificationService {
     // Something published after the server's statement is still unread, so
     // the server count, not a hard zero, is the truth.
     this.adjustUnreadCount(() => 0);
+    this.announceReadChange();
   }
 
   /** Start live updates. Idempotent; the shell calls it once per session. */
   start(): void {
     if (this.active) return;
     this.active = true;
+    this.openSyncChannel();
     void this.refreshUnreadCount();
     this.pollTimer = setInterval(() => {
       if (!this.live()) void this.refreshUnreadCount();
@@ -181,9 +200,31 @@ export class NotificationService {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
     this.pollTimer = this.reconnectTimer = this.keepaliveTimer = null;
+    this.syncChannel?.close();
+    this.syncChannel = null;
     this.ws?.close();
     this.ws = null;
     this.live.set(false);
+  }
+
+  /**
+   * Listen for read-state changes made in sibling tabs. A message means the
+   * server's unread set shrank somewhere else, so re-read the authoritative
+   * count instead of guessing a delta. Browsers without `BroadcastChannel`
+   * simply keep the poll as their fallback.
+   */
+  private openSyncChannel(): void {
+    if (this.syncChannel || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(SYNC_CHANNEL);
+    channel.onmessage = () => {
+      void this.refreshUnreadCount();
+    };
+    this.syncChannel = channel;
+  }
+
+  /** Tell sibling tabs that this tab just changed the read state. */
+  private announceReadChange(): void {
+    this.syncChannel?.postMessage('read-changed');
   }
 
   private async connect(): Promise<void> {
@@ -212,8 +253,10 @@ export class NotificationService {
       try {
         const msg = JSON.parse(event.data);
         if (msg?.event === 'notification' && msg.notification) {
-          this.latest.set(msg.notification as AppNotification);
-          this.adjustUnreadCount((n) => n + 1);
+          const item = msg.notification as AppNotification;
+          this.latest.set(item);
+          if (item.read) void this.refreshUnreadCount();
+          else this.adjustUnreadCount((n) => n + 1);
         }
       } catch {
         // Ignore frames this client does not understand.

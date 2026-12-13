@@ -170,6 +170,18 @@ class LogosNodeSchedulingDataFacade:
             raise KeyError(f"Provider '{provider_id}' not found")
         return self._providers[int(provider_id)].get_capacity_info()
 
+    def get_ready_peer_lanes(self, view: ModelSchedulerView) -> list[LaneSchedulerSignals]:
+        """Only lanes available to the resolver contribute ready capacity to peer ranking."""
+        if self._runtime_registry is None:
+            return []
+        ready = self._runtime_registry.ready_lanes_for_model(view.provider_id, view.model_name)
+        ids = {str(lane["lane_id"]) for lane in ready}
+        return [lane for lane in view.lanes if lane.lane_id in ids]
+
+    def get_peer_occupancy(self, model_id: int, provider_id: int, reported: int) -> tuple[int, int]:
+        """Reconcile worker-reported load with local bookings since that observation."""
+        return self._get_provider_for_model(model_id, provider_id).get_peer_occupancy(model_id, reported)
+
     def get_parallel_capacity(self, model_id: int, provider_id: int) -> tuple[int, str]:
         """Get a worker's local ledger ceiling, separate from live admission."""
         provider = self._get_provider_for_model(model_id, provider_id)
@@ -345,11 +357,18 @@ class LogosNodeSchedulingDataFacade:
         with self._lock:
             providers: Dict[str, Dict] = {}
             for provider_id, provider in self._providers.items():
+                models = provider.get_debug_state()
+                # Do not hold the provider lock while reading reservations:
+                # request admission takes the locks in the opposite order.
+                for model in models.values():
+                    model["benchmark_reserved"] = (
+                        benchmark_reservations.owner(provider_id, model["model_name"]) is not None
+                    )
                 providers[str(provider_id)] = {
                     "name": provider.name,
                     "base_url": provider.base_url,
                     "runtime": provider.get_runtime_debug_state(),
-                    "models": provider.get_debug_state(),
+                    "models": models,
                 }
             now = time.time()
             tracked_requests: Dict[str, Dict] = {}
@@ -450,6 +469,8 @@ class LogosNodeSchedulingDataFacade:
             tracking_data = self._request_tracking.pop(request_id)
             model_id = tracking_data["model_id"]
             provider_id = provider_id if provider_id is not None else tracking_data.get("provider_id")
+            if self._runtime_registry:
+                self._runtime_registry.release_warm_lane(provider_id, request_id)
             queue_wait_ms = (time.time() - tracking_data["arrival_time"]) * 1000 - duration_ms
             provider = self._get_provider_for_model(model_id, provider_id)
             model_name = provider._model_id_to_name.get(model_id)
@@ -479,6 +500,17 @@ class LogosNodeSchedulingDataFacade:
             }
             benchmark_reservations.reserve(provider_id, "*", owner, draining=draining)
 
+    def reserve_model_for_drain(self, provider_id: int, model_name: str, owner: int) -> None:
+        """Pause new requests for the benchmark model while its current requests finish."""
+        with self._lock:
+            draining = {
+                request_id: model_name
+                for request_id, tracking in self._request_tracking.items()
+                if tracking.get("provider_id") == provider_id
+                and self.get_model_name(tracking["model_id"], provider_id) == model_name
+            }
+            benchmark_reservations.reserve_nightly(provider_id, model_name, owner, draining=draining)
+
     def model_inflight_requests(self, provider_id: int, model_name: str) -> int:
         """Count locally admitted requests, including sends not in worker status yet."""
         with self._lock:
@@ -497,6 +529,35 @@ class LogosNodeSchedulingDataFacade:
         except KeyError:
             return False
         return provider._is_model_lane_ready(model_id)
+
+    def unqueued_context_limit(self, model_id: int, provider_id: int) -> float:
+        if self._runtime_registry:
+            return self._runtime_registry.unqueued_context_limit(
+                provider_id, self.get_model_name(model_id, provider_id)
+            )
+        return float("inf")
+
+    def warm_lane_rank(self, model_id: int, provider_id: int, context_tokens: int = 0):
+        if self._runtime_registry:
+            return self._runtime_registry.warm_lane_rank(
+                provider_id, self.get_model_name(model_id, provider_id), context_tokens
+            )
+        return None
+
+    def book_warm_lane(self, model_id: int, provider_id: int, request_id: str, context_tokens: int = 0) -> None:
+        if self._runtime_registry:
+            self._runtime_registry.book_warm_lane(
+                provider_id, self.get_model_name(model_id, provider_id), request_id, context_tokens
+            )
+
+    def book_queued_warm_lane(self, model_id: int, provider_id: int, request_id: str, context_tokens: int = 0) -> None:
+        self.book_warm_lane(model_id, provider_id, request_id, context_tokens)
+        self._get_provider_for_model(model_id, provider_id).spend_queue_budget(model_id)
+
+    def cancel_warm_booking(self, request_id: str) -> None:
+        if self._runtime_registry:
+            for pid in self._providers:
+                self._runtime_registry.release_warm_lane(pid, request_id)
 
     def try_reserve_capacity(self, model_id: int, provider_id: int, request_id: str) -> bool:
         provider = self._get_provider_for_model(model_id, provider_id)

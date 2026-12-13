@@ -104,6 +104,47 @@ class ModelAliasNamespaceConcurrencyTest {
     }
 
     @Test
+    void concurrentMoveAndRemovalOfAnAliasNeverLeaveItOnTheOldModel() throws Exception {
+        // One request moves the alias to another model while the other saves
+        // the old model without it. Both take the namespace lock: either the
+        // removal runs first and the move finds no alias, or the move runs
+        // first and the removal no longer sees the alias on the old model.
+        String alias = "race-move-alias";
+        int from = (Integer) modelService.addModel(
+            new AddModelRequestDTO("race-move-from", null, null, null, null, null, null, List.of(alias))).get("model_id");
+        int to = (Integer) modelService.addModel(
+            new AddModelRequestDTO("race-move-to", null, null, null, null, null, null, List.of())).get("model_id");
+        Integer aliasId = jdbc.queryForObject("SELECT id FROM model_aliases WHERE alias = ?", Integer.class, alias);
+        jdbc.update("INSERT INTO team_alias_permissions VALUES (2001, ?)", aliasId);
+
+        CyclicBarrier barrier = new CyclicBarrier(2);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<?> move = pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                return modelService.moveAlias(alias, to);
+            });
+            Future<?> removal = pool.submit(() -> {
+                barrier.await(10, TimeUnit.SECONDS);
+                return modelService.updateModelInfo(new de.tum.cit.aet.logos.logoswebservice.configuration.dto
+                    .UpdateModelRequestDTO(from, null, null, null, null, null, null, null, null, List.of(), null, null));
+            });
+            removal.get(30, TimeUnit.SECONDS);
+            try {
+                move.get(30, TimeUnit.SECONDS);
+            } catch (ExecutionException e) {
+                assertThat(e.getCause()).isInstanceOf(de.tum.cit.aet.logos.logoswebservice.common.NotFoundException.class);
+            }
+        }
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+            "SELECT id, model_id FROM model_aliases WHERE LOWER(alias) = LOWER(?)", alias);
+        assertThat(rows).as("the alias is gone or moved, never left behind").allSatisfy(row -> assertThat(row)
+            .containsEntry("id", aliasId).containsEntry("model_id", to));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM team_alias_permissions WHERE alias_id = ?",
+            Integer.class, aliasId)).isEqualTo(rows.size());
+    }
+
+    @Test
     void aliasInsertLosingTheUniqueIndexRaceSurfacesAsConflict() throws Exception {
         // A rival transaction holds the same alias uncommitted: the service's
         // duplicate check cannot see it under READ COMMITTED, so the insert

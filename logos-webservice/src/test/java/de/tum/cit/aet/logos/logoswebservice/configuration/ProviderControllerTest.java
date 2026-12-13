@@ -1,14 +1,23 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
+import com.sun.net.httpserver.HttpServer;
+
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullSource;
@@ -26,15 +35,21 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpClientErrorException;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -52,6 +67,7 @@ import static org.mockito.Mockito.when;
 
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.LaneLockService;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.PriceUpdaterService;
+import de.tum.cit.aet.logos.logoswebservice.configuration.service.ProviderService;
 import de.tum.cit.aet.logos.logoswebservice.configuration.service.ModelCapabilitiesUpdaterService;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorModelSyncClient;
 import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorNotificationService;
@@ -78,6 +94,8 @@ class ProviderControllerTest {
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate jdbc;
     @Autowired DataSource dataSource;
+    @Autowired TransactionTemplate transactions;
+    @Autowired ProviderService providerService;
     @Autowired LaneLockService laneLockService;
     @MockitoBean JwtDecoder jwtDecoder;
     // Mocked so the price refresh triggered by connect_model_provider does not
@@ -106,7 +124,214 @@ class ProviderControllerTest {
            .andExpect(jsonPath("$[0].id").value(6001))
            .andExpect(jsonPath("$[0].name").value("openai-provider"))
            .andExpect(jsonPath("$[0].authentication_configured").doesNotExist())
-           .andExpect(jsonPath("$[0].api_key").value("stored-provider-secret"));
+           .andExpect(jsonPath("$[0].api_key").doesNotExist())
+           .andExpect(jsonPath("$[0].api_key_hint").value("••••ret"));
+    }
+
+    @Test
+    void newlyRegisteredCloudProviderIsLastEvenWhenItsIdIsLower() throws Exception {
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, cloud_provider_type, auth_name, auth_format)
+            VALUES (5900, 'Example new provider', 'https://example.invalid', 'cloud', 'azure', '', '')
+            """);
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(6001))
+            .andExpect(jsonPath("$[1].id").value(5900));
+    }
+
+    @Test
+    void providerOrderAndConcurrentCloudKeyReplacementBothCommit() throws Exception {
+        jdbc.update("""
+            INSERT INTO providers (id, name, base_url, provider_type, auth_name, auth_format)
+            VALUES (6002, 'Example second provider', 'https://example.invalid', 'cloud', '', '')
+            """);
+        List<Integer> expected = List.of(6001, 6002);
+        List<Integer> reordered = List.of(6002, 6001);
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            Future<?> orderChange = transactions.execute(transaction -> {
+                // Hold the row at the point where key replacement has read the provider for update.
+                int editorPid = jdbc.queryForObject(
+                    "SELECT pg_backend_pid() FROM providers WHERE id = 6001 FOR UPDATE", Integer.class);
+                var pending = executor.submit(() -> providerService.setCloudProviderOrder(expected, reordered));
+                Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))",
+                    Boolean.class, editorPid));
+                providerService.replaceCloudKey(6001, null, "updated-test-key", false);
+                return pending;
+            });
+            orderChange.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals("updated-test-key", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        assertEquals(reordered, jdbc.queryForList(
+            "SELECT id FROM providers WHERE provider_type = 'cloud' ORDER BY cloud_routing_position", Integer.class));
+    }
+
+    @Test
+    void configuredCloudOrderSelectsTheNextRequestsResourceWithinTheKeysGrants() throws Exception {
+        HttpServer first = cloudResource("resource-one");
+        HttpServer second = cloudResource("resource-two");
+        try {
+            String firstUrl = "http://127.0.0.1:" + first.getAddress().getPort();
+            String secondUrl = "http://127.0.0.1:" + second.getAddress().getPort();
+            jdbc.update("UPDATE providers SET base_url = ?, cloud_provider_type = 'azure' WHERE id = 6001", firstUrl);
+            jdbc.update("""
+                INSERT INTO providers (id, name, base_url, provider_type, cloud_provider_type, auth_name, auth_format)
+                VALUES (6002, 'Example second resource', ?, 'cloud', 'azure', '', '')
+                """, secondUrl);
+            jdbc.update("UPDATE model_provider SET endpoint = ? WHERE provider_id = 6001",
+                firstUrl + "/openai/deployments/example-chat-one/responses");
+            jdbc.update("INSERT INTO model_provider (provider_id, model_id, endpoint) VALUES (6002, 5001, ?), (6002, 5002, ?)",
+                secondUrl + "/openai/deployments/example-chat-two/responses",
+                secondUrl + "/openai/deployments/example-image/images/generations");
+            jdbc.update("UPDATE teams SET default_cloud_rpm_limit = 0, default_cloud_tpm_limit = 0 WHERE id = 2001");
+            jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001), (2001, 6002)");
+            jdbc.update("INSERT INTO team_model_permissions (team_id, model_id) VALUES (2001, 5001), (2001, 5002)");
+            jdbc.update("UPDATE models SET name = 'example-image' WHERE id = 5002");
+            String endpoint = "/logosdb/providers/cloud-order";
+            String swap = "{\"expected_provider_ids\":[6001,6002],\"provider_ids\":[6002,6001]}";
+            var changeOrder = put(endpoint).contentType("application/json").content(swap);
+
+            assertEquals("resource-one:", imageToolReply());
+            mvc.perform(changeOrder.with(TestJwt.adminUser())).andExpect(status().isForbidden());
+            mvc.perform(changeOrder.with(TestJwt.logosAdmin())).andExpect(status().isNoContent());
+            assertEquals("resource-two:example-image", imageToolReply());
+            mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+                .andExpect(jsonPath("$[0].id").value(6002)).andExpect(jsonPath("$[1].id").value(6001));
+            mvc.perform(changeOrder.with(TestJwt.logosAdmin())).andExpect(status().isConflict());
+            mvc.perform(put(endpoint).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"expected_provider_ids\":[6002,6001],\"provider_ids\":[6001,6001]}"))
+                .andExpect(status().isBadRequest());
+
+            jdbc.update("DELETE FROM team_provider_permissions WHERE team_id = 2001 AND provider_id = 6001");
+            mvc.perform(put(endpoint).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"expected_provider_ids\":[6002,6001],\"provider_ids\":[6001,6002]}"))
+                .andExpect(status().isNoContent());
+            assertEquals("resource-two:example-image", imageToolReply());
+
+            jdbc.update("INSERT INTO team_provider_permissions (team_id, provider_id) VALUES (2001, 6001)");
+            jdbc.update("UPDATE providers SET privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER', eu_processing_verified = (id = 6002)");
+            jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
+            assertEquals("resource-two:example-image", imageToolReply());
+        } finally {
+            first.stop(0);
+            second.stop(0);
+        }
+    }
+
+    private static HttpServer cloudResource(String name) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/openai/responses", exchange -> {
+            String image = exchange.getRequestHeaders().getFirst("x-ms-oai-image-generation-deployment");
+            byte[] body = ("{\"marker\":\"" + name + ":" + (image == null ? "" : image) + "\"}").getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    private String imageToolReply() throws Exception {
+        var request = mvc.perform(post("/v1/responses").header("Authorization", "Bearer dev-key-1")
+            .contentType("application/json").content("""
+                {"model":"gpt-4","input":"Draw a circle","tools":[{"type":"image_generation","model":"example-image"}],
+                 "tool_choice":{"type":"image_generation"}}
+                """)).andReturn();
+        String body = mvc.perform(asyncDispatch(request)).andExpect(status().isOk())
+            .andReturn().getResponse().getContentAsString();
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("marker").asText();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"a", "ab", "abc", "🙂bc"})
+    void shortKeysHaveNoVisibleSuffix(String key) throws Exception {
+        jdbc.update("UPDATE providers SET api_key = ? WHERE id = 6001", key);
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{}"))
+           .andExpect(jsonPath("$[0].api_key_hint").value("••••"));
+    }
+
+    @Test
+    void maskedSuffixKeepsTheLastThreeUnicodeCodePoints() throws Exception {
+        jdbc.update("UPDATE providers SET api_key = ? WHERE id = 6001", "synthetic-a🙂z");
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{}"))
+           .andExpect(jsonPath("$[0].api_key_hint").value("••••a🙂z"));
+    }
+
+    @Test
+    void rotateWorkerKeyRequiresWorkerAndAdminAndReplacesTheAuthenticationKey() throws Exception {
+        String url = "/logosdb/providers/6001/rotate_worker_key";
+        mvc.perform(post(url).with(TestJwt.logosAdmin())).andExpect(status().isBadRequest());
+        jdbc.update("UPDATE providers SET provider_type = 'logosnode', api_key = 'synthetic-old' WHERE id = 6001");
+        mvc.perform(post(url).with(TestJwt.adminUser())).andExpect(status().isForbidden());
+        String body = mvc.perform(post(url).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", containsString("no-store")))
+            .andExpect(jsonPath("$.api_key").value(org.hamcrest.Matchers.matchesPattern("[A-Za-z0-9_-]{64}")))
+            .andReturn().getResponse().getContentAsString();
+        String replacement = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).get("api_key").asText();
+        assertEquals(replacement, jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{}"))
+           .andExpect(jsonPath("$[0].api_key").doesNotExist())
+           .andExpect(jsonPath("$[0].api_key_hint").value("••••" + replacement.substring(replacement.length() - 3)));
+    }
+
+    @Test
+    void cloudKeysSurviveUnrelatedEditsAndAcceptReplacements() throws Exception {
+        jdbc.update("UPDATE providers SET api_key = 'synthetic-original' WHERE id = 6001");
+        jdbc.update("UPDATE model_provider SET api_key = 'synthetic-override' WHERE id = 7001");
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"provider_id\":6001,\"provider_name\":\"renamed\"}"))
+           .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/connect_model_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":6001,\"model_id\":5001,\"endpoint\":\"/new\"}"))
+           .andExpect(status().isOk());
+        assertEquals("synthetic-original", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        assertEquals("synthetic-override", jdbc.queryForObject("SELECT api_key FROM model_provider WHERE id = 7001", String.class));
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":6001,\"api_key\":\"synthetic-replacement\"}"))
+           .andExpect(status().isOk()).andExpect(jsonPath("$.api_key").doesNotExist());
+        assertEquals("synthetic-replacement", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+    }
+
+    @Test
+    void rotationChangesOnlyTheSelectedCloudCredential() throws Exception {
+        String url = "/logosdb/providers/6001/replace_cloud_key";
+        String body = "{\"api_key\":\"synthetic-model-new\",\"model_id\":5001}";
+        mvc.perform(post(url).with(TestJwt.adminUser()).contentType("application/json").content(body))
+           .andExpect(status().isForbidden());
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json").content(body))
+           .andExpect(status().isOk()).andExpect(jsonPath("$.api_key_hint").value("••••new"))
+           .andExpect(jsonPath("$.api_key").doesNotExist());
+        assertNull(jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"api_key\":\"synthetic-provider-old\"}"))
+           .andExpect(status().isOk()).andExpect(jsonPath("$.api_key_hint").value("••••old"));
+        assertEquals("synthetic-provider-old", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        assertEquals("synthetic-model-new", jdbc.queryForObject("SELECT api_key FROM model_provider WHERE id = 7001", String.class));
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json").content("{}"))
+           .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void explicitRemovalRestoresProviderInheritanceOrUnauthenticatedAccess() throws Exception {
+        String url = "/logosdb/providers/6001/replace_cloud_key";
+        jdbc.update("UPDATE providers SET api_key = 'synthetic-default' WHERE id = 6001");
+        jdbc.update("UPDATE model_provider SET api_key = 'synthetic-override' WHERE id = 7001");
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"clear\":true,\"api_key\":\"ambiguous\"}")).andExpect(status().isBadRequest());
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"clear\":true,\"model_id\":5001}")).andExpect(status().isOk())
+           .andExpect(jsonPath("$.api_key_hint").value(nullValue()));
+        assertNull(jdbc.queryForObject("SELECT api_key FROM model_provider WHERE id = 7001", String.class));
+        assertEquals("synthetic-default", jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
+        mvc.perform(post(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"clear\":true}")).andExpect(status().isOk());
+        assertNull(jdbc.queryForObject("SELECT api_key FROM providers WHERE id = 6001", String.class));
     }
 
     @Test
@@ -157,7 +382,7 @@ class ProviderControllerTest {
     }
 
     @Test
-    void addProvider_logosnodeGeneratesApiKeyWhenAbsent() throws Exception {
+    void addProvider_logosnodeWaitsForProvisioningWhenKeyIsAbsent() throws Exception {
         mvc.perform(post("/logosdb/add_provider")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
@@ -166,14 +391,42 @@ class ProviderControllerTest {
                     + "\"auth_name\":\"\",\"auth_format\":\"{}\"}"))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.result").value("Created Provider."))
-           .andExpect(jsonPath("$.api_key")
-               .value(org.hamcrest.Matchers.matchesPattern("[A-Za-z0-9_-]{64}")));
+           .andExpect(jsonPath("$.api_key").doesNotExist());
         assertNull(jdbc.queryForObject(
-            "SELECT parallel_capacity FROM providers WHERE name = 'local-node'", Integer.class));
+            "SELECT api_key FROM providers WHERE name = 'local-node'", String.class));
     }
 
     @Test
-    void addProvider_logosnodeEchoesExplicitlyProvidedKey() throws Exception {
+    void reservedWorkerCanBeCreatedAndDoesNotLoseReservationOnUnrelatedEdits() throws Exception {
+        mvc.perform(post("/logosdb/add_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"provider_name":"reserved-worker","provider_type":"logosnode","privacy_level":"LOCAL","reserved":true}
+                    """)).andExpect(status().isOk());
+        Integer id = jdbc.queryForObject("SELECT id FROM providers WHERE name = 'reserved-worker'", Integer.class);
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":" + id + ",\"provider_name\":\"renamed-worker\"}"))
+            .andExpect(status().isOk());
+        mvc.perform(post("/logosdb/get_providers").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.name=='renamed-worker')].reserved").value(true));
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"provider_id\":" + id + ",\"reserved\":false}"))
+            .andExpect(status().isOk());
+        assertEquals(false, jdbc.queryForObject("SELECT reserved FROM providers WHERE id = ?", Boolean.class, id));
+    }
+
+    @Test
+    void cloudProviderRejectsReservedSetting() throws Exception {
+        mvc.perform(post("/logosdb/add_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"provider_name":"reserved-cloud","provider_type":"cloud","privacy_level":"CLOUD_NOT_IN_EU_BY_US_PROVIDER","reserved":true}
+                    """)).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value(containsString("Only local worker providers")));
+    }
+
+    @Test
+    void addProvider_logosnodeKeepsExplicitlyProvidedKeyPrivate() throws Exception {
         mvc.perform(post("/logosdb/add_provider")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
@@ -181,7 +434,7 @@ class ProviderControllerTest {
                     + "\"provider_type\":\"logosnode\",\"privacy_level\":\"LOCAL\","
                     + "\"auth_name\":\"\",\"auth_format\":\"{}\",\"api_key\":\"my-shared-key\"}"))
            .andExpect(status().isOk())
-           .andExpect(jsonPath("$.api_key").value("my-shared-key"));
+           .andExpect(jsonPath("$.api_key").doesNotExist());
     }
 
     @Test
@@ -216,6 +469,29 @@ class ProviderControllerTest {
                 .content("{\"provider_id\":6001,\"provider_name\":\"renamed-provider\"}"))
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.result").value("Updated Provider."));
+    }
+
+    @Test
+    void changingTheEndpointRequiresNewEuProcessingConfirmation() throws Exception {
+        String verified = "SELECT eu_processing_verified FROM providers WHERE id = 6001";
+        String confirmation = """
+            {"provider_id":6001,"base_url":"https://eu.example.test","privacy_level":"CLOUD_IN_EU_BY_US_PROVIDER",
+             "eu_processing_verified":true}
+            """;
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.adminUser())
+                .contentType("application/json").content(confirmation))
+           .andExpect(status().isForbidden());
+        assertEquals(false, jdbc.queryForObject(verified, Boolean.class));
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin())
+                .contentType("application/json").content(confirmation))
+           .andExpect(status().isOk());
+        assertEquals(true, jdbc.queryForObject(verified, Boolean.class));
+        mvc.perform(post("/logosdb/update_provider").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"provider_id":6001,"base_url":"https://global.example.test"}
+                    """))
+           .andExpect(status().isOk());
+        assertEquals(false, jdbc.queryForObject(verified, Boolean.class));
     }
 
     @ParameterizedTest
@@ -381,7 +657,8 @@ class ProviderControllerTest {
            .andExpect(jsonPath("$").isArray())
            .andExpect(jsonPath("$[0].model_id").value(5001))
            .andExpect(jsonPath("$[0].authentication_configured").doesNotExist())
-           .andExpect(jsonPath("$[0].api_key").value("stored-model-secret"));
+           .andExpect(jsonPath("$[0].api_key").doesNotExist())
+           .andExpect(jsonPath("$[0].api_key_hint").value("••••ret"));
     }
 
     @Test
@@ -707,6 +984,79 @@ class ProviderControllerTest {
            .andExpect(jsonPath("$.count").value(1));
 
         verify(workerAdminClient).calibrateUncalibrated(eq(6001), eq("org/a"));
+    }
+
+    private int clearedVerdictAudits() {
+        return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'provider.calibration_verdict_cleared' AND target_id = '6001'",
+            Integer.class);
+    }
+
+    @Test
+    void retryCalibration_passesProviderAndModelAndRecordsTheClearedVerdict() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenReturn(ResponseEntity.ok(
+            Map.of("count", 1, "models", java.util.List.of("org/a"), "verdict_cleared", true)));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.count").value(1));
+
+        verify(workerAdminClient).retryCalibration(eq(6001), eq("org/a"));
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void retryCalibration_recordsAVerdictClearedBeforeTheOrchestratorRefused() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.CONFLICT, "Conflict", null,
+                "{\"error\":\"A calibration is already running\",\"verdict_cleared\":true}".getBytes(), null));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isConflict())
+           .andExpect(jsonPath("$.verdict_cleared").value(true));
+
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void retryCalibration_passesTheOrchestratorsRefusalThroughWithoutAnAuditEntry() throws Exception {
+        when(workerAdminClient.retryCalibration(6001, "org/a")).thenThrow(
+            org.springframework.web.client.HttpClientErrorException.create(
+                org.springframework.http.HttpStatus.NOT_FOUND, "Not Found", null,
+                "{\"error\":\"org/a is not marked unsupported on this worker\"}".getBytes(), null));
+        int before = clearedVerdictAudits();
+
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isNotFound())
+           .andExpect(jsonPath("$.error").value("org/a is not marked unsupported on this worker"));
+
+        org.assertj.core.api.Assertions.assertThat(clearedVerdictAudits()).isEqualTo(before);
+    }
+
+    @Test
+    void retryCalibration_requiresAModelAndAnAdmin() throws Exception {
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.logosAdmin())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001}"))
+           .andExpect(status().isBadRequest());
+        mvc.perform(post("/logosdb/node_config/retry_calibration")
+                .with(TestJwt.adminUser())
+                .contentType("application/json")
+                .content("{\"provider_id\":6001,\"model\":\"org/a\"}"))
+           .andExpect(status().isForbidden());
     }
 
     @Test
@@ -1300,6 +1650,21 @@ class ProviderControllerTest {
         laneLockService.unlock(6001, "lane-1");
         laneLockService.lock(null, 6001, "lane-1", "embed-model");
         assertEquals(0, restoreRecords());
+    }
+
+    @Test
+    void confirmingUnloadCannotClearANewerLockOrTheWorkerLock() {
+        laneLockService.lock(null, 6001, "lane-1", "embed-model");
+        long oldRevision = laneLockService.lockedRevision(6001, "lane-1");
+        laneLockService.unlock(6001, "lane-1");
+        laneLockService.lock(null, 6001, "lane-1", "embed-model");
+        laneLockService.lock(null, 6001, LaneLockService.WORKER_LANE_ID, null);
+
+        assertFalse(laneLockService.unlockIfUnchanged(6001, "lane-1", oldRevision));
+        assertTrue(laneLockService.unlockIfUnchanged(6001, "lane-1",
+            laneLockService.lockedRevision(6001, "lane-1")));
+        assertNull(laneLockService.lockedRevision(6001, "lane-1"));
+        assertNotNull(laneLockService.lockedRevision(6001, LaneLockService.WORKER_LANE_ID));
     }
 
     private int restoreRecords() {

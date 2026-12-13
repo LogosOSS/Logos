@@ -130,14 +130,21 @@ for sleep_L1 headroom is simulated below the worker OS collector
 
 ## Synthetic performance comparison
 
+The timed fake-vLLM endpoint runs one [AISim engine](../../../benchmarks/aisim/README.md) per live lane. AISim
+schedules concurrent requests using the model's existing timing calibration. The original seed and four arrival
+patterns feed the real Logos policy, using the same two-worker, four-card residency topology as the functional suite.
+The runner accepts a prebuilt Linux binary via `E2E_AISIM_LANE_BINARY` or exports one from the locked Docker build.
+
 The separate performance runner measures streaming TTFT, TTLT and time to every
 outcome through the real orchestrator and workers. It resets its isolated stack
 before each policy, pattern and seed. Only simulated GPU/vLLM interfaces use the
 timing model. Workload hashes must agree across policies.
 
-The local default is 250 requests per pattern, four patterns and three seeds
-(42, 43, 44): 1,000 requests per policy and seed, 9,000 across all policies.
-The CI probe uses 25 requests per pattern and seed 42 so it remains short.
+The local default is 250 requests per pattern and four patterns, for 1,000 requests per policy.
+The default seed comes from the first twelve hex digits of the checked-out commit. Pass one or more
+`--seed` arguments to select other workloads. CI uses 25 requests per pattern and the workflow run ID as its seed.
+All policies receive the same inputs, including on reruns of the same workflow run. To replay a CI workload locally,
+use the reported commit and add `--seed <run-id> --requests-per-pattern 25` to the command below.
 CI still invokes `harness.stack.run_phased_benchmark` for functional lifecycle
 coverage before the performance probe.
 

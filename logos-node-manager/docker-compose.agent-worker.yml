@@ -1,0 +1,31 @@
+# The manager must survive updates to the five services of the agent worker.
+name: logos-agent-worker-deployer
+services:
+  logos-agent-worker-deployer:
+    image: ${REGISTRY:-ghcr.io/logososs}/logos-node-manager:${IMAGE_TAG:?Set the selected Logos build tag}
+    container_name: logos-agent-worker-deployer
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    read_only: true
+    tmpfs: [/tmp:size=16m]
+    environment:
+      NODE_MANAGER_KIND: agent_worker
+      NODE_MANAGER_LOGOS_URL: ${LOGOS_URL:?Set the URL of the Logos deployment service}
+      NODE_MANAGER_DEPLOYER_KEY: ${LOGOS_DEPLOYER_KEY:?Set the deployer key issued for this agent-worker host}
+      NODE_MANAGER_PROJECT_DIR: ${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}
+      NODE_MANAGER_CORE_VERIFY_TIMEOUT_S: ${NODE_MANAGER_CORE_VERIFY_TIMEOUT_S:-900}
+      DOCKER_CONFIG: ${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}/.docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}:${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}:ro
+      - ${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}/node-manager:${NODE_MANAGER_PROJECT_DIR:-/opt/logos-agent-worker}/node-manager
+    healthcheck:
+      test: [CMD, node-manager, ping]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

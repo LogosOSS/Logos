@@ -9,6 +9,7 @@ Two ranking modes (existing ``ettft_enabled`` switch; no extra feature flag):
   Same-model deployments are ordered by ascending true ``expected_wait_s``.
   GPU-weighted (or uniform) randomness breaks only true wait ties. Prefix
   affinity must not promote a higher-wait peer over a lower-wait one.
+  Ready local peers may instead optimize completion of non-streaming calls.
 - **Multi-model RESOURCE** — two or more distinct model_ids. Ranking uses
   ``corrected_score = classification_weight - range_scaled_penalty(wait)``
   with the existing prefix-affinity bonus on warm sticky workers.
@@ -29,15 +30,18 @@ import math
 import os
 import random
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from collections import defaultdict
+from statistics import median
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from logos import perf_trace
 from logos.benchmarks.reservations import benchmark_reservations
-from logos.context_budget import estimate_prompt_tokens
+from logos.context_budget import estimate_prompt_tokens, required_context_tokens
 from logos.monitoring import prometheus_metrics as prom
 from logos.queue.priority_queue import Priority
+from logos.request_content import is_multipart_payload
 from logos.residency_policy import DEFAULT_RESIDENCY_POLICY, configured_residency_policy
-from logos.sdi.models import ModelSchedulerView
+from logos.sdi.models import LaneSchedulerSignals, ModelSchedulerView
 from logos.terminal_logging import style_model, style_provider
 from logos.timeouts import global_timeout_s
 
@@ -74,8 +78,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
     Re-ranks classification candidates using ETTFT.
 
     When ettft_enabled=True (default):
-        - One unique classified model_id → ascending true expected_wait_s
-          among that model's deployments (named-model peer ranking).
+        - One distinct model_id → rank deployments by expected wait, then
+          use completion forecasts for eligible non-streaming local peers.
         - Multiple model_ids → corrected = weight - (wait/horizon × span × strength).
     When ettft_enabled=False:
         corrected = weight (pure classification ordering, ablation baseline).
@@ -118,6 +122,10 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         # planner exists). Nothing wakes or loads a lane there on its own, so
         # only a lane already awake can serve a request.
         self._worker_locked: Callable[[int], bool] = lambda _provider_id: False
+        # Whether locked lanes leave no room for a model on a worker (also set
+        # by main). The planner never evicts a locked lane, so no lane of the
+        # model can be loaded or woken there.
+        self._locked_lanes_block_model: Callable[[int, str], bool] = lambda _provider_id, _model_name: False
         self._prefix_router = prefix_router if prefix_router is not None else PrefixAffinityRouter()
         self._latency_store = latency_store
 
@@ -142,6 +150,16 @@ class ClassificationCorrectingScheduler(BaseScheduler):
     def _simple_candidate_key(candidate: tuple) -> tuple:
         model_id, provider_id, _ptype, score, _priority, estimate = candidate
         return (-score, estimate.tier not in {ReadinessTier.WARM, ReadinessTier.BUSY}, provider_id, model_id)
+
+    @staticmethod
+    def _completion_diagnostics(estimate: EttftEstimate) -> dict:
+        if getattr(estimate, "expected_finish_s", None) is None:
+            return {}
+        return {
+            "expected_finish_s": estimate.expected_finish_s if math.isfinite(estimate.expected_finish_s) else None,
+            "peer_has_idle_lane": estimate.peer_has_idle_lane,
+            "peer_active_requests": estimate.peer_active_requests,
+        }
 
     def _log_decision(
         self,
@@ -172,6 +190,7 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     "corrected_score": round(corrected, 4),
                     "tier": ettft.tier.value,
                     "expected_wait_s": round(ettft.expected_wait_s, 2),
+                    **self._completion_diagnostics(ettft),
                 }
             )
 
@@ -210,6 +229,7 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     self._queue_mgr.get_total_depth_by_model(model_id) if provider_type == "logosnode" else None
                 ),
                 "expected_wait_s": (estimate.expected_wait_s if math.isfinite(estimate.expected_wait_s) else None),
+                **self._completion_diagnostics(estimate),
             }
             for model_id, provider_id, provider_type, _score, _priority, estimate in scored
         ]
@@ -219,8 +239,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         Select a model from candidates based on ETTFT ranking.
 
         1. For each candidate × each deployment, compute EttftEstimate
-        2. Rank: named-model peers by ascending expected_wait_s; otherwise
-           by corrected_score (weight − range-scaled wait penalty) descending
+        2. Rank same-model deployments by wait, then eligible warm local peers
+           by completion time. Multi-model candidates use corrected scores.
         3. Try try_reserve_capacity on each logosnode candidate in order
         4. Azure candidates: accept if not UNAVAILABLE
         5. If none immediately available: queue on best logosnode candidate
@@ -235,8 +255,17 @@ class ClassificationCorrectingScheduler(BaseScheduler):
 
         with perf_trace.phase(request.request_id, "schedule.tokens"):
             input_tokens = estimate_prompt_tokens(request.payload)
+            context_tokens = self._simple_context_tokens(request, input_tokens)
         classified = request.classified_models or []
         named_model_peers = self._named_model_peer_ranking(classified, self._ettft_enabled)
+        completion_peers = (
+            named_model_peers
+            and len(deployments) > 1
+            and self._uses_ettft_routing()
+            and request.required_provider_id is None
+            and not request.payload.get("stream", False)
+            and not is_multipart_payload(request.payload)
+        )
         with perf_trace.phase(request.request_id, "schedule.score"):
             scored = self._compute_candidate_scores(
                 classified,
@@ -244,17 +273,24 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                 affinity,
                 input_tokens=input_tokens,
                 request_id=request.request_id,
+                completion_peers=completion_peers,
             )
-
-        routing_candidates = self._snapshot_candidates(scored)
+            peer_order = self._order_ready_local_peers(scored) if completion_peers else None
+        attempt_order = peer_order if peer_order is not None else scored
+        routing_candidates = self._snapshot_candidates(attempt_order)
 
         # Try immediate selection
         with perf_trace.phase(request.request_id, "schedule.reserve"):
-            best = self._try_immediate_select(scored, request.request_id)
+            if peer_order is None:
+                best = self._try_immediate_select(scored, request.request_id, affinity, context_tokens)
+            else:
+                best = self._try_immediate_select(
+                    scored, request.request_id, affinity, context_tokens, peer_order=peer_order
+                )
         if best is not None:
             model_id, provider_id, provider_type, score, priority_int, ettft = best
             self._record_affinity(request, model_id, provider_id, provider_type, affinity)
-            self._log_decision(request.request_id, scored, classified, best, False)
+            self._log_decision(request.request_id, attempt_order, classified, best, False)
             with perf_trace.phase(request.request_id, "schedule.metrics"):
                 self._record_scheduling_metrics(model_id, provider_id, ettft)
             result = self._create_result(
@@ -317,14 +353,14 @@ class ClassificationCorrectingScheduler(BaseScheduler):
 
         self._log_decision(
             request.request_id,
-            scored,
+            attempt_order,
             classified,
             logosnode_candidate,
             True,
         )
         lc_model_id, lc_provider_id, _, _, _, lc_ettft = logosnode_candidate
         self._record_scheduling_metrics(lc_model_id, lc_provider_id, lc_ettft)
-        result = await self._queue_and_wait(logosnode_candidate, request)
+        result = await self._queue_and_wait(logosnode_candidate, request, context_tokens)
         if result is not None:
             result.routing_candidates = routing_candidates
             self._record_affinity(request, result.model_id, result.provider_id, result.provider_type, affinity)
@@ -367,11 +403,12 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         candidates = [c for c in (request.classified_models or []) if c[0] == model_id]
         if not candidates:
             return None
+        input_tokens = estimate_prompt_tokens(request.payload)
         scored = self._compute_candidate_scores(
             candidates,
             deployments,
             None,
-            input_tokens=estimate_prompt_tokens(request.payload),
+            input_tokens=input_tokens,
             request_id=request.request_id,
         )
         ready = [
@@ -383,7 +420,9 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         if not ready:
             return None
         routing_candidates = self._snapshot_candidates(scored)
-        best = self._try_immediate_select(ready, request.request_id)
+        best = self._try_immediate_select(
+            ready, request.request_id, context_tokens=self._simple_context_tokens(request, input_tokens)
+        )
         if best is None:
             logger.info(
                 "Reroute of request %s found no free slot on another deployment; " "keeps its reservation on worker=%s",
@@ -476,6 +515,10 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         """Tell the scheduler which workers an operator locked (see _compute_candidate_scores)."""
         self._worker_locked = worker_locked
 
+    def set_locked_lane_block_check(self, locked_lanes_block_model: Callable[[int, str], bool]) -> None:
+        """Tell the scheduler where locked lanes leave a model no room (see _compute_candidate_scores)."""
+        self._locked_lanes_block_model = locked_lanes_block_model
+
     def _ranking_score(
         self,
         weight: float,
@@ -504,6 +547,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         affinity: Optional[Dict[int, int]] = None,
         input_tokens: int = 0,
         request_id: Optional[str] = None,
+        *,
+        completion_peers: bool = False,
     ) -> list:
         """Build scored list with ETTFT annotations.
 
@@ -585,7 +630,12 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     continue
 
                 ettft = self._estimate_ettft(
-                    model_id, provider_id, provider_type, input_tokens=input_tokens, request_id=request_id
+                    model_id,
+                    provider_id,
+                    provider_type,
+                    input_tokens=input_tokens,
+                    request_id=request_id,
+                    completion_peers=completion_peers,
                 )
 
                 if (
@@ -599,6 +649,20 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                         self._logosnode.get_provider_name(provider_id) or provider_id,
                     )
                     continue
+
+                # Same dead end one level down: the worker would have to load
+                # or wake a lane, and the VRAM for it is held by locked lanes.
+                # Queueing here waits for a lane that cannot appear, so the
+                # worker is no candidate, not even as a queue fallback.
+                if provider_type == "logosnode" and ettft.tier not in (ReadinessTier.WARM, ReadinessTier.BUSY):
+                    model_name = self._logosnode.get_model_name(model_id, provider_id)
+                    if model_name and self._locked_lanes_block_model(provider_id, model_name):
+                        logger.debug(
+                            "Skipping model=%s worker=%s: locked lanes leave no room to load or wake it",
+                            model_name,
+                            self._logosnode.get_provider_name(provider_id) or provider_id,
+                        )
+                        continue
 
                 if ettft.tier == ReadinessTier.UNAVAILABLE:
                     logger.debug(
@@ -682,7 +746,7 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         if scored and self._ettft_enabled and self._uses_ettft_routing():
             mode = "named-model-wait" if named_model_peers else "multi-model-corrected"
             logger.info(
-                "ETTFT ranking (%s): %s",
+                "ETTFT scores (%s): %s",
                 mode,
                 ", ".join(
                     f"model={self._logosnode.get_model_name(m, p) or m} "
@@ -773,6 +837,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         provider_type: str,
         input_tokens: int = 0,
         request_id: Optional[str] = None,
+        *,
+        completion_peers: bool = False,
     ) -> EttftEstimate:
         """Get ETTFT estimate for a model using the appropriate provider facade."""
         if provider_type == "logosnode":
@@ -819,17 +885,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                         # engine has not started, so cannot raise this divisor.
                         # Admission still uses live KV/queue signals and the
                         # per-report budget independently.
-                        effective_parallel = max(
-                            1,
-                            sum(
-                                max(
-                                    1,
-                                    lane.num_parallel,
-                                    int(lane.requests_running) if math.isfinite(lane.requests_running) else 0,
-                                )
-                                for lane in view.lanes
-                                if lane.runtime_state in ("loaded", "running")
-                            ),
+                        effective_parallel = self._service_concurrency(
+                            lane for lane in view.lanes if lane.runtime_state in ("loaded", "running")
                         )
 
                     available_vram_mb = float("inf")
@@ -881,6 +938,7 @@ class ClassificationCorrectingScheduler(BaseScheduler):
             # context-aware _estimate_reclaim_overhead_s() is more accurate than
             # a static prior.
             overhead_overrides: dict[ReadinessTier, float] | None = None
+            learned_e2e: Optional[float] = None
             learned_ttft: Optional[float] = None
             estimated_prefill_s: Optional[float] = None
             with perf_trace.phase(request_id, "schedule.latency"):
@@ -956,6 +1014,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     prefill_s=estimated_prefill_s or 0.0,
                     reasoning=f"{estimate.reasoning} + {' + '.join(parts)}",
                 )
+            if completion_peers and estimate.tier in {ReadinessTier.WARM, ReadinessTier.BUSY}:
+                estimate = self._with_peer_inputs(estimate, view, learned_e2e, scheduler_queue_depth)
             return estimate
 
         if provider_type == "azure":
@@ -1089,7 +1149,142 @@ class ClassificationCorrectingScheduler(BaseScheduler):
             order.append(remaining.pop(picked))
         return order
 
-    def _try_immediate_select(self, scored: list, request_id: str):
+    def _simple_context_tokens(self, request: SchedulingRequest, input_tokens: int) -> int:
+        if self._uses_ettft_routing() or is_multipart_payload(request.payload):
+            return 0
+        return required_context_tokens(request.payload, prompt_tokens=input_tokens) or 0
+
+    def _order_simple_peers(self, scored: list, affinity: dict[int, int], context_tokens: int) -> list:
+        ordered = sorted(scored, key=self._simple_candidate_key)
+        # Only exchange positions occupied by ready replicas of the same scored
+        # model. Classification, cloud ordering and cold placement stay intact.
+        groups = defaultdict(list)
+        for index, (mid, _pid, ptype, score, _priority, estimate) in enumerate(ordered):
+            if ptype == "logosnode" and estimate.tier in {ReadinessTier.WARM, ReadinessTier.BUSY}:
+                groups[mid, score].append(index)
+        for (mid, _score), indices in groups.items():
+            if len(indices) < 2:
+                continue
+            peers = sorted(
+                (ordered[i] for i in indices),
+                key=lambda peer: (
+                    self._warm_lane_rank(mid, peer[1], context_tokens),
+                    affinity.get(mid) != peer[1],
+                    peer[1],
+                ),
+            )
+            for i, peer in zip(indices, peers):
+                ordered[i] = peer
+        return ordered
+
+    @staticmethod
+    def _service_concurrency(lanes: Iterable[LaneSchedulerSignals]) -> int:
+        return max(
+            1,
+            sum(
+                max(1, lane.num_parallel, int(lane.requests_running) if math.isfinite(lane.requests_running) else 0)
+                for lane in lanes
+            ),
+        )
+
+    def _with_peer_inputs(
+        self, estimate: EttftEstimate, view: ModelSchedulerView, learned_e2e: float | None, queue_depth: int
+    ) -> EttftEstimate:
+        ready = self._logosnode.get_ready_peer_lanes(view)
+        if not ready:
+            return estimate
+        occupied = [
+            max(
+                lane.active_requests,
+                (int(lane.requests_running) if math.isfinite(lane.requests_running) else 0)
+                + (int(lane.queue_waiting) if math.isfinite(lane.queue_waiting) else 0),
+            )
+            for lane in ready
+        ]
+        service = learned_e2e
+        if service is None or not 0 < service < math.inf:
+            samples = (lane.e2e_latency_p50_seconds for lane in ready)
+            service = min((sample for sample in samples if sample is not None and 0 < sample < math.inf), default=None)
+        return dataclasses.replace(
+            estimate,
+            peer_service_s=service,
+            peer_ready_lanes=len(ready),
+            peer_orchestrator_queue_rounds=queue_depth / self._service_concurrency(ready),
+            peer_has_idle_lane=0 in occupied,
+            peer_active_requests=sum(occupied),
+        )
+
+    _PEER_CLOSE_TIME_FRACTION = 0.10
+
+    def _order_ready_local_peers(self, scored: list) -> list | None:
+        """Rank the leading ready local deployments for a synchronous request."""
+        peers = []
+        for item in scored:
+            model, _pid, ptype, _, _, estimate = item
+            if model != scored[0][0] or ptype != "logosnode" or not estimate.peer_ready_lanes:
+                break
+            peers.append(item)
+        if len(peers) < 2:
+            return None
+
+        observed = [item[5].peer_service_s for item in peers if item[5].peer_service_s is not None]
+        fallback = median(observed) if observed else DEFAULT_GENERATION_TIME_S
+        forecasts = []
+        for model, pid, ptype, score, priority, estimate in peers:
+            reported = estimate.peer_active_requests
+            try:
+                active, fresh = self._logosnode.get_peer_occupancy(model, pid, reported)
+            except KeyError:
+                return None  # Provider removed during scoring. Admission handles the disappearance.
+            # E2E already includes TTFT and contention in the measured workload.
+            # The orchestrator queue is outside the worker measurement. Add
+            # that backlog and net work admitted since the report. ETTFT
+            # is a lower bound when the current prompt or engine queue is large.
+            service = estimate.peer_service_s or fallback
+            added = max(0, active - reported)
+            concurrency = max(estimate.peer_ready_lanes, reported)
+            work = 1 + estimate.peer_orchestrator_queue_rounds + added / concurrency
+            finish = max(estimate.expected_wait_s, service * work)
+            # Placement uses this snapshot until the next report. A fresh
+            # booking may already occupy the observed idle lane.
+            idle = estimate.peer_has_idle_lane and fresh == 0 and added == 0
+            forecast = dataclasses.replace(
+                estimate, expected_finish_s=finish, peer_has_idle_lane=idle, peer_active_requests=active
+            )
+            forecasts.append((model, pid, ptype, score, priority, forecast))
+
+        forecasts.sort(key=lambda item: item[5].expected_finish_s)
+        order = []
+        start = 0
+        while start < len(forecasts):
+            limit = forecasts[start][5].expected_finish_s * (1 + self._PEER_CLOSE_TIME_FRACTION)
+            end = start + 1
+            while end < len(forecasts) and forecasts[end][5].expected_finish_s <= limit:
+                end += 1
+            # Only comparable forecasts can exchange places. Within the band,
+            # prefer a known idle lane, then apply the operator's GPU weights.
+            band = forecasts[start:end]
+            for idle in (True, False):
+                group = [item for item in band if item[5].peer_has_idle_lane == idle]
+                order.extend(self._weighted_random_order(group) if len(group) > 1 else group)
+            start = end
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "Warm peer reservation order for model=%s: %s",
+                scored[0][0],
+                [(pid, self._completion_diagnostics(estimate)) for _, pid, _, _, _, estimate in order],
+            )
+        return order + self._weighted_shuffle_tied(scored[len(peers) :])
+
+    def _try_immediate_select(
+        self,
+        scored: list,
+        request_id: str,
+        affinity: dict[int, int] | None = None,
+        context_tokens: int = 0,
+        *,
+        peer_order: list | None = None,
+    ):
         """Try to reserve capacity on the best available candidate.
 
         Returns the winning tuple or None if no candidate can be reserved
@@ -1105,11 +1300,12 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         # before walking the list. Same-score warm logosnode workers
         # are weighted by gpu_performance_score so the faster GPU
         # absorbs proportionally more traffic.
-        scored = (
-            self._weighted_shuffle_tied(scored)
-            if self._uses_ettft_routing()
-            else sorted(scored, key=self._simple_candidate_key)
-        )
+        if peer_order is not None:
+            scored = peer_order
+        elif self._uses_ettft_routing():
+            scored = self._weighted_shuffle_tied(scored)
+        else:
+            scored = self._order_simple_peers(scored, affinity or {}, context_tokens)
         for idx, (
             model_id,
             provider_id,
@@ -1138,6 +1334,12 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     )
                     return None
 
+                if (
+                    not self._uses_ettft_routing()
+                    and context_tokens
+                    and context_tokens > self._logosnode.unqueued_context_limit(model_id, provider_id)
+                ):
+                    continue
                 try:
                     reserved = self._logosnode.try_reserve_capacity(model_id, provider_id, request_id)
                 except (KeyError, Exception):
@@ -1148,6 +1350,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                     )
                     continue
                 if reserved:
+                    if not self._uses_ettft_routing():
+                        self._logosnode.book_warm_lane(model_id, provider_id, request_id, context_tokens)
                     logger.info(
                         "Reserved logosnode model=%s worker=%s " "(score=%.2f, tier=%s, wait=%.1fs)",
                         style_model(self._logosnode.get_model_name(model_id, provider_id) or model_id),
@@ -1222,7 +1426,9 @@ class ClassificationCorrectingScheduler(BaseScheduler):
         pending.add(task)
         task.add_done_callback(pending.discard)
 
-    async def _queue_and_wait(self, best_scored: tuple, request: SchedulingRequest) -> Optional[SchedulingResult]:
+    async def _queue_and_wait(
+        self, best_scored: tuple, request: SchedulingRequest, context_tokens: int = 0
+    ) -> Optional[SchedulingResult]:
         """Queue on the best-scored candidate and wait for release."""
         model_id, provider_id, provider_type, score, priority_int, ettft = best_scored
         priority = Priority.from_int(priority_int)
@@ -1244,6 +1450,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
             priority,
             is_cold_at_queue=is_cold_at_queue,
             provider_affinity=request.required_provider_id,
+            context_tokens=context_tokens,
+            allowed_provider_ids=frozenset(d["provider_id"] for d in request.deployments if d["model_id"] == model_id),
             raw_priority=priority_int,
             role_rank=request.role_rank,
             api_key_id=request.api_key_id,
@@ -1318,6 +1526,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
 
             return result
         except asyncio.TimeoutError:
+            if not self._uses_ettft_routing():
+                self._logosnode.cancel_warm_booking(request.request_id)
             benchmark_reservations.finish_request(request.request_id)
             self._queue_mgr.remove(entry_id)
             raise QueueTimeoutError(
@@ -1327,6 +1537,8 @@ class ClassificationCorrectingScheduler(BaseScheduler):
                 timeout_s=timeout,
             )
         except asyncio.CancelledError:
+            if not self._uses_ettft_routing():
+                self._logosnode.cancel_warm_booking(request.request_id)
             benchmark_reservations.finish_request(request.request_id)
             self._queue_mgr.remove(entry_id)
             raise

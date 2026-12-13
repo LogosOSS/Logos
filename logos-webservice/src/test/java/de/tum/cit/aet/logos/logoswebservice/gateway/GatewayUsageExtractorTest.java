@@ -99,6 +99,19 @@ class GatewayUsageExtractorTest {
     }
 
     @Test
+    void explicitZeroUsageIsDistinctFromMissingOrPartialUsage() {
+        assertThat(fromJson("""
+            {"usage":{"prompt_tokens":0,"completion_tokens":0}}
+            """)).containsExactlyInAnyOrderEntriesOf(Map.of("provider_delivered_nothing", 1L));
+        assertThat(fromJson("""
+            {"response":{"usage":{"totalTokenCount":0}}}
+            """)).containsExactlyInAnyOrderEntriesOf(Map.of("provider_delivered_nothing", 1L));
+        assertThat(fromJson("""
+            {"usage":{"input_tokens":0}}
+            """)).isEmpty();
+    }
+
+    @Test
     void nonTokenDiagnosticsAreDropped() {
         // These sit inside `usage` on some upstreams; billing them as tokens
         // would charge a duration as a token count.

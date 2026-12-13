@@ -156,10 +156,7 @@ class Lane:
     """Mutable serving state for the one model this process hosts."""
 
     def __init__(self, model: str, script: VllmScript, vram_mb: float) -> None:
-        self.timing = PerformanceTiming(model) if os.environ.get("LOGOS_SIM_TIMING_PROFILE") else None
-        if self.timing:
-            script.ready_after_s = self.timing.values["cold_start_s"] / self.timing.speed
-            script.slow_wake_s = self.timing.values["wake_s"] / self.timing.speed
+        self.timing: PerformanceTiming | None = None
         self.model = model
         self.script = script
         self.vram_mb = vram_mb
@@ -178,6 +175,8 @@ class Lane:
 
     @property
     def ready(self) -> bool:
+        if self.timing and not self.timing.engine.healthy:
+            return False
         ready = time.time() - self.started_at >= self.script.ready_after_s
         if ready and self.timing and not self.timing.ready_recorded:
             self.timing.ready_recorded = True
@@ -291,7 +290,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/v1/models":
             self._send(200, self._models_payload(lane))
         elif path == "/metrics":
-            self._send_text(200, self._metrics_text(lane))
+            if lane.timing and not lane.timing.engine.healthy:
+                self._send(503, {"error": "AISim lane unavailable"})
+            else:
+                self._send_text(200, self._metrics_text(lane))
         elif path == "/is_sleeping":
             if lane.script.wedge_engine_core:
                 # The API server is alive but its EngineCore RPC never answers.
@@ -554,6 +556,9 @@ def run(
     *,
     startup_gmu: float | None = None,
     max_model_len: int | None = None,
+    max_num_seqs: int = 8,
+    max_num_batched_tokens: int = 2048,
+    block_size: int = 16,
 ) -> int:
     """Serve until SIGTERM, holding each device's own allocation in the simulator.
 
@@ -614,8 +619,6 @@ def run(
             server.server_close()
             return 1
 
-    print(_startup_banner(lane, port), flush=True)
-
     stopping = threading.Event()
 
     def _release() -> None:
@@ -645,8 +648,16 @@ def run(
     signal.signal(signal.SIGINT, _on_signal)
 
     try:
+        if os.environ.get("LOGOS_SIM_TIMING_PROFILE"):
+            lane.timing = PerformanceTiming(model, lane.max_model_len, max_num_seqs, max_num_batched_tokens, block_size)
+            record_event("aisim_ready", lane, **lane.timing.engine.identity)
+            script.ready_after_s = lane.timing.values["cold_start_s"] / lane.timing.speed
+            script.slow_wake_s = lane.timing.values["wake_s"] / lane.timing.speed
+        print(_startup_banner(lane, port), flush=True)
         server.serve_forever(poll_interval=0.1)
     finally:
+        if lane.timing is not None:
+            lane.timing.engine.close()
         if not stopping.is_set():
             _release()
         server.server_close()

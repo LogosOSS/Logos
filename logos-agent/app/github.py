@@ -1,23 +1,23 @@
 """The GitHub calls this service makes on its own behalf.
 
-Deliberately narrow. Session containers talk to GitHub themselves for the work
-that needs a working copy (push, open a pull request), but anything that can
-affect a deployed environment is dispatched from here, with a token the
-container never sees. That is the whole reason this module exists rather than
-letting the agent run `gh workflow run`.
+Session containers use the repository for working-tree operations. This
+module handles requests, review replies, and checks on behalf of the runner.
+Deployment is not a runner operation.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
-from . import attachments, repository_context
+from . import attachments, disclosure, repository_context
+from .analysis_cadence import commit_sha
 from .config import settings
 
 logger = logging.getLogger(__name__)
@@ -29,19 +29,10 @@ def _repo_slug() -> str:
 
 _API = "https://api.github.com"
 
+
 # Workflows this service is willing to dispatch. Anything else is refused even
 # if it is configured, so a mistyped or edited environment variable cannot turn
 # the agent runner into a production deploy button.
-_ALLOWED_WORKFLOWS = frozenset({"logos_deploy-dev.yml"})
-
-# The ref the deploy workflow always runs on. It checks out the repository to
-# copy docker-compose.yaml to the dev host, so that checkout must never come
-# from a session branch — branch files are agent-editable, and a compose
-# change there would execute on the dev host, outside the container sandbox.
-# The session's code still reaches dev, but only as the prebuilt image tag.
-_DEPLOY_REF = "main"
-
-
 class GitHubError(RuntimeError):
     """A call to GitHub that did not go through, and what it answered.
 
@@ -158,176 +149,6 @@ def _headers() -> dict[str, str]:
     }
 
 
-async def dispatch_dev_deploy(*, image_tag: str) -> str:
-    """Trigger the dev deployment workflow and return a link to the run.
-
-    Refuses any workflow other than the dev one. The dev deploy workflow is
-    itself pinned to the dev environment and dispatched on the fixed trusted
-    ref :data:`_DEPLOY_REF` — never on a session branch, since the workflow
-    checks out the repository to copy ``docker-compose.yaml`` to the dev
-    host, and a branch ref would let session edits run there. The only
-    branch-derived value the workflow receives is the prebuilt image tag.
-    """
-    workflow = settings.deploy_workflow
-    if workflow not in _ALLOWED_WORKFLOWS:
-        raise GitHubError(
-            f"workflow '{workflow}' is not an allowed deploy target " f"(allowed: {sorted(_ALLOWED_WORKFLOWS)})"
-        )
-
-    url = f"{_API}/repos/{settings.repo_slug}/actions/workflows/{workflow}/dispatches"
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            url,
-            headers=_headers(),
-            json={"ref": _DEPLOY_REF, "inputs": {"image-tag": image_tag}},
-        )
-    if response.status_code not in (201, 204):
-        raise GitHubError(f"workflow dispatch failed ({response.status_code}): {response.text}")
-
-    return f"https://github.com/{settings.repo_slug}/actions/workflows/{workflow}"
-
-
-async def latest_dev_deploy_run_id() -> int | None:
-    """The id of the newest run of the deploy workflow on the trusted ref.
-
-    Callers record this immediately before a dispatch — the pre-dispatch
-    marker. GitHub run ids only increase, so the run the dispatch creates
-    is the one that turns out newer than the marker, while a deploy that
-    completed before it (or one another session dispatched) stays older and
-    can no longer be mistaken for the dispatch's own run. Returns ``None``
-    when the workflow has no run on the trusted ref yet.
-    """
-    url = f"{_API}/repos/{settings.repo_slug}/actions/workflows/{settings.deploy_workflow}/runs"
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.get(url, headers=_headers(), params={"per_page": 10})
-    if response.status_code != 200:
-        raise GitHubError(f"workflow run lookup failed ({response.status_code})")
-    for run in response.json().get("workflow_runs", []):
-        if run.get("head_branch") != _DEPLOY_REF:
-            continue
-        run_id = run.get("id")
-        return run_id if isinstance(run_id, int) else None
-    return None
-
-
-async def wait_for_dev_deploy(
-    *,
-    after_run_id: int | None = None,
-    timeout_s: float = 20 * 60,
-    poll_s: float = 15.0,
-) -> tuple[str, str]:
-    """Wait for the dev deploy run of a dispatch to reach a conclusion.
-
-    ``after_run_id`` is the pre-dispatch marker recorded with
-    :func:`latest_dev_deploy_run_id`: only a run on the trusted ref whose id
-    is newer than the marker is accepted. Without it, the newest completed
-    run on that ref could still be a deploy that predates the dispatch — or
-    a run of a session that dispatched earlier — and the wait would settle
-    against a revision this dispatch never put in the environment.
-
-    Returns ``(status, detail)``: status is ``"success"``, ``"failed"``, or
-    ``"timeout"``. The workflow itself ends as soon as ``docker compose up``
-    returns, so success means the new revision is started, not that it is
-    healthy — callers that need the environment ready still probe it.
-
-    Runs are observed on the trusted ref :data:`_DEPLOY_REF`, the same ref
-    every dispatch targets: the newest run of the workflow on that ref is
-    the one the environment is converging to (the workflow's concurrency
-    group cancels a superseded run), and completed runs on session branches
-    are ignored rather than mistaken for our deploy. The runs endpoint is
-    the workflow-scoped one: the repository-wide ``/actions/runs`` listing
-    does not accept a ``workflow_id`` filter, so an unrelated completed run
-    of another workflow could be mistaken for the deploy.
-    """
-    url = f"{_API}/repos/{settings.repo_slug}/actions/workflows/{settings.deploy_workflow}/runs"
-    params = {"per_page": 10}
-    deadline = asyncio.get_running_loop().time() + timeout_s
-
-    async def our_run() -> dict | None:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, headers=_headers(), params=params)
-        if response.status_code != 200:
-            raise GitHubError(f"workflow run lookup failed ({response.status_code})")
-        for run in response.json().get("workflow_runs", []):
-            if run.get("head_branch") != _DEPLOY_REF:
-                continue
-            run_id = run.get("id")
-            if after_run_id is not None and (not isinstance(run_id, int) or run_id <= after_run_id):
-                continue
-            return run
-        return None
-
-    try:
-        while True:
-            run = await our_run()
-            if run is not None and run.get("status") == "completed":
-                conclusion = run.get("conclusion") or "unknown"
-                status = "success" if conclusion == "success" else "failed"
-                return status, f"run {run.get('html_url')} ended: {conclusion}"
-            if asyncio.get_running_loop().time() >= deadline:
-                return "timeout", f"dev deploy still running after {timeout_s:.0f}s"
-            await asyncio.sleep(poll_s)
-    except Exception as exc:
-        logger.warning("waiting for the dev deploy run failed: %s", exc)
-        return "failed", f"could not observe the dev deploy run: {exc}"
-
-
-async def wait_for_pr_builds(
-    branch: str,
-    head_sha: str,
-    *,
-    timeout_s: float = 20 * 60,
-    poll_s: float = 15.0,
-) -> tuple[str, str]:
-    """Wait for the build of ``head_sha`` on ``branch`` to reach a conclusion.
-
-    The build workflow does not run on plain branch pushes: the session's
-    code is only built and published when its pull request triggers it,
-    under the ``pr-<number>`` tag and never ``latest``. Waiting here is what
-    keeps a dev deploy from pulling the stale ``latest`` images that still
-    point at main.
-
-    The run must be the build of the exact commit the finalizer pushed, not
-    merely of the branch: the branch is reused across retries, and a retried
-    session force-pushes a new commit onto it. Until GitHub queues the build
-    for the new head, the completed run of the earlier commit is still the
-    newest one on that branch — settling on it would pass a stale
-    ``pr-<number>`` image off as the one this commit produced.
-
-    Returns ``(status, detail)``: status is ``"success"``, ``"failed"``, or
-    ``"timeout"`` — the same shape as :func:`wait_for_dev_deploy`. As there,
-    the polling is scoped to the build workflow's own runs endpoint, so a
-    completed run of another workflow on the same branch cannot end the wait.
-    """
-    url = f"{_API}/repos/{settings.repo_slug}/actions/workflows/{settings.build_workflow}/runs"
-    params = {"per_page": 10}
-    deadline = asyncio.get_running_loop().time() + timeout_s
-
-    async def build_for_head() -> dict | None:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(url, headers=_headers(), params=params)
-        if response.status_code != 200:
-            raise GitHubError(f"build run lookup failed ({response.status_code})")
-        for run in response.json().get("workflow_runs", []):
-            if run.get("head_branch") == branch and run.get("head_sha") == head_sha:
-                return run
-        return None
-
-    try:
-        while True:
-            run = await build_for_head()
-            if run is not None and run.get("status") == "completed":
-                conclusion = run.get("conclusion") or "unknown"
-                status = "success" if conclusion == "success" else "failed"
-                return status, f"build {run.get('html_url')} ended: {conclusion}"
-            if asyncio.get_running_loop().time() >= deadline:
-                return "timeout", f"image builds for '{branch}' at {head_sha[:7]} still running after {timeout_s:.0f}s"
-            await asyncio.sleep(poll_s)
-    except Exception as exc:
-        logger.warning("waiting for the image build run failed: %s", exc)
-        return "failed", f"could not observe the image build run: {exc}"
-
-
 # Conclusions that mean the change is broken, as opposed to merely not
 # green. `cancelled` and `stale` are somebody else's doing, `skipped` and
 # `neutral` are a check saying it had nothing to judge, and
@@ -346,7 +167,7 @@ async def wait_for_checks(
     """Wait for every check on ``head_sha`` to conclude, and say how it went.
 
     All of them, deliberately. The build workflow has its own waiter because
-    a dev deploy needs that specific image, but "did this change pass CI" is
+    publishing an image is one kind of check, but "did this change pass CI" is
     a question about the lint and test workflows just as much — and those
     are the ones an unattended agent actually breaks. Watching the build
     alone reported success on a commit whose linter was red.
@@ -400,25 +221,90 @@ async def _get(path: str, params: dict[str, Any] | None = None, *, timeout_s: fl
 
 
 async def branch_head(repo_slug: str, branch: str, *, timeout_s: float = 15.0) -> str | None:
-    """The commit a branch points at, or None when GitHub will not say.
-
-    None covers a private repository the runner cannot read, a missing branch
-    and any API trouble: the caller then lets the session find out itself.
-    Uses the runner token when there is one (rate limit), anonymous otherwise.
-    """
-    headers = {"Accept": "application/vnd.github.sha", "X-GitHub-Api-Version": "2022-11-28"}
+    """Read the exact linked branch, not a tag of the same name."""
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if settings.github_token:
         headers["Authorization"] = f"Bearer {settings.github_token}"
     try:
         async with httpx.AsyncClient(timeout=timeout_s) as client:
-            response = await client.get(f"{_API}/repos/{repo_slug}/commits/{quote(branch, safe='')}", headers=headers)
-    except httpx.HTTPError as exc:
-        logger.info("branch head lookup for %s@%s failed: %s", repo_slug, branch, exc)
+            response = await client.get(
+                f"{_API}/repos/{repo_slug}/git/ref/heads/{quote(branch, safe='')}", headers=headers
+            )
+        if response.status_code == 200:
+            info = response.json()
+            obj = info.get("object") or {}
+            if info.get("ref") == f"refs/heads/{branch}" and obj.get("type") == "commit":
+                return commit_sha(obj.get("sha"))
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        logger.info("branch head lookup for %s@%s failed: %s", repo_slug, branch, type(exc).__name__)
+    return None
+
+
+@dataclass(frozen=True)
+class StableRelease:
+    id: int
+    tag: str
+    published_at: datetime
+
+
+async def stable_releases(repo_slug: str) -> list[StableRelease] | None:
+    """All known published stable release identities, or None on incomplete discovery."""
+    try:
+        releases, truncated = await _get_all_bounded(f"/repos/{repo_slug}/releases")
+        if truncated:
+            return None
+        stable = []
+        for release in releases:
+            if release.get("draft") is not False or release.get("prerelease") is not False:
+                continue
+            if not release.get("published_at"):
+                continue
+            if not isinstance(release.get("tag_name"), str) or not release["tag_name"]:
+                return None
+            stable.append(
+                StableRelease(
+                    int(release["id"]), str(release["tag_name"]), datetime.fromisoformat(release["published_at"])
+                )
+            )
+        if any(not release.tag or release.published_at.tzinfo is None for release in stable):
+            return None
+        return sorted(stable, key=lambda release: (release.published_at, release.id), reverse=True)
+    except (GitHubError, httpx.HTTPError, TypeError, ValueError, AttributeError, KeyError) as exc:
+        logger.info("release discovery unavailable for %s: %s", repo_slug, type(exc).__name__)
         return None
-    sha = response.text.strip()
-    if response.status_code != 200 or len(sha) != 40:
-        return None
-    return sha
+
+
+async def release_commit(repo_slug: str, tag: str) -> str | None:
+    """Resolve an exact tag and peel annotated tags, never a similarly named branch."""
+    try:
+        current = (await _get(f"/repos/{repo_slug}/git/ref/tags/{quote(tag, safe='')}")).get("object") or {}
+        for _ in range(8):
+            sha = commit_sha(current.get("sha"))
+            if not sha:
+                return None
+            if current.get("type") == "commit":
+                return sha
+            if current.get("type") != "tag":
+                return None
+            current = (await _get(f"/repos/{repo_slug}/git/tags/{sha}")).get("object") or {}
+    except (GitHubError, httpx.HTTPError, ValueError, AttributeError) as exc:
+        logger.info("release tag resolution unavailable for %s: %s", repo_slug, type(exc).__name__)
+    return None
+
+
+async def commit_is_ancestor(repo_slug: str, older: str, newer: str) -> bool | None:
+    """A known false is distinct from an unavailable compare result."""
+    if older == newer:
+        return True
+    try:
+        status = (await _get(f"/repos/{repo_slug}/compare/{older}...{newer}", {"per_page": 1})).get("status")
+        if status in ("ahead", "identical"):
+            return True
+        if status in ("behind", "diverged"):
+            return False
+    except (GitHubError, httpx.HTTPError, ValueError, AttributeError) as exc:
+        logger.info("commit comparison unavailable for %s: %s", repo_slug, type(exc).__name__)
+    return None
 
 
 # One page is 100 items — GitHub's maximum — and at most this many pages are
@@ -1021,6 +907,55 @@ async def fetch_image(url: str, *, max_bytes: int) -> tuple[bytes, str] | None:
     return None
 
 
+FORK_READY_TIMEOUT_S = 120.0
+
+
+async def push_target(repo_slug: str, login: str) -> str:
+    """Where the agent account pushes work on ``repo_slug``.
+
+    The repository itself when the account may push to it. Otherwise the
+    account's own fork, created when it does not exist yet: the way an
+    outside contributor proposes a change. A repository of the fork's name
+    that is not a fork of ``repo_slug`` is refused rather than pushed to.
+    """
+    repository = await _get(f"/repos/{repo_slug}")
+    if (repository.get("permissions") or {}).get("push"):
+        return str(repository.get("full_name") or repo_slug)
+    upstream = str(repository.get("full_name") or repo_slug)
+    name = upstream.split("/", 1)[1]
+    try:
+        fork = await _get(f"/repos/{login}/{name}")
+    except GitHubError as exc:
+        if exc.status != 404:
+            raise
+        fork = await _create_fork(upstream)
+    parent = str((fork.get("parent") or {}).get("full_name") or "")
+    if not fork.get("fork") or parent.lower() != upstream.lower():
+        raise GitHubError(f"{login}/{name} exists and is not a fork of {upstream}; refusing to push there")
+    return str(fork["full_name"])
+
+
+async def _create_fork(upstream: str) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            f"{_API}/repos/{upstream}/forks", headers=_headers(), json={"default_branch_only": True}
+        )
+    if response.status_code not in (200, 202):
+        raise GitHubError(f"forking {upstream} failed ({response.status_code}): {response.text[:200]}")
+    full_name = str(response.json().get("full_name") or "")
+    if not full_name:
+        raise GitHubError(f"forking {upstream} returned no repository name")
+    # GitHub creates forks asynchronously: wait until the fork answers.
+    deadline = asyncio.get_running_loop().time() + FORK_READY_TIMEOUT_S
+    while True:
+        try:
+            return await _get(f"/repos/{full_name}")
+        except GitHubError as exc:
+            if exc.status != 404 or asyncio.get_running_loop().time() > deadline:
+                raise
+        await asyncio.sleep(3.0)
+
+
 async def open_pull_request_for(branch: str) -> dict[str, Any] | None:
     """The open pull request whose head is this branch, if there is one.
 
@@ -1031,7 +966,9 @@ async def open_pull_request_for(branch: str) -> dict[str, Any] | None:
     """
     if not branch:
         return None
-    owner = _repo_slug().split("/", 1)[0]
+    # From a fork, the head is named by the fork's owner.
+    target = repository_context.current() or {}
+    owner = str(target.get("push_repo_slug") or _repo_slug()).split("/", 1)[0]
     try:
         payload = await _get(
             f"/repos/{_repo_slug()}/pulls",
@@ -1327,17 +1264,93 @@ async def react(path: str, content: str = REACTION_QUEUED) -> bool:
     raise GitHubError(f"reaction on {path} failed ({response.status_code}): {response.text[:200]}")
 
 
-async def post_issue_comment(number: int, body: str) -> str:
-    """Answer in an issue or pull-request thread. Returns the comment url."""
+async def post_issue_comment(number: int, body: str, *, footer: str) -> str:
+    """Answer in an issue or pull-request thread. Returns the comment url.
+
+    ``footer`` is the model disclosure every agent text carries; it is
+    required so that no caller can publish without it.
+    """
     async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(
             f"{_API}/repos/{_repo_slug()}/issues/{number}/comments",
             headers=_headers(),
-            json={"body": body},
+            json={"body": disclosure.disclose(body, footer)},
         )
     if response.status_code != 201:
         raise GitHubError(f"comment on #{number} failed ({response.status_code}): {response.text[:200]}")
     return str(response.json().get("html_url") or "")
+
+
+def _login_of(item: Any) -> str:
+    return str(((item or {}).get("user") or {}).get("login") or "")
+
+
+async def issue_summary(number: int) -> dict[str, Any]:
+    """An issue's state, kind and assignees, without its conversation."""
+    issue = await _get(f"/repos/{_repo_slug()}/issues/{number}")
+    return {
+        "number": int(issue.get("number") or number),
+        "state": str(issue.get("state") or ""),
+        "is_pull_request": "pull_request" in issue,
+        "assignees": [str(a.get("login") or "") for a in issue.get("assignees") or []],
+    }
+
+
+async def issue_snapshot(number: int, *, max_body_chars: int = 20000) -> dict[str, Any]:
+    """An issue or pull request of the repository and its conversation.
+
+    What a session asks for before it acts on an issue: its state, labels
+    and assignees, and what has been said under it. Bodies are bounded so
+    that one long thread cannot fill the session's response file.
+    """
+    issue = await _get(f"/repos/{_repo_slug()}/issues/{number}")
+    comments, incomplete = await _get_all_bounded(f"/repos/{_repo_slug()}/issues/{number}/comments")
+    return {
+        "number": int(issue.get("number") or number),
+        "title": str(issue.get("title") or ""),
+        "state": str(issue.get("state") or ""),
+        "is_pull_request": "pull_request" in issue,
+        "author": _login_of(issue),
+        "labels": [str(label.get("name") or "") for label in issue.get("labels") or []],
+        "assignees": [str(a.get("login") or "") for a in issue.get("assignees") or []],
+        "body": str(issue.get("body") or "")[:max_body_chars],
+        "comments": [
+            {
+                "author": _login_of(comment),
+                "created_at": str(comment.get("created_at") or ""),
+                "body": str(comment.get("body") or "")[:max_body_chars],
+            }
+            for comment in comments[-100:]
+        ],
+        "comments_incomplete": incomplete or len(comments) > 100,
+    }
+
+
+async def list_issues(
+    *, labels: list[str], state: str, assignee: str | None, page: int, per_page: int = 100
+) -> list[dict[str, Any]]:
+    """One page of the repository's issues and pull requests, newest first."""
+    params: dict[str, Any] = {"state": state, "per_page": per_page, "page": page}
+    if labels:
+        params["labels"] = ",".join(labels)
+    if assignee:
+        params["assignee"] = assignee
+    payload = await _get(f"/repos/{_repo_slug()}/issues", params)
+    if not isinstance(payload, list):
+        raise GitHubError("the issue listing did not answer with a list")
+    return [
+        {
+            "number": int(item.get("number") or 0),
+            "title": str(item.get("title") or ""),
+            "state": str(item.get("state") or ""),
+            "is_pull_request": "pull_request" in item,
+            "labels": [str(label.get("name") or "") for label in item.get("labels") or []],
+            "assignees": [str(a.get("login") or "") for a in item.get("assignees") or []],
+            "comments": int(item.get("comments") or 0),
+            "updated_at": str(item.get("updated_at") or ""),
+        }
+        for item in payload
+    ]
 
 
 async def issue_comment_contains(number: int, marker: str) -> bool:
@@ -1357,7 +1370,7 @@ async def issue_comment_contains(number: int, marker: str) -> bool:
     return any(_is_our_marker(c, marker) for c in comments)
 
 
-async def reply_to_review_comment(number: int, comment_id: int, body: str) -> str:
+async def reply_to_review_comment(number: int, comment_id: int, body: str, *, footer: str) -> str:
     """Answer inside an inline review thread. Returns the comment url.
 
     The reply lands in the thread the question was asked in, which is where
@@ -1368,7 +1381,7 @@ async def reply_to_review_comment(number: int, comment_id: int, body: str) -> st
         response = await client.post(
             f"{_API}/repos/{_repo_slug()}/pulls/{number}/comments/{comment_id}/replies",
             headers=_headers(),
-            json={"body": body},
+            json={"body": disclosure.disclose(body, footer)},
         )
     if response.status_code != 201:
         raise GitHubError(
@@ -1377,7 +1390,9 @@ async def reply_to_review_comment(number: int, comment_id: int, body: str) -> st
     return str(response.json().get("html_url") or "")
 
 
-async def create_pull_review(number: int, body: str, comments: list[dict[str, Any]], *, commit_id: str) -> str:
+async def create_pull_review(
+    number: int, body: str, comments: list[dict[str, Any]], *, commit_id: str, footer: str
+) -> str:
     """Post a review that only comments: a summary and its inline comments.
 
     Each comment is ``{"path", "line", "body"}`` on the new side of the
@@ -1393,9 +1408,17 @@ async def create_pull_review(number: int, body: str, comments: list[dict[str, An
             json={
                 "commit_id": commit_id,
                 "event": "COMMENT",
-                "body": body,
+                "body": disclosure.disclose(body, footer),
+                # Each inline comment is read on its own in the diff view, so
+                # each one names the model too.
                 "comments": [
-                    {"path": c["path"], "line": c["line"], "side": "RIGHT", "body": c["body"]} for c in comments
+                    {
+                        "path": c["path"],
+                        "line": c["line"],
+                        "side": "RIGHT",
+                        "body": disclosure.disclose(c["body"], footer),
+                    }
+                    for c in comments
                 ],
             },
         )

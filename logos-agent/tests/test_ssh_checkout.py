@@ -6,6 +6,7 @@ import json
 import shlex
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -58,6 +59,72 @@ async def test_deploy_key_checkout_keeps_the_repository_host(monkeypatch, tmp_pa
         "analysis",
         str(tmp_path / "artifacts" / "7"),
     )
+    assert not (sessions.state_dir(7) / "deploy_key").exists()
+
+
+FLEET_SESSION = {
+    "id": 7,
+    "trigger_kind": "security-fleet",
+    "team_repository_id": 42,
+    "no_push": True,
+    "repo_url": "https://github.com/example-org/fleet-config.git",
+    "repo_slug": "example-org/fleet-config",
+    "trigger_ref": "security-fleet:3:7:configuration",
+}
+PREPARED = {
+    "checkout_sha": "a" * 40,
+    "checkout_branch_sha": "",
+    "checkout_comparison_sha": "a" * 40,
+    "checkout_pr_base_branch": "main",
+}
+
+
+def fleet_checkout(monkeypatch, key, code=0):
+    manager = sessions.SessionManager()
+    helper = AsyncMock(return_value=code)
+    monkeypatch.setattr(manager, "_read_result", lambda sid: PREPARED)
+    monkeypatch.setattr(manager, "_run_helper", helper)
+    monkeypatch.setattr(sessions, "settings", replace(sessions.settings, session_github_token="bot-token"))
+    monkeypatch.setattr(repo_credentials, "fleet_configuration_key", AsyncMock(return_value=key))
+    monkeypatch.setattr(repo_credentials, "load_deploy_key_pem", AsyncMock(return_value="wrong path"))
+    monkeypatch.setattr(sessions, "_give_to_session_user", lambda path: None)
+    return manager, helper
+
+
+async def prepare_fleet(manager, tmp_path):
+    await manager._prepare_checkout(
+        dict(FLEET_SESSION), {"base_branch": "main", "volume_name": "workspace"}, "fleet", str(tmp_path / "a" / "7")
+    )
+
+
+async def test_fleet_configuration_checkout_uses_the_deploy_key_and_no_token(monkeypatch, tmp_path):
+    manager, helper = fleet_checkout(monkeypatch, "fleet key")
+
+    async def inspect_helper(**kwargs):
+        assert (sessions.state_dir(7) / "deploy_key").read_text() == "fleet key\n"
+        assert kwargs["env"]["LOGOS_REPO_URL"] == "ssh://git@github.com/example-org/fleet-config.git"
+        assert kwargs["env"]["LOGOS_SSH_DEPLOY_KEY"] == "1"
+        assert "GITHUB_TOKEN" not in kwargs["env"]
+        return 0
+
+    helper.side_effect = inspect_helper
+    await prepare_fleet(manager, tmp_path)
+    helper.assert_awaited_once()
+    assert not (sessions.state_dir(7) / "deploy_key").exists()
+
+
+async def test_fleet_configuration_checkout_without_a_key_fails_before_cloning(monkeypatch, tmp_path):
+    manager, helper = fleet_checkout(monkeypatch, None)
+    with pytest.raises(RuntimeError, match="changed or has no usable deploy key"):
+        await prepare_fleet(manager, tmp_path)
+    helper.assert_not_awaited()
+
+
+async def test_failed_fleet_configuration_clone_removes_the_key(monkeypatch, tmp_path):
+    manager, helper = fleet_checkout(monkeypatch, "fleet key", code=1)
+    with pytest.raises(RuntimeError, match="checkout preparation failed"):
+        await prepare_fleet(manager, tmp_path)
+    helper.assert_awaited_once()
     assert not (sessions.state_dir(7) / "deploy_key").exists()
 
 
@@ -205,3 +272,31 @@ def test_unpersisted_first_host_key_is_a_failure(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="SSH host key could not be persisted"):
         run_session.run(["git", "ls-remote", "git@git.example.org:team/repo.git"])
+
+
+async def test_unlinked_fleet_configuration_session_fails_instead_of_using_the_bot_token(monkeypatch, tmp_path):
+    # Deleting the link sets the session's team_repository_id to NULL; the trigger_ref still marks it.
+    manager, helper = fleet_checkout(monkeypatch, "fleet key")
+    session = {**FLEET_SESSION, "team_repository_id": None, "trigger_ref": "security-fleet:3:7:configuration"}
+    with pytest.raises(RuntimeError, match="changed or has no usable deploy key"):
+        await manager._prepare_checkout(
+            session, {"base_branch": "main", "volume_name": "workspace"}, "fleet", str(tmp_path / "a" / "7")
+        )
+    helper.assert_not_awaited()
+    repo_credentials.fleet_configuration_key.assert_not_awaited()
+
+
+def test_fleet_sessions_never_use_the_repository_sandbox():
+    linked = {"repo_slug": "example-org/fleet-config", "team_repository_id": 42}
+    assert sessions._uses_repository_sandbox(linked)
+    assert not sessions._uses_repository_sandbox({**linked, "trigger_kind": "security-fleet"})
+
+
+async def test_the_github_broker_serves_no_fleet_session(monkeypatch, tmp_path):
+    permissions = AsyncMock(return_value={"agent_may_comment": True})
+    monkeypatch.setattr(sessions.db, "sandbox_permissions", permissions)
+    process = AsyncMock()
+    monkeypatch.setattr(sessions.github_broker, "process", process)
+    await sessions.SessionManager().serve_github_requests([dict(FLEET_SESSION)])
+    permissions.assert_not_awaited()
+    process.assert_not_awaited()

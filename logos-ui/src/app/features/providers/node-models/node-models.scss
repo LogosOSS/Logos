@@ -118,3 +118,17 @@
 .required {
   color: rgb(var(--color-error));
 }
+
+// The dialog's own footer padding insets the buttons like the content; the divider spans the whole footer.
+.modal-footer {
+  flex: 1;
+  padding-inline: 0;
+  padding-bottom: 0;
+}
+
+// The shared trigger is sized for a filter bar; in this form it spans the field like the other inputs.
+.connect-model-select ::ng-deep .searchable-select-trigger {
+  max-width: none;
+  height: 36px;
+  justify-content: space-between;
+}

@@ -1,15 +1,13 @@
 """Model VRAM profiles.
 
-Sources of truth, in priority order:
+Where base_residency_mb came from (residency_source), best first:
   1. "calibrated"  — measured by a calibration session
-  2. "measured"    — derived from live observations (loaded_vram - kv_cache_sent)
-  3. "override"    — operator-provided values in config.yml
-  4. "hf"          — best-effort estimate from the model's Hugging Face
+  2. "hf"          — best-effort estimate from the model's Hugging Face
                      config.json + safetensors sizes, applied by the
                      calibration compatibility pre-check (hf_model_info.py)
-                     before a probe has ever run. Below "measured"/"calibrated"
-                     in authority — a real measurement always overwrites it.
-  5. "cached"      — any of the above, restored from the central store
+                     before a probe has ever run; a calibration replaces it.
+  3. None          — no base known yet
+Operator values from config.yml pin single fields (see overridden_fields).
 
 If base_residency_mb is unknown (no override, no HF estimate, never
 calibrated), placement returns 0 (no estimate) and the lane manager skips
@@ -121,8 +119,9 @@ class ModelProfileRecord:
     # Only a calibration sets it: a configured or observed cache never changes it, so the footprint
     # of another cache size can be worked out from the measured total.
     calibrated_kv_mb: float | None = None
-    # The footprint that cache belongs to: base_residency_mb as the calibration measured it. Live
-    # observations never change it, so the pair stays usable after the lane ran with another cache.
+    # base_residency_mb as the calibration measured it. Live observations and
+    # an operator's base override never change it, so the pair stays usable
+    # and shared calibrations keep the measurement.
     calibrated_footprint_mb: float | None = None
     # KV cache envelope discovered by calibration on this hardware. The planner
     # picks a runtime kv_cache_memory_bytes value inside [min, max] based on
@@ -162,14 +161,11 @@ class ModelProfileRecord:
     #                  loaded_vram_mb = full awake footprint with the
     #                  configured KV cap already in effect. KV is INCLUDED;
     #                  callers must NOT add kv_cache_memory_bytes on top.
-    #   "measured"   — derived from live observation: loaded_vram − kv_cache_sent.
-    #                  Value is weights-only; callers DO add KV separately.
-    #   "override"   — operator-provided value in config.yml.
     #   "hf"         — best-effort estimate from HF config.json +
     #                  safetensors sizes (pre-calibration precheck).
-    #                  Weights-only, same semantics as "measured";
+    #                  Weights-only: callers DO add KV separately;
     #                  a real calibration always replaces it.
-    #   "cached"     — any of the above, restored without a source label.
+    #   None         — no base known yet.
     residency_source: str | None = None
     # Provenance: what enforce_eager mode the calibration ran under.
     # When None on a "calibrated" profile, treat as legacy = True (the prior
@@ -282,8 +278,8 @@ class ModelProfileRecord:
 
         For vLLM: returns base_residency_mb. The value's meaning depends on
         residency_source — "calibrated" is the full awake footprint (KV
-        included); "measured" is weights-only. Callers that add KV on top
-        must gate on residency_source to avoid double-counting.
+        included); every other source is weights-only. Callers that add KV
+        on top must gate on residency_source to avoid double-counting.
         Falls back to loaded_vram_mb for non-vLLM engines.
         Returns 0.0 when nothing is known — caller must handle this.
         """
@@ -554,7 +550,6 @@ class ModelProfileRegistry:
         applied = []
         if "base_residency_mb" in overrides:
             profile.base_residency_mb = float(overrides["base_residency_mb"])
-            profile.residency_source = "override"
             applied.append(f"base_residency={profile.base_residency_mb:.0f}MB")
         if "sleeping_residual_mb" in overrides:
             profile.sleeping_residual_mb = float(overrides["sleeping_residual_mb"])
@@ -719,14 +714,9 @@ class ModelProfileRegistry:
         tensor_parallel_size: int | None = None,
         kv_cache_sent_mb: float = 0.0,
     ) -> None:
-        """Called after lane reaches loaded/running with measured effective_vram_mb > 0.
-
-        When kv_cache_sent_mb > 0 (vLLM with explicit --kv-cache-memory-bytes),
-        derives base_residency exactly:
-            base_residency = effective_vram - kv_cache_sent
-
-        Without kv_cache_sent_mb, only loaded_vram_mb is updated.
-        base_residency_mb is never touched if it already has a calibrated/override value.
+        """Record the live VRAM of a loaded lane and, when it pins its KV
+        cache (kv_cache_sent_mb > 0), kv_budget_mb. base_residency_mb is
+        never touched.
         A lane that ran at a TP different from the calibrated profile's TP
         records nothing: the calibrated TP is authoritative, and the
         measurement would describe a different configuration.
@@ -765,23 +755,6 @@ class ModelProfileRegistry:
                 profile.sleeping_residual_mb = None
 
             if engine == "vllm" and kv_cache_sent_mb > 0:
-                measured_base = max(effective_vram_mb - kv_cache_sent_mb, 0.0)
-                if measured_base > 0:
-                    # Never let runtime measurements overwrite a calibrated
-                    # base_residency — calibration measures on a clean GPU and
-                    # is authoritative.  Runtime measurements can be lower when
-                    # multiple models share GPU memory.
-                    if profile.residency_source == "calibrated":
-                        pass  # keep calibrated value
-                    elif tp_changed or profile.base_residency_mb is None or profile.residency_source == "hf":
-                        # "hf" is a best-effort guess, not a prior real
-                        # measurement — the first live one replaces it
-                        # exactly instead of blending through it via EMA.
-                        profile.base_residency_mb = measured_base
-                        profile.residency_source = "measured"
-                    else:
-                        profile.base_residency_mb = _ema(profile.base_residency_mb, measured_base)
-                        profile.residency_source = "measured"
                 profile.kv_budget_mb = _ema(profile.kv_budget_mb, kv_cache_sent_mb)
 
             if tp_changed or profile.loaded_vram_mb is None:
@@ -978,8 +951,8 @@ class ModelProfileRegistry:
         Returns True when the stored value changed. Never overwrites an
         operator-provided config.yml override for the same field. Only sets
         base_residency_mb + residency_source="hf" when the profile has no
-        higher-priority source yet (None, "hf", or "cached") — a real
-        "measured"/"calibrated"/"override" value always wins.
+        higher-priority source yet (None or "hf") — a calibrated value
+        always wins.
         kv_per_token_bytes/max_context_length/disk_size_bytes have no
         higher-priority writer to conflict with, so they're set unconditionally
         (subject only to the manual-override check).
@@ -1022,7 +995,7 @@ class ModelProfileRegistry:
                 "base_residency_mb" not in overrides
                 and base_residency_mb
                 and base_residency_mb > 0
-                and profile.residency_source in (None, "hf", "cached")
+                and profile.residency_source in (None, "hf")
             ):
                 if profile.base_residency_mb != base_residency_mb:
                     profile.base_residency_mb = base_residency_mb
@@ -1306,7 +1279,7 @@ def _record_from_dict(data: dict[str, Any]) -> ModelProfileRecord:
     values.update(
         measurement_count=int(data.get("measurement_count", 0) or 0),
         last_measured_epoch=float(data.get("last_measured_epoch", 0.0) or 0.0),
-        residency_source=persisted_source or "cached",
+        residency_source=persisted_source,
         enforce_eager_at_calibration=eager_at_cal,
         calibration_max_model_len=_optional_int(data.get("calibration_max_model_len")),
         calibration_max_num_seqs=_optional_int(data.get("calibration_max_num_seqs")),

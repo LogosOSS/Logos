@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="132-auth-cache-invalidation" author="LogosOSS">
+        <sql splitStatements="false"><![CDATA[
+            -- PostgreSQL delivers one empty notification per committing transaction to each listener.
+            CREATE OR REPLACE FUNCTION logos_notify_auth_cache_changed() RETURNS trigger
+                LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM pg_catalog.pg_notify('logos_auth_cache_changed', '');
+                RETURN NULL;
+            END;
+            $$;
+
+            CREATE OR REPLACE TRIGGER auth_cache_key_lifecycle AFTER INSERT OR DELETE ON api_keys
+                FOR EACH ROW EXECUTE FUNCTION logos_notify_auth_cache_changed();
+            CREATE OR REPLACE TRIGGER auth_cache_key_truncate AFTER TRUNCATE ON api_keys
+                FOR EACH STATEMENT EXECUTE FUNCTION logos_notify_auth_cache_changed();
+            CREATE OR REPLACE TRIGGER auth_cache_key_update AFTER UPDATE ON api_keys
+                FOR EACH ROW WHEN (
+                    (OLD.id, OLD.key_value, OLD.name, OLD.key_type, OLD.team_id, OLD.user_id, OLD.environment,
+                     OLD.log, OLD.settings, OLD.default_priority, OLD.is_active, OLD.use_custom_permissions, OLD.internal_service)
+                    IS DISTINCT FROM
+                    (NEW.id, NEW.key_value, NEW.name, NEW.key_type, NEW.team_id, NEW.user_id, NEW.environment,
+                     NEW.log, NEW.settings, NEW.default_priority, NEW.is_active, NEW.use_custom_permissions, NEW.internal_service))
+                EXECUTE FUNCTION logos_notify_auth_cache_changed();
+
+            CREATE OR REPLACE TRIGGER auth_cache_owner_role AFTER UPDATE OF role ON users
+                FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role)
+                EXECUTE FUNCTION logos_notify_auth_cache_changed();
+            CREATE OR REPLACE TRIGGER auth_cache_team_defaults AFTER UPDATE OF priority,
+                default_cloud_rpm_limit, default_cloud_tpm_limit, default_local_rpm_limit, default_local_tpm_limit ON teams
+                FOR EACH ROW WHEN (
+                    (OLD.priority, OLD.default_cloud_rpm_limit, OLD.default_cloud_tpm_limit,
+                     OLD.default_local_rpm_limit, OLD.default_local_tpm_limit) IS DISTINCT FROM
+                    (NEW.priority, NEW.default_cloud_rpm_limit, NEW.default_cloud_tpm_limit,
+                     NEW.default_local_rpm_limit, NEW.default_local_tpm_limit))
+                EXECUTE FUNCTION logos_notify_auth_cache_changed();
+        ]]></sql>
+        <rollback><sql><![CDATA[
+            DROP TRIGGER auth_cache_team_defaults ON teams;
+            DROP TRIGGER auth_cache_owner_role ON users;
+            DROP TRIGGER auth_cache_key_update ON api_keys;
+            DROP TRIGGER auth_cache_key_truncate ON api_keys;
+            DROP TRIGGER auth_cache_key_lifecycle ON api_keys;
+            DROP FUNCTION logos_notify_auth_cache_changed();
+        ]]></sql></rollback>
+    </changeSet>
+</databaseChangeLog>

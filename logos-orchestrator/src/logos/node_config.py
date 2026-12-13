@@ -27,10 +27,15 @@ CAPABILITY_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "gpu_devices": (lambda v: isinstance(v, str) and bool(_GPU_DEVICES.match(v.strip())), 'a list like "0,1"'),
     "base_residency_mb": (lambda v: _is_number(v) and v > 0, "a number > 0"),
     "min_context_fraction": (lambda v: _is_number(v) and 0 <= v <= 1, "a number from 0 to 1"),
+    # Accept saved legacy Nightly flags when admins edit the node configuration.
+    "nightly_prefix_caching": (lambda v: isinstance(v, bool), "a boolean"),
+    "nightly_ngram": (lambda v: isinstance(v, bool), "a boolean"),
 }
 
 # Not vLLM engine fields: the worker would route them out of overrides.
-CAPABILITY_ONLY_KEYS = frozenset({"gpu_devices", "base_residency_mb", "min_context_fraction"})
+CAPABILITY_ONLY_KEYS = frozenset(
+    {"gpu_devices", "base_residency_mb", "min_context_fraction", "nightly_prefix_caching", "nightly_ngram"}
+)
 
 
 def conflicts(capability: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, tuple[Any, Any]]:
@@ -78,6 +83,42 @@ def error_items(messages: Iterable[str], models: Iterable[str] = ()) -> list[dic
             key, rest = parts
         items.append({"model": model, "key": key, "message": rest, "suggestion": suggestion})
     return items
+
+
+def _same_value_stored_form(new: Any, old: Any) -> Any:
+    """``new``, with numbers equal to the stored ones in their stored form."""
+    if isinstance(new, bool) or isinstance(old, bool):
+        return new
+    if isinstance(new, (int, float)) and isinstance(old, (int, float)):
+        return old if new == old else new
+    if isinstance(new, dict) and isinstance(old, dict):
+        return {key: _same_value_stored_form(value, old[key]) if key in old else value for key, value in new.items()}
+    if isinstance(new, list) and isinstance(old, list):
+        return [_same_value_stored_form(value, old[i]) if i < len(old) else value for i, value in enumerate(new)]
+    return new
+
+
+def keep_stored_number_forms(rows: list[dict[str, Any]], stored: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Rows in which an unchanged number keeps the form it was stored in.
+
+    A browser reads 1.0 as 1 and writes it back as 1. The calibration key
+    tells the two apart, so a save that changed nothing would turn every
+    measurement of such a model outdated.
+    """
+    by_name = {entry["model_name"]: entry for entry in stored}
+    kept = []
+    for row in rows:
+        old = by_name.get(row["model_name"])
+        kept.append(
+            row
+            if old is None
+            else {
+                **row,
+                "capability": _same_value_stored_form(row["capability"], old.get("capability") or {}),
+                "overrides": _same_value_stored_form(row["overrides"], old.get("overrides") or {}),
+            }
+        )
+    return kept
 
 
 def name_errors(entries: Iterable[Any]) -> list[str]:

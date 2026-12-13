@@ -4,11 +4,11 @@ import { firstValueFrom } from 'rxjs';
 import {
   AnalyzeAllResult,
   Team, AdminUser, TeamDetail, TeamMember, TeamApiKey,
-  ProviderItem, ProviderModelItem, TeamModelPermission, TeamLimitsPayload,
+  ProviderItem, ProviderModelItem, TeamModelPermission, TeamLimitsPayload, EffectiveModelDeployment,
   TeamProviderBudget,
   ApiKeyUpdatePayload, CreateApiKeyPayload, MyTeam, TeamRepository,
   TeamRepositoryPayload, TeamWorkflowsResponse, ReviewRecommendationPayload,
-  StoreDeployKeyPayload, AiLlmCallRecommendation, AiWorkflow, KeycloakGroupDirectory,
+  StoreDeployKeyPayload, AiLlmCallRecommendation, AiWorkflow, TeamPrivacy,
 } from '../../shared/models/team.model';
 
 /** One provider of the catalog that the custom permissions of an API key can include. */
@@ -16,6 +16,20 @@ export interface PermissionCatalogProvider {
   id: number;
   name: string;
   models: { model_id: number; model_name: string }[];
+}
+
+/**
+ * One model alias that a team or a custom-permission key can be granted.
+ * The grant follows the alias to the model that currently carries it.
+ * `in_scope` is false when that model is outside the team's privacy scope:
+ * a new grant is refused, an existing grant can still be revoked.
+ */
+export interface AliasCatalogEntry {
+  alias_id: number;
+  alias: string;
+  model_id: number;
+  model_name: string;
+  in_scope: boolean;
 }
 
 export interface TeamMembersResponse {
@@ -32,29 +46,16 @@ export class TeamManagementService {
     return firstValueFrom(this.http.get<Team[]>('/api/teams'));
   }
 
-  /** `keycloakGroup` links the new team to a Keycloak group; Logos admins only. */
-  createTeam(name: string, ownerIds: number[], keycloakGroup?: string | null): Promise<Team> {
-    const body: Record<string, unknown> = { name, owner_ids: ownerIds };
-    if (keycloakGroup) body['keycloak_group'] = keycloakGroup;
-    return firstValueFrom(this.http.post<Team>('/api/teams', body));
+  createTeam(name: string, ownerIds: number[], privacy: TeamPrivacy): Promise<Team> {
+    return firstValueFrom(this.http.post<Team>('/api/teams', { name, owner_ids: ownerIds, privacy_scope: privacy }));
   }
 
-  /**
-   * Links the team to a Keycloak group (logos_admin only); null unlinks it.
-   * Members of the group join on their next login and on the directory sync.
-   */
-  updateTeamKeycloakGroup(teamId: number, keycloakGroup: string | null): Promise<void> {
-    return firstValueFrom(
-      this.http.patch<void>(`/api/teams/${teamId}/keycloak-group`, { keycloak_group: keycloakGroup }),
-    );
+  updateTeamPrivacy(teamId: number, privacy: TeamPrivacy): Promise<void> {
+    return firstValueFrom(this.http.patch<void>(`/api/teams/${teamId}/privacy`, { privacy_scope: privacy }));
   }
 
-  /**
-   * The realm's groups and roles for the group picker. Reports
-   * `available: false` when the deployment has no Keycloak directory access.
-   */
-  getKeycloakGroups(): Promise<KeycloakGroupDirectory> {
-    return firstValueFrom(this.http.get<KeycloakGroupDirectory>('/api/teams/keycloak-groups'));
+  getTeamPermissionCatalog(teamId: number): Promise<PermissionCatalogProvider[]> {
+    return firstValueFrom(this.http.get<PermissionCatalogProvider[]>(`/api/admin/teams/${teamId}/permission-catalog`));
   }
 
   /** Public stats categories other teams already use, for the category picker. */
@@ -155,7 +156,7 @@ export class TeamManagementService {
     );
   }
 
-  /** Queue an agent analysis of every linked repository (Logos Admins). */
+  /** Queue an agent analysis of linked repositories with automatic analysis enabled (Logos Admins). */
   analyzeAllRepositories(): Promise<AnalyzeAllResult> {
     return firstValueFrom(this.http.post<AnalyzeAllResult>('/api/admin/repositories/analyze', {}));
   }
@@ -241,12 +242,54 @@ export class TeamManagementService {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions`, { model_ids: modelIds }));
   }
 
-  getTeamProviderPermissions(teamId: number): Promise<number[]> {
-    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/provider-permissions`));
+  getTeamProviderPermissions(teamId: number, effective = false): Promise<number[]> {
+    const path = `/api/admin/teams/${teamId}/provider-permissions`;
+    return firstValueFrom(this.http.get<number[]>(effective ? `${path}?effective=true` : path));
   }
 
   setTeamProviderPermissions(teamId: number, providerIds: number[]): Promise<void> {
     return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/provider-permissions`, { provider_ids: providerIds }));
+  }
+
+  setTeamModelGrant(teamId: number, modelId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/model-permissions/${modelId}`, { enabled }));
+  }
+
+  getTeamAliasCatalog(teamId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/teams/${teamId}/permission-catalog/aliases`),
+    );
+  }
+
+  getTeamAliasPermissions(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/alias-permissions`));
+  }
+
+  setTeamAliasGrant(teamId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/teams/${teamId}/alias-permissions/${aliasId}`, { enabled }),
+    );
+  }
+
+  getTeamAllLocalProviders(teamId: number): Promise<{ enabled: boolean }> {
+    return firstValueFrom(this.http.get<{ enabled: boolean }>(`/api/admin/teams/${teamId}/all-local-providers`));
+  }
+
+  setTeamAllLocalProviders(teamId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/teams/${teamId}/all-local-providers`, { enabled }));
+  }
+
+  setSingleKeyGrant(keyId: number, kind: 'model' | 'provider', id: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(this.http.put<void>(`/api/admin/api-keys/${keyId}/${kind}-permissions/${id}`, { enabled }));
+  }
+
+  getTeamAzureAutoAccess(teamId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/teams/${teamId}/azure-model-auto-access`));
+  }
+
+  setTeamAzureAutoAccess(teamId: number, providerId: number, enabled: boolean): Promise<void> {
+    const path = `/api/admin/teams/${teamId}/azure-model-auto-access/${providerId}`;
+    return firstValueFrom(this.http.put<void>(path, { enabled }));
   }
 
   /** Atomic single-grant add (model access page) — no full-set replacement. */
@@ -301,6 +344,28 @@ export class TeamManagementService {
     return firstValueFrom(
       this.http.get<PermissionCatalogProvider[]>(`/api/admin/api-keys/${keyId}/permission-catalog`),
     );
+  }
+
+  getApiKeyAliasCatalog(keyId: number): Promise<AliasCatalogEntry[]> {
+    return firstValueFrom(
+      this.http.get<AliasCatalogEntry[]>(`/api/admin/api-keys/${keyId}/permission-catalog/aliases`),
+    );
+  }
+
+  getApiKeyAliasPermissions(keyId: number): Promise<number[]> {
+    return firstValueFrom(this.http.get<number[]>(`/api/admin/api-keys/${keyId}/alias-permissions`));
+  }
+
+  setApiKeyAliasGrant(keyId: number, aliasId: number, enabled: boolean): Promise<void> {
+    return firstValueFrom(
+      this.http.put<void>(`/api/admin/api-keys/${keyId}/alias-permissions/${aliasId}`, { enabled }),
+    );
+  }
+
+  getKeyEffectiveModelDeployments(keyId: number): Promise<EffectiveModelDeployment[]> {
+    return firstValueFrom(this.http.get<EffectiveModelDeployment[]>(
+      `/api/admin/api-keys/${keyId}/effective-model-deployments`,
+    ));
   }
 
   getApiKeyProviderPermissions(keyId: number): Promise<number[]> {

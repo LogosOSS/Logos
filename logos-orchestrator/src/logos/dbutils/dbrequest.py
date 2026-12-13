@@ -15,11 +15,27 @@ class NightlyStatusRequest(BaseModel):
     model_provider_id: int = Field(gt=0)
 
 
+class NightlySelectionStatusRequest(NightlyStatusRequest):
+    refresh_deployment: StrictBool = False
+    length_comparison_id: int | None = Field(default=None, gt=0)
+
+
 class NightlyUpdateRequest(NightlyStatusRequest):
     enabled: StrictBool
     expected_enabled: StrictBool
     workload_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     expected_workload_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+ClockTime = Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")]
+
+
+class MaintenanceWindowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    start: ClockTime
+    end: ClockTime
+    expected_start: ClockTime
+    expected_end: ClockTime
 
 
 class RecentBenchmarkWorkloadRequest(NightlyStatusRequest):
@@ -284,8 +300,17 @@ class InternalCalibrateRequest(BaseModel):
     model: str | None = None
 
 
+class InternalRetryCalibrationRequest(BaseModel):
+    provider_id: int
+    model: str
+
+
 class InternalNodeConfigRequest(BaseModel):
     provider_id: int
+
+
+class InternalNodeConfigInsightsRequest(InternalNodeConfigRequest):
+    lane_model: str | None = None
 
 
 class InternalNodeConfigReplaceRequest(InternalNodeConfigRequest):

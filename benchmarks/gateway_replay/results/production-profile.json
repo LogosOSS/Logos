@@ -1,0 +1,39 @@
+{
+  "from_utc": "2026-11-23T00:00:00Z",
+  "until_utc": "2026-11-30T00:00:00Z",
+  "days": 7,
+  "logged_requests": 144489,
+  "direct_cloud_requests": 43754,
+  "minute_arrivals_p50_p90_p95_p99_max": [
+    8,
+    31,
+    46,
+    111,
+    340
+  ],
+  "direct_cloud_success_timing_ms_p50_p95_p99": {
+    "successes_with_ordered_timestamps": 43632,
+    "arrival_to_forward_ms": [
+      2.643,
+      346.888,
+      463.643
+    ],
+    "forward_to_provider_ms": [
+      5.114,
+      16.628,
+      52.862
+    ],
+    "provider_end_to_response_ms": [
+      1.485,
+      5.249,
+      8.501
+    ],
+    "outside_provider_ms": [
+      10.637,
+      359.188,
+      479.06
+    ]
+  },
+  "peak_replay_requests": 190,
+  "peak_replay_direct_cloud": 166
+}

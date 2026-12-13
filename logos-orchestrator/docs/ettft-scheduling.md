@@ -90,7 +90,13 @@ Key rules:
 
 ### Named-model peer ranking
 
-When the classified candidate list contains **exactly one** distinct `model_id` (the usual case for proxy / caller-named requests, and for a single classified model) and `ettft_enabled` is on, deployments of that model are ranked by **ascending true `expected_wait_s`**. The range-scaled corrected score is not used to order those peers, so waits above the 60s normalization horizon (for example 61s vs 600s) stay strictly ordered instead of tying after penalty saturation. GPU-weighted (or uniform) randomness breaks only true wait ties. Prefix-affinity bonuses do not apply in this mode, so stickiness cannot promote a higher-wait peer.
+When the candidate list contains **one distinct model ID** and ETTFT correction is enabled, the scheduler first orders that model’s deployments by time to first token (`expected_wait_s`). The full wait matters even above the 60-second correction horizon. A 61-second wait therefore ranks ahead of a 600-second wait. GPU performance weights break ties. Prefix affinity applies only to multi-model routing.
+
+For non-streaming requests under an ETTFT-based residency policy, the scheduler estimates **time to completion** for the initial group of two or more ready local peers. A cloud, sleeping or cold deployment ends the group. Streaming, multipart and provider-pinned requests keep their usual routing.
+
+The completion estimate uses the provider’s learned end-to-end latency for this model, falling back to the lowest observed median among its routable warm lanes. A peer with no measurements uses the median from the group, or the default generation time when every peer lacks history. End-to-end latency includes first-token time. Worker latency excludes time in the orchestrator queue, so the scheduler adds the estimated wait for that backlog. It also accounts for extra reservations since the worker report, scaling their cost by the greater of the ready replica count and reported concurrent requests. The current ETTFT sets a floor on the resulting estimate.
+
+The scheduler tries the shortest completion forecasts first. Within 10% of the fastest forecast in each group, it prefers peers with an observed idle lane. Any outstanding reservation made since the report can occupy that lane, so the peer loses this preference until the reservation finishes or a fresh report confirms spare capacity. GPU performance weights break remaining ties. Each worker still checks admission. When completion ranking applies, the routing decision lists candidates in reservation order and includes `expected_finish_s`, `peer_has_idle_lane` and `peer_active_requests` for completion-ranked peers.
 
 When two or more distinct model_ids are classified (RESOURCE multi-model selection), ranking keeps the corrected-score policy below, including the warm-lane prefix-affinity bonus. With `ettft_enabled=False`, both modes use pure classification weights.
 

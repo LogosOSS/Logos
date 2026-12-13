@@ -1,12 +1,13 @@
 # Logos Deployment
 
 Logos publishes prebuilt images to public GitHub Container Registry (GHCR) at `ghcr.io/logososs`.
-The tag `latest` follows `main`. Releases use version tags.
+The tag `latest` follows `main`. Each build of `main` also has the tag of its full
+commit hash. Releases use version tags.
 A deployment consists of a compose file and a `.env` file on each node.
-All deployment workflows use GHCR. No registry login is required.
+No registry login is required.
 See the [installation guide](admin/installation.md) for a self-hosted installation.
 To update, run `docker compose pull` and `docker compose up -d`.
-The deploy workflows copy the compose file and `.env` to each selected node.
+Logos can also deploy itself (see [Deployments from Logos](#deployments-from-logos)).
 A worker node needs no inbound port (see the [architecture overview](developer/architecture)).
 
 A deployment consists of:
@@ -16,21 +17,20 @@ A deployment consists of:
 - Zero or more **worker nodes**. A worker node is a GPU machine that runs local
   vLLM models and connects out to the core node (see the
   [worker node guide](admin/worker-node.md)).
-- Optionally, the **agent stack** on the core node. It runs coding agents on
-  spare serving capacity (see the
-  [agent runner reference](https://github.com/LogosOSS/Logos/blob/main/logos-agent/README.md)).
-  It is opt-in. To enable it, set `COMPOSE_PROFILES=agent`.
-
-If a change requires no worker update, then set **deploy-workers** to `false` in **Logos - Deploy to Dev**.
-This option updates the central Dev server and leaves the GPU worker unchanged. The default updates both.
+- Optionally, one **dedicated agent worker** per environment. It connects to Core over HTTPS and runs the session containers.
+  Set `COMPOSE_PROFILES=agent` on Core to enable the queue and API. Start the worker on its own VM.
+  Follow the [dedicated agent worker guide](admin/agent-worker.md).
 
 ## Deployment credentials
 
 Store each host's credentials in its `.env` file.
-Core hosts need the database, Redis, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
-Worker hosts need only `LOGOS_API_KEY` in `.env`.
-The worker obtains its Hugging Face token from the orchestrator when it starts.
+Core hosts need the database, Valkey, internal-service, repository, optional agent, Keycloak sync, metrics, and Hugging Face credentials.
+A core host with a deployer also needs `LOGOS_DEPLOYER_KEY`.
+`LOGOS_DEPLOYMENTS_GITHUB_TOKEN` is optional (see [Deployments from Logos](#deployments-from-logos)).
+GPU worker hosts need only `LOGOS_API_KEY` in `.env`.
+The GPU worker obtains its Hugging Face token from the orchestrator when it starts.
 Restrict access to the file with `chmod 600 .env`.
+If a value contains `$`, write `$$` in its place, or put the value in single quotes. Compose otherwise reads `$` as the start of a variable and cuts the value.
 
 ### Data service passwords
 
@@ -46,7 +46,7 @@ A change to `.env` does not change the database role.
 If you choose to change the database password, schedule a maintenance period and follow these steps:
 
 1. Back up the database.
-2. Stop the application services with `docker compose stop logos-orchestrator logos-webservice`.
+2. Stop the application services with `docker compose stop logos-gateway logos-orchestrator logos-webservice`.
 3. If the agent profile is active, stop `logos-agent` too.
 4. Open a database shell with `docker exec -it logos-db psql -U postgres -d logosdb`.
 5. Run `\password postgres` and enter the new database password twice.
@@ -59,8 +59,15 @@ Prefer `\password`: it keeps the cleartext value out of command history and SQL 
 See the [PostgreSQL password instructions](https://www.postgresql.org/docs/17/sql-alterrole.html).
 Do not delete the volume to change its password.
 
-Redis uses `requirepass`. The web service and Redis health check use the same `LOGOS_REDIS_PASSWORD`.
-To change the Redis password, update `.env`, then recreate Redis and the web service together.
+Valkey uses `requirepass`. The web service and the Valkey health check use the same `LOGOS_REDIS_PASSWORD`.
+To change the Valkey password, update `.env`, then recreate Valkey and the web service together.
+
+On upgrade from Redis, the core deployment replaces the existing `logos-redis` container in place. Keep the
+existing credentials and Compose project. No backup or import of shared state is necessary: the service
+does not write snapshots or an append-only file. The cache restart clears up to 60 seconds of rate-limit
+history. Requests with a configured limit can temporarily return HTTP 503 while the store is unavailable.
+Live notification pushes between replicas can pause; the persisted inbox remains available. To roll back,
+deploy the previous Logos release with its matching Compose file and the same credentials.
 
 ## Residency policy
 
@@ -69,7 +76,7 @@ Missing, empty, and invalid values select `simple`. Invalid values produce a war
 
 | Value | Routing and residency |
 |---|---|
-| `simple` | Stable selection of ready deployments; oldest waiting request first for residency activation; idle lanes released by LRU. |
+| `simple` | Shares requests across ready replicas by relative load and fair turns. Activates residency for the oldest waiting request and releases idle lanes by LRU. |
 | `demand` | ETTFT routing; demand-based residency, victim selection, and competitive activation gates; automatic drains of busy lanes. |
 | `lru` | ETTFT routing and demand-based residency; LRU victims; no competitive activation gates; automatic drains of busy lanes. |
 
@@ -81,8 +88,6 @@ The production and local development Compose files pass this variable to the orc
 Check host environment variables and additional Compose files for overrides before a policy change.
 The benchmark topology retains its explicit `E2E_RESIDENCY_POLICY` default of `demand`.
 The simulation workflow selects each policy explicitly.
-Deploy workflows copy GitHub configuration variables into `.env`.
-For these workflows, set `LOGOS_RESIDENCY_POLICY` in the matching GitHub environment to retain an explicit selection across deployments.
 
 The orchestrator reads the policy at startup. It does not reload the policy during operation.
 To return to Demand with production Compose:
@@ -114,36 +119,41 @@ Traefik uses the same capability restrictions.
 The agent runner retains only `CHOWN`, `DAC_OVERRIDE`, and `FOWNER` for session files.
 It also enables `no-new-privileges`.
 
-Traefik and the agent runner still mount the host's Docker socket.
-These restrictions do not limit Docker API access through that socket.
-A socket proxy needs a separate design and deployment change.
-PostgreSQL, Redis, nginx, and GPU worker images retain their existing startup users and capabilities.
+On Core, Traefik discovers services through the private Unix socket of `traefik-discovery`.
+The discovery proxy mounts the host Docker socket and has only a loopback network interface.
+Its policy selects containers labelled `traefik.enable=true` in the same Compose project,
+redacts container environment variables and restricts Docker operations to service discovery.
+The runner on the dedicated worker uses its own host's Docker socket to manage session containers.
+PostgreSQL, Valkey, nginx, and GPU worker images use their own startup users and capabilities.
 
 ## Images and Registry
 
 | Image | Contents |
 |---|---|
 | `logos-orchestrator` | orchestrator |
-| `logos-webservice` | Spring admin/statistics service and public inference gateway (`/v1`, `/openai`, `/jobs`) |
+| `logos-webservice` | Spring management/statistics service and Liquibase schema migrations |
+| `logos-gateway` | Go public inference gateway (`/v1`, `/openai`, `/jobs`) |
 | `logos-ui` | Angular web application |
 | `logos-db` | PostgreSQL 17 plus `pg_cron` |
 | `logos-rate-gateway` | per-IP rate limiting (nginx) |
-| `logos-agent`, `logos-agent-gateway`, `logos-agent-workspace` | the agent stack (only with the `agent` profile) |
+| `logos-agent`, `logos-agent-gateway` | Agent API and model gateways on Core (`agent` profile) |
+| `logos-agent`, `logos-agent-workspace` | Dedicated agent worker and workspace on a separate Docker engine |
 | `logos-workernode-vllm` | the worker node runtime (on the GPU host) |
 | `logos-workernode-mlx` | files for the native Apple Silicon worker (see the MLX section below) |
 | `logos-node-manager` | worker deployment control plane |
 
+For the agent worker connection, credentials, data migration and rollback, see the [dedicated agent worker guide](admin/agent-worker.md).
+
 `REGISTRY` defaults to `ghcr.io/logososs`, and `IMAGE_TAG` defaults to `latest`.
-Deployment workflows write this registry and the selected tag into each node's `.env`.
-They ignore legacy registry variables. Remove unused `LOGOS_HARBOR_*` variables and secrets from GitHub environments after the migration.
 
 All images use these tags in GHCR:
 
-- Pushes to `main` update `latest`.
-- Releases publish their version tag without changing `latest`.
-- Same-repository pull requests publish `pr-<number>`. Dependabot builds without publishing.
+- Pushes to `main` update `latest` and publish the full commit hash.
+- Releases publish their version tag without changing `latest`. The version tag has no `v`. For example, the release `v1.0.2` has the tag `1.0.2`.
+- Same-repository pull requests publish `pr-<number>` and `pr-<number>-<commit hash>`. Dependabot builds without publishing.
+- A pull request build that changes nothing of the vLLM worker does not build it again. It tags the last worker image of the pull request with the new commit.
 
-When a PR closes, cleanup deletes versions whose only tag is that PR's tag.
+When a PR closes, cleanup deletes versions whose tags all belong to that PR.
 Versions with other tags remain available. Untagged manifests also remain because live image indexes can reference them.
 Cleanup uses trusted default-branch code and the workflow's `GITHUB_TOKEN`.
 The repository needs admin access to each package for version deletion.
@@ -205,17 +215,9 @@ container with a new image. It then checks the new container. If the new
 container does not become healthy, the node manager starts the previous version
 again.
 
-A worker uses the node manager if its entry in the matrix of the deploy workflow
-has `node-manager: true`. For such a worker, the workflow does these steps:
-
-1. The workflow writes `COMPOSE_PROFILES=node-manager` to the `.env` file of the
-   worker.
-2. The workflow pulls and starts the `logos-node-manager` service.
-3. The workflow sends a deploy request to the node manager and waits for the
-   result.
-
-The node manager does the work on the host. If the connection of the workflow
-ends, the deployment continues.
+A worker uses the node manager if its `.env` file has
+`COMPOSE_PROFILES=node-manager`. The node manager takes its orders from Logos
+(see [Deployments from Logos](#deployments-from-logos)) or from the command line.
 
 The result of a deployment is one of these values:
 
@@ -235,35 +237,29 @@ ends, the node manager removes the image that is two versions old. It also
 removes the image of a release that does not run. If the rollback fails, the node
 manager removes no image.
 
-When the new node manager answers, the workflow removes every image of the
-node manager that no container uses. It finds them by the label
-`io.logos.component=node-manager`, so images that piled up earlier go too.
-If the new node manager does not start, the old image stays on the host.
+To remove every image of the node manager that no container uses, run
+`docker image prune -a --filter label=io.logos.component=node-manager`.
 Images from before the label existed have no label. Remove them once with
-`docker rmi`. A host without the workflow keeps its old node manager images
-and needs the same command.
+`docker rmi`.
 
 The node manager writes the record of each deployment to the directory
-`node-manager/` in the worker directory. The image `logos-node-manager` is in the
-deployment registry and, for builds of `main`, in the public mirror.
+`node-manager/` in the worker directory. The image `logos-node-manager` is in GHCR,
+as are the other images.
 
 CAUTION: On a host with the node manager, do not run `docker compose up` for the
 worker service. Use the node manager instead.
 
-To use the node manager on a host without the deploy workflow, do these steps:
+To use the node manager on a host, do these steps:
 
-1. If the registry needs a login, run
-   `DOCKER_CONFIG=<worker directory>/.docker docker login <registry>` on the
-   host.
-2. Add `COMPOSE_PROFILES=node-manager` to the `.env` file of the worker.
-3. To pull a version tag, set `REGISTRY` in the `.env` file of the worker to
-   the deployment registry (`<registry>/logos`). Then set `IMAGE_TAG`. The
-   public mirror has only the tag `latest`.
-4. In the worker directory, run `docker compose up -d logos-node-manager`.
+1. Add `COMPOSE_PROFILES=node-manager` to the `.env` file of the worker.
+2. To pull a version tag or a pull request build, set `IMAGE_TAG` in the `.env`
+   file of the worker. The default is `latest`.
+3. In the worker directory, run `docker compose up -d logos-node-manager`.
 
-The node manager reads the login from the directory `.docker` of the worker
-directory. A new login is visible at once. The deploy workflows write the login
-to this directory on each run.
+GHCR needs no login. If `REGISTRY` names another registry that needs a login,
+run `DOCKER_CONFIG=<worker directory>/.docker docker login <registry>` on the
+host. The node manager reads the login from the directory `.docker` of the worker
+directory. A new login is visible at once.
 
 To send a deploy request, run this command:
 
@@ -271,9 +267,110 @@ To send a deploy request, run this command:
 docker exec logos-node-manager node-manager deploy --id manual-1 --tag latest --wait
 ```
 
-The node manager reserves the tag `previous`. Do not deploy that tag.
+The node manager reserves the tags `previous` and `prefetched`. Do not deploy
+these tags.
 
 To see the latest deployment, run `docker exec logos-node-manager node-manager status`.
+
+### Let the Node Manager Get the Compose File
+
+The node manager can take the compose file of a deployment out of the image of
+the tag. Without this, a person copies the compose file to each host. A new
+version can then run with old settings.
+
+You set this in the `.env` file of the host. The node manager reads that file at
+the start of each deployment, so it needs no restart. The same line works on a
+core host.
+
+1. Add this line to the `.env` file of the host:
+
+   ```bash
+   NODE_MANAGER_COMPOSE_FROM_TAG=true
+   ```
+
+The image `logos-node-manager` of each tag holds the compose files of the commit
+that built it. At the start of a deployment, the node manager takes the compose
+file of its host out of the image of the tag. It checks the file with the `.env`
+file of the host. Then it uses the file for the whole deployment, also after a
+restart. A worker that rolls back uses the compose file that ran before.
+
+* If the image of the tag has no compose file, the node manager uses the compose
+  file of the host. The record of the deployment says so.
+* If the file does not work with the `.env` file, the deployment fails and the
+  host does not change. A variable that the file needs but the `.env` file does
+  not have is one such case.
+* The `.env` file, `config.yml`, `certs` and `chat-templates` stay on the host.
+
+CAUTION: With this switch, the registry decides which compose file runs on the
+host. Limit who can push images to the registry.
+
+To see which compose file a deployment used, run
+`docker exec logos-node-manager node-manager status`. To repair the host by hand,
+use that file. The copy on the host can be different.
+
+A deployment does not replace the node manager. To update the node manager,
+see [Let the Node Manager Update Itself](#let-the-node-manager-update-itself).
+
+### Let the Node Manager Update Itself
+
+The node manager can replace its own container with a newer version. A container
+cannot do this alone. Docker stops the old container before it starts the new
+one, and that stops the process that does the work. A second container, the
+helper, does the swap.
+
+**Update by request.** This always works. Use it first, on the Dev host.
+
+1. Run `docker exec logos-node-manager node-manager self-update --tag <tag>`.
+   On a core host, the container is `logos-deployer`.
+2. Wait about two minutes. The node manager restarts during the update, so the
+   command does not wait.
+3. Run `docker exec logos-node-manager node-manager self-update-status`.
+
+The result is `succeeded`, `unchanged`, `rolled_back` or `failed`. `unchanged`
+means that the tag has the version that already runs.
+
+**Update after each deployment.** Add this line to the `.env` file of the host:
+
+```bash
+NODE_MANAGER_SELF_UPDATE=true
+```
+
+The switch is off by default. The node manager reads it each time, so it needs no
+restart. When a deployment ends as `succeeded` or `unchanged`, the node manager
+updates itself to the tag of that deployment. A deployment that fails or rolls
+back does not start an update.
+
+What happens during an update:
+
+1. The node manager pulls the image of the tag. If this is the image that
+   already runs, nothing changes.
+2. The node manager starts the helper from its own image. The helper has the
+   same volumes and the same limits as the node manager, and no network.
+3. The node manager starts no deployment while the helper works. An order from
+   Logos waits.
+4. The helper replaces the container of the node manager and waits until the
+   new container is healthy.
+5. If the new container does not become healthy, the helper starts the old
+   version again. The result is `rolled_back`.
+6. The new node manager removes the helper and the old image.
+
+If the compose file of the tag is on (see the section before), the service of the
+node manager also gets its compose file from the image of the tag. A core host
+uses `deployer.yml` of the image. An older image does not have it, and the node
+manager then uses the compose file of the host.
+
+NOTE: A node manager without this feature cannot update itself. Update it one
+time by hand with `docker compose up -d`. After that, it can update itself.
+
+If a host loses power during an update, it can stay without a node manager. The
+worker and Logos keep running. Start the node manager by hand:
+
+```bash
+docker compose -p <project> -f <compose file> --env-file .env up -d --no-deps <service>
+```
+
+The README of the node manager gives the names for `<project>`, `<compose file>`
+and `<service>`.
 
 ### Drain a Worker Node During an Update
 
@@ -283,21 +380,11 @@ the node manager first asks the orchestrator to cordon the worker. A cordoned
 worker gets no new requests. The requests that run on it finish. Then the node
 manager replaces the container.
 
-A worker drains if its entry in the matrix of the deploy workflow has
-`drain: true`, in addition to `node-manager: true`. For such a worker, the
-workflow does these steps:
+A worker drains if its `.env` file has `NODE_MANAGER_DRAIN_ENABLED=true`, in
+addition to `COMPOSE_PROFILES=node-manager`.
 
-1. The workflow writes `NODE_MANAGER_DRAIN_ENABLED=true` to the `.env` file of
-   the worker.
-2. The workflow sends a deploy request to the node manager.
-3. The workflow waits until the image is on the host. Then the job ends.
-
-The drain, the replacement and the checks continue on the host. The job is green
-when the image is on the host. It does not show how the deployment ends.
-
-CAUTION: Give `drain: true` to every worker of the workflow, or put the workers
-without it first. A worker without the drain replaces its container at once,
-also if another worker still drains.
+CAUTION: Set `NODE_MANAGER_DRAIN_ENABLED=true` on every worker. A worker without
+the drain replaces its container at once, also if another worker still drains.
 
 The orchestrator lets only one worker at a time out of service. The node manager
 of a second worker waits for its turn. It waits for up to 2 hours. The worker
@@ -320,12 +407,9 @@ worker. If this does not happen in 5 minutes, the node manager starts the
 previous version again. If the node manager cannot ask the orchestrator, it
 replaces the container without the drain and writes a note in the record.
 
-To see how a deployment ended, use one of these methods:
-
-- Look at the step `Show how the previous deployment ended` in the next run of
-  the workflow. It prints the events of the last deployment on each worker.
-- Run `docker exec logos-node-manager node-manager status --logs` on the host.
-  The command also prints the log of a failed container.
+To see how a deployment ended, open the page **Deployments**. Or run
+`docker exec logos-node-manager node-manager status --logs` on the host. The
+command also prints the log of a failed container.
 
 These limits apply to the drain:
 
@@ -338,28 +422,257 @@ These limits apply to the drain:
 
 For all limits, see the README of the node manager.
 
-## Nightly Benchmarks
+## Deployments from Logos
 
-To retain a fixed Dev workload, leave `LOGOS_NIGHTLY_REQUEST_USERNAME` empty.
-To freeze 50 recent requests on Prod, set this variable to the exact Prod username.
-See [deployment-specific request sources](admin/nightly-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
+The page **Deployments** lets a Logos admin deploy Logos from Logos itself. A
+program on each host, the *deployer*, takes the orders. The deployer is the node
+manager. Logos never calls a host. The deployer asks Logos for orders and tells
+Logos how they go.
+
+A deployment has two stages:
+
+1. The core deployer replaces the services of the core. It checks that all
+   services run and that Logos answers.
+2. If the core succeeded, all worker deployers start. Each GPU worker drains its
+   node first. If the new container fails, the worker starts the previous
+   version again.
+
+A registered dedicated agent worker updates the runner, workspace image and relays from the same build. Its node manager reports the outcome on **Deployments**. See [Deploy a build from Logos](admin/agent-worker.md#deploy-a-build-from-logos) for enrollment and upgrades.
+
+During stage 1, each GPU worker already downloads the new image. The page
+**Deployments** shows this download in the part **Pull** of the worker. The
+download does not change the worker that runs. Then stage 2 is shorter. The core
+and the node manager of the worker need a version that can do this. If one of
+them is older, the worker downloads the image in stage 2.
+
+Before the core deployer replaces anything, it checks that the host has every
+directory the new services mount and that Docker does not create on its own. If
+one is missing, the deployment fails and names it, and the running services stay
+as they are. Create the directory and deploy again.
+
+If the new core services do not start or do not become ready, the core deployer
+starts the version that ran before again. The result is `rolled_back`, and the
+workers do not start. A rollback is not a restore: the new web service may
+already have changed the database structure, and the previous version runs on it
+only if it accepts the added structure. If the previous version does not start
+either, or the deployer could not keep it, the result is `failed`. Then fix the
+cause and deploy again, or restore a backup.
+
+A Logos that you install from the installation guide has no deployers. Its page
+**Deployments** shows no deployer, and the button **Deploy** is off. The feature
+does nothing until you set up a deployer.
+
+### One Logos for each environment
+
+Each environment has its own Logos, and a Logos deploys only itself. The hosts of
+an environment obey the Logos of that environment and no other.
+
+* An admin on Prod can deploy Prod only.
+* An admin on Dev can deploy Dev only.
+* An admin on Test can deploy Test only.
+
+Dev and Test cannot deploy Prod, because no Prod host obeys them. An admin on
+Prod cannot deploy Dev or Test. To deploy Dev, use the page **Deployments** of
+the Logos on Dev.
+
+### Install the deployers
+
+Do these steps once for each environment. Start with Test and Dev. The core host
+and a worker host need different steps, because a worker needs no key of its own.
+
+1. On Dev and Test, set `LOGOS_DEPLOYMENTS_PROTECTED=false` in the `.env` file of
+   the core host. Do not set it on Prod. A protected Logos asks for a
+   confirmation in a dialog. It accepts only builds of `main` and release
+   versions such as `1.0.2`. Every Logos is protected unless you set the
+   variable.
+2. Make sure that the core of the environment runs a version of Logos that has the
+   page **Deployments**. If it does not, update the core by hand (see
+   [Updating](#updating)). The page shows no deployer yet.
+3. On the page, click **Add a deployer** and select **Core node**. Enter the name of the core host.
+   Copy the key. Logos shows the key once.
+4. In the `.env` file of the core host, set `LOGOS_DEPLOYER_KEY` to the key.
+5. Install the deployer on the core host. Copy the file
+   `logos-node-manager/docker-compose.core.yml` to the directory of the `.env`
+   file, as `docker-compose.deployer.yml`. Then run this command in the
+   directory:
+
+   ```bash
+   docker compose -p logos-deployer -f docker-compose.deployer.yml --env-file .env up -d
+   ```
+
+6. On each worker host, run `docker compose pull logos-node-manager` and
+   `docker compose up -d logos-node-manager` in the worker directory. Set
+   `IMAGE_TAG` to a version that has the page **Deployments**.
+
+A worker needs no deployer key. Its node manager uses the address `LOGOS_URL` and
+the worker key `LOGOS_API_KEY` of the `.env` file of the worker. The worker uses
+the same key with the orchestrator. When the new node manager asks Logos for
+orders for the first time, the worker appears on the page **Deployments**. If a
+worker does not appear, check its node manager. Make sure that it runs. Make sure
+that the `.env` file of the worker has `LOGOS_URL` and `LOGOS_API_KEY`.
+
+A host obeys the Logos of its own environment only. Use the key that this Logos
+made for the core host. Do not give a host a key of another environment.
+
+These variables of the `.env` file control the deployments of a host:
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `LOGOS_DEPLOYMENTS_PROTECTED` | Core | `true` (default) or `false`. A protected Logos shows a warning and asks you to confirm in a dialog. It lists only builds of `main`. It accepts only these and release versions such as `1.0.2`. It refuses a build that lacks a database change. Set it to `false` on Dev and Test. |
+| `LOGOS_DEPLOYMENTS_GITHUB_TOKEN` | Core | Optional. A GitHub token for the list of builds and the database check. Without a token, GitHub allows 60 requests per hour from the host. With a token, it allows 5,000. The token needs no permissions. Add it to the `.env` file of the core host. |
+| `LOGOS_DEPLOYMENTS_SILENCE_LIMIT` | Core | How long a started step can stay silent before Logos ends it. Default: `30m`. |
+| `LOGOS_DEPLOYER_KEY` | Core or dedicated agent worker | The deployment key issued for this host and node type. |
+| `LOGOS_DEPLOYMENTS_AGENT_WORKER_REQUIRED` | Core | Set to `true` to require an agent deployer before first enrollment. A bound agent worker also requires its deployer. |
+| `LOGOS_API_KEY` | Worker host | The worker key. The node manager of the worker uses it to ask the Logos of the environment for orders. A worker needs no `LOGOS_DEPLOYER_KEY`. |
+| `COMPOSE_PROFILES` | Worker host | `node-manager` starts the node manager (see [Update a Worker Node with the Node Manager](#update-a-worker-node-with-the-node-manager)). |
+| `NODE_MANAGER_DRAIN_ENABLED` | Worker host | `true` drains the worker before each update (see [Drain a Worker Node During an Update](#drain-a-worker-node-during-an-update)). |
+| `NODE_MANAGER_COMPOSE_FROM_TAG` | Core and worker host | `true` takes the compose file from the image of the tag (see [Let the Node Manager Get the Compose File](#let-the-node-manager-get-the-compose-file)). |
+| `NODE_MANAGER_SELF_UPDATE` | Core and worker host | `true` updates the node manager after each deployment (see [Let the Node Manager Update Itself](#let-the-node-manager-update-itself)). |
+
+### Change the settings of a host
+
+A deployment from Logos carries only an image tag. The settings of a host stay in
+the `.env` file of the host. To change a setting, change the `.env` file on the
+host. A new `.env` file takes effect at the next deployment of the host. Compose
+then replaces the services whose settings changed.
+
+A new compose file can need a variable that the `.env` file does not have. If the
+compose file comes from the image of the tag (see
+[Let the Node Manager Get the Compose File](#let-the-node-manager-get-the-compose-file))
+and the variable is required, the deployment fails before it changes anything.
+The error names the variable. Add the variable to the `.env` file, and deploy
+again.
+
+### Start a deployment
+
+1. Open the page **Deployments** of the Logos of the environment that you want to
+   deploy.
+2. Choose a build in **Build or image tag**. The field starts with the newest
+   build of `main`. The list shows the published builds. The newest commit is
+   first. Each build has its title, its time and its short commit hash. To search,
+   type a part of the title, the commit hash or the pull request number. To read
+   the list again, click the refresh button.
+3. Click **Deploy**. Logos checks the tag first. On Prod, a dialog asks you to
+   confirm. Click **Deploy** in the dialog to start the deployment, or click
+   **Cancel** to not start it. Dev and Test start at once, unless the check has a
+   warning for you. Then the dialog shows it.
+4. Logos opens the page of the new deployment.
+
+You can also type a tag that is not on the list, for example a release version.
+For the release `v1.0.2`, enter `1.0.2`. Prod lists the builds of `main` only. It
+accepts only these and release versions. A deployment of a build records its full
+commit hash. Dev and Test also list the builds of open pull requests. There, you
+can type `latest` or `pr-<number>`. Logos then deploys the newest build of `main`
+or of the pull request, and records its commit hash. If Logos cannot find that
+build, it deploys your tag and shows a warning.
+
+Logos reads the builds from GitHub: the successful runs of the workflow
+**Logos - Build**. It also checks that `ghcr.io/logososs` has the image. A newer
+push to `main` cancels the build of the push before it. Thus, not every commit is
+on the list.
+
+### Builds that lack a database change
+
+The new web service changes the database when it starts. Logos does not undo
+these changes. Thus, an older build can fail with the newer database. Before a
+deployment, Logos compares the database changes (the Liquibase changelog files)
+of the build with those of the version that runs.
+
+* Prod refuses a build that lacks one of them.
+* Dev and Test warn you. You decide.
+* If Logos cannot compare the build, for example because GitHub does not answer,
+  it warns you and does not refuse.
+
+The check is strict. It also refuses a build if the missing change is harmless.
+To undo a release that changed the database, revert its code. Keep its changelog
+file. Then deploy the new build. Prod also warns about a build that is older than
+the one deployed last.
+
+CAUTION: In an emergency, the node manager on the core host can deploy a refused
+build. It does not check the database, so Logos can fail to start:
+
+```bash
+docker exec logos-deployer node-manager deploy --id <new id> --tag <tag> --wait
+```
+
+Logos refuses a deployment in these cases:
+
+* A deployment runs. Wait for it, or abandon it.
+* The core deployer is not online, or Logos has no core deployer yet. The button
+  is off and the page shows why. A worker can be on the page before the core
+  deployer is, but the core goes first. A worker deployer that is not online does
+  not block the start.
+* The tag is not a Docker tag, or a protected Logos does not accept it.
+* A protected Logos finds that the build lacks a database change.
+
+### A deployment that does not move
+
+A deployment can stop moving. The new web service can crash while it starts. A
+host can be off. A report can be lost. Two rules end such a deployment:
+
+* **The silence limit.** A deployer sends a report when its deployment changes
+  and at least every 20 seconds. If a started step is silent for 30 minutes,
+  Logos ends the step as failed with the reason "timed out". If the core step
+  ends this way, the workers do not start. After a long stop of Logos, Logos
+  closes an old plan before it looks at the first report. Then an old plan cannot
+  release the workers.
+* **Abandon.** An admin clicks **Abandon**. Steps that did not start never will.
+  Logos cannot take back an order that a deployer already fetched. That deployer
+  finishes its deployment. A host that was replaced stays replaced.
+
+An ended step can still change: a host that Logos ended as timed out can report
+its real result later. The page then shows the real result.
+
+### If Logos does not start
+
+The deployers get their orders from Logos. If the web service does not start,
+deploy by hand. On the core host, change `IMAGE_TAG` in the `.env` file and run
+the commands in [Updating](#updating). On a worker host, use the command in
+[Update a Worker Node with the Node Manager](#update-a-worker-node-with-the-node-manager).
+
+### Keys of the deployers
+
+* A deployer authenticates with a key, not with a login.
+* The core deployer has a key of its own. Logos shows the key once and stores
+  only its hash. If you lose the key, click **New key** for the core deployer. The
+  old key stops working at once.
+* A worker deployer has no key of its own. It uses the worker key of its
+  provider, `LOGOS_API_KEY`: the key that the worker also uses with the
+  orchestrator. Logos stores this key as plain text, and each Logos admin can read
+  it on the page **Providers**. To change it, change the key of the provider and
+  `LOGOS_API_KEY` in the `.env` file of the worker.
+* A key lets a host fetch its own orders and report for itself. It cannot place
+  an order or read anything else.
+* If you remove a provider, Logos removes its worker from the page
+  **Deployments**. The history of its deployments stays.
+
+<span id="nightly-benchmarks" />
+
+## Automatic Benchmarks
+
+During upgrade, rename `LOGOS_NIGHTLY_REQUEST_USERNAME` to `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` in the core host configuration. The previous name works if the new variable is unset. An explicitly empty new value selects the fixed workload.
+
+To retain a fixed Dev workload, leave `LOGOS_AUTOMATIC_BENCHMARK_REQUEST_USERNAME` empty.
+To randomly sample 100 of the latest 2,000 qualifying requests before the first automatic benchmark of the day on Prod, set this variable to the exact Prod username.
+See [deployment-specific request sources](admin/automatic-benchmarks.md#deployment-specific-request-sources) for selection and failure rules.
 This setting reads the deployment's own database. It does not copy Prod requests to Dev.
 
 Nightly benchmarks require updates to the webservice, orchestrator, web application and selected workers.
-The webservice applies changelog `065_nightly_benchmarks.xml` before the new scheduler starts.
-Workers report `supports_benchmark_restart` in their runtime status.
-The activation API rejects workers without this capability.
+Deploy the webservice before the orchestrator so the database schema is ready for the scheduler.
+Workers report `supports_benchmark_restart` and `supports_nightly_gpu_budget` in their runtime status.
+These capabilities allow Logos to reserve the benchmark lane's GPUs and check capacity before each restart.
 All schedules default to disabled.
+Automatic calibration and all enabled pairs share one window. Logos admins can change it under **Statistics → Maintenance**. The deployment default is 05:00–08:00 Europe/Berlin.
 
-The selected model requires 1 loaded, awake vLLM lane on its worker.
+Logos selects 1 vLLM lane or starts a temporary lane when needed.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers. Its default is `1`.
 A value of `2` permits 2 workers at the same time.
 This limit also applies to manual calibration and benchmarks.
-The scheduler waits for each selected worker's existing requests to finish.
-No spare worker is required. If all workers are reserved, normal requests must wait.
+The scheduler waits for existing requests for the benchmarked model to finish.
+Other models on that worker keep serving. The round waits when the GPU group has insufficient memory for warm-up.
 The old `LOGOS_NIGHTLY_ALLOW_SINGLE_WORKER` variable no longer controls admission.
 
-Each night selects at most 2 enabled model/worker pairs.
+Each night selects at most `LOGOS_NIGHTLY_MAX_PAIRS` enabled model/worker pairs.
 Untested pairs come first, followed by the oldest previous attempt.
 Unavailable pairs do not consume a place in that night's limit.
 Failed or cancelled plans consume a place after admission.
@@ -371,9 +684,10 @@ A run stops after 5 minutes without output content or a successful request compl
 A stalled configuration gets at most 1 retry before 08:00.
 The existing 2-hour measurement timeout also applies.
 
-The scheduler restores the original worker configuration after each round.
-The admitted pairs rotate through further rounds until 08:00.
-The daily limit counts distinct pairs. It does not limit the number of rounds.
+The scheduler tests the selected models on each worker in sequence, with a trial budget for that worker.
+Each model keeps its lane and GPU reservation across rounds.
+At block end, Logos restores the serving configuration or removes the temporary lane and releases the reservation.
+The daily limit counts distinct pairs.
 Completion is reported only after the final restoration.
 If restoration fails, the worker remains reserved and further plans stop until recovery succeeds.
 The recovery journal stays in PostgreSQL until the original configuration is ready.
@@ -388,14 +702,14 @@ Before activation:
 5. Check that another worker still accepts production requests.
 
 Automatic calibration runs first, from 05:00 to 08:00 in `Europe/Berlin` by default.
-Benchmarks use the remaining time and start no new configuration after 08:00.
+Benchmarks use the remaining time and start new configurations only while the window is open.
 `LOGOS_MAINTENANCE_MAX_NODES` limits simultaneous maintenance workers, including manual starts. The default `1` keeps runs sequential.
 Apply `065_nightly_benchmarks.xml` and update workers for the `get_calibration_status` command.
 The coordinator releases calibration claims only after worker confirmation.
-The `LOGOS_MAINTENANCE_WINDOW_*` variables control both calibration and benchmarks.
+The `LOGOS_MAINTENANCE_WINDOW_*` variables provide the default until a shared schedule is saved.
 `LOGOS_MAINTENANCE_TIMEZONE` controls their shared timezone.
 
-See the [nightly benchmark guide](admin/nightly-benchmarks.md)
+See the [automatic benchmark guide](admin/automatic-benchmarks.md)
 for activation, the fixed workload, parameter values, API requests and diagnostic states.
 
 ## Security & Rate Limiting
@@ -403,7 +717,7 @@ for activation, the fixed workload, parameter values, API requests and diagnosti
 The API surface of the orchestrator has tiers:
 
 - **User-facing** (`/v1`, `/openai`, `/jobs`) — any valid Logos API key.
-  Traefik sends these requests to **logos-webservice** (inference gateway). The
+  Traefik sends these requests to **logos-gateway**. The
   gateway answers pure-cloud named-model requests. It reverse-proxies local/logosnode
   traffic and mixed traffic to the orchestrator on the compose network.
 - **Cluster-internal** (`/logosdb/scheduler_state`, `/internal/*`) — the shared
@@ -525,9 +839,9 @@ service without a limit:
 
 | Middleware | Routers | Default (avg rps / burst) |
 |---|---|---|
-| `rl-model` | `/v1`, `/openai` | 100 / 200 |
+| `rl-model` | `/v1`, `/openai`, `/api/agent/worker/v1/` | 100 / 200 |
 | `rl-jobs` | `/jobs` | 50 / 100 |
-| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions, agent) | 20 / 40 |
+| `rl-admin` | `/health`, `/docs`, `/metrics`, `/logosdb/providers/logosnode`, the orchestrator's `/api` fallback, and the higher-priority `/api/*` routers (webservice identity/config/admin/WebSocket, logosnode operator actions and agent operator API) | 20 / 40 |
 
 The limiters are defined on the Traefik container itself and not on one of the
 services. Every app container references at least one of them. They must
@@ -577,11 +891,24 @@ MLX nodes do not use the compose-based deploy path above. Metal cannot pass into
 a container. Docker on macOS runs a Linux VM with no GPU passthrough, so a
 containerized lane would use the CPU without a warning.
 
-Here, the image is a distribution artifact. On the Mac, `scripts/bootstrap-macos.sh`
-pulls the image and extracts the payload with `docker cp` to
-`~/logos-workernode-mlx`. Then it runs the worker natively under a launchd
-agent. A native run also keeps the orchestrator in control, because a native
+Here, the image is a distribution artifact. On the Mac,
+[`logos-workernode/scripts/bootstrap-macos.sh`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/scripts/bootstrap-macos.sh)
+downloads the image layers from the registry over HTTPS and extracts the
+payload to `~/logos-workernode-mlx`. The Mac does not need Docker. Then the
+script runs the worker natively under a launchd agent. A native run also keeps the orchestrator in control, because a native
 process can fork `vllm serve` on command. A container cannot do this.
+
+To install a node, run these commands on the Mac. You do not need a clone of
+the repository:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/LogosOSS/Logos/main/logos-workernode/scripts/bootstrap-macos.sh
+chmod +x bootstrap-macos.sh
+./bootstrap-macos.sh
+```
+
+The script installs the missing prerequisites (Homebrew, git, uv and
+`python@3.13`), the worker and vllm-metal, and the launchd agent.
 
 To update to a new version, run the bootstrap script on the node again. Do not
 use `docker compose pull`. The script is idempotent and keeps `config.yml`,
@@ -591,61 +918,37 @@ The orchestrator treats these nodes as ordinary vLLM workers. The protocol did
 not change. Sleep/wake is not available, because it needs CUDA virtual memory.
 The server therefore frees memory when it stops and restarts lanes.
 
-Full setup, sizing and troubleshooting: `logos-workernode/MACOS.md`.
+Full setup, sizing and troubleshooting:
+[`logos-workernode/MACOS.md`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/MACOS.md).
 
 ## Inference Gateway Replicas
 
-Public `/v1`, `/openai`, and `/jobs` traffic goes to **logos-webservice**. The
-service has no fixed `container_name`, so Compose can run more than one
-replica. Traefik load-balances the replicas under `logos-webservice-svc`.
+Traefik sends public inference traffic to the Go service `logos-gateway`, including
+`/v1`, `/v2`, `/openai`, `/jobs` and the unversioned pooling, scoring, classification
+and tokenization paths.
+A running gateway needs PostgreSQL with the Liquibase schema already applied. Rate-limited
+cloud traffic also uses Valkey. Local inference and automatic model selection require the orchestrator.
 
-On every deploy, the deploy workflows (`logos_deploy-{dev,test,prod}.yml`) scale
-to this count automatically. The default is **1** when `.env` does not set
-`LOGOS_WEBSERVICE_REPLICAS`. More replicas hide crashes and routine deploys from
-the inference gateway. Cloud RPM and TPM stay shared across replicas through
-Redis (see the options below). Set the count in the `.env` of the core node:
+Set `LOGOS_GATEWAY_REPLICAS=2` in the core node's `.env` and run
+`docker compose --env-file .env up -d`. `LOGOS_GATEWAY_REPLICAS` and
+`LOGOS_WEBSERVICE_REPLICAS` independently default to one. The gateway can serve named
+cloud models while the Java management service is stopped. Open streams and short-lived
+budget snapshots belong to individual gateway instances. All replicas share the sliding rate-limit window in Valkey.
 
-```bash
-# in the .env next to docker-compose.yaml
-LOGOS_WEBSERVICE_REPLICAS=2
+Gateway settings include the following.
 
-# Pass the same .env into Compose so the scale count is not expanded by the
-# host shell (a bare ${LOGOS_WEBSERVICE_REPLICAS:-1} would default to 1 when
-# the variable is only set in .env and not exported).
-docker compose --env-file .env up -d --scale logos-webservice=2
-```
-
-Alternatively, let Compose use the values from `.env`:
-
-```bash
-# docker-compose.yaml (or a compose override) already uses:
-#   deploy.replicas / scale via env — prefer an explicit count on --scale,
-#   or export before invoking:
-set -a && source .env && set +a
-docker compose --env-file .env up -d \
-  --scale "logos-webservice=${LOGOS_WEBSERVICE_REPLICAS:-1}"
-```
-
-On the **dev** compose, remove or change the host publish `18082:8081` before
-you scale. Replicas cannot share published host ports. Liquibase serializes the
-schema apply with its changelog lock. Open SSE streams and the short-TTL budget
-cache stay per-instance state (see `gateway/InferenceGatewayController`).
-
-Optional `.env` options:
-
-- `LOGOS_WEBSERVICE_REPLICAS` (default `1`) — the number of webservice replicas
-  for the core `docker-compose.yaml`. Redis (`logos-redis`, sliding 60 s window)
-  enforces cloud RPM and TPM, and all replicas share the limits.
+- `LOGOS_REF_CACHE_TTL_S` (default `1`) controls how long each gateway and orchestrator process reuses a successful API key lookup.
+  PostgreSQL sends a notification after a key rotation, deactivation or owner role change commits.
+  Each process discards cached key data when it receives the signal. If the connection drops, cached keys still expire within 1 s of the original lookup.
+  The webservice installs the notification triggers in Liquibase migration 129.
+  Set the value to `0` for a database lookup on each request. The orchestrator also uses this setting for other reference data.
 - `REDIS_HOST` / `REDIS_PORT` (default `logos-redis` / `6379` in compose) —
   the shared rate-limit store for the inference gateway. It is ephemeral. A
-  Redis restart clears the window (the limits reset for up to 60 s). If a per-key
-  limit is set and Redis is not reachable, then cloud admission fails closed
+  Valkey restart clears the window (the limits reset for up to 60 s). If a per-key
+  limit is set and Valkey is not reachable, then cloud admission fails closed
   (503).
-- `LOGOS_GATEWAY_ENABLED` (default `true`) — if the value is `false`, the gateway
-  still accepts the public paths. It proxies every request to the orchestrator
-  after the API-key authentication.
 - `LOGOS_GATEWAY_MAX_IN_FLIGHT` (default `0`) — the concurrent request limit for
-  each webservice replica. The value `0` disables this limit. A positive value
+  each gateway replica. The value `0` disables this limit. A positive value
   includes provider work after a client disconnects. Excess requests receive
   HTTP `503` without a gateway queue.
 
@@ -653,7 +956,7 @@ Optional `.env` options:
   sockets and database capacity. Each request can retain a 51 MiB body and an
   8 MiB cloud response buffer. The benchmark does not establish production capacity.
 - `LOGOS_GATEWAY_BUDGET_CACHE_TTL_SECONDS` (default `15`) — the approximate
-  limit of the budget overshoot (see `GatewayBudgetService`). When a budget
+  limit of the budget overshoot. When a budget
   snapshot is older than this, the gateway reloads it in the background. Until
   the reload completes, requests use the old snapshot and do not wait.
 - `LOGOS_GATEWAY_BUDGET_CACHE_MAX_STALE_SECONDS` (default `60`) — the maximum
@@ -661,9 +964,12 @@ Optional `.env` options:
   background reloads fail), the request waits for a reload.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_MICRO_CENTS` (default `1000000`) — the flat
   cost that the gateway reserves in `log_entry` before each direct-cloud
-  forward. Concurrent admissions then see the spend. When the stream completes,
-  the priced token usage replaces the reserve (or the reserve becomes zero after a
-  failure). Admission takes no lock. It does no work that grows with the size of
+  forward. Concurrent admissions then see the spend. When Logos can price the
+  reported usage, it records that amount, including zero. If a successful cloud
+  request outside a batch has no calculable charge, Logos records the positive
+  configured amount as an estimate. With reservations disabled, the estimate is
+  0.01 USD per request. See [batch billing](batch-processing.md#billing) for batch lines.
+  Admission takes no lock. It does no work that grows with the size of
   the log. Requests on one key run in parallel on every replica. The budget is
   approximate within the cache TTL.
 - `LOGOS_GATEWAY_BUDGET_RESERVATION_STALE_MINUTES` (default `30`) — if a
@@ -674,42 +980,30 @@ Optional `.env` options:
 - `LOGOS_WEBSERVICE_DB_POOL_SIZE` (default `100`) and
   `LOGOS_WEBSERVICE_DB_POOL_MIN_IDLE` (default `10`) — the maximum and the
   idle floor of the database connection pool of each webservice replica.
-  Authentication, admission and settlement each need a connection, so a few
-  slow queries must not take all of them.
+- `LOGOS_GATEWAY_DB_POOL_SIZE` (default `10`) sets the maximum database connections per Go gateway replica.
 - `LOGOS_DB_MAX_CONNECTIONS` (default `200`) — `max_connections` of `logos-db`.
   It must be larger than the sum of all pools at their maximum: the replicas
-  times `LOGOS_WEBSERVICE_DB_POOL_SIZE`, the orchestrator pools
+  times their respective webservice and gateway pool sizes, the orchestrator pools
   (`LOGOS_DB_POOL_SIZE` + `LOGOS_DB_MAX_OVERFLOW` per process) and
-  `logos-agent`. Each connection uses memory, so do not set a value far above
+  `logos-agent`. When the key cache is enabled, allow one additional PostgreSQL connection per gateway and orchestrator process for notifications.
+  Each connection uses memory, so do not set a value far above
   that sum. If you add webservice replicas, then increase this value.
 - `LOGOS_DB_SHARED_BUFFERS` (default `2GB`) — `shared_buffers` of `logos-db`,
   the page cache of Postgres. Use approximately 25 % of the host memory.
 - A change to `LOGOS_DB_MAX_CONNECTIONS` or `LOGOS_DB_SHARED_BUFFERS` takes
   effect only after `logos-db` restarts.
 
-To change the gateway limit:
-
-1. Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` file.
-2. Remove any conflicting shell value. A shell value overrides the `.env` file.
-3. Recreate the webservice containers with the current replica count:
-
-   ```bash
-   docker compose --env-file .env -f docker-compose.yaml up -d --no-deps --force-recreate \
-     --scale logos-webservice=<current-replica-count> logos-webservice
-   ```
-
-A plain `docker compose restart` does not apply changed environment variables.
-Both production and development Compose files pass this limit to the webservice.
-Set the previous positive value to restore a previous limit. Set `0` to disable the limit.
+Set `LOGOS_GATEWAY_MAX_IN_FLIGHT` in the core host's `.env` and recreate the gateway
+containers with `docker compose --env-file .env up -d --no-deps --force-recreate logos-gateway`.
 
 ### Failover Verification
 
 A configuration with 2 replicas does not prove that a kill of one replica is
 harmless for every request. Run `scripts/gateway-failover-demo.sh` against a
-stack that has 2 or more webservice replicas. The script sends a steady stream
+stack that has 2 or more gateway replicas. The script sends a steady stream
 of short unauthenticated requests to `/v1/models`. During the run, it kills one
 replica with `docker kill`. The script fails unless every probe returns the
-expected `401` (no API key) of the webservice. These results count as failures:
+expected `401` (no API key) of the gateway. These results count as failures:
 connection errors (`000`), `5xx`, and other statuses (including rate-gateway
 `429`). This check covers new requests only. A killed replica can lose an
 inference stream that it holds. The check does not test client recovery. The
@@ -720,12 +1014,10 @@ successful new requests after a fixed 5 s allowance for the routing update.
 The report includes all interrupted streams. This recovery check does not prove
 that an active stream survives a replica failure.
 
-On the dev compose, first comment out the fixed `127.0.0.1:18082:8081` host
-publish under `logos-webservice: ports:`. Scaled replicas cannot share a fixed
-host port (see the comment above it):
+Run the check locally with two gateway replicas.
 
 ```bash
-docker compose -f docker-compose.dev.yaml up -d --build --scale logos-webservice=2
+docker compose -f docker-compose.dev.yaml up -d --build --scale logos-gateway=2
 scripts/gateway-failover-demo.sh http://localhost:18081 30
 ```
 
@@ -739,6 +1031,78 @@ COMPOSE_FILE=docker-compose.yaml \
   scripts/gateway-failover-demo.sh https://logos.example.org 30
 ```
 
+## Health Endpoint
+
+`GET /health` on the orchestrator is the health signal for external monitors.
+It does not need a credential. A per-IP rate limit applies to it. The body
+contains states and counts only, and no model names, provider names or errors.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `status` | `UP`, `DEGRADED`, `DOWN` | `UP` if the instance serves completely. `DEGRADED` if a part still serves. `DOWN` if nothing serves. |
+| `local_models` | `UP`, `DOWN` | `UP` if an online worker node has 1 or more capable models. |
+| `cloud_models` | `UP`, `DEGRADED`, `DOWN` | The state of the cloud providers that have a model deployment. |
+| `cloud_providers_total` | number | The number of cloud providers that the inference gateway checks. |
+| `cloud_providers_down` | number | The number of these providers that are down. |
+| `detail` | text | The reason if `status` is not `UP`. |
+
+The value of `cloud_models` comes from the inference gateway. The gateway
+sends the cloud requests, so only the gateway knows the result. If a cloud
+provider has no requests and no checks yet, then the gateway counts the
+provider as up.
+
+| `cloud_models` | Condition |
+|---|---|
+| `UP` | No cloud provider is down. |
+| `DEGRADED` | Some cloud providers are down. |
+| `DOWN` | All cloud providers are down, or the orchestrator cannot read the state from the gateway in 2 s. |
+| `DOWN` | No cloud deployment exists. In this case, `cloud_models` has no effect on `status`. |
+
+The HTTP status is `200` only if `local_models` is `UP` and `cloud_models` is
+`UP`. If no cloud deployment exists, `local_models` alone sets the HTTP status.
+In all other conditions, the HTTP status is `503`.
+
+### Cloud Provider State
+
+The gateway keeps a state for each cloud provider. It uses these results:
+
+- **Requests.** A cloud request fails if the connection to the provider fails,
+  or if the provider sends HTTP `401`, `403` or a status of `500` or more. A
+  request also fails if the response body stops with a connection error. All
+  other requests are a success. If the client stops the request before the
+  response is complete, the gateway does not count the request.
+- **Checks.** Every 60 s, the gateway checks each provider without a request
+  in the last 5 min. A check sends a `GET` without credentials to the scheme
+  and host of each model deployment of the provider. The gateway finds this
+  host with the same rules as for requests: the endpoint of the deployment if
+  it is a full URL, else the provider URL. A check uses the same connection
+  settings as a request. An HTTP status below `500`, also `401` or `404`, is a
+  success. A connection error, a status of `500` or more, or no answer in
+  10 s is a failure. If one host fails, the check of the provider fails.
+
+These rules prevent a fast change between up and down:
+
+1. A provider is down after 2 failures in sequence.
+2. A successful request makes the provider up again.
+3. If a provider is down, 2 successful checks in sequence make it up again.
+4. A check does not send credentials. Thus, a check never clears a failure
+   that contains an HTTP `401` or `403` from a request. Send a request to a
+   model of the provider to clear this failure.
+
+The orchestrator reads the state from `GET /internal/cloud_health` on the
+gateway. This endpoint needs `Authorization: Bearer <LOGOS_INTERNAL_SECRET>`.
+Thus, set the same `LOGOS_INTERNAL_SECRET` for the orchestrator and the
+gateway. Without it, `cloud_models` is `DOWN`. The endpoint shows the state,
+the number of failures in sequence, the time of the last success and failure,
+and a short error class for each provider. It does not show URLs or
+credentials. The gateway `GET /health` stays a liveness check: it always
+returns `200` while the gateway runs.
+
+The authenticated `/metrics` endpoint of the orchestrator shows the gauge
+`logos_cloud_provider_up{provider="<name>"}`. The value is `1` if the provider
+is up and `0` if it is down. If the orchestrator cannot read the state from
+the gateway, the gauge has no series.
+
 ## Environment Variables
 
 All runtime configuration is in the `.env` file next to the compose file. The
@@ -751,10 +1115,9 @@ variables:
 | `LOGOS_DOMAIN` | the core node's fully qualified domain | — |
 | `ACME_EMAIL` | the Let's Encrypt contact address | — |
 | `LOGOS_DB_PASSWORD` | required — PostgreSQL password; see Data service passwords above | — |
-| `LOGOS_REDIS_PASSWORD` | required — Redis password | — |
-| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service and orchestrator | — |
+| `LOGOS_REDIS_PASSWORD` | required — Valkey password (legacy key name) | — |
+| `LOGOS_INTERNAL_SECRET` | a strong random string — the shared secret between web service, orchestrator and inference gateway | — |
 | `KEYCLOAK_ISSUER_URI` | your identity provider's issuer (`https://<idp>/realms/<realm>`) | — |
-| `KEYCLOAK_ROLES_LOGOS_ADMIN` / `KEYCLOAK_ROLES_APP_ADMIN` | the OIDC role names that map to the Logos roles (see [roles](developer/architecture#roles)) | — |
 | `PROMETHEUS_API_KEY` | optional — gates `/metrics`; unset denies all | — |
 | `HF_TOKEN` | optional — HuggingFace token for gated models; also distributed to connected workers | or set per worker |
 | `LOGOS_URL` | — | the core node's URL, e.g. `https://logos.example.org` |

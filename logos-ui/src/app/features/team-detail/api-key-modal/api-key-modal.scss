@@ -386,6 +386,31 @@
   text-overflow: ellipsis;
 }
 
+// ── Alias grants ─────────────────────────────────────────────────────────────
+.perms-col--aliases {
+  margin-top: 16px;
+
+  .custom-hint { margin-top: 0; }
+}
+
+.perm-row--disabled {
+  cursor: not-allowed;
+  opacity: var(--opacity-overlay);
+}
+
+.perm-target {
+  margin-left: 8px;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-typography-700));
+}
+
+.perm-scope {
+  margin-left: 8px;
+  font-size: var(--font-size-xs);
+  font-style: italic;
+  color: rgb(var(--color-typography-700));
+}
+
 .perm-empty {
   padding: 16px 12px;
   font-size: var(--font-size-md);

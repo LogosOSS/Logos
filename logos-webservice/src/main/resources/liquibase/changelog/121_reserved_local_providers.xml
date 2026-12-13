@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="121-reserved-local-providers" author="LogosOSS">
+        <sql><![CDATA[
+            ALTER TABLE providers ADD COLUMN reserved BOOLEAN NOT NULL DEFAULT false
+                CHECK (NOT reserved OR provider_type = 'logosnode');
+
+            CREATE OR REPLACE VIEW allowed_team_provider_grants AS
+            SELECT g.team_id, g.provider_id
+            FROM team_provider_permissions g
+            JOIN team_privacy_providers p USING (team_id, provider_id)
+            UNION ALL
+            SELECT t.id, p.id
+            FROM teams t JOIN team_privacy_providers eligible ON eligible.team_id = t.id
+            JOIN providers p ON p.id = eligible.provider_id
+            WHERE t.all_local_providers AND p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL'
+              AND NOT p.reserved
+              AND NOT EXISTS (
+                  SELECT 1 FROM team_provider_permissions explicit
+                  WHERE explicit.team_id = t.id AND explicit.provider_id = p.id);
+
+            -- Ordinary custom key permissions remain independent. A key may
+            -- only use a reserved worker after its team explicitly opts in.
+            CREATE VIEW team_key_eligible_providers AS
+            SELECT eligible.team_id, eligible.provider_id
+            FROM team_privacy_providers eligible
+            JOIN providers p ON p.id = eligible.provider_id
+            WHERE NOT p.reserved OR EXISTS (
+                SELECT 1 FROM team_provider_permissions explicit
+                WHERE explicit.team_id = eligible.team_id AND explicit.provider_id = eligible.provider_id);
+
+            -- Keep the privacy gate separate from the two point lookups.
+            -- Expanding the management catalog view here adds provider joins
+            -- to the forwarding query plan even for team-default keys.
+            CREATE OR REPLACE VIEW allowed_key_provider_grants AS
+            SELECT g.* FROM api_key_provider_permissions g
+            JOIN api_keys k ON k.id = g.api_key_id
+            WHERE ((k.team_id IS NULL AND k.internal_service IS NULL)
+                   OR EXISTS (SELECT 1 FROM team_privacy_providers eligible
+                              WHERE eligible.team_id = k.team_id AND eligible.provider_id = g.provider_id))
+              AND (NOT EXISTS (SELECT 1 FROM providers p WHERE p.id = g.provider_id AND p.reserved)
+                   OR EXISTS (SELECT 1 FROM team_provider_permissions explicit
+                              WHERE explicit.team_id = k.team_id AND explicit.provider_id = g.provider_id));
+        ]]></sql>
+        <rollback>
+            <sql>
+                CREATE OR REPLACE VIEW allowed_key_provider_grants AS
+                SELECT g.* FROM api_key_provider_permissions g
+                JOIN api_keys k ON k.id = g.api_key_id
+                WHERE (k.team_id IS NULL AND k.internal_service IS NULL)
+                   OR EXISTS (SELECT 1 FROM team_privacy_providers p
+                               WHERE p.team_id = k.team_id AND p.provider_id = g.provider_id);
+                DROP VIEW team_key_eligible_providers;
+
+                CREATE OR REPLACE VIEW allowed_team_provider_grants AS
+                SELECT g.team_id, g.provider_id
+                FROM team_provider_permissions g
+                JOIN team_privacy_providers p USING (team_id, provider_id)
+                UNION ALL
+                SELECT t.id, p.id
+                FROM teams t JOIN team_privacy_providers eligible ON eligible.team_id = t.id
+                JOIN providers p ON p.id = eligible.provider_id
+                WHERE t.all_local_providers AND p.provider_type = 'logosnode' AND p.privacy_level = 'LOCAL'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM team_provider_permissions explicit
+                      WHERE explicit.team_id = t.id AND explicit.provider_id = p.id);
+                ALTER TABLE providers DROP COLUMN reserved;
+            </sql>
+        </rollback>
+    </changeSet>
+</databaseChangeLog>

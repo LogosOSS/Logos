@@ -277,6 +277,25 @@ def test_push_failure_keeps_the_session(monkeypatch):
     asyncio.run(profile_sync.push_profiles(1))
 
 
+def test_strict_push_reports_a_failed_delivery(monkeypatch):
+    registry = _FakeRegistry(supported=True)
+
+    async def _broken(*a, **k):
+        raise RuntimeError("socket closed")
+
+    registry.send_command = _broken
+    monkeypatch.setattr(main_mod, "_logosnode_registry", registry)
+    monkeypatch.setattr(sync_mod, "DBManager", lambda: _FakeDB())
+    with pytest.raises(sync_mod.ProfileDeliveryError, match="socket closed"):
+        asyncio.run(profile_sync.push_profiles(1, ["org/model"], strict=True))
+
+
+def test_strict_push_reports_a_worker_without_the_sync_action(monkeypatch):
+    monkeypatch.setattr(main_mod, "_logosnode_registry", _FakeRegistry(supported=False))
+    with pytest.raises(sync_mod.ProfileDeliveryError):
+        asyncio.run(profile_sync.push_profiles(1, ["org/model"], strict=True))
+
+
 def test_startup_endpoint_stores_the_reported_keys_and_returns_profiles(monkeypatch):
     db = _FakeDB()
     monkeypatch.setattr(logosnode_mod, "DBManager", lambda: db)

@@ -95,9 +95,9 @@ class BatchServiceTest {
     }
 
     private BatchService service(RestTemplate restTemplate, ApiKeyRepository repository,
-                                 String orchestratorUrl, String internalSecret) {
+                                 String gatewayUrl, String internalSecret) {
         BatchService service = new BatchService(restTemplate, repository);
-        ReflectionTestUtils.setField(service, "orchestratorUrl", orchestratorUrl);
+        ReflectionTestUtils.setField(service, "gatewayUrl", gatewayUrl);
         ReflectionTestUtils.setField(service, "internalSecret", internalSecret);
         return service;
     }
@@ -262,7 +262,7 @@ class BatchServiceTest {
         BatchService service = service(mock(RestTemplate.class), mock(ApiKeyRepository.class),
             "http://logos-orchestrator:8080", "some-secret");
 
-        assertThatCode(service::validateOrchestratorUrl).doesNotThrowAnyException();
+        assertThatCode(service::validateGatewayUrl).doesNotThrowAnyException();
     }
 
     @Test
@@ -270,17 +270,17 @@ class BatchServiceTest {
         BatchService service = service(mock(RestTemplate.class), mock(ApiKeyRepository.class),
             "http://logos-orchestrator:8080", "");
 
-        assertThatThrownBy(service::validateOrchestratorUrl).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(service::validateGatewayUrl).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
     void loopback_and_https_need_no_exchange_to_be_permitted() {
         BatchService loopback = service(mock(RestTemplate.class), mock(ApiKeyRepository.class),
             "http://localhost:8080", "");
-        assertThatCode(loopback::validateOrchestratorUrl).doesNotThrowAnyException();
+        assertThatCode(loopback::validateGatewayUrl).doesNotThrowAnyException();
 
         BatchService https = service(mock(RestTemplate.class), mock(ApiKeyRepository.class),
             "https://orchestrator.example.com", "");
-        assertThatCode(https::validateOrchestratorUrl).doesNotThrowAnyException();
+        assertThatCode(https::validateGatewayUrl).doesNotThrowAnyException();
     }
 }

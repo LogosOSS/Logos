@@ -44,15 +44,14 @@ npm start
 ```
 
 Then open `http://localhost:4200/` and sign in with one of the seeded
-development accounts. `keycloak/tum-realm.json` defines these accounts and
-their roles. Do not use them in a production deployment.
+development accounts. The local realm supplies their identities and the explicit development Liquibase context seeds their Logos roles.
 
 ## Production Deployment
 
 For production, use `docker-compose.yaml`. Logos publishes its images to
 public GHCR at `ghcr.io/logososs`. The compose file uses this registry
 by default. You do not need registry configuration or a login.
-Set `LOGOS_DB_PASSWORD` and `LOGOS_REDIS_PASSWORD` in `.env` first.
+Set `LOGOS_DB_PASSWORD` and `LOGOS_REDIS_PASSWORD` in `.env` first. The latter is the Valkey password.
 Use separate random values.
 Then start the services:
 
@@ -61,7 +60,8 @@ docker compose --env-file .env up -d
 ```
 
 The `latest` tag follows `main`. Releases use version tags, and pull requests
-use `pr-<number>`. Set `IMAGE_TAG` in `.env` to select a published tag.
+use `pr-<number>`. Each build of `main` and of a pull request also has a tag with
+its commit hash. Set `IMAGE_TAG` in `.env` to select a published tag.
 PR images can be removed when the PR closes.
 To use your own registry, set both variables in `.env`.
 Log in if that registry requires credentials:
@@ -94,8 +94,7 @@ docker build -t "$REGISTRY/logos-rate-gateway:$IMAGE_TAG" -f rate-limit-gateway/
 
 The full stack needs all eight images. `logos-rate-gateway` is the only router
 on the public entrypoints. Without it, the stack serves no public traffic. If
-the `logos-agent-workspace` image is absent, the agent runner refuses to start
-a session.
+the agent profile is enabled, start the dedicated worker with pinned images. See the [dedicated agent worker guide](agent-worker.md).
 
 Set the same `REGISTRY` and `IMAGE_TAG` in `.env`, then start the stack. Build
 the worker node image on the GPU host instead (see the worker node guide):
@@ -114,6 +113,20 @@ certificate through Let's Encrypt.
 After startup, verify the UI at `https://<your-domain>/`. Verify the API
 documentation at `https://<your-domain>/docs`.
 
+## First Logos Admin
+
+On a fresh production installation, have the designated operator sign in once. Verify their subject UUID directly in the configured Keycloak realm. Using a database administration session connected to this deployment, replace the example UUID with that exact subject and run:
+
+```sql
+UPDATE users SET role = 'logos_admin'
+WHERE keycloak_id = '00000000-0000-0000-0000-000000000000'::uuid AND is_active
+RETURNING id, username, keycloak_id, role;
+```
+
+Confirm the returned identity before using **Users** to assign subsequent roles. Keep the `dev-identities` Liquibase context confined to the development and screenshot stacks.
+
+During upgrade, Logos keeps existing roles, team memberships, ownerships, keys and grants. Previously synchronized memberships become locally managed. Existing teams start with worldwide processing to preserve their available deployments. Existing request profiles continue to impose their own privacy thresholds. Review each team in **Teams → Settings** and confirm regional cloud endpoints before selecting EU processing. Keycloak sign-in and the optional account availability sync preserve local role and membership decisions.
+
 ## Persistent Data and Upgrades
 
 The production stack keeps the following data:
@@ -122,8 +135,8 @@ The production stack keeps the following data:
 | --- | --- | --- |
 | `postgres_data` | named volume | PostgreSQL data |
 | `data_volume` | named volume | orchestrator working data (`/src/logos`) |
-| `agent_artifacts` | named volume | agent session artifacts |
-| `agent_state` (literal name `logos_agent_state`) | named volume | agent session state |
+| `agent_artifacts` | named volume | historical agent artifacts on Core (read-only) |
+| `agent_state` (literal name `logos_agent_state`) | named volume | historical agent state on Core (read-only) |
 | `./letsencrypt` | bind mount | Traefik Let's Encrypt certificate state |
 
 Before an upgrade, back up these volumes and the `./letsencrypt` directory.

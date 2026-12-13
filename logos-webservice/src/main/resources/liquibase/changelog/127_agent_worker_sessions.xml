@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="127-agent-worker-sessions" author="LogosOSS">
+        <preConditions onFail="MARK_RAN">
+            <not>
+                <changeSetExecuted id="123-agent-worker-sessions" author="LogosOSS"
+                    changeLogFile="liquibase/changelog/123_agent_worker_sessions.xml"/>
+            </not>
+        </preConditions>
+        <sql><![CDATA[
+            ALTER TABLE agent_sessions ADD COLUMN worker_id text;
+            CREATE INDEX idx_agent_sessions_execution_worker ON agent_sessions (worker_id, status)
+                WHERE worker_id IS NOT NULL;
+
+            CREATE TABLE agent_worker_receipts (
+                worker_id text NOT NULL,
+                request_id uuid NOT NULL,
+                request_digest text NOT NULL,
+                result jsonb NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                PRIMARY KEY (worker_id, request_id)
+            );
+            CREATE INDEX idx_agent_worker_receipts_created ON agent_worker_receipts (created_at);
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

@@ -15,8 +15,7 @@ repos:
         entry: check-added-large-files
         language: system
         stages: [pre-commit, pre-push, manual]
-        # The homepage trailer video and its 2x source screenshots are binary assets.
-        exclude: '^docs/(static/video|trailer/shots)/'
+        # Files tracked by Git LFS (see .gitattributes) are skipped automatically.
       - id: check-ast
         name: check python ast
         entry: check-ast
@@ -41,6 +40,14 @@ repos:
         entry: check-yaml
         language: system
         types: [yaml]
+        exclude: '^e2e/harness/stack/docker-compose[.](simulation-migration|ci-images)[.]yaml$'
+      - id: check-compose-overlay-yaml
+        name: check Compose overlay YAML syntax
+        entry: check-yaml
+        language: system
+        types: [yaml]
+        args: [--unsafe]
+        files: '^e2e/harness/stack/docker-compose[.](simulation-migration|ci-images)[.]yaml$'
       - id: check-vcs-permalinks
         name: check vcs permalinks
         entry: check-vcs-permalinks

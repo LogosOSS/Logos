@@ -105,6 +105,23 @@ describe('searchable single-select', () => {
     fixture.destroy();
   });
 
+  it('shows the placeholder while nothing is selected', async () => {
+    await TestBed.configureTestingModule({ imports: [SearchableSelectComponent] }).compileComponents();
+    const fixture = TestBed.createComponent(SearchableSelectComponent);
+    fixture.componentRef.setInput('label', 'Models');
+    fixture.componentRef.setInput('ariaLabel', 'Model');
+    fixture.componentRef.setInput('placeholder', 'Select model…');
+    fixture.componentRef.setInput('options', [{ value: 'org/a', label: 'org/a' }]);
+    fixture.detectChanges();
+    const trigger: HTMLButtonElement = fixture.nativeElement.querySelector('button');
+    expect(trigger.textContent?.trim()).toBe('Select model…');
+    expect(trigger.getAttribute('aria-label')).toBe('Model: Select model…');
+    fixture.componentRef.setInput('value', 'org/a');
+    fixture.detectChanges();
+    expect(trigger.textContent?.trim()).toBe('org/a');
+    fixture.destroy();
+  });
+
   it('caps the trigger width so long labels ellipsize', async () => {
     const { fixture, trigger } = await render();
     fixture.componentInstance.value.set('1');

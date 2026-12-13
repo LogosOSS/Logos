@@ -57,8 +57,10 @@ def test_maintenance_requests_reach_the_webservice_in_every_compose() -> None:
     paths = set(re.findall(r"['\"](/api/logosdb/[^'\"]*maintenance[^'\"]*)['\"]", service))
     assert paths == {
         "/api/logosdb/maintenance",
+        "/api/logosdb/maintenance/window",
         "/api/logosdb/maintenance/release_calibration",
         "/api/logosdb/maintenance/release_recovery",
+        "/api/logosdb/maintenance/release_node",
     }
 
     for compose in _COMPOSE_FILES:

@@ -14,8 +14,10 @@ from typing import Any, Dict, List
 # Goals from the benchmark: p50 forwarding overhead < 10 ms and p95 < 30 ms.
 GOAL_NS = 10_000_000
 P95_GOAL_NS = 30_000_000
-# CI allows runner noise above the goals before blocking the PR.
-FAIL_NS = 15_000_000
+# CI allows runner noise above the goals before blocking the PR. On shared
+# GitHub runners the p50 of an unchanged proxy spreads from about 8 to 16 ms,
+# so the gate sits clearly above that spread.
+FAIL_NS = 25_000_000
 # Shared GitHub runners show heavy p95 tails; keep the 30 ms goal for
 # reporting, but only fail CI when p95 exceeds this noise ceiling.
 FAIL_P95_NS = 150_000_000

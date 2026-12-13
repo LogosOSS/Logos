@@ -52,6 +52,20 @@ test('deletes only exclusive PR versions, retaining shared tags and untagged man
   assert.deepEqual(f.listed, packages);
 });
 
+test('deletes the commit tags of the PR, and no tag of another PR or of main', async () => {
+  const sha = 'a'.repeat(40);
+  const other = 'b'.repeat(40);
+  const f = fixture({ versions: [
+    version(1, `pr-42-${sha}`),
+    // A skipped worker build tags the same image with each commit.
+    version(2, 'pr-42', `pr-42-${sha}`, `pr-42-${other}`),
+    version(3, `pr-420-${sha}`), version(4, `pr-4-${sha}`), version(5, sha),
+    version(6, `pr-42-${sha}`, sha), version(7, 'pr-42', `pr-43-${sha}`), version(8, 'pr-42-abc1234'),
+  ] });
+  await f.run();
+  assert.deepEqual(f.removed.map(item => item.package_version_id), [1, 2]);
+});
+
 test('processes the complete paginated snapshot, including versions after the first hundred', async () => {
   const versions = Array.from({ length: 101 }, (_, id) => version(id, 'latest'));
   versions.push(version(101, 'pr-42'));

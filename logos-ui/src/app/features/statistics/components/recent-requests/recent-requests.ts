@@ -148,16 +148,11 @@ export class RecentRequests implements OnChanges, OnDestroy {
   @Input() liveRequests: RequestItem[] = [];
 
   /**
-   * How many requests the selected range holds, from the statistics totals.
-   * Same range, resolved per aggregate push, so it can trail the live rows by a
-   * few — hence the floor in `totalCount()`. Only used while page 1 is showing
-   * live rows; a fetched page brings its own count.
-   *
-   * `null` for a state-filtered live feed while its first pushed bucket total
-   * is still in flight: the page then has no figure for that set, and the
-   * header shows "—" rather than a number describing a different set.
+   * Server count for the live feed's current selection, including matching
+   * benchmark rows. A fetched page brings its own count. While the first
+   * count is in flight the header shows "—".
    */
-  @Input() totalInRange: number | null = 0;
+  @Input() totalInRange: number | null = null;
 
   /** The selected range as ISO strings — what the pages are cut out of. */
   @Input() range: { startIso: string; endIso: string } | null = null;
@@ -173,7 +168,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
    */
   @Input() filterUserId: number | null = null;
   @Input() filterTeamId: number | null = null;
-  @Input() filterProviderId: number | null = null;
+  @Input() filterProviderIds: number[] = [];
   @Input() filterApiKeyId: number | null = null;
   @Input() filterErrorsOnly = false;
   /**
@@ -209,10 +204,10 @@ export class RecentRequests implements OnChanges, OnDestroy {
   // @Input() is not a tracked producer, so reading it inside computed() would
   // cache the very first value (an empty list) forever.
   private readonly _liveRequests = signal<RequestItem[]>([]);
-  private readonly _totalInRange = signal<number | null>(0);
+  private readonly _totalInRange = signal<number | null>(null);
   private readonly _filterUserId = signal<number | null>(null);
   private readonly _filterTeamId = signal<number | null>(null);
-  private readonly _filterProviderId = signal<number | null>(null);
+  private readonly _filterProviderIds = signal<number[]>([]);
   private readonly _filterApiKeyId = signal<number | null>(null);
   private readonly _filterErrorsOnly = signal(false);
   private readonly _filterModelIds = signal<string[]>([]);
@@ -223,7 +218,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     () =>
       this._filterUserId() !== null ||
       this._filterTeamId() !== null ||
-      this._filterProviderId() !== null ||
+      this._filterProviderIds().length > 0 ||
       this._filterApiKeyId() !== null ||
       this._filterErrorsOnly() ||
       this._filterModelIds().length > 0,
@@ -282,20 +277,11 @@ export class RecentRequests implements OnChanges, OnDestroy {
     this.onLivePage() ? this._liveRequests() : this._pageRows(),
   );
 
-  readonly totalCount = computed<number | null>(() => {
-    const known = this.onLivePage() ? this._totalInRange() : (this._pageTotal() ?? 0);
-    // A filtered live feed waiting for its first pushed total has no figure
-    // for the set it shows; the header renders that as "—".
-    if (known === null) return null;
-    // Never promise fewer rows than are on screen: on the live page the
-    // aggregate push the total comes from can be a beat behind the feed.
-    return Math.max(known, this.firstRowNumber() + this.displayItems().length - 1);
-  });
+  readonly totalCount = computed(() => this.onLivePage() ? this._totalInRange() : this._pageTotal());
 
   /**
-   * The total as the header prints it. A filtered feed waiting for its first
-   * pushed bucket total has no figure for the set it shows, so the line reads
-   * "of —" there rather than a number describing a different set.
+   * The server's total for this feed selection, or "—" until the first count
+   * arrives. KPI totals are not a substitute for the feed count.
    */
   readonly totalInRangeLabel = computed(() => {
     const total = this.totalCount();
@@ -315,11 +301,10 @@ export class RecentRequests implements OnChanges, OnDestroy {
 
   readonly hasNext = computed(() => {
     if (this.loading()) return false;
-    // A full live page may have more behind it — same rule the server applies to
-    // a fetched page, which reports it outright.
-    return this.onLivePage()
-      ? this._liveRequests().length >= PAGE_SIZE
-      : this._pageHasMore();
+    if (!this.onLivePage()) return this._pageHasMore();
+    const shown = this._liveRequests().length;
+    const total = this._totalInRange();
+    return shown >= PAGE_SIZE && (total === null || total > shown);
   });
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -327,7 +312,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     if (changes['totalInRange']) this._totalInRange.set(this.totalInRange);
     if (changes['filterUserId']) this._filterUserId.set(this.filterUserId);
     if (changes['filterTeamId']) this._filterTeamId.set(this.filterTeamId);
-    if (changes['filterProviderId']) this._filterProviderId.set(this.filterProviderId);
+    if (changes['filterProviderIds']) this._filterProviderIds.set(this.filterProviderIds ?? []);
     if (changes['filterApiKeyId']) this._filterApiKeyId.set(this.filterApiKeyId);
     if (changes['filterErrorsOnly']) this._filterErrorsOnly.set(this.filterErrorsOnly);
     if (changes['filterModelIds']) this._filterModelIds.set(this.filterModelIds);
@@ -338,7 +323,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
     const scopeChanged =
       (changes['filterUserId'] && !changes['filterUserId'].firstChange) ||
       (changes['filterTeamId'] && !changes['filterTeamId'].firstChange) ||
-      (changes['filterProviderId'] && !changes['filterProviderId'].firstChange) ||
+      (changes['filterProviderIds'] && !changes['filterProviderIds'].firstChange) ||
       (changes['filterApiKeyId'] && !changes['filterApiKeyId'].firstChange) ||
       (changes['filterErrorsOnly'] && !changes['filterErrorsOnly'].firstChange) ||
       (changes['filterStatus'] && !changes['filterStatus'].firstChange) ||
@@ -431,7 +416,9 @@ export class RecentRequests implements OnChanges, OnDestroy {
         range.endIso,
         PAGE_SIZE,
         { userId: this._filterUserId(), teamId: this._filterTeamId(),
-          providerId: this._filterProviderId(), apiKeyId: this._filterApiKeyId(),
+          providerId: null,
+          providerIds: this._filterProviderIds(),
+          apiKeyId: this._filterApiKeyId(),
           errorsOnly: this._filterErrorsOnly(),
           status: this._filterStatus(), modelIds: this._filterModelIds().map(Number) },
         cursor,
@@ -489,7 +476,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
   private chaseFrame(): void {
     const targets = new Map<string, { p: number; c: number }>();
     for (const it of this.displayItems()) {
-      if (!it.streaming) continue;
+      if (!this.isStreamingOf(it)) continue;
       targets.set(it.request_id, { p: it.prompt_tokens ?? 0, c: it.completion_tokens ?? 0 });
     }
 
@@ -549,12 +536,23 @@ export class RecentRequests implements OnChanges, OnDestroy {
     return providerLabel(item);
   }
 
+  failureOf(item: RequestItem): 'error' | 'timeout' | null {
+    if (deriveStage(item) !== 'complete' || item.lifecycle_state === 'finished') return null;
+    if (item.status === 'timeout') return 'timeout';
+    return item.lifecycle_state === 'error' || item.status === 'error' ? 'error' : null;
+  }
+
+  isStreamingOf(item: RequestItem): boolean {
+    return item.streaming === true && deriveStage(item) === 'executing';
+  }
+
   borderColorOf(item: RequestItem): string {
-    return getRequestBorderColor(deriveStage(item), item.status);
+    const status = this.failureOf(item) ?? (item.status === 'success' ? 'success' : 'pending');
+    return getRequestBorderColor(deriveStage(item), status);
   }
 
   bgTintOf(item: RequestItem): string {
-    const color = getRequestBorderColor(deriveStage(item), item.status);
+    const color = this.borderColorOf(item);
     // wrap with low-opacity version for tinted background
     return color.replace('))', ') / 0.07)');
   }
@@ -589,6 +587,12 @@ export class RecentRequests implements OnChanges, OnDestroy {
    * Whether the personal requester chip belongs on this row.
    * Application keys have no person behind them — only team + environment.
    */
+  /** The alias the caller sent, when the request resolved through one. */
+  requestedModelOf(item: RequestItem): string {
+    const requested = item.requested_model?.trim() ?? '';
+    return requested && requested.toLowerCase() !== (item.model_name ?? '').toLowerCase() ? requested : '';
+  }
+
   showRequester(item: RequestItem): boolean {
     return !this.isApplicationKey(item) && !!this.requesterOf(item);
   }
@@ -622,7 +626,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
   private shownTokensOf(item: RequestItem): { p: number; c: number } {
     const shown = this._shownTokens();
     const target = { p: item.prompt_tokens ?? 0, c: item.completion_tokens ?? 0 };
-    if (item.streaming && shown[item.request_id]) return shown[item.request_id];
+    if (this.isStreamingOf(item) && shown[item.request_id]) return shown[item.request_id];
     return target;
   }
 
@@ -644,7 +648,7 @@ export class RecentRequests implements OnChanges, OnDestroy {
    * as a live measurement.
    */
   rateLabelOf(item: RequestItem): string | null {
-    if (!item.streaming) return null;
+    if (!this.isStreamingOf(item)) return null;
     const rate = item.tokens_per_second;
     if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) return null;
     return `${rate < 10 ? rate.toFixed(1) : Math.round(rate)} tok/s`;
@@ -652,8 +656,8 @@ export class RecentRequests implements OnChanges, OnDestroy {
 
   totalTimeLabelOf(item: RequestItem): string {
     const stage = deriveStage(item);
-    if (stage === 'complete' && item.total_seconds != null) {
-      return this.settledTimeLabel(item.total_seconds);
+    if (stage === 'complete') {
+      return item.total_seconds != null ? this.settledTimeLabel(item.total_seconds) : '—';
     }
     if (item.enqueue_ts) {
       return formatElapsed((this.now() - new Date(item.enqueue_ts).getTime()) / 1000);
@@ -662,8 +666,8 @@ export class RecentRequests implements OnChanges, OnDestroy {
   }
 
   elapsedOf(item: RequestItem): string {
-    if (!item.scheduled_ts) return '0.0s';
-    return formatElapsed((this.now() - new Date(item.scheduled_ts).getTime()) / 1000);
+    const start = item.scheduled_ts ?? item.provider_call_ts;
+    return start ? formatElapsed((this.now() - new Date(start).getTime()) / 1000) : '—';
   }
 
   settledTimeLabel(seconds: number): string {

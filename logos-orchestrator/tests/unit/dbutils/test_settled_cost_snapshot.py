@@ -1,7 +1,7 @@
 """The settled-cost snapshot must never endanger the finalization write.
 
 ``update_log_entry_metrics`` writes the terminal ``result_status`` and then
-snapshots ``settled_cost_micro_cents`` via ``logos_price_usage``. Pricing is the
+snapshots ``settled_cost_micro_cents`` via ``logos_price_recorded_usage``. Pricing is the
 riskier half (a function bug, a lock, a statement timeout), so it must run after
 the status write is durably committed and its failure must be swallowed. The
 snapshot is also recomputed on every finalization so a retry that corrects the
@@ -63,15 +63,14 @@ def test_error_finalization_snapshots_its_measurable_delivered_cost():
     db.update_log_entry_metrics(log_id=7, result_status="error")
 
     assert _call_names(db).count("execute") == 2
-    assert "le.result_status IN ('error', 'timeout')" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
-    assert "'billed_requests'" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
+    assert "logos_price_recorded_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
 
 
 def test_snapshot_sql_recomputes_and_carries_no_null_guard():
     # The guard `settled_cost_micro_cents IS NULL` would make a finalization retry
     # a no-op and freeze a cost snapshotted from partial usage.
     assert "settled_cost_micro_cents IS NULL" not in dbmanager._SETTLED_COST_SNAPSHOT_SQL
-    assert "logos_price_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
+    assert "logos_price_recorded_usage" in dbmanager._SETTLED_COST_SNAPSHOT_SQL
 
 
 def _privacy_row(level="FULL"):

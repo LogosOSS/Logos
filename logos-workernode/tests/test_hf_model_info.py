@@ -114,6 +114,8 @@ def test_kv_bytes_for_dtype():
     # vLLM's --kv-cache-dtype spelling, not just the bare "fp8" alias.
     assert kv_bytes_for_dtype(32, 8, 128, "fp8_e4m3") == 2 * 32 * 8 * 128 * 1
     assert kv_bytes_for_dtype(32, 8, 128, "fp8_e5m2") == 2 * 32 * 8 * 128 * 1
+    # nvfp4: half a byte per value plus one fp8 scale per 16 values.
+    assert kv_bytes_for_dtype(32, 8, 128, "nvfp4") == 2 * 32 * 8 * 128 * 9 // 16
     assert kv_bytes_for_dtype(32, 8, 128, "unknown-future-dtype") == 2 * 32 * 8 * 128 * 2
     assert kv_bytes_for_dtype(32, 8, 128, None) == 2 * 32 * 8 * 128 * 2
 
@@ -292,6 +294,88 @@ def test_fetch_hf_model_metadata_success(tmp_path):
     assert meta.num_key_value_heads == 8
     assert meta.max_context_length == 8192
     assert meta.quantization_method == "awq"
+
+
+def _fetch_with_checkpoint(tmp_path, config: dict, weight_map: dict, shard_sizes: dict) -> HfModelMetadata:
+    index_path = tmp_path / "model.safetensors.index.json"
+    index_path.write_text(json.dumps({"metadata": {"total_size": sum(shard_sizes.values())}, "weight_map": weight_map}))
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config))
+    fake_info = MagicMock()
+    fake_info.siblings = [_fake_sibling(name, size) for name, size in shard_sizes.items()] + [
+        _fake_sibling("model.safetensors.index.json", 200)
+    ]
+    fake_api = MagicMock()
+    fake_api.model_info.return_value = fake_info
+
+    def _fake_download(_model_name, filename, **_kw):
+        return str(index_path) if filename.endswith("index.json") else str(config_path)
+
+    with (
+        patch("huggingface_hub.HfApi", return_value=fake_api),
+        patch("huggingface_hub.hf_hub_download", side_effect=_fake_download),
+    ):
+        return fetch_hf_model_metadata("org/model", token=None)
+
+
+_PLE_TABLE = "model.language_model.layers.{}.ple.ple_embedding.ngram_embedding.shard_0.weight"
+_PLE_WEIGHT_MAP = {
+    _PLE_TABLE.format(1): "model-00001-of-00003.safetensors",
+    _PLE_TABLE.format(2): "model-00002-of-00003.safetensors",
+    # A shard that mixes the table with GPU weights counts as GPU weights in full.
+    _PLE_TABLE.format(3): "model-00003-of-00003.safetensors",
+    "model.language_model.layers.0.mlp.experts.gate_up_proj": "model-00003-of-00003.safetensors",
+}
+_PLE_SHARD_SIZES = {
+    "model-00001-of-00003.safetensors": 20_000_000_000,
+    "model-00002-of-00003.safetensors": 18_000_000_000,
+    "model-00003-of-00003.safetensors": 70_000_000_000,
+}
+
+
+def test_fetch_hf_model_metadata_excludes_a_host_resident_ngram_table_from_device_weights(tmp_path):
+    config = {"architectures": ["Qwen4MoeForConditionalGeneration"], "text_config": {"ple_layer_ids": [2]}}
+    meta = _fetch_with_checkpoint(tmp_path, config, _PLE_WEIGHT_MAP, _PLE_SHARD_SIZES)
+
+    assert meta.weight_bytes == 108_000_000_000
+    assert meta.host_resident_bytes == 38_000_000_000
+    assert meta.device_weight_bytes == 70_000_000_000
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        # vLLM puts the table in host memory only for the architectures it knows.
+        {"architectures": ["SomeOtherForCausalLM"], "text_config": {"ple_layer_ids": [2]}},
+        # Without n-gram layers there is no table to place.
+        {"architectures": ["Qwen4MoeForConditionalGeneration"], "text_config": {"ple_layer_ids": []}},
+    ],
+)
+def test_fetch_hf_model_metadata_counts_every_shard_without_a_host_table(tmp_path, config):
+    meta = _fetch_with_checkpoint(tmp_path, config, _PLE_WEIGHT_MAP, _PLE_SHARD_SIZES)
+
+    assert meta.host_resident_bytes is None
+    assert meta.device_weight_bytes == meta.weight_bytes == 108_000_000_000
+
+
+def test_fetch_hf_model_metadata_keeps_the_table_on_the_gpu_when_a_shard_size_is_unknown(tmp_path):
+    config = {"architectures": ["Qwen4MoeForConditionalGeneration"], "text_config": {"ple_layer_ids": [2]}}
+    sizes = dict(_PLE_SHARD_SIZES)
+    sizes.pop("model-00002-of-00003.safetensors")
+    meta = _fetch_with_checkpoint(tmp_path, config, _PLE_WEIGHT_MAP, sizes)
+
+    assert meta.host_resident_bytes is None
+    assert meta.device_weight_bytes == meta.weight_bytes
+
+
+def test_host_resident_bytes_make_a_large_checkpoint_fit_on_one_gpu():
+    """A 108 GB checkpoint whose 38 GB table stays in host memory fits a 96 GB GPU at TP 1."""
+    meta = HfModelMetadata(weight_bytes=108_000_000_000, host_resident_bytes=38_000_000_000)
+    per_gpu_mb = 97_887
+
+    assert min_feasible_tp(meta.weight_bytes, per_gpu_mb, 2) == 2
+    assert min_feasible_tp(meta.device_weight_bytes, per_gpu_mb, 2) == 1
+    assert HfModelMetadata().device_weight_bytes is None
 
 
 def test_fetch_hf_model_metadata_captures_pipeline_tag_and_architectures(tmp_path):

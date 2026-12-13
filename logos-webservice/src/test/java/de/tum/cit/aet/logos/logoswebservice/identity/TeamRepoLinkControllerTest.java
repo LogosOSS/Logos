@@ -63,7 +63,7 @@ class TeamRepoLinkControllerTest {
         MvcResult created = mvc.perform(post("/teams")
                 .with(TestJwt.logosAdmin())
                 .contentType("application/json")
-                .content("{\"name\":\"repo-link-foreign\",\"owner_ids\":[1003]}"))
+                .content("{\"name\":\"repo-link-foreign\",\"privacy_scope\":\"LOCAL\",\"owner_ids\":[1003]}"))
            .andExpect(status().isOk())
            .andReturn();
         int foreignTeamId = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
@@ -171,6 +171,196 @@ class TeamRepoLinkControllerTest {
                 .content("{\"agent_enabled\":false,\"verification_command\":\"\"}"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.agent_enabled").value(false));
+    }
+
+    @Test
+    void sandboxPermissions_defaultToNoNetworkAndNoComments() throws Exception {
+        mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/sandbox-defaults\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts").isArray())
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(0))
+            .andExpect(jsonPath("$.agent_egress_unrestricted").value(false))
+            .andExpect(jsonPath("$.agent_may_comment").value(false));
+    }
+
+    @Test
+    void unrestrictedEgress_isAnExplicitLogosAdminOptInThatDoesNotFollowARepositoryChange() throws Exception {
+        MvcResult created = mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/open-network\",\"agent_egress_unrestricted\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_unrestricted").value(true))
+            .andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        String url = "/admin/teams/2001/repositories/" + id;
+
+        mvc.perform(patch(url).with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"agent_egress_unrestricted\":false}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.detail")
+                .value("Only Logos admins can change agent network access and comment permissions"));
+        mvc.perform(get("/admin/teams/2001/repositories").with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.id == " + id + ")].agent_egress_unrestricted").value(true));
+
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/open-network-moved\",\"agent_egress_unrestricted\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_unrestricted").value(false));
+
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_unrestricted\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_unrestricted").value(true));
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_unrestricted\":false}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_unrestricted").value(false));
+    }
+
+    @Test
+    void sandboxPermissions_logosAdminSetsThemOnCreateAndUpdate() throws Exception {
+        MvcResult created = mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"repo_url":"https://github.com/team/sandbox",
+                     "agent_egress_hosts":[" GitHub.com ","*.githubusercontent.com","","github.com"],
+                     "agent_may_comment":true}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(2))
+            .andExpect(jsonPath("$.agent_egress_hosts[0]").value("github.com"))
+            .andExpect(jsonPath("$.agent_egress_hosts[1]").value("*.githubusercontent.com"))
+            .andExpect(jsonPath("$.agent_may_comment").value(true))
+            .andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        String url = "/admin/teams/2001/repositories/" + id;
+
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_hosts\":[\"lakecache.blob.core.windows.net\"],\"agent_may_comment\":false}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(1))
+            .andExpect(jsonPath("$.agent_egress_hosts[0]").value("lakecache.blob.core.windows.net"))
+            .andExpect(jsonPath("$.agent_may_comment").value(false));
+
+        mvc.perform(get("/admin/teams/2001/repositories").with(TestJwt.adminUser()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].agent_egress_hosts[0]").value("lakecache.blob.core.windows.net"))
+            .andExpect(jsonPath("$[0].agent_may_comment").value(false));
+
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_hosts\":[]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(0));
+    }
+
+    @Test
+    void sandboxPermissions_teamOwnerCannotChangeThem() throws Exception {
+        mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/owner-create\",\"agent_may_comment\":false}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.detail")
+                .value("Only Logos admins can change agent network access and comment permissions"));
+
+        MvcResult created = mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"repo_url":"https://github.com/team/owner-update",
+                     "agent_egress_hosts":["github.com"],"agent_may_comment":true}
+                    """))
+            .andExpect(status().isOk())
+            .andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        String url = "/admin/teams/2001/repositories/" + id;
+
+        mvc.perform(patch(url).with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"agent_egress_hosts\":[\"example.com\"]}"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.detail")
+                .value("Only Logos admins can change agent network access and comment permissions"));
+        mvc.perform(patch(url).with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"agent_may_comment\":false}"))
+            .andExpect(status().isForbidden());
+
+        mvc.perform(patch(url).with(TestJwt.adminUser()).contentType("application/json")
+                .content("""
+                    {"branch":"develop","agent_enabled":true,"verification_command":"make check"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.branch").value("develop"))
+            .andExpect(jsonPath("$.agent_enabled").value(true))
+            .andExpect(jsonPath("$.agent_egress_hosts[0]").value("github.com"))
+            .andExpect(jsonPath("$.agent_may_comment").value(true));
+
+        // Pointing the link at another repository drops what was granted for this one.
+        mvc.perform(patch(url).with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/another-repository\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(0))
+            .andExpect(jsonPath("$.agent_may_comment").value(false));
+    }
+
+    @Test
+    void sandboxPermissions_doNotFollowARepositoryChangeEvenWhenTheDialogResendsThem() throws Exception {
+        MvcResult created = mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"repo_url":"https://github.com/team/granted-first",
+                     "agent_egress_hosts":["github.com"],"agent_may_comment":true}
+                    """))
+            .andExpect(status().isOk())
+            .andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        String url = "/admin/teams/2001/repositories/" + id;
+
+        // The full payload the Logos admin edit dialog sends: a new URL plus
+        // the permissions it currently shows.
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("""
+                    {"repo_url":"https://github.com/team/moved-elsewhere","branch":"main","paths":[],
+                     "agent_enabled":false,"agent_instructions":"","verification_command":"",
+                     "agent_egress_hosts":["github.com"],"agent_may_comment":true}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.repo_slug").value("team/moved-elsewhere"))
+            .andExpect(jsonPath("$.agent_egress_hosts.length()").value(0))
+            .andExpect(jsonPath("$.agent_may_comment").value(false));
+
+        // A separate grant for the new repository applies.
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_hosts\":[\"github.com\"],\"agent_may_comment\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.agent_egress_hosts[0]").value("github.com"))
+            .andExpect(jsonPath("$.agent_may_comment").value(true));
+    }
+
+    @Test
+    void sandboxPermissions_rejectsInvalidHostsWithTheEntry() throws Exception {
+        MvcResult created = mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/invalid-hosts\"}"))
+            .andExpect(status().isOk())
+            .andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        String url = "/admin/teams/2001/repositories/" + id;
+
+        mvc.perform(patch(url).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"agent_egress_hosts\":[\"github.com\",\"https://evil.example\"]}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.detail", containsString("https://evil.example")));
+        mvc.perform(post("/admin/teams/2001/repositories")
+                .with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/team/bad-wildcard\",\"agent_egress_hosts\":[\"*.com\"]}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.detail", containsString("*.com")));
+
+        mvc.perform(get("/admin/teams/2001/repositories").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].agent_egress_hosts.length()").value(0));
     }
 
     @Test
@@ -449,6 +639,71 @@ class TeamRepoLinkControllerTest {
     }
 
     @Test
+    void allWorkflowAnalysisProducersPinTheInferenceSelectionAtQueueTime() throws Exception {
+        String base = "/admin/teams/2001/repositories";
+        int legacyId = createAnalysisLink(base, "pin-legacy");
+        int localId = createAnalysisLink(base, "pin-local");
+        int cloudId = createAnalysisLink(base, "pin-cloud");
+        int manualCloudId = createAnalysisLink(base, "pin-manual-cloud");
+        String confirmedBase = "https://logs.example/v1";
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_inference_settings", Integer.class));
+        try {
+            queueManualAnalysis(base, legacyId);
+            assertAnalysisPin(legacyId, null, null, null, null, false);
+            jdbc.update("INSERT INTO agent_inference_settings (id, mode, model, updated_by) VALUES (1, 'local', 'local-exact', 'test')");
+            queueManualAnalysis(base, localId);
+            assertAnalysisPin(localId, "local-exact", null, null, null, false);
+            jdbc.update("""
+                UPDATE agent_inference_settings SET mode='cloud', model='remote-exact', provider_id=71,
+                    model_id=72, provider_base_url=? WHERE id=1
+                """, confirmedBase);
+            queueManualAnalysis(base, manualCloudId);
+            assertAnalysisPin(manualCloudId, "remote-exact", 71, 72, confirmedBase, false);
+            mvc.perform(post("/admin/repositories/analyze").with(TestJwt.logosAdmin())).andExpect(status().isOk());
+            assertAnalysisPin(cloudId, "remote-exact", 71, 72, confirmedBase, true);
+
+            jdbc.update("""
+                UPDATE agent_inference_settings SET mode='local', model=NULL, provider_id=NULL,
+                    model_id=NULL, provider_base_url=NULL WHERE id=1
+                """);
+            assertAnalysisPin(legacyId, null, null, null, null, false);
+            assertAnalysisPin(localId, "local-exact", null, null, null, false);
+            assertAnalysisPin(cloudId, "remote-exact", 71, 72, confirmedBase, true);
+        } finally {
+            jdbc.update("DELETE FROM agent_inference_settings WHERE id=1");
+        }
+    }
+
+    private int createAnalysisLink(String base, String repo) throws Exception {
+        var created = mvc.perform(post(base).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/example/" + repo + "\"}"))
+            .andExpect(status().isOk()).andReturn();
+        return mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+    }
+
+    private void queueManualAnalysis(String base, int id) throws Exception {
+        mvc.perform(post(base + "/" + id + "/analyze/agent").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("queued"));
+    }
+
+    private void assertAnalysisPin(int linkId, String model, Integer providerId, Integer modelId,
+            String baseUrl, boolean automatic) {
+        var row = jdbc.queryForMap("""
+            SELECT s.model, s.inference_provider_id, s.inference_model_id, s.inference_base_url,
+                   s.no_push, s.trigger_kind, a.automatically_queued
+              FROM agent_sessions s JOIN ai_workflow_analyses a ON a.agent_session_id = s.id
+             WHERE s.team_repository_id = ?
+            """, linkId);
+        assertEquals(model, row.get("model"));
+        assertEquals(providerId, row.get("inference_provider_id"));
+        assertEquals(modelId, row.get("inference_model_id"));
+        assertEquals(baseUrl, row.get("inference_base_url"));
+        assertEquals(true, row.get("no_push"));
+        assertEquals("analysis", row.get("trigger_kind"));
+        assertEquals(automatic, row.get("automatically_queued"));
+    }
+
+    @Test
     void analyzeAll_queuesEveryLinkOnceAndIsLogosAdminOnly() throws Exception {
         for (String repo : new String[] {"all-a", "all-b"}) {
             mvc.perform(post("/admin/teams/2001/repositories")
@@ -469,6 +724,61 @@ class TeamRepoLinkControllerTest {
            .andExpect(status().isOk())
            .andExpect(jsonPath("$.queued").value(0))
            .andExpect(jsonPath("$.already_in_flight").value(links));
+    }
+
+    @Test
+    void manualAndBulkQueueingShareOneRepositorySlot() throws Exception {
+        String base = "/admin/teams/2001/repositories";
+        var created = mvc.perform(post(base).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/example/queue-race\"}"))
+            .andExpect(status().isOk()).andReturn();
+        int id = mapper.readTree(created.getResponse().getContentAsString()).get("id").asInt();
+        var ready = new java.util.concurrent.CyclicBarrier(2);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var manual = executor.submit(() -> {
+                ready.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                return mvc.perform(post(base + "/" + id + "/analyze/agent").with(TestJwt.logosAdmin()))
+                    .andReturn().getResponse().getStatus();
+            });
+            var bulk = executor.submit(() -> {
+                ready.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                return mvc.perform(post("/admin/repositories/analyze").with(TestJwt.logosAdmin()))
+                    .andReturn().getResponse().getStatus();
+            });
+            org.assertj.core.api.Assertions.assertThat(manual.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                .isIn(200, 409);
+            assertEquals(200, bulk.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM ai_workflow_analyses WHERE team_repository_id = ?",
+            Integer.class, id));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM agent_sessions WHERE team_repository_id = ?",
+            Integer.class, id));
+    }
+
+    @Test
+    void ownerOptOutSkipsBulkAndCancelsOnlyQueuedAutomaticAnalysis() throws Exception {
+        String base = "/admin/teams/2001/repositories";
+        MvcResult result = mvc.perform(post(base).with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"repo_url\":\"https://github.com/example/analysis-choice\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.automatic_workflow_analysis").value(true)).andReturn();
+        int id = mapper.readTree(result.getResponse().getContentAsString()).get("id").asInt();
+        String link = base + "/" + id;
+        String disabled = "{\"automatic_workflow_analysis\":false}";
+        mvc.perform(post("/admin/repositories/analyze").with(TestJwt.logosAdmin())).andExpect(status().isOk());
+        mvc.perform(patch(link).with(TestJwt.adminUser()).contentType("application/json").content(disabled))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.automatic_workflow_analysis").value(false));
+        assertEquals("cancelled", jdbc.queryForObject("SELECT status FROM agent_sessions WHERE team_repository_id = ?",
+            String.class, id));
+        assertEquals("skipped", jdbc.queryForObject("SELECT status FROM ai_workflow_analyses WHERE team_repository_id = ?",
+            String.class, id));
+        mvc.perform(post("/admin/repositories/analyze").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.queued").value(0)).andExpect(jsonPath("$.skipped").value(1));
+        mvc.perform(post(link + "/analyze/agent").with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("queued"));
+        mvc.perform(patch(link).with(TestJwt.adminUser()).contentType("application/json").content(disabled))
+            .andExpect(status().isOk());
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM agent_sessions WHERE team_repository_id = ? AND status = 'queued'",
+            Integer.class, id));
     }
 
     @Test

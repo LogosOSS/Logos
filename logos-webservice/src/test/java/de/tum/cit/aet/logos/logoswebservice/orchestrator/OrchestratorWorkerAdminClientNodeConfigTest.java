@@ -99,6 +99,14 @@ class OrchestratorWorkerAdminClientNodeConfigTest {
     }
 
     @Test
+    void retryingACalibrationNamesTheProviderAndTheModel() {
+        client.retryCalibration(7, "org/a");
+
+        assertThat(sentTo("http://orchestrator/internal/logosnode/retry_calibration").getBody())
+            .isEqualTo(Map.of("provider_id", 7, "model", "org/a"));
+    }
+
+    @Test
     void readingTheSettingsSendsOnlyTheProvider() {
         client.getNodeSettings(7);
 

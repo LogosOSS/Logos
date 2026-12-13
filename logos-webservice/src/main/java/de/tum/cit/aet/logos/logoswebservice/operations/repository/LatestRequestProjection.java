@@ -5,10 +5,13 @@ import java.time.Instant;
 public interface LatestRequestProjection {
     String getRequestId();
     String getModelName();
+    /** The model name the caller sent when it differs from the resolved model, for example an alias. */
+    String getRequestedModel();
     String getProviderName();
     String getResultStatus();
     Instant getTimestampRequest();
     Instant getTimestampForwarding();
+    Instant getTimestampProviderCall();
     Instant getTimestampResponse();
     Boolean getWasColdStart();
     String getInitialPriority();
@@ -25,6 +28,9 @@ public interface LatestRequestProjection {
     String getApiKeyName();
     String getApiKeyType();
     String getEnvironment();
+    Boolean getBenchmark();
+    Boolean getCloud();
+    String getLifecycleState();
     Long getPromptTokens();
     /** Body-derived stand-in when the upstream never reported prompt_tokens. */
     Long getEstimatedPromptTokens();

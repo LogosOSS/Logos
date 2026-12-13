@@ -87,8 +87,9 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       label: 'Max. parallel requests',
       kind: 'int',
       min: 1,
+      max: 65536,
       placeholder: 'Default',
-      help: 'Requests the engine processes at the same time. Empty lets vLLM or the calibrated profile decide.',
+      help: 'Requests the engine processes at the same time. Empty lets vLLM or the calibrated profile decide. The usable upper limit depends on the KV cache.',
     },
     {
       key: 'enable_prefix_caching',
@@ -125,8 +126,8 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       key: 'kv_cache_dtype',
       label: 'KV cache data type',
       kind: 'select',
-      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2'),
-      help: 'fp8 shrinks the KV cache on supported GPUs.',
+      options: choices({ value: 'auto', label: 'Auto' }, 'fp8', 'fp8_e4m3', 'fp8_e5m2', 'nvfp4'),
+      help: 'fp8 shrinks the KV cache on supported GPUs. nvfp4 shrinks it further, only for models whose attention supports it.',
     },
     {
       key: 'cpu_offload_gb',
@@ -187,6 +188,13 @@ export const ADVANCED_FIELDS: AdvancedField[] = [
       label: 'Disable custom all-reduce',
       kind: 'tri',
       help: 'On turns the custom all-reduce kernel off. Use it when multi-GPU runs hang.',
+    },
+    {
+      key: 'speculative_config',
+      label: 'Speculative decoding',
+      kind: 'text',
+      placeholder: 'Off',
+      help: 'The vLLM speculative config as JSON, for example {"method":"mtp","num_speculative_tokens":2}.',
     },
   ]),
   ...fieldsOf('serving', 'overrides', [
@@ -269,8 +277,11 @@ export function advancedErrors(draft: AdvancedDraft): Record<string, string> {
     const text = (draft.values[field.key] ?? '').trim();
     if (text === '') continue;
     const n = Number(text);
-    if (field.kind === 'int' && !(/^\d+$/.test(text) && n >= (field.min ?? 0))) {
-      errors[field.key] = `Use a whole number of ${field.min ?? 0} or more.`;
+    if (field.kind === 'int' && !(/^\d+$/.test(text) && n >= (field.min ?? 0) && (field.max === undefined || n <= field.max))) {
+      errors[field.key] =
+        field.max === undefined
+          ? `Use a whole number of ${field.min ?? 0} or more.`
+          : `Use a whole number from ${field.min ?? 0} to ${field.max}.`;
     } else if (
       (field.kind === 'num' || field.kind === 'percent') &&
       !(Number.isFinite(n) && n >= field.min! && (field.max === undefined || n <= field.max))

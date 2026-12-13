@@ -2,36 +2,22 @@
 
 Angular web application for Logos. Dependency versions are in `package.json`.
 
-## Nightly benchmarks in Model Details
+## Automatic benchmarks in Model Details
 
-The [illustrated admin walkthrough](../docs/roles/logos-admin.md#nightly-benchmarks)
-shows the plan and both confirmation dialogs.
+Under **Models → Model Details → Performance → Overview**, select a worker and open
+**Edit schedule** to choose a workload. Select **Enable automatic benchmarks** to
+add the pair to the rotation. Select **Disable automatic benchmarks** and confirm
+with **Disable** to remove it. Disabling an active round restores the worker.
 
-A Logos Admin opens **Models → Model Details → Performance**. Each Logos worker
-pair has a **Nightly benchmarks** card above the manual benchmark editor.
+**Statistics → Maintenance** sets the daily window for automatic calibration and
+benchmarks. The **Maintenance window** link under **Edit schedule** opens that
+setting. The rotation prioritizes pairs with the oldest attempts, starting with
+pairs that have never run. Worker availability and the time remaining in the
+window determine which pairs run.
 
-The card shows the model, **Parameters to be tested**, activation state and the
-latest schedule state. It lists concrete values from the status API. Unknown
-serving limits show **Current configuration only**. This preview reflects the
-current worker settings; the scheduler constructs the plan again at run start.
-
-Choose **Enable nightly runs…** and confirm **Enable nightly runs** to add the
-pair to the rotation. Choose **Disable nightly runs…** and confirm
-**Disable nightly runs** to remove it. **Cancel** leaves the saved state unchanged.
-The schedule remains active after closing the page. Disabling also cancels an
-active nightly run and restores the worker before production traffic resumes.
-
-The rotation selects up to two enabled pairs per night, with never-tested pairs
-first and the oldest previous attempt next. Selection is not a guarantee that
-every enabled pair runs tonight: worker availability and time limits still apply.
-
-The dataset selector and question previews below the card belong to the manual
-benchmark editor. Changing that editor does not change the fixed nightly
-workload. **Latest nightly results** shows configuration outcomes and retries;
-successful measurements also appear in the existing performance comparison.
-
-See the [nightly benchmark guide](../docs/admin/nightly-benchmarks.md)
-for the fixed workload, time limits, recovery and deployment requirements.
+See the [illustrated admin walkthrough](../docs/roles/logos-admin.md#automatic-benchmarks)
+and the [benchmark guide](../docs/admin/automatic-benchmarks.md) for scheduling,
+workloads and recovery.
 
 ## Development server
 

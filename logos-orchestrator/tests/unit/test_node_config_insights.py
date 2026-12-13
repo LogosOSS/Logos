@@ -117,6 +117,21 @@ def test_the_best_eligible_run_carries_the_throughput_of_the_run_it_was_compared
     assert view["best_eligible"]["baseline_throughput"] == 48.4
 
 
+def test_latency_recommendation_is_visible_even_without_a_throughput_record():
+    eligible = {
+        "benchmark_id": 12,
+        "selection_policy": "end_to_end_latency_v1",
+        "median_latency_ms": 32,
+        "baseline_median_latency_ms": 40,
+        "p95_latency_ms": 54,
+        "baseline_p95_latency_ms": 54,
+    }
+    view = benchmark_view({"best_eligible": eligible, "best_observed": None}, {}, {})
+    assert view["best_eligible"]["median_latency_ms"] == 32
+    assert view["best_eligible"]["baseline_p95_latency_ms"] == 54
+    assert view["best_eligible"]["throughput"] is None
+
+
 def test_a_placed_model_carries_its_placement_and_an_automatic_one_none():
     placed = {
         "model_name": "org/a",
@@ -211,6 +226,44 @@ def test_the_settings_a_lane_runs_with_besides_the_placement_are_listed():
     }
 
 
+def test_node_model_reports_serving_replicas_separately_and_keeps_configured_only_models():
+    def lane(lane_id, tp, state="running"):
+        return {
+            "lane_id": lane_id,
+            "model": "org/a",
+            "runtime_state": state,
+            "lane_config": {"vllm_config": {"tensor_parallel_size": tp}},
+        }
+
+    snapshot = {
+        "configured_models": ["org/a", "org/b"],
+        "runtime": {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "lanes": [lane("lane-a", 1), lane("lane-b", 2), lane("lane-c", 4, "stopped")],
+        },
+    }
+    active, idle = build_insights(
+        provider_id=1,
+        config={"revision": 1, "entries": []},
+        sources={},
+        profiles={},
+        calibrated_at={},
+        snapshot=snapshot,
+        supports={},
+        calibrating=False,
+        benchmarks={},
+    )["models"]
+
+    assert active["deployment"] == {
+        "status": "active",
+        "replicas": [
+            {"lane_id": "lane-a", "configuration": {"tensor_parallel_size": 1}},
+            {"lane_id": "lane-b", "configuration": {"tensor_parallel_size": 2}},
+        ],
+    }
+    assert idle["deployment"] == {"status": "configured", "replicas": []}
+
+
 def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibration():
     calibrated = {
         "residency_source": "calibrated",
@@ -232,7 +285,7 @@ def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibra
         provider_id=1,
         config={"revision": 1, "entries": [placed]},
         sources={},
-        profiles={"org/placed": calibrated, "org/auto": calibrated, "org/none": {"residency_source": "cached"}},
+        profiles={"org/placed": calibrated, "org/auto": calibrated, "org/none": {"residency_source": None}},
         calibrated_at={},
         snapshot={"capabilities_models": ["org/auto", "org/none"], "configured_models": [], "runtime": {}},
         supports={},
@@ -253,7 +306,7 @@ def test_an_automatic_model_carries_what_the_worker_will_choose_from_its_calibra
 
 
 def test_only_a_calibrated_profile_counts_as_calibrated():
-    view = calibration_view({"residency_source": "measured", "tensor_parallel_size": 1, "base_residency_mb": 9.0})
+    view = calibration_view({"residency_source": "hf", "tensor_parallel_size": 1, "base_residency_mb": 9.0})
 
     assert view["status"] == "not_calibrated"
     assert view["results"] == []
@@ -325,6 +378,7 @@ def _insights(snapshot, config=None, **kwargs):
         snapshot=snapshot,
         supports={"sync_node_config": True},
         calibrating=kwargs.get("calibrating", False),
+        calibrating_model=kwargs.get("calibrating_model"),
         benchmarks={},
     )
 
@@ -337,12 +391,29 @@ def test_the_answer_lists_stored_models_first_and_adds_reported_and_profiled_one
     assert (first["row"], first["reported"], first["source"], first["configured"]) == (True, True, "yaml_import", False)
     assert (second["row"], second["reported"], second["calibration"]["status"]) == (False, True, "not_calibrated")
     assert (third["row"], third["reported"], third["calibration"]["status"]) == (False, False, "calibrated")
-    assert result["worker"] == {"online": True, "supports_actions": {"sync_node_config": True}, "config_revision": 3}
+    assert result["worker"] == {
+        "online": True,
+        "calibrating": False,
+        "supports_actions": {"sync_node_config": True},
+        "config_revision": 3,
+    }
 
 
-def test_an_offline_worker_is_reported_and_the_calibration_flag_follows_the_provider():
-    result = _insights(None, calibrating=True, profiles={})
+def test_an_offline_worker_is_reported_and_only_the_calibrated_model_is_flagged():
+    result = _insights(None, calibrating=True, calibrating_model="org/a", profiles={})
     assert result["worker"]["online"] is False and result["gpus"] == []
+    assert result["worker"]["calibrating"] is True
+    assert [m["calibrating"] for m in result["models"]] == [True]
+
+
+def test_a_calibrating_worker_flags_no_other_model():
+    result = _insights(None, calibrating=True, calibrating_model="org/other", profiles={})
+    assert result["worker"]["calibrating"] is True
+    assert [m["calibrating"] for m in result["models"]] == [False]
+
+
+def test_a_start_not_yet_confirmed_by_the_worker_flags_every_model():
+    result = _insights(None, calibrating=True, calibrating_model=None, profiles={})
     assert [m["calibrating"] for m in result["models"]] == [True]
 
 
@@ -438,3 +509,19 @@ def test_a_profile_without_the_list_still_shows_the_size_it_has():
         calibration_view({"residency_source": "calibrated", "calibrations_by_tp": [{"tp": "x"}]})["results"][0]["tp"]
         == 1
     )
+
+
+def test_node_insight_exposes_the_workers_effective_context_floor():
+    model = "org/example"
+    result = build_insights(
+        provider_id=1,
+        config={"revision": 1, "entries": [{"model_name": model}]},
+        sources={},
+        profiles={model: {"max_context_length": 131072}},
+        calibrated_at={},
+        snapshot={"runtime": {"model_profiles": {model: {"min_context_fraction": 0.75}}}},
+        supports={},
+        calibrating=False,
+        benchmarks={},
+    )
+    assert result["models"][0]["min_context_tokens"] == 98304

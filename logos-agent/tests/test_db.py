@@ -33,6 +33,15 @@ class _Result:
     def scalar_one_or_none(self):
         return self._value
 
+    def mappings(self):
+        return self
+
+    def one(self):
+        return self._value
+
+    def one_or_none(self):
+        return self._value
+
 
 class _Connection:
     """One db session over the shared model, honouring the row lock.
@@ -62,6 +71,20 @@ class _Connection:
             await self.model.lock.acquire()
             self.holding_lock = True
             return _Result(self.model.workspaces.get(workspace_id))
+        if sql.startswith("SELECT (SELECT s.repo_slug FROM agent_sessions"):
+            # Which repository the workspace last worked on, and whether it
+            # has work in flight — read under the row lock taken above.
+            mine = [s for s in self.model.sessions if s["workspace_id"] == params["id"]]
+            active = {s.value for s in db.ACTIVE_STATUSES}
+            return _Result(
+                {
+                    "repo_slug": mine[-1].get("repo_slug") if mine else None,
+                    "busy": any(s["status"] in active for s in mine),
+                }
+            )
+        if sql.startswith("UPDATE agent_workspaces SET base_branch"):
+            self.model.workspaces[params["id"]]["base_branch"] = params["base"]
+            return _Result(rowcount=1)
         if sql.startswith("SELECT COUNT(*) FROM agent_sessions"):
             active = {s.value for s in db.ACTIVE_STATUSES}
             count = sum(1 for s in self.model.sessions if s["workspace_id"] == params["id"] and s["status"] in active)
@@ -72,9 +95,36 @@ class _Connection:
             # rowcount is the workspace rows deleted, as the statement says.
             self.model.sessions = [s for s in self.model.sessions if s["workspace_id"] != params["id"]]
             return _Result(rowcount=1 if deleted else 0)
+        if "FROM agent_inference_settings WHERE id = 1" in sql:
+            return _Result(self.model.inference_selection)
+        if "FROM agent_sessions WHERE id = :id AND workspace_id = :workspace" in sql:
+            return _Result(
+                next(
+                    (
+                        row
+                        for row in self.model.sessions
+                        if row["id"] == params["id"] and row["workspace_id"] == params["workspace"]
+                    ),
+                    None,
+                )
+            )
         if sql.startswith("INSERT INTO agent_sessions"):
             session_id = max((s["id"] for s in self.model.sessions), default=0) + 1
-            self.model.sessions.append({"id": session_id, "workspace_id": params["workspace_id"], "status": "queued"})
+            self.model.sessions.append(
+                {
+                    "id": session_id,
+                    "workspace_id": params["workspace_id"],
+                    "status": "queued",
+                    "repo_slug": params.get("repo_slug"),
+                }
+            )
+            if self.model.inference_selection or params.get("model") is not None:
+                self.model.sessions[-1].update(
+                    model=params.get("model"),
+                    inference_provider_id=params.get("provider_pin"),
+                    inference_model_id=params.get("model_pin"),
+                    inference_base_url=params.get("base_url_pin"),
+                )
             self.model.inserted.set()
             return _Result(session_id)
         raise AssertionError(f"unexpected statement in test: {sql}")
@@ -101,6 +151,7 @@ class _Model:
         self.sessions: list[dict] = []
         self.lock = asyncio.Lock()
         self.inserted = asyncio.Event()
+        self.inference_selection: dict | None = None
 
 
 def _patch_db(monkeypatch, model: _Model) -> None:
@@ -160,8 +211,33 @@ async def test_a_create_that_wins_the_race_keeps_its_session_from_the_delete(mon
     assert isinstance(delete, ValueError)
     assert "active session" in str(delete)
     # The accepted session survived: still queued, still in its workspace.
-    assert model.sessions == [{"id": session_id, "workspace_id": 1, "status": "queued"}]
+    assert model.sessions == [{"id": session_id, "workspace_id": 1, "status": "queued", "repo_slug": None}]
     assert model.workspaces == {1: dict(WORKSPACE)}
+
+
+async def test_new_sessions_pin_remote_selection_and_retries_keep_the_original_pin(monkeypatch):
+    model = _Model()
+    _patch_db(monkeypatch, model)
+    model.inference_selection = {
+        "mode": "cloud",
+        "model": "test-cloud",
+        "provider_id": 9,
+        "model_id": 41,
+        "provider_base_url": "https://a.example",
+    }
+    original = await db.create_session(**_create_kwargs())
+    model.inference_selection = {"mode": "local", "model": "test-local", "provider_id": None, "model_id": None}
+    await db.create_session(**_create_kwargs())
+    await db.create_session(**_create_kwargs(), retry_inference_session_id=original)
+
+    assert [
+        (row["model"], row["inference_provider_id"], row["inference_model_id"], row["inference_base_url"])
+        for row in model.sessions
+    ] == [
+        ("test-cloud", 9, 41, "https://a.example"),
+        ("test-local", None, None, None),
+        ("test-cloud", 9, 41, "https://a.example"),
+    ]
 
 
 class TestStatementTypes:
@@ -598,16 +674,18 @@ class TestClaimingOnOneBranch:
                 row = self.model.sessions.get(params["session_id"])
                 if row is None or not self._lock_row(row) or not self._startable(row, True):
                     return TestClaimingOnOneBranch._Result([])
-                quota = params.get("trigger_quota")
-                if quota is not None and row.get("trigger_ref") is not None:
+                ceiling = params.get("max_active")
+                if ceiling is not None:
                     active = sum(
-                        1
+                        self.status_of(other["id"]) in TestClaimingOnOneBranch.OCCUPYING
                         for other in self.model.sessions.values()
-                        if other.get("trigger_ref") is not None
-                        and self.status_of(other["id"]) in TestClaimingOnOneBranch.OCCUPYING
                     )
-                    if active >= quota:
+                    if active >= ceiling:
                         return TestClaimingOnOneBranch._Result([])
+                if row.get("trigger_ref") is not None and any(
+                    self._startable(other, False) for other in self.model.sessions.values()
+                ):
+                    return TestClaimingOnOneBranch._Result([])
                 return TestClaimingOnOneBranch._Result([row["id"]])
             if sql.startswith("UPDATE agent_sessions SET status"):
                 if "ANY(:ids)" in sql:
@@ -928,3 +1006,28 @@ class TestClaimingOnOneBranch:
         assert len(claimed) == 1
         assert claimed[0]["id"] == 7
         assert model.sessions[7]["status"] == "starting"
+
+
+async def test_a_session_for_another_repository_cannot_join_a_busy_workspace(monkeypatch):
+    model = _Model()
+    _patch_db(monkeypatch, model)
+    await db.create_session(**_create_kwargs(), repo_slug="acme/app")
+
+    with pytest.raises(db.WorkspaceBusy):
+        await db.create_session(**_create_kwargs(), repo_slug="acme/other", point_workspace_at="main")
+
+    assert len(model.sessions) == 1
+    # The lock is released on the refusal, so the workspace is not stuck.
+    assert not model.lock.locked()
+
+
+async def test_an_idle_workspace_moves_to_another_repositorys_branch_with_the_insert(monkeypatch):
+    model = _Model()
+    _patch_db(monkeypatch, model)
+    await db.create_session(**_create_kwargs(), repo_slug="acme/app")
+    model.sessions[0]["status"] = "succeeded"
+
+    await db.create_session(**_create_kwargs(), repo_slug="acme/other", point_workspace_at="develop")
+
+    assert model.workspaces[1]["base_branch"] == "develop"
+    assert model.sessions[-1]["repo_slug"] == "acme/other"

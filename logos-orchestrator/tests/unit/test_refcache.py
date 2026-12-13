@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from logos import auth, refcache
+from logos import refcache
 
 
 class TestRefCache:
@@ -91,71 +91,3 @@ class TestRefCache:
         # The expired entry was swept before any fresh one was evicted.
         assert cache.get(("stale", 1)) is refcache._MISSING
         assert cache.get((f"ns-{refcache.RefCache.MAX_ENTRIES - 1}",)) == "x"
-
-
-class _AuthKeyRow:
-    """Builds the minimal api_keys row shape _auth_context_from_key_row reads."""
-
-    @staticmethod
-    def row(key: str) -> dict:
-        return {
-            "id": 5,
-            "key_value": key,
-            "name": "My Key",
-            "key_type": "application",
-            "team_id": 2,
-            "user_id": 3,
-            "environment": "prod",
-            "log": "BILLING",
-            "settings": None,
-            "default_priority": 0,
-        }
-
-
-class _CountingDBManager:
-    def __init__(self):
-        self.calls = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
-
-    def get_api_key_by_value(self, key_value: str):
-        self.calls.append(key_value)
-        return _AuthKeyRow.row(key_value)
-
-
-class TestAuthKeyCache:
-    """Warm authentication reuses the short-lived in-memory key snapshot."""
-
-    def test_repeated_key_uses_the_cache(self, monkeypatch):
-        fake = _CountingDBManager()
-        monkeypatch.setattr(auth, "DBManager", lambda: fake)
-
-        first = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-        second = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-
-        assert fake.calls == ["lg-test-abc"]
-        assert first.api_key_id == second.api_key_id == 5
-
-    def test_expired_key_snapshot_is_reloaded(self, monkeypatch):
-        fake = _CountingDBManager()
-        monkeypatch.setattr(auth, "DBManager", lambda: fake)
-        monkeypatch.setattr(refcache.get_ref_cache(), "ttl_s", 0.0)
-
-        auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-        auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-        assert fake.calls == ["lg-test-abc", "lg-test-abc"]
-
-    def test_context_is_fresh_per_call(self, monkeypatch):
-        """The cached row must still produce an independent AuthContext."""
-        fake = _CountingDBManager()
-        monkeypatch.setattr(auth, "DBManager", lambda: fake)
-
-        first = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-        second = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
-        first.cloud_rl = {"rpm": 1, "tpm": 2}
-
-        assert second.cloud_rl is None

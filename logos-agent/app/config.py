@@ -8,6 +8,7 @@ values that are safe on a developer machine; production overrides them in
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from urllib.parse import quote
@@ -19,6 +20,20 @@ def _int(name: str, default: int) -> int:
         return int(raw) if raw else default
     except ValueError:
         return default
+
+
+def _analysis_refresh_days() -> int:
+    default = 30
+    days = _int("LOGOS_AGENT_ANALYSIS_REFRESH_DAYS", default)
+    return days if 1 <= days <= 36500 else default
+
+
+def _optional_int(name: str) -> int | None:
+    raw = os.getenv(name, "").strip()
+    try:
+        return int(raw) if raw else None
+    except ValueError:
+        return None
 
 
 def _float(name: str, default: float) -> float:
@@ -41,6 +56,20 @@ def _csv(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     if not raw:
         return default
     return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+SEVERITY_NAMES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+
+
+def _severities(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Upper-cased known severity names of a comma-separated setting; unknown names are logged and dropped."""
+    values = tuple(s.upper() for s in _csv(name, default))
+    unknown = [s for s in values if s not in SEVERITY_NAMES]
+    if unknown:
+        logging.getLogger(__name__).warning(
+            "%s: ignoring unknown severities %s (known: %s)", name, ", ".join(unknown), ", ".join(SEVERITY_NAMES)
+        )
+    return tuple(s for s in values if s in SEVERITY_NAMES)
 
 
 # The file a session writes an answer into, relative to its artefact
@@ -81,6 +110,9 @@ INTERRUPTION_FILE = "interruptions"
 # with it, because the agent is the only one that knows what the change is —
 # and because a commit subject derived from the task reads like the task.
 COMMIT_FILE = "commit.txt"
+# Issues the agent asks its pull request to close, one number per line. The
+# runner keeps only open issues assigned to the agent account.
+CLOSES_FILE = "closes.txt"
 
 
 @dataclass(frozen=True)
@@ -99,28 +131,19 @@ class Settings:
     keycloak_jwks_uri: str = os.getenv("KEYCLOAK_JWKS_URI", "")
     keycloak_issuer_uri: str = os.getenv("KEYCLOAK_ISSUER_URI", "")
     keycloak_audience: str = os.getenv("KEYCLOAK_AUDIENCE", "") or os.getenv("KEYCLOAK_CLIENT_ID", "logos")
-    # The Logos Keycloak client. Client roles are read only from this client
-    # in the token — the same scoping the webservice applies
-    # (logos.auth.client-id) — never from other clients in the realm.
-    keycloak_client_id: str = os.getenv("KEYCLOAK_CLIENT_ID", "logos")
-    # The internal role name that may drive agents. Sessions act on the dev
-    # environment and can open pull requests, so this is deliberately the
-    # admin role. Tokens carry the deployment's *external* role name, which
-    # is mapped onto this one by `keycloak_roles_logos_admin`.
-    required_role: str = os.getenv("LOGOS_AGENT_REQUIRED_ROLE", "logos_admin")
-    # The external Keycloak role name(s) that grant `required_role`. The
-    # browser JWT carries the name the deployment configured for its
-    # administrators (itg-admin by default), not the internal value — so the
-    # check maps first, exactly like the webservice does
-    # (logos.auth.roles.logos-admin / KeycloakRoleMapper). Same environment
-    # variable name, so one .env configures both services.
-    keycloak_roles_logos_admin: tuple[str, ...] = field(
-        default_factory=lambda: _csv("KEYCLOAK_ROLES_LOGOS_ADMIN", ("itg-admin",))
-    )
+    required_role: str = "logos_admin"
     # Set to skip token verification. Only ever for local development; the
     # service refuses to start with this on unless LOGOS_AGENT_DEV_MODE is set.
     auth_disabled: bool = _bool("LOGOS_AGENT_AUTH_DISABLED", False)
     dev_mode: bool = _bool("LOGOS_AGENT_DEV_MODE", False)
+
+    # The team whose API keys may submit fleet-security data (host inventory,
+    # findings, model ratings). Unset refuses every key; operators still pass.
+    security_ingest_team_id: int | None = _optional_int("LOGOS_AGENT_SECURITY_INGEST_TEAM_ID")
+    # Severities the model rates in the fleet view, in addition to CRITICAL and known-exploited
+    # advisories, which are always rated.
+    fleet_assess_severities: tuple[str, ...] = _severities("LOGOS_AGENT_FLEET_ASSESS_SEVERITIES", ("CRITICAL", "HIGH"))
+    fleet_max_active: int = _int("LOGOS_AGENT_FLEET_MAX_ACTIVE", 2)
 
     # --- the platform this runner serves ---------------------------------
     # This service (on the stack's internal network) reads capacity and
@@ -133,16 +156,14 @@ class Settings:
     # injects the model credential — the container sends none of its own.
     # The default is the compose service name of that gateway.
     session_model_url: str = os.getenv("LOGOS_AGENT_SESSION_MODEL_URL", "http://logos-agent-gateway")
+    # The allowlisting HTTPS proxy on the session network (app/egress_proxy).
+    # Sessions of a linked repository reach the hosts an administrator
+    # allowed for it through this address; empty turns the route off.
+    egress_proxy_url: str = os.getenv("LOGOS_AGENT_EGRESS_PROXY_URL", "http://logos-agent-egress-proxy:3128")
     # Shared orchestrator internal secret. Capacity reads present it instead
     # of a Logos key: the scheduler_state payload carries cluster internals
     # (queue depth, lane state) that a user key must not be able to read.
     internal_secret: str = os.getenv("LOGOS_INTERNAL_SECRET", "")
-    # The Logos key: the session gateway injects it into the agent's model
-    # calls. It is what makes agent traffic ordinary, accounted Logos
-    # traffic — give it LOW priority and a token budget so agent work never
-    # outranks a user at the scheduler. It no longer enters a session
-    # container at all.
-    agent_api_key: str = os.getenv("LOGOS_AGENT_API_KEY", "")
     # Which model drives a session that does not name one. Optional: when it
     # is unset and the key reaches exactly one locally served model, that one
     # is the default — a single-model deployment then needs no model
@@ -163,12 +184,18 @@ class Settings:
     # *internal* bridge: no external egress at all, so the only reachable
     # peer is the credential-injecting model gateway on the same network.
     session_network: str = os.getenv("LOGOS_AGENT_SESSION_NETWORK", "logos-agent-net")
+    remote_inference_network: str = os.getenv("LOGOS_AGENT_REMOTE_NETWORK", "logos-agent-remote-net")
     # The network the trusted helper containers run on — checkout
     # preparation, post-agent commit/push, screenshots. Unlike the session
     # network it may reach the outside (GitHub, the dev environment); the
     # agent itself never runs there.
     session_egress_network: str = os.getenv("LOGOS_AGENT_SESSION_EGRESS_NETWORK", "logos-agent-egress-net")
     session_memory_mb: int = _int("LOGOS_AGENT_SESSION_MEMORY_MB", 4096)
+    # The memory all sessions together may claim (see app/memory_budget.py).
+    # Zero derives it as host_memory_share of the Docker host's memory. The
+    # parallel ceiling never exceeds this budget divided by session_memory_mb.
+    memory_budget_mb: int = _int("LOGOS_AGENT_MEMORY_BUDGET_MB", 0)
+    host_memory_share: float = _float("LOGOS_AGENT_HOST_MEMORY_SHARE", 0.5)
     session_cpus: float = _float("LOGOS_AGENT_SESSION_CPUS", 2.0)
     session_pids_limit: int = _int("LOGOS_AGENT_SESSION_PIDS_LIMIT", 512)
     # The unprivileged user the session image runs as. The runner creates the
@@ -225,7 +252,7 @@ class Settings:
     # change is not stuck, and killing it throws away everything it has done
     # without committing any of it. What this runner actually protects is
     # capacity, and that is protected by the things that measure capacity —
-    # the pause, the parallel ceiling, the trigger quota — none of which
+    # the pause and the parallel ceiling — neither of which
     # care how long a session has been at it. A session that really is stuck
     # is a thing a person can see on the page and cancel.
     session_timeout_s: int = _int("LOGOS_AGENT_SESSION_TIMEOUT_S", 0)
@@ -280,17 +307,6 @@ class Settings:
     session_github_token: str = os.getenv("LOGOS_AGENT_SESSION_GITHUB_TOKEN", "") or os.getenv(
         "LOGOS_AGENT_GITHUB_TOKEN", ""
     )
-    # Deploys are triggered by this service, never from inside a session
-    # container: the container never holds a token that can reach production.
-    deploy_workflow: str = os.getenv("LOGOS_AGENT_DEPLOY_WORKFLOW", "logos_deploy-dev.yml")
-    # Builds and publishes the service images. It runs on pull requests (and
-    # main/release) but never on plain branch pushes, and PR builds publish
-    # pr-<number> tags, never latest — so a deploy of a session branch must
-    # wait for this workflow's run and use the PR tag it published.
-    build_workflow: str = os.getenv("LOGOS_AGENT_BUILD_WORKFLOW", "logos_build-and-push-docker.yml")
-    deploy_enabled: bool = _bool("LOGOS_AGENT_DEPLOY_ENABLED", False)
-    # The only environment a session is ever allowed to affect.
-    allowed_environment: str = os.getenv("LOGOS_AGENT_ALLOWED_ENVIRONMENT", "logos-dev")
     dev_base_url: str = os.getenv("LOGOS_AGENT_DEV_BASE_URL", "https://logos-dev.aet.cit.tum.de")
 
     # The prefix of branches this runner *creates*. Everything in this
@@ -323,8 +339,13 @@ class Settings:
     # turns it off. A repository whose branch head is still the commit its
     # latest analysis described is not analysed again.
     analysis_nightly_hour_utc: int = _int("LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC", 0)
+    analysis_refresh_days: int = field(default_factory=_analysis_refresh_days)
 
     # --- storage ----------------------------------------------------------
+    verification_scratch_volume: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_VOLUME", "")
+    # Shared-filesystem pressure guard, not a kernel disk quota.
+    verification_scratch_max_gib: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_MAX_GIB", "20")
+    verification_scratch_min_free_gib: str = os.getenv("LOGOS_AGENT_VERIFICATION_SCRATCH_MIN_FREE_GIB", "10")
     # Where session artefacts (logs, screenshots) are kept, on a volume shared
     # with the session containers.
     artifact_root: str = os.getenv("LOGOS_AGENT_ARTIFACT_ROOT", "/var/lib/logos-agent/artifacts")

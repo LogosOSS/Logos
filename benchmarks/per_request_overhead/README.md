@@ -83,15 +83,15 @@ Reports land in `benchmarks/per_request_overhead/reports/` (`result.json`
 Tuning knobs (env): `LOGOS_BENCH_WARMUP` (50), `LOGOS_BENCH_SAMPLES_LOGOS`
 (100), `LOGOS_BENCH_SAMPLES_DIRECT` (50), `LOGOS_BENCH_BLOCKS` (4),
 `LOGOS_BENCH_NO_PERF_TRACE=1` (disable tracing to measure the tracer's own
-cost), `HF_HOME`/`HF_HUB_OFFLINE` for the eager SentenceTransformer load at
-orchestrator startup (the CI workflow caches the model).
+cost), `HF_HOME`/`HF_HUB_OFFLINE` for the SentenceTransformer the
+orchestrator loads in the background (the CI workflow caches the model).
 
 ## CI
 
 `.github/workflows/logos_benchmark-overhead.yml` runs the same harness on
 every PR (incl. leaving draft) touching `logos/**`, against a
 postgres:17 service + Liquibase migration. The job **fails** when p50 exceeds
-15 ms or p95 exceeds 150 ms. Results between the 10 ms / 30 ms goals and those
+25 ms or p95 exceeds 150 ms. Results between the 10 ms / 30 ms goals and those
 CI thresholds are warnings in the idempotent comment.
 
 ## Notes

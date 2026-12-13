@@ -8,7 +8,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$REPO_ROOT"
 
-if [ $# -gt 0 ]; then
+if [[ $# -gt 0 ]]; then
   CATEGORY="$1"
   shift
 else
@@ -28,7 +28,7 @@ EOF
 }
 
 run_unit() {
-  if [ -d tests/unit ]; then
+  if [[ -d tests/unit ]]; then
     echo "=== Running unit tests ==="
     .venv/bin/pytest tests/unit -v "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}"
   else
@@ -36,7 +36,7 @@ run_unit() {
   fi
 }
 
-if [ "$CATEGORY" = "all" ] && [ ${#EXTRA_ARGS[@]} -gt 0 ]; then
+if [[ "$CATEGORY" = "all" ]] && [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
   echo "Note: extra args are ignored for 'all' runs."
 fi
 

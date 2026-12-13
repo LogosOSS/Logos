@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    logicalFilePath="liquibase/changelog/122_model_profile_source_cleanup.xml"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <!-- residency_source is "calibrated", "hf" or empty. A profile restored or
+         overridden without its label (cached, override) that still holds a
+         calibration keeps it: it is linked to a valid shared calibration or
+         carries its own KV sweep. Every other old label (and measured, a live
+         estimate) is dropped. sync_revision is bumped so no worker echo
+         restores a label; rows the central store does not own yet (empty
+         profile, revision 0) keep their revision. -->
+    <changeSet id="122-model-profile-source-cleanup" author="logos">
+        <sql><![CDATA[
+            UPDATE model_profiles mp
+               SET residency_source = 'calibrated',
+                   profile = jsonb_set(mp.profile, '{residency_source}', '"calibrated"'),
+                   sync_revision = mp.sync_revision + 1,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE (mp.residency_source IN ('cached', 'override')
+                    OR mp.profile->>'residency_source' IN ('cached', 'override'))
+               AND (
+                    EXISTS (SELECT 1 FROM model_calibrations mc
+                             WHERE mc.id = mp.calibration_id AND mc.invalidated_at IS NULL)
+                    OR (jsonb_typeof(mp.profile->'kv_cache_to_max_model_len_pairs') = 'array'
+                        AND mp.profile->'kv_cache_to_max_model_len_pairs' <> '[]'::jsonb)
+               );
+
+            UPDATE model_profiles
+               SET residency_source = NULL,
+                   profile = profile - 'residency_source',
+                   sync_revision = CASE WHEN profile <> '{}'::jsonb OR sync_revision > 0
+                                        THEN sync_revision + 1 ELSE sync_revision END,
+                   updated_at = CURRENT_TIMESTAMP
+             WHERE residency_source IN ('measured', 'override', 'cached')
+                OR profile->>'residency_source' IN ('measured', 'override', 'cached');
+        ]]></sql>
+        <rollback/>
+    </changeSet>
+
+</databaseChangeLog>

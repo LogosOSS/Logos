@@ -93,7 +93,7 @@ def _stub_db(monkeypatch):
         def update_log_entry_metrics(self, *a, **k):
             pass
 
-        def set_time_at_first_token(self, *a):
+        def set_time_at_first_token(self, *a, **k):
             pass
 
         def set_response_payload(self, *a, **k):

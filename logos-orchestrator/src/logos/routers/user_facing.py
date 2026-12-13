@@ -21,8 +21,10 @@ from pydantic import ValidationError
 import logos.main as _main
 from logos.anthropic_compat import translate_error
 from logos.anthropic_compat import web_search as server_web_search
-from logos.auth import authenticate_api_key
+from logos.asyncio_tasks import cancel_and_collect
+from logos.auth import AuthContext, authenticate_api_key, issue_continuation_credential
 from logos.batch_api import handle_batch_api_request
+from logos.context_windows import model_context_fields
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import JobStatus
 from logos.dbutils.dbrequest import SystemOneRequest, WebSearchRequest
@@ -31,7 +33,7 @@ from logos.errors import coerce_upstream_error
 from logos.inference_paths import require_canonical_path, require_inference_path
 from logos.jobs.job_service import JobService
 from logos.logosnode_snapshot import _resolve_requested_model_name, claude_visible_id
-from logos.main import _model_context_fields, _served_context_window_stats, handle_sync_request, submit_job_request
+from logos.main import _served_context_window_stats, handle_sync_request, submit_job_request
 from logos.responses import get_client_ip
 from logos.web_search import SearchUnavailable, search_web
 
@@ -50,8 +52,18 @@ _SERVER_START_TIME_ISO = datetime.fromtimestamp(_SERVER_START_TIME, tz=timezone.
 _ANTHROPIC_VERSION_HEADER = "anthropic-version"
 
 
+def _openai_model_info(name: str, stats: dict) -> dict:
+    return {
+        "id": name,
+        "object": "model",
+        "created": _SERVER_START_TIME,
+        "owned_by": "logos",
+        **model_context_fields(stats.get(name)),
+    }
+
+
 def _anthropic_entries(
-    models: list[dict], stats: dict, other_models: Optional[list[dict]] = None
+    models: list[dict], other_models: Optional[list[dict]] = None
 ) -> list[tuple[str, str, Optional[str]]]:
     """(id, model_name, description) rows for the Anthropic listing.
 
@@ -84,7 +96,7 @@ def _anthropic_entries(
 
 def _anthropic_model_info(model_id: str, model_name: str, description: Optional[str], stats: dict) -> dict:
     """One ``BetaModelInfo`` object for the Anthropic models listing."""
-    fields = _model_context_fields(stats.get(model_name))
+    fields = model_context_fields(stats.get(model_name))
     # The guaranteed window a request is sure to get (the smallest served),
     # falling back to the widest the model is ever served with, else unknown.
     max_input = fields.get("max_model_len") or fields.get("max_model_len_overall")
@@ -125,7 +137,7 @@ def _anthropic_models_response(
     paginate would otherwise silently miss models. ``after_id`` is a cursor into
     the (stable, id-ordered) listing.
     """
-    entries = _anthropic_entries(models, stats, other_models)
+    entries = _anthropic_entries(models, other_models)
     if after_id:
         for index, (entry_id, _, _) in enumerate(entries):
             if entry_id == after_id:
@@ -211,30 +223,15 @@ async def list_models(request: Request):
         name = model["name"]
         # Aliases resolve to the same model, so they carry the context-window
         # fields of the lanes serving it.
-        data.append(
-            {
-                "id": name,
-                "object": "model",
-                "created": _SERVER_START_TIME,
-                "owned_by": "logos",
-                **_model_context_fields(stats.get(name)),
-            }
-        )
+        info = _openai_model_info(name, stats)
+        data.append(info)
         seen_aliases: set[str] = set()
         for alias in model.get("aliases") or []:
             alias_key = str(alias).strip().lower()
             if alias_key in seen_aliases or len(alias_owners.get(alias_key, set())) != 1:
                 continue
             seen_aliases.add(alias_key)
-            data.append(
-                {
-                    "id": alias,
-                    "object": "model",
-                    "created": _SERVER_START_TIME,
-                    "owned_by": "logos",
-                    **_model_context_fields(stats.get(name)),
-                }
-            )
+            data.append({**info, "id": alias})
 
     return JSONResponse(content={"object": "list", "data": data})
 
@@ -274,16 +271,7 @@ async def retrieve_model(model_id: str, request: Request):
     if not model:
         raise HTTPException(status_code=404, detail="Model not found or access denied")
 
-    stats = _served_context_window_stats()
-    return JSONResponse(
-        content={
-            "id": model["name"],
-            "object": "model",
-            "created": _SERVER_START_TIME,
-            "owned_by": "logos",
-            **_model_context_fields(stats.get(model["name"])),
-        }
-    )
+    return JSONResponse(content=_openai_model_info(model["name"], _served_context_window_stats()))
 
 
 def _resolve_accessible_model_name(api_key_id: int, model_id: str) -> Optional[str]:
@@ -361,7 +349,7 @@ async def warmup_model(model_id: str, request: Request):
             "model": model_name,
             "status": "serving" if already_serving else "preparing",
             "hint_accepted": accepted,
-            **_model_context_fields(stats),
+            **model_context_fields(stats),
         },
     )
 
@@ -509,6 +497,9 @@ async def web_search(body: WebSearchRequest, request: Request):
     return {"query": body.query, "source": "DuckDuckGo", "results": results}
 
 
+# The headers ``authenticate_api_key`` reads the caller's key from.
+_KEY_HEADERS = (b"authorization", b"logos_key", b"logos-key")
+
 _ERROR_TYPES = {
     400: "invalid_request_error",
     401: "authentication_error",
@@ -521,20 +512,27 @@ _ERROR_TYPES = {
 }
 
 
-async def _pipeline_turn(path: str, request: Request, payload: dict) -> tuple[int, Optional[dict]]:
+async def _pipeline_turn(path: str, request: Request, payload: dict, auth: AuthContext) -> tuple[int, Optional[dict]]:
     """One non-streaming request through the normal pipeline, in process.
 
     The client's own request with a different body: same headers, so the same
     key, client IP and routing hints; a fresh request id and log entry, so the
-    turn is accounted like any other. The body stream ends after the payload
-    and then waits instead of reporting a disconnect — a client that leaves
-    cancels the task running this turn instead.
+    turn is accounted like any other. A short-lived credential is replaced by
+    a fresh one for ``auth``'s identity, because the turns of one request can
+    outlive it; the turn's own authentication still checks that identity. The
+    body stream ends after the payload and then waits instead of reporting a
+    disconnect — a client that leaves cancels the task running this turn
+    instead.
 
     Returns the status and the JSON body, ``None`` for an unreadable one.
     Raises the pipeline's HTTPException for a request it rejects.
     """
     raw = json.dumps(payload).encode()
     headers = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"content-length"]
+    renewed = issue_continuation_credential(dict(request.headers), auth)
+    if renewed is not None:
+        headers = [(k, v) for k, v in headers if k.lower() not in _KEY_HEADERS]
+        headers.append((b"authorization", f"Bearer {renewed}".encode()))
     headers.append((b"content-length", str(len(raw)).encode()))
     delivered = False
 
@@ -560,10 +558,10 @@ async def _pipeline_turn(path: str, request: Request, payload: dict) -> tuple[in
     return response.status_code, data
 
 
-async def _messages_turn(request: Request, payload: dict) -> tuple[int, dict]:
+async def _messages_turn(request: Request, payload: dict, auth: AuthContext) -> tuple[int, dict]:
     """One non-streaming Messages request through the normal pipeline, in process."""
     try:
-        status, data = await _pipeline_turn("v1/messages", request, payload)
+        status, data = await _pipeline_turn("v1/messages", request, payload, auth)
     except HTTPException as exc:
         status = exc.status_code
         return status, {
@@ -584,10 +582,10 @@ async def _serve_server_web_search(request: Request, payload: dict, tool: dict):
     """Answer a Messages request that carries Anthropic's web search server tool."""
     # Rejected up front: a stream, once open, can only report it as an error
     # event, and a bad key deserves its 401.
-    authenticate_api_key(dict(request.headers), client_ip=get_client_ip(request))
+    auth = authenticate_api_key(dict(request.headers), client_ip=get_client_ip(request))
 
     async def turn(body: dict) -> tuple[int, dict]:
-        return await _messages_turn(request, body)
+        return await _messages_turn(request, body, auth)
 
     if not payload.get("stream"):
         status, body = await server_web_search.run(payload, tool, turn)
@@ -655,11 +653,11 @@ async def system_one(request: Request):
 async def _answer_with_decision_profile(body: SystemOneRequest, request: Request):
     """Each question is one completion on the decision model's lane, run through
     the normal pipeline (authorisation, scheduling, logging, billing)."""
-    authenticate_api_key(dict(request.headers), client_ip=get_client_ip(request))
+    auth = authenticate_api_key(dict(request.headers), client_ip=get_client_ip(request))
 
     async def turn(path: str, payload: dict) -> tuple[int, Optional[dict]]:
         try:
-            status, data = await _pipeline_turn(path, request, payload)
+            status, data = await _pipeline_turn(path, request, payload, auth)
             if data is None:
                 return 502, {"error": {"message": "The model returned an unreadable response."}}
             return status, data
@@ -676,10 +674,10 @@ async def _answer_with_decision_profile(body: SystemOneRequest, request: Request
     try:
         done, _ = await asyncio.wait({work, watcher}, return_when=asyncio.FIRST_COMPLETED)
     except asyncio.CancelledError:
-        await _main._settle(work)
+        await cancel_and_collect(work)
         raise
     finally:
-        await _main._settle(watcher)
+        await cancel_and_collect(watcher)
 
     if work in done and watcher not in done:
         try:
@@ -699,7 +697,7 @@ async def _answer_with_decision_profile(body: SystemOneRequest, request: Request
                 status_code=exc.status,
             )
 
-    await _main._settle(work)
+    await cancel_and_collect(work)
     logger.info("Cancelled /v1/systemone: client disconnected before the response was ready")
     return JSONResponse(status_code=499, content={"detail": "Client closed request"})
 

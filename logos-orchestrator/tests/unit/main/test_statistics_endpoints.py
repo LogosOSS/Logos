@@ -70,7 +70,42 @@ def test_scheduler_signals_mtp_acceptance_none_without_spec_decode() -> None:
 
     signals = _build_logosnode_scheduler_signals(runtime)
     assert signals["models"]["plain-model"]["mtp_acceptance_rate_avg"] is None
+    assert signals["lanes"]["lane-a"]["mtp_acceptance_rate_per_position"] is None
     assert signals["models"]["plain-model"]["prefix_cache_hit_rate_avg"] == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize(
+    ("reported", "expected"),
+    [
+        ([0.8, 0.64], [0.8, 0.64]),
+        ([1, "0.5"], [1.0, 0.5]),
+        ([], None),
+        ([0.8, None], None),
+        ("0.8", None),
+    ],
+)
+def test_scheduler_signals_carry_mtp_acceptance_per_position(reported, expected) -> None:
+    """The lane signal passes the per-position rates on, and drops anything that is not a list of numbers."""
+    runtime = {
+        "timestamp": "2026-03-16T18:00:00Z",
+        "transport": {"connected": True},
+        "devices": {},
+        "capacity": {},
+        "lanes": [
+            {
+                "lane_id": "lane-a",
+                "model": "mtp-model",
+                "vllm": True,
+                "runtime_state": "running",
+                "active_requests": 0,
+                "effective_vram_mb": 8000.0,
+                "backend_metrics": {"engine": "vllm", "mtp_acceptance_rate_per_position": reported},
+            }
+        ],
+    }
+
+    signals = _build_logosnode_scheduler_signals(runtime)
+    assert signals["lanes"]["lane-a"]["mtp_acceptance_rate_per_position"] == expected
 
 
 # ── Host RAM in the provider signals ─────────────────────────────────────────

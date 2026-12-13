@@ -421,6 +421,45 @@ class TestPreparingTheRefTheTaskPointsAt:
 
         assert result.data["checkout_sha"] == tip
 
+    def test_prepare_without_checkout_creates_empty_repository(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        _patch_workspace(monkeypatch, workspace)
+        # A leftover link from an earlier attempt must be replaced, not followed.
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (workspace / "repo").symlink_to(elsewhere)
+        monkeypatch.setenv("LOGOS_SESSION_NO_CHECKOUT", "1")
+        monkeypatch.setenv("LOGOS_REPO_URL", "")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/fleet-1")
+        calls = []
+        real_run = run_session.run
+
+        def recording_run(cmd, **kwargs):
+            calls.append(list(cmd))
+            return real_run(cmd, **kwargs)
+
+        monkeypatch.setattr(run_session, "run", recording_run)
+        monkeypatch.setattr(run_session, "prepare_checkout", lambda *a, **k: pytest.fail("no checkout must not clone"))
+        result = run_session.Result()
+
+        run_session.run_prepare(result)
+
+        checkout = workspace / "repo"
+        assert not checkout.is_symlink()
+        assert list(elsewhere.iterdir()) == []
+        head = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        assert len(head) in (40, 64) and set(head) <= set("0123456789abcdef")
+        assert result.data["checkout_sha"] == head
+        assert result.data["checkout_branch_sha"] == ""
+        assert result.data["checkout_comparison_sha"] == head
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=checkout).stdout.strip() == "agent/fleet-1"
+        assert _git("rev-list", "--count", "HEAD", cwd=checkout).stdout.strip() == "1"
+        assert _git("remote", cwd=checkout).stdout.strip() == ""
+        assert not any(c[:2] == ["git", "clone"] or "fetch" in c or "ls-remote" in c for c in calls)
+
     def test_a_merge_base_beyond_the_shallow_history_is_deepened_into_view(self, tmp_path, monkeypatch):
         # A pull request that branched from an old main and has sat since is
         # older than the shallow history the preparation starts from: its
@@ -854,7 +893,7 @@ class TestSurvivingAPause:
         """Each run is (exit code, lines it printed)."""
         seen: list[list[str]] = []
 
-        def fake_drive(cmd):
+        def fake_drive(cmd, activity):
             seen.append(cmd)
             code, lines = runs[len(seen) - 1]
             interrupted = False
@@ -1140,20 +1179,16 @@ class TestTranscriptLines:
 
 
 class TestHowAPullRequestIsOpened:
-    """A title, and a body that names nothing but the closed issues.
-
-    Merging the pull request closes what its body says `closes` — so the
-    body is the list of issues the work is about and nothing else. A
-    generated wall — a summary nobody wrote, the task pasted back, a
-    checklist — would bury the diff under boilerplate and tell the reviewer
-    things they already know.
-    """
+    """The runner owns the verification report and assigned issue references."""
 
     @staticmethod
     def capture(monkeypatch, tmp_path):
         calls: list = []
 
         def fake_run(cmd, **_kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                assert "head=x:logos/agent/x" in cmd and "base=main" in cmd and "state=all" in cmd
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]")
             calls.append(cmd)
 
             class _Done:
@@ -1214,13 +1249,8 @@ class TestHowAPullRequestIsOpened:
         assert title == "Fit the KPI card sparkline to its slot"
 
     @staticmethod
-    def reuse_capture(monkeypatch, tmp_path, *, number, url, commit_subject, edit_ok: bool = True):
-        """A `gh pr create` that fails because the pull request already exists.
-
-        The second (or later) iteration of a session hits this: the branch
-        already has a pull request, so the harness reuses it. That is the case
-        where the title used to go stale.
-        """
+    def reuse_capture(monkeypatch, tmp_path, *, number, url, commit_subject, body="", edit_ok: bool = True):
+        """Simulate a branch lookup followed by a metadata update or a failed create."""
         calls: list = []
 
         class _Out:
@@ -1232,9 +1262,13 @@ class TestHowAPullRequestIsOpened:
         def fake_run(cmd, **_kwargs):
             calls.append(cmd)
             if cmd[:3] == ["gh", "pr", "create"]:
-                return _Out(1, "")  # a pull request for this branch already exists
-            if cmd[:3] == ["gh", "pr", "view"]:
-                return _Out(0, json.dumps({"number": number, "url": url}))
+                assert number is None
+                return _Out(1, "")
+            if cmd[:2] == ["gh", "api"]:
+                return _Out(
+                    0,
+                    json.dumps([{"number": number, "html_url": url, "body": body, "state": "open"}] if number else []),
+                )
             if cmd[:3] == ["gh", "pr", "edit"]:
                 return _Out(0, "") if edit_ok else _Out(1, "")
             return _Out(0, "")
@@ -1247,6 +1281,46 @@ class TestHowAPullRequestIsOpened:
             (tmp_path / "commit.txt").write_text(commit_subject)
         monkeypatch.setattr(run_session, "run", fake_run)
         return calls
+
+    def test_a_passed_check_omits_colored_test_output(self, monkeypatch, tmp_path):
+        calls = self.capture(monkeypatch, tmp_path)
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "passed")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION_OUTPUT", "^[[2m113 tests passed^[[22m")
+
+        run_session.open_pull_request("logos/agent/x", "main", "do the thing")
+
+        body = calls[0][calls[0].index("--body") + 1]
+        assert "**passed**" in body
+        assert "113 tests" not in body and "^[" not in body
+
+    def test_reuse_replaces_the_legacy_report_and_keeps_other_contributors_text(self, monkeypatch, tmp_path):
+        previous = (
+            "Author's description.\n\ncloses #12\n\n## Verification\n\nOffline compile/type checks: **passed**."
+            "\n\n```text\n^[[2mold output^[[22m\n```\n\n<sub>🤖 Written by Agent with the model `sample` · "
+            "Logos agent session 1</sub>\n\n<!-- CodeRabbit -->\nSummary by CodeRabbit."
+        )
+        calls = self.reuse_capture(
+            monkeypatch,
+            tmp_path,
+            number=12,
+            url="https://example.test/12",
+            commit_subject="Refresh the badge",
+            body=previous,
+        )
+        monkeypatch.setenv("LOGOS_SESSION_CLOSES", "12")
+        monkeypatch.setenv("LOGOS_SESSION_VERIFICATION", "passed")
+        monkeypatch.setenv("LOGOS_SESSION_DISCLOSURE", "<sub>model m</sub>")
+
+        run_session.open_pull_request("logos/agent/x", "main", "do the thing")
+
+        edit = next(cmd for cmd in calls if cmd[:3] == ["gh", "pr", "edit"])
+        body = edit[edit.index("--body") + 1]
+        assert body.startswith("Author's description.\n\n")
+        assert body.endswith("<!-- CodeRabbit -->\nSummary by CodeRabbit.")
+        assert body.count("## Verification") == body.count("closes #12") == 1
+        assert "old output" not in body and "session 1" not in body
+        assert "<sub>model m</sub>" in body
+        assert run_session._pull_request_body(body) == body
 
     def test_a_reused_pull_request_gets_its_title_refreshed(self, monkeypatch, tmp_path):
         # The first round refused the paths; the second serves them. The
@@ -1585,6 +1659,59 @@ class TestKnowingItWasFrozen:
         code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
 
         assert code == 1
+        assert not interrupted and not frozen
+
+
+class TestClientRequestTimeout:
+    _TIMEOUT = (
+        "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, "
+        "set API_TIMEOUT_MS above the limit in force (600000 by default)."
+    )
+
+    @pytest.mark.parametrize("stream_json", [False, True])
+    def test_exact_cli_timeout_continues_the_existing_conversation(self, tmp_path, monkeypatch, stream_json):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        monkeypatch.setenv("LOGOS_SESSION_ENVIRONMENT_NOTES", "notes")
+        monkeypatch.delenv("LOGOS_SESSION_CONTINUE", raising=False)
+        calls = []
+        failure = self._TIMEOUT
+        if stream_json:
+            failure = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": failure}]}})
+
+        def popen(cmd, **_kwargs):
+            calls.append(cmd)
+            return FakeProcess(failure, 1) if len(calls) == 1 else FakeProcess("", 0)
+
+        class FakeProcess:
+            def __init__(self, line, code):
+                self.stdout = iter([line])
+                self.code = code
+
+            def wait(self):
+                return self.code
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", popen)
+
+        run_session.run_agent("Check one Lean lemma.")
+
+        assert len(calls) == 2
+        assert "--continue" not in calls[0]
+        assert "--continue" in calls[1]
+
+    def test_tool_output_containing_the_timeout_is_not_an_interruption(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+        event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": self._TIMEOUT}]}}
+
+        class FakeProcess:
+            stdout = iter([json.dumps(event)])
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(run_session.subprocess, "Popen", lambda *a, **k: FakeProcess())
+
+        _code, _usage, interrupted, frozen = run_session._drive_agent(["claude"])
+
         assert not interrupted and not frozen
 
 
@@ -1934,3 +2061,311 @@ def test_main_reports_success_only_after_result_is_persisted(tmp_path, monkeypat
     assert run_session.main() == 0
     assert json.loads((tmp_path / "artifacts" / "result.json").read_text())["candidate_tree"] == "trusted"
     assert "phase complete" in capsys.readouterr().out
+
+
+class TestSuccessiveSessionsOnAFork:
+    """A second session in a workspace whose first session published to the agent's fork."""
+
+    def test_private_session_reuses_a_fork_checkout_without_a_push_remote(self, tmp_path, monkeypatch):
+        origin, _ = _remote_with_a_feature(tmp_path)
+        fork = tmp_path / "fork.git"
+        subprocess.run(["git", "clone", "--quiet", "--bare", str(origin), str(fork)], check=True)
+        first = "logos/agent/ws/session-1"
+        second = "logos/agent/ws/session-2"
+        seed = tmp_path / "seed"
+        _git("checkout", "--quiet", "-b", first, "main", cwd=seed)
+        _git("commit", "--quiet", "--allow-empty", "-m", "published only to the fork", cwd=seed)
+        _git("push", "--quiet", str(fork), first, cwd=seed)
+
+        workspace = tmp_path / "ws"
+        _patch_workspace(monkeypatch, workspace)
+        monkeypatch.setenv("LOGOS_SESSION_REPOSITORY_BRANCH", "main")
+        monkeypatch.setenv("LOGOS_PUSH_REPO_URL", f"file://{fork}")
+        run_session.prepare_checkout(f"file://{origin}", first, first, "a-token")
+        checkout = workspace / "repo"
+        assert _git("remote", cwd=checkout).stdout.split() == ["origin", "push"]
+
+        monkeypatch.delenv("LOGOS_PUSH_REPO_URL")
+        monkeypatch.setenv("LOGOS_CHECKOUT_FORK_URL", f"file://{fork}")
+        monkeypatch.setenv("LOGOS_REPO_URL", f"file://{origin}")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", first)
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH", second)
+        result = Result()
+        run_session.run_prepare(result)
+
+        assert result.data["checkout_sha"] == _git("rev-parse", first, cwd=seed).stdout.strip()
+        assert result.data["checkout_comparison_sha"] == _git("rev-parse", "main", cwd=seed).stdout.strip()
+        assert result.data["checkout_pr_base_branch"] == "main"
+        assert not result.data["checkout_branch_sha"]
+        assert _git("remote", cwd=checkout).stdout.split() == ["origin"]
+        assert _git("symbolic-ref", "--short", "HEAD", cwd=checkout).stdout.strip() == second
+        assert not _git("ls-remote", str(fork), f"refs/heads/{second}", cwd=checkout).stdout
+
+    def test_the_second_session_starts_from_the_fork_and_targets_the_repository(self, tmp_path, monkeypatch):
+        import run_session
+
+        origin, _ = _remote_with_a_feature(tmp_path)
+        fork = tmp_path / "fork.git"
+        subprocess.run(["git", "clone", "--quiet", "--bare", str(origin), str(fork)], check=True)
+        first = "logos/agent/ws/session-1"
+        seed = tmp_path / "seed"
+        _git("checkout", "--quiet", "main", cwd=seed)
+        _git("checkout", "--quiet", "-b", first, cwd=seed)
+        (seed / "proof.txt").write_text("first session\n")
+        _git("add", "proof.txt", cwd=seed)
+        _git("commit", "--quiet", "-m", "first session", cwd=seed)
+        _git("push", "--quiet", str(fork), first, cwd=seed)
+        first_tip = _git("rev-parse", "HEAD", cwd=seed).stdout.strip()
+        main_tip = _git("rev-parse", "main", cwd=seed).stdout.strip()
+
+        workspace = tmp_path / "ws"
+        _patch_workspace(monkeypatch, workspace)
+        monkeypatch.setenv("LOGOS_PUSH_REPO_URL", f"file://{fork}")
+        monkeypatch.setenv("LOGOS_PUSH_REPO_SLUG", "LogosOSSAgent/r")
+        monkeypatch.setenv("LOGOS_SESSION_BASE_ON_FORK", "1")
+        monkeypatch.setenv("LOGOS_SESSION_REPOSITORY_BRANCH", "main")
+        monkeypatch.delenv("LOGOS_REPO_SLUG", raising=False)
+        monkeypatch.delenv("LOGOS_SESSION_PR_BASE_BRANCH", raising=False)
+        second = "logos/agent/ws/session-2"
+
+        run_session.prepare_checkout(f"file://{origin}", first, second, "a-token")
+        checkout = workspace / "repo"
+        branch_sha = run_session._remote_branch_sha(second)
+        comparison, target = run_session._checkout_comparison(first, second, branch_sha)
+
+        # The checkout continues the first session's published work ...
+        assert _git("rev-parse", "HEAD", cwd=checkout).stdout.strip() == first_tip
+        assert branch_sha == ""
+        # ... and the pull request targets a branch the repository has,
+        # compared from where the two lines meet.
+        assert target == "main"
+        assert comparison == main_tip
+
+        # Publication: the commit goes to the fork, the pull request to the
+        # repository's main from the fork's branch.
+        (checkout / "proof.txt").write_text("first session\nsecond session\n")
+        monkeypatch.setenv("LOGOS_SESSION_BRANCH_SHA", "")
+        monkeypatch.setenv("LOGOS_ARTIFACT_DIR", str(tmp_path / "artifacts"))
+        assert run_session.commit_and_push(second, "Prove the second lemma") == 1
+        pushed = subprocess.run(
+            ["git", "--git-dir", str(fork), "rev-parse", second], text=True, capture_output=True, check=True
+        )
+        assert pushed.stdout.strip() == _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+        assert (
+            subprocess.run(
+                ["git", "--git-dir", str(origin), "rev-parse", "--verify", "--quiet", second], capture_output=True
+            ).returncode
+            != 0
+        )
+
+        created: list = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:2] == ["gh", "api"]:
+                assert f"head=LogosOSSAgent:{second}" in cmd
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]")
+            created.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="https://github.com/o/r/pull/2\n", stderr="")
+
+        monkeypatch.setenv("LOGOS_REPO_SLUG", "o/r")
+        monkeypatch.setattr(run_session, "run", fake_run)
+        assert (
+            run_session.open_pull_request(second, target, "Prove the second lemma") == "https://github.com/o/r/pull/2"
+        )
+        command = created[0]
+        assert command[command.index("--base") + 1] == "main"
+        assert command[command.index("--head") + 1] == f"LogosOSSAgent:{second}"
+
+
+def test_child_count_correlates_tool_and_local_task_in_either_order_and_survives_continuation(tmp_path, monkeypatch):
+    from session_activity import SessionActivity
+
+    monkeypatch.setenv("LOGOS_ARTIFACT_DIR", str(tmp_path))
+    activity = SessionActivity()
+
+    def tool(call, name="Agent"):
+        return {
+            "type": "assistant",
+            "session_id": "root",
+            "parent_tool_use_id": None,
+            "message": {"content": [{"type": "tool_use", "name": name, "id": call}]},
+        }
+
+    def start(call, child, kind="local_agent"):
+        return {
+            "type": "system",
+            "session_id": "root",
+            "subtype": "task_started",
+            "task_type": kind,
+            "tool_use_id": call,
+            "task_id": child,
+        }
+
+    for event in [
+        tool("a"),
+        start("a", "one"),
+        start("a", "one"),
+        start("b", "two"),
+        tool("b"),
+        tool("c", "SendMessage"),
+        start("c", "one"),
+        tool("d", "Bash"),
+        start("d", "shell", "local_bash"),
+        start("old", "from-previous-logos-session"),
+        {**start("a", "foreign"), "session_id": "elsewhere"},
+    ]:
+        activity.observe(event, "root")
+    assert json.loads((tmp_path / "activity.json").read_text()) == {"subagent_count": 2}
+    assert SessionActivity().data == {}
+
+
+def test_root_progress_reminder_and_replayed_estimates(tmp_path, monkeypatch):
+    import session_activity as activity
+
+    monkeypatch.setenv("LOGOS_ARTIFACT_DIR", str(tmp_path))
+    monkeypatch.setenv("LOGOS_STATE_DIR", str(tmp_path))
+    now = 10000
+    monkeypatch.setattr(activity.time, "time", lambda: now)
+    (tmp_path / "active-origin").write_text(str(now - 599))
+    marker = tmp_path / "reminder"
+    hook = {"hook_event_name": "PostToolUse"}
+    assert activity.remind(hook, marker) is None
+    now += 1
+    assert activity.remind({**hook, "agent_id": "child"}, marker) is None
+    assert activity.remind(hook, marker)["hookSpecificOutput"]["additionalContext"]
+    assert activity.remind(hook, marker) is None
+    # An hour frozen passes; the runner advances the origin at resume.
+    now += 3600
+    (tmp_path / "active-origin").write_text(str(now - 600))
+    assert activity.remind(hook, marker) is None
+    now += 600
+    assert activity.remind({**hook, "hook_event_name": "PostToolUseFailure"}, marker)
+    session = activity.SessionActivity()
+
+    def report(message_id, value, parent=None):
+        return {
+            "type": "assistant",
+            "parent_tool_use_id": parent,
+            "session_id": "root",
+            "message": {"id": message_id, "content": [{"type": "text", "text": f"Logos progress: {value}%"}]},
+        }
+
+    for event in (report("a", 40, "child"), report("b", -1), report("c", 101), report("d", 4.5)):
+        session.observe(event, "root")
+    assert session.data == {}
+    session.observe(report("e", 40), "root")
+    assert session.data["progress_active_s"] == 1200
+    session.observe(report("f", 30), "root")
+    session.observe(report("e", 40), "root")
+    assert session.data["progress_percent"] == 30
+
+
+def test_visible_messages_preserve_blocks_and_origin_across_continuation(tmp_path, monkeypatch):
+    from session_activity import SessionActivity
+
+    monkeypatch.setenv("LOGOS_ARTIFACT_DIR", str(tmp_path))
+    monkeypatch.setenv("HTTPS_PROXY", "https://session:example-proxy-secret@proxy.invalid")
+    activity = SessionActivity()
+    base = {"type": "assistant", "session_id": "root", "parent_tool_use_id": None, "uuid": "event-a"}
+    message = {
+        "id": "msg-a",
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "private reasoning"},
+            {"type": "text", "text": "A paragraph.\n\n- One\n- Two"},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": "internal path"}},
+        ],
+    }
+    event = {**base, "message": message}
+    for ignored in [
+        {**event, "type": "user"},
+        {**event, "type": "result"},
+        {**event, "isMeta": True},
+        {**event, "session_id": "other"},
+        {**event, "isReplay": True},
+        {**event, "message": {**message, "model": "<synthetic>"}},
+    ]:
+        activity.observe(ignored, "root")
+    assert not (tmp_path / "messages.json").exists()
+    activity.observe(event, "root")
+    next_block = {"type": "text", "text": "Use example-proxy-secret.\n\n```sh\necho 'hello'\n```"}
+    activity.observe({**event, "uuid": "event-b", "message": {**message, "content": [next_block]}}, "root")
+    for call in ("first-call", "resumed-call"):
+        activity.observe(
+            {
+                "type": "system",
+                "subtype": "task_started",
+                "task_type": "local_agent",
+                "session_id": "root",
+                "tool_use_id": call,
+                "task_id": "child",
+            },
+            "root",
+        )
+        activity.observe(
+            {
+                **event,
+                "parent_tool_use_id": call,
+                "uuid": call,
+                "message": {**message, "id": call, "content": [{"type": "text", "text": "Child reply"}]},
+            },
+            "root",
+        )
+    activity.observe(event, "root")
+    activity.observe({**event, "uuid": "new-envelope", "isReplay": True}, "root")
+    raw = (tmp_path / "messages.json").read_text()
+    rows = json.loads(raw)["messages"]
+    assert len(rows) == 3
+    assert rows[0]["actor"] == "main"
+    assert rows[0]["text"] == "A paragraph.\n\n- One\n- Two\n\nUse ***.\n\n```sh\necho 'hello'\n```"
+    assert rows[1]["actor"].startswith("child-") and rows[1]["actor"] == rows[2]["actor"]
+    assert not any(value in raw for value in ["private reasoning", "internal path", "example-proxy-secret"])
+
+
+def test_message_snapshot_limits_each_message_and_total_history(tmp_path, monkeypatch):
+    from session_activity import SessionActivity
+
+    monkeypatch.setenv("LOGOS_ARTIFACT_DIR", str(tmp_path))
+    activity = SessionActivity()
+    for i in range(70):
+        event = {
+            "type": "assistant",
+            "session_id": "r",
+            "parent_tool_use_id": None,
+            "uuid": str(i),
+            "message": {"id": str(i), "role": "assistant", "content": [{"type": "text", "text": str(i)}]},
+        }
+        activity.observe(event, "r")
+    snapshot = json.loads((tmp_path / "messages.json").read_text())
+    assert snapshot["omitted"] == 6 and len(snapshot["messages"]) == 64
+    for i in range(5):
+        event["uuid"] = event["message"]["id"] = f"large-{i}"
+        event["message"]["content"][0]["text"] = "A" * 20000
+        activity.observe(event, "r")
+    snapshot = json.loads((tmp_path / "messages.json").read_text())
+    assert len(snapshot["messages"]) == 4 and snapshot["omitted"] == 71
+    assert all(row["truncated"] and len(row["text"]) == 16384 for row in snapshot["messages"])
+
+
+def test_workflow_analysis_prepares_the_published_commit_after_branch_moves(tmp_path, monkeypatch):
+    remote = _remote_with_a_deep_divergence(tmp_path, depth=60)
+    pinned = _git("rev-parse", "main~55", cwd=remote).stdout.strip()
+    _git("tag", "v1.0.0", pinned, cwd=remote)
+    _patch_workspace(monkeypatch, tmp_path / "analysis-workspace")
+    monkeypatch.setenv("LOGOS_REPO_URL", remote.as_uri())
+    monkeypatch.setenv("LOGOS_SESSION_BASE_BRANCH", "main")
+    monkeypatch.setenv("LOGOS_SESSION_BRANCH", "agent/workflow")
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", pinned)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    report = run_session.Result()
+
+    run_session.run_prepare(report)
+
+    assert report.data["checkout_sha"] == pinned
+    assert report.data["checkout_sha"] != _git("rev-parse", "main", cwd=remote).stdout.strip()
+    assert _git("rev-parse", "HEAD", cwd=run_session.CHECKOUT).stdout.strip() == pinned
+    assert not report.data["checkout_branch_sha"]
+
+    monkeypatch.setenv("LOGOS_SESSION_ANALYSIS_TARGET_SHA", "0" * 40)
+    with pytest.raises((RuntimeError, subprocess.CalledProcessError)):
+        run_session.run_prepare(run_session.Result())

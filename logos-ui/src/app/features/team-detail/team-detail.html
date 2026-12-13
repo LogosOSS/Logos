@@ -65,6 +65,7 @@
           [apiKeys]="apiKeys()"
           [canEdit]="canEdit()"
           (refresh)="refresh()"
+          (keysReloaded)="apiKeys.set($event)"
         />
       }
 
@@ -82,6 +83,7 @@
         <app-repositories-tab
           [teamId]="teamId()"
           [canEdit]="canEdit()"
+          [isLogosAdmin]="isLogosAdmin()"
         />
       }
 
@@ -95,11 +97,11 @@
       }
 
       @if (activeTab() === 'providers') {
-        <app-providers-tab [teamId]="teamId()" [canEdit]="canEdit()" />
+        <app-providers-tab [teamId]="teamId()" [canEdit]="canEdit()" [canManageLocal]="isLogosAdmin()" />
       }
 
       @if (activeTab() === 'models') {
-        <app-models-tab [teamId]="teamId()" [canEdit]="canEdit()" />
+        <app-models-tab [teamId]="teamId()" [canEdit]="canEdit()" [showModelRequests]="isTeamOwner()" />
       }
 
       @if (activeTab() === 'settings') {
@@ -107,7 +109,7 @@
           [team]="t"
           [teamId]="teamId()"
           [canEdit]="canEdit()"
-          [canLinkKeycloak]="isLogosAdmin()"
+          [canManagePrivacy]="isLogosAdmin()"
           (refresh)="refresh()"
           (teamDeleted)="onTeamDeleted()"
           (publicStatsSaved)="applyPublicStats($event)"

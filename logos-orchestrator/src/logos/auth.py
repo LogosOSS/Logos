@@ -1,10 +1,11 @@
 import hashlib
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
-from logos import batch_credential, refcache
+from logos import agent_credential, batch_credential, refcache
 from logos.dbutils.dbmanager import DBManager
 from logos.dbutils.dbmodules import LoggingLevel
 
@@ -229,14 +230,19 @@ def _auth_context_from_key_row(row: Dict[str, Any]) -> AuthContext:
 
 
 def _lookup_api_key_row(logos_key: str) -> Optional[Dict[str, Any]]:
-    # The digest keeps the bearer value out of cache keys and diagnostics.
-    cache_key = hashlib.sha256(logos_key.encode("utf-8")).hexdigest()
+    cache = refcache.get_ref_cache()
+    cache_key = ("api_key", hashlib.sha256(logos_key.encode("utf-8")).hexdigest())
+    metadata = cache.get(cache_key, max_age_s=1.0)
+    if metadata is not refcache._MISSING:
+        return {**metadata, "key_value": logos_key}
 
-    def _load() -> Optional[Dict[str, Any]]:
-        with DBManager() as db:
-            return db.get_api_key_by_value(logos_key)
-
-    return refcache.get_ref_cache().load(("api_key", cache_key), _load)
+    lookup_started = time.monotonic()
+    with DBManager() as db:
+        row = db.get_api_key_by_value(logos_key)
+    if row is not None:
+        # The request already carries the bearer. Keep only its metadata between requests.
+        cache.set(cache_key, {k: v for k, v in row.items() if k != "key_value"}, built_at=lookup_started)
+    return row
 
 
 def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[str] = None) -> AuthContext:
@@ -258,7 +264,17 @@ def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[
     enforce_auth_failure_budget(client_ip)
     try:
         logos_key = _resolve_logos_key(headers)
-        row = _lookup_api_key_row(logos_key)
+        if logos_key.startswith(agent_credential.AGENT_CREDENTIAL_PREFIX):
+            # Validate expiry and check the backing identity on every request.
+            key_id = agent_credential.resolve_agent_credential(logos_key)
+            row = None
+            if key_id is not None:
+                with DBManager() as db:
+                    candidate = db.get_api_key_by_id(key_id)
+                if candidate and candidate.get("internal_service") == "agent":
+                    row = candidate
+        else:
+            row = _lookup_api_key_row(logos_key)
         if row is None:
             raise HTTPException(status_code=401, detail="Invalid or inactive logos key")
         release_auth_failure_reservation(client_ip)
@@ -279,6 +295,22 @@ def authenticate_api_key(headers: Optional[Dict[str, str]], client_ip: Optional[
         raise
 
 
+def issue_continuation_credential(headers: Optional[Dict[str, str]], auth: AuthContext) -> Optional[str]:
+    """A fresh agent credential for an in-process turn of an authenticated request.
+
+    An agent credential expires a minute after issue, but a request that runs
+    several model turns inside the orchestrator (server-side tools) can take
+    longer. Its turns carry a new credential for the identity that
+    authenticated the request instead; each turn's own authentication still
+    rejects a revoked identity. None when the request carries no agent
+    credential, which keeps any other key unchanged.
+    """
+    key = _resolve_logos_key(headers, required=False)
+    if not key or not key.startswith(agent_credential.AGENT_CREDENTIAL_PREFIX):
+        return None
+    return agent_credential.issue_agent_credential(auth.api_key_id)
+
+
 def authenticate_batch_api_key(headers: Optional[Dict[str, str]]) -> AuthContext:
     """Auth for the Batch API, which also takes the scoped credential.
 
@@ -289,7 +321,7 @@ def authenticate_batch_api_key(headers: Optional[Dict[str, str]]) -> AuthContext
     admin-owned key, the role-gated routes — for its whole TTL.
     """
     logos_key = _resolve_logos_key(headers)
-    # Same revocation semantics as authenticate_api_key: fresh row per call.
+    # Regular keys share the snapshot used by inference requests.
     row = _lookup_api_key_row(logos_key)
     if row is None:
         # A key value that is not a key value: try the scoped credential the

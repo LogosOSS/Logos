@@ -19,7 +19,7 @@ Benchmarks measure speed and throughput. They do not grade the generated answers
 
 1. Open **Models → Model Management**.
 2. Select the model.
-3. Open **Performance → Run benchmark**.
+3. Open **Performance → Benchmarks**.
 4. Check the selected online worker, or select another available provider.
 5. Set the sample size.
 6. Select **Review benchmark**.
@@ -57,23 +57,31 @@ Each run preserves the source prompts, inference controls and output limits.
 The Hugging Face dataset, prompt column, seed and output-limit controls do not apply to these runs.
 Select **Concurrent** and set **Concurrent requests** to use the same load for each configuration.
 Batch configurations keep the selected saved dataset. They cannot vary its request count, seed or output limits.
-Create a saved dataset through **Nightly benchmarks → Manage → Request workload** before selecting it here.
+Under **Performance → Overview → Workers**, select a worker and open **Edit schedule**.
+Create a saved dataset under **Request workload** before selecting it here.
 
 ![Manual benchmark with a saved request dataset](/img/roles/logos-admin-benchmark-saved-requests.png)
 
 ### Desktop Example
 
-**Performance → Overview** shows the current configuration and the record timeline.
-Select **Benchmarks** or **Run benchmark** to configure a manual run and manage nightly benchmarks.
+In **Performance → Overview**, select a worker under **Workers** to change **Currently deployed** and **Timeline** together.
+Read **Currently deployed** for the selected worker's reported state and settings.
+Select **Edit model settings** to compare the saved and reported settings in the node model editor.
+Select **View performance** to return to the same worker.
+The open overview updates the worker report automatically.
+The chart shows the dataset, requests per run and concurrency. Select a trial to compare it with its baseline.
+Select **Benchmarks** to configure a manual run.
 Select **Request measurements** for production request times, or **Analysis** for comparisons and saved configurations.
 Expand **Overview → Benchmark runs** for the history. Active jobs remain visible in every section.
+Each saved dataset has one timeline. Select the info icon above a dashed line to compare the saved settings of the two adjacent runs.
+Select a run in **Timeline** or **Benchmark runs** to open its details in a dialog.
 
 The screenshots show the local application with example data, navigation and complete page content.
 They demonstrate the interface, not a live benchmark measurement.
 Provider names and measured values depend on your deployment.
 Select an image to view it at full size.
 
-[![Desktop benchmark setup](/img/roles/logos-admin-nightly-results.png)](/img/roles/logos-admin-nightly-results.png)
+[![Performance overview with worker status, deployed settings and the timeline](/img/roles/logos-admin-nightly-results.png)](/img/roles/logos-admin-nightly-results.png)
 
 ## Confirm the Start
 
@@ -84,7 +92,7 @@ Select an image to view it at full size.
 Closing the dialog does not start a job.
 Closing the browser after confirmation does not stop a submitted job.
 After a successful start, the setup closes and **Performance** shows the job status.
-If the start fails, **Run benchmark** keeps your settings and shows the error.
+If the start fails, **Benchmarks** keeps your settings and shows the error.
 
 [![Desktop benchmark confirmation dialog](/img/roles/logos-admin-benchmark-confirmation.png)](/img/roles/logos-admin-benchmark-confirmation.png)
 
@@ -134,9 +142,10 @@ Worker disconnects and orchestrator restarts stop the job. Batches do not resume
 ## Read the Comparison Charts
 
 Expand **Performance → Benchmark runs** to see runs, changed parameters, measurement times and throughput.
-Select **Performance → Analysis**. The **Charts and comparison** section opens first.
-Select a **Reference run**, **Parameter** and **Metric** in **Parameter comparison**.
-The chart shows one parameter at a time: sequence limit, batch token limit, tensor parallelism or concurrent requests.
+Open **Performance → Analysis → Compare parameter values**.
+Select a **Reference run**, **Parameter** and **Metric**.
+The chart shows one parameter at a time. Select the sequence limit, batch token limit, tensor parallelism, concurrent requests, prefix caching or N-gram decoding.
+Prefix caching and N-gram decoding appear when the reference has matching runs with different values for that setting.
 Other captured settings must match the reference.
 The dashed line marks the reference measurement. Labels show recorded values and percentage changes.
 For repeated runs, the box shows the middle 50% and the line marks the median.
@@ -152,13 +161,13 @@ Saved request workloads require the same workload identity and captured environm
 
 **Benchmark runs** lists changed parameters, measurement times and output throughput.
 **Before** uses the production baseline from the same nightly round.
-Expand **Run details and saved configurations** for the saved benchmark and serving settings.
+Expand **Inspect saved runs** for the saved benchmark and serving settings.
 
 [![Parameter comparison with reference line](/img/roles/logos-admin-benchmark-comparison.png)](/img/roles/logos-admin-benchmark-comparison.png)
 
 ## Change Settings and Retry a Failed Model
 
-**Use for next benchmark** copies a historical run's settings and opens **Run benchmark**.
+**Use for next benchmark** copies a historical run's settings and opens **Benchmarks**.
 It does not change the stored result.
 Blank vLLM fields preserve the current worker values. Explicit `false` values remain overrides.
 
@@ -184,7 +193,7 @@ For deployment checks, use the [developer verification checklist](https://github
 
 ## Reload Worker GPU Limits
 
-1. Open **Run benchmark → Customize → vLLM settings for the next run**.
+1. Open **Benchmarks → Customize → vLLM settings for the next run**.
 2. Select **Reload GPU limits**.
 3. If the GPU count stays unknown, wait for a worker status update.
 4. Select **Reload GPU limits** again.

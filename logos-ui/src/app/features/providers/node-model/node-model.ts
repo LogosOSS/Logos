@@ -19,7 +19,8 @@ import { combineLatest } from 'rxjs';
 
 import { ProviderManagementService } from '../../../core/services/provider-management.service';
 import { ErrorMessageComponent } from '../../../shared/components/error-message/error-message';
-import { CalibrationResult, NodeConfig, NodeGpuInsight, NodeInsights } from '../../../shared/models/node-config.model';
+import { CalibrationResult, NodeConfig, NodeConfigEntry, NodeGpuInsight, NodeInsights, selectionMetric } from '../../../shared/models/node-config.model';
+import { laneView, liveLaneMessage, servingComparison } from './node-model-serving';
 import { CalibrationLabel, calibrationLabel, hasTuning } from '../node-models/node-model-status';
 import {
   ADVANCED_FIELDS,
@@ -35,10 +36,13 @@ import {
   contextCapacity,
   ErrorItem,
   kvWindowGb,
+  hasStoredPlacement,
   loadFailure,
   Placement,
+  samePlacement,
   saveFailure,
   SaveFailure,
+  withoutPlacement,
   withPlacement,
   withSettings,
 } from './node-model-edit';
@@ -62,6 +66,8 @@ import {
 
 /** How often the page reads the state again while a calibration runs. It ends without an event for this page. */
 export const CALIBRATION_POLL_MS = 10000;
+/** The page reads again at these delays after a save (ms). */
+export const SETTLE_REREAD_MS = [3000, 8000];
 const CONTEXT_MIN = 1024;
 
 /** One model on one logosnode: its configuration and what Logos measured. */
@@ -245,18 +251,30 @@ export class NodeModel implements OnInit {
     return out;
   }
 
-  /** "8 % faster than the current configuration (52.3 vs 48.4 tok/s)", when the run had a baseline to compare with. */
-  readonly speedup = computed(() => {
-    const run = this.recommendation();
-    const base = run?.baseline_throughput;
-    if (!run || !base || base <= 0 || run.throughput <= base) {
-      return null;
-    }
-    const pct = Math.round((run.throughput / base - 1) * 100);
-    return `${pct} % faster than the current configuration (${run.throughput.toFixed(1)} vs ${base.toFixed(1)} tok/s).`;
-  });
+  readonly selectionMetric = selectionMetric;
 
   /** What a lane runs with now, as figures; for a model without a placement of its own. */
+  readonly deployment = computed(() => this.insight()?.deployment);
+  readonly reportedLanes = computed(() => {
+    const deployment = this.deployment();
+    if (deployment) return deployment.replicas;
+    const insight = this.insight();
+    if (!this.workerOnline() || !(insight?.running || insight?.running_settings)) return [];
+    return [{ lane_id: null, configuration: { ...insight.running_settings, ...insight.running } }];
+  });
+  readonly reportMessage = computed(() => liveLaneMessage(this.deployment()?.status ?? (this.workerOnline() ? 'waiting' : 'offline')));
+  readonly comparison = computed(() => servingComparison(this.entry(), this.reportedLanes()));
+  readonly laneReports = computed(() => this.reportedLanes().map((lane, index) => ({
+    name: lane.lane_id ?? `Replica ${index + 1}`,
+    view: laneView(this.comparison(), index, lane),
+  })));
+  readonly differingLanes = computed(() => this.laneReports().filter(lane => lane.view.differs).length);
+
+  /** True when one of the last `count` values of a lane row, the ones that drop out first, differs from the configuration. */
+  hiddenDiffers(summary: { differs: boolean }[], count: number): boolean {
+    return summary.slice(-count).some(value => value.differs);
+  }
+
   readonly runningFigures = computed(() => placementFigures(this.insight()?.running));
 
   /** What the worker will choose when the model is loaded, as figures; from the calibration. */
@@ -297,6 +315,8 @@ export class NodeModel implements OnInit {
   /** The revision of the configuration the open editor started from; the save is checked against it. */
   private editRevision: number | null = null;
   readonly draft = signal<Placement | null>(null);
+  /** The admin moved TP, KV cache or context; start values do not count. */
+  private readonly placementTouched = signal(false);
   readonly adv = signal<AdvancedDraft | null>(null);
   private readonly advStart = signal<AdvancedDraft | null>(null);
   readonly fields = ADVANCED_FIELDS;
@@ -318,6 +338,8 @@ export class NodeModel implements OnInit {
   readonly calibrateAsk = signal(false);
   /** The question "Stop the calibration?" is open. */
   readonly stopAsk = signal(false);
+  /** The question "Retry the calibration?" is open. */
+  readonly retryAsk = signal(false);
   readonly calibrationStopping = signal(false);
   readonly calibrationError = signal<string | null>(null);
   /** Which request the error belongs to: the start or the stop of a calibration. */
@@ -339,6 +361,8 @@ export class NodeModel implements OnInit {
   /** A model with no measurement has no placement to show. */
   readonly measured = computed(() => this.result() !== null);
   readonly window = computed(() => kvWindowGb(this.result()));
+  /** The right column has something to show: a benchmark, or the stored placement next to the one being edited. */
+  readonly hasSideColumn = computed(() => !!this.insight()?.benchmark || (this.editing() && this.saved() !== null));
   readonly saved = computed<Placement | null>(() => {
     const s = this.settings();
     const kv = this.kvGb();
@@ -362,18 +386,35 @@ export class NodeModel implements OnInit {
     return now ? advancedErrors(now) : {};
   });
   readonly hasAdvErrors = computed(() => Object.keys(this.advErrors()).length > 0);
-  readonly dirty = computed(() => {
+  /** What the worker chooses itself: the measured top. */
+  readonly defaultPlacement = computed<Placement | null>(() => {
+    const active = (this.insight()?.calibration.results ?? []).find((r) => r.active);
+    const window = active ? kvWindowGb(active) : null;
+    if (!active || !window) return null;
+    const ctx = contextCapacity(active.pairs, window.max, this.insight()?.calibration.context_limit);
+    return ctx ? { tp: active.tp, kvGb: window.max, ctx } : null;
+  });
+  /**
+   * What a save does with TP, KV cache and context: store them only when
+   * moved off the default, clear them when a stored one returns to it.
+   */
+  readonly placementPlan = computed<'none' | 'write' | 'clear'>(() => {
     const d = this.draft();
     const s = this.saved();
-    const placed = d !== null && (s === null || s.tp !== d.tp || s.kvGb !== d.kvGb || s.ctx !== d.ctx);
-    return placed || this.advChanges().length > 0;
+    if (!d || !this.placementTouched()) return 'none';
+    if (samePlacement(d, this.defaultPlacement())) return s || hasStoredPlacement(this.entry()) ? 'clear' : 'none';
+    return samePlacement(d, s) ? 'none' : 'write';
   });
+  readonly dirty = computed(() => this.placementPlan() !== 'none' || this.advChanges().length > 0);
   readonly changes = computed(() => {
     const d = this.draft();
     const s = this.saved();
-    if (!d) return this.advChanges();
+    const plan = this.placementPlan();
+    if (!d || plan === 'none') return this.advChanges();
     const out: string[] = [];
-    if (!s) {
+    if (plan === 'clear') {
+      out.push('Placement: automatic');
+    } else if (!s) {
       out.push(`TP ${d.tp}`, `KV cache ${d.kvGb} GB per GPU`, `context ${d.ctx}`);
     } else {
       if (s.tp !== d.tp) out.push(`TP ${s.tp} → ${d.tp}`);
@@ -392,6 +433,8 @@ export class NodeModel implements OnInit {
 
   /** The model page that last saw a calibration running; another model's page never sees its end. */
   private calibratingKey: string | null = null;
+  /** The page of the last save and the number of saves so far. */
+  private readonly savedPage = signal<{ page: string; count: number } | null>(null);
 
   constructor() {
     // The page says how a calibration ended, instead of leaving the notice of its start on the page.
@@ -421,6 +464,21 @@ export class NodeModel implements OnInit {
       }, CALIBRATION_POLL_MS);
       onCleanup(() => clearInterval(timer));
     });
+    effect((onCleanup) => {
+      const saved = this.savedPage();
+      if (!saved) {
+        return;
+      }
+      // Logos learns the new calibration keys a moment after a save.
+      const timers = SETTLE_REREAD_MS.map((ms) =>
+        setTimeout(() => {
+          if (saved.page === this.pageKey() && !this.editing() && !this.saving()) {
+            void this.tryRefresh();
+          }
+        }, ms),
+      );
+      onCleanup(() => timers.forEach(clearTimeout));
+    });
   }
 
   ngOnInit(): void {
@@ -441,15 +499,18 @@ export class NodeModel implements OnInit {
           this.calibrationStopping.set(false);
           this.calibrateAsk.set(false);
           this.stopAsk.set(false);
+          this.retryAsk.set(false);
         }
         this.providerId.set(id);
         this.modelName.set(model);
+        this.editRequested = query.get('edit') === 'true';
         void this.load();
       });
   }
 
   /** The latest request for the page data; an answer to an older one is dropped. */
   private loadToken = 0;
+  private editRequested = false;
 
   /** The model this page shows; an action that finishes for another one leaves the page alone. */
   private pageKey(): string {
@@ -460,6 +521,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.advStart.set(null);
     this.filter.set('');
@@ -492,10 +554,15 @@ export class NodeModel implements OnInit {
       if (token === this.loadToken) {
         this.error.set(loadFailure(e, 'This model could not be loaded.'));
       }
+      return;
     } finally {
       if (token === this.loadToken) {
         this.loading.set(false);
       }
+    }
+    if (this.editRequested) {
+      this.editRequested = false;
+      this.startEdit();
     }
   }
 
@@ -530,6 +597,7 @@ export class NodeModel implements OnInit {
     }
     // A model without a calibration has no placement: only its settings are edited.
     this.draft.set(this.initialPlacement());
+    this.placementTouched.set(false);
     const settings = initialAdvanced(this.entry());
     this.adv.set(settings);
     this.advStart.set(structuredClone(settings));
@@ -548,6 +616,7 @@ export class NodeModel implements OnInit {
     this.editing.set(false);
     this.editRevision = null;
     this.draft.set(null);
+    this.placementTouched.set(false);
     this.adv.set(null);
     this.failure.set(null);
   }
@@ -563,6 +632,7 @@ export class NodeModel implements OnInit {
     const kvGb = window ? Math.min(window.max, Math.max(window.min, d.kvGb)) : d.kvGb;
     const cap = contextCapacity(target.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ tp, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setKv(value: unknown): void {
@@ -575,6 +645,7 @@ export class NodeModel implements OnInit {
     const kvGb = Math.min(window.max, Math.max(window.min, n));
     const cap = contextCapacity(this.result()!.pairs, kvGb, this.insight()?.calibration.context_limit);
     this.draft.set({ ...d, kvGb, ctx: cap ? Math.min(d.ctx, cap) : d.ctx });
+    this.placementTouched.set(true);
   }
 
   setCtx(value: unknown): void {
@@ -585,6 +656,7 @@ export class NodeModel implements OnInit {
     }
     const cap = this.capacity();
     this.draft.set({ ...d, ctx: Math.max(CONTEXT_MIN, cap ? Math.min(n, cap) : n) });
+    this.placementTouched.set(true);
   }
 
   /** Whether the placement being edited is the one the benchmark recommends, in every value the run recorded. */
@@ -594,9 +666,17 @@ export class NodeModel implements OnInit {
     if (!d) {
       return false;
     }
-    const tp = Number(best['tensor_parallel_size']) || null;
-    const kv = kvToGb(best['kv_cache_memory_bytes']);
-    const ctx = Number(best['max_model_len']) || null;
+    // Applying rounds and limits the values to what the editor offers; compare with that result, or a
+    // recommendation the editor can only take approximately would never show as in use.
+    const measuredTp = this.insight()?.calibration.results.some((r) => r.tp === Number(best['tensor_parallel_size']));
+    const tp = measuredTp ? Number(best['tensor_parallel_size']) : null;
+    const window = this.window();
+    const wantedKv = kvToGb(best['kv_cache_memory_bytes']);
+    const kv = wantedKv === null || !window ? null : Math.min(window.max, Math.max(window.min, Math.round(wantedKv)));
+    const wantedCtx = Number(best['max_model_len']) || null;
+    const cap = this.capacity();
+    const steppedCtx = wantedCtx === null ? null : Math.round(wantedCtx / CONTEXT_MIN) * CONTEXT_MIN;
+    const ctx = steppedCtx === null || !window ? null : Math.max(CONTEXT_MIN, cap ? Math.min(steppedCtx, cap) : steppedCtx);
     const values = this.adv()?.values ?? {};
     const args = (values['extra_args'] ?? '').split('\n').map((line) => line.trim());
     const batchApplied = BATCHING_KEYS.every((key) => {
@@ -607,12 +687,10 @@ export class NodeModel implements OnInit {
       // The flag decides in the launch command; the dedicated field must not say anything else.
       return flagValueOf(args, BATCHING_FLAGS[key]) === value && (key !== 'max_num_seqs' || (values[key] ?? '').trim() === value);
     });
-    return (
-      (tp === null || tp === d.tp) &&
+    return (tp === null || tp === d.tp) &&
       (kv === null || Math.abs(kv - d.kvGb) < 0.05) &&
       (ctx === null || ctx === d.ctx) &&
-      batchApplied
-    );
+      batchApplied;
   });
 
   applyRecommendation(): void {
@@ -651,8 +729,7 @@ export class NodeModel implements OnInit {
   fieldsOf(group: FieldGroup): AdvancedField[] {
     const q = this.filter().trim().toLowerCase();
     return this.fields.filter(
-      (f) => f.group === group.id && (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)),
-    );
+      (f) => f.group === group.id && (q === '' || f.label.toLowerCase().includes(q) || f.key.includes(q)));
   }
 
   /** Whether a group of the lower part has a field left after filtering. */
@@ -686,7 +763,7 @@ export class NodeModel implements OnInit {
   }
 
   gpuFreeGb(gpu: NodeGpuInsight): string {
-    return gpu.total_mb ? `${(((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024)).toFixed(1)} GB free` : '';
+    return gpu.total_mb ? `${((gpu.total_mb - (gpu.used_mb ?? 0)) / 1024).toFixed(1)} GB free` : '';
   }
 
   gpuUsedPct(gpu: NodeGpuInsight): number {
@@ -722,7 +799,7 @@ export class NodeModel implements OnInit {
 
   customError(index: number): string | null {
     const row = this.adv()?.custom[index];
-    return this.advErrors()[`custom:${index}`] ?? (row ? this.fieldError(row.key.trim())?.message ?? null : null);
+    return this.advErrors()[`custom:${index}`] ?? (row ? (this.fieldError(row.key.trim())?.message ?? null) : null);
   }
 
   /** The key the worker suggests for a custom setting it did not know. */
@@ -734,6 +811,21 @@ export class NodeModel implements OnInit {
   /** The message of the worker about one field, if it refused it. */
   fieldError(key: string): ErrorItem | null {
     return this.failure()?.items.find((i) => i.key === key) ?? null;
+  }
+
+  /** The list a save stores: the placement only as `placementPlan` says. */
+  private entriesToSave(entries: NodeConfigEntry[]): NodeConfigEntry[] {
+    const model = this.modelName();
+    const d = this.draft();
+    const adv = this.adv();
+    switch (this.placementPlan()) {
+      case 'write':
+        return withPlacement(entries, model, d!, adv ?? undefined);
+      case 'clear':
+        return adv ? withSettings(withoutPlacement(entries, model), model, adv) : withoutPlacement(entries, model);
+      default:
+        return adv ? withSettings(entries, model, adv) : entries;
+    }
   }
 
   async save(): Promise<void> {
@@ -750,9 +842,7 @@ export class NodeModel implements OnInit {
     try {
       await this.service.replaceNodeConfig(
         id,
-        this.editRevision ?? cfg.revision,
-        d ? withPlacement(cfg.entries, this.modelName(), d, adv ?? undefined) : withSettings(cfg.entries, this.modelName(), adv!),
-      );
+        this.editRevision ?? cfg.revision, this.entriesToSave(cfg.entries));
     } catch (e) {
       if (page !== this.pageKey()) {
         return;
@@ -781,6 +871,7 @@ export class NodeModel implements OnInit {
         : 'The settings are saved, but this page could not load them again. Reload the page to see them.',
     });
     this.saving.set(false);
+    this.savedPage.update((last) => ({ page, count: (last?.count ?? 0) + 1 }));
   }
 
   /** Loads the page data again; false when that failed, which never undoes what was stored before. */
@@ -804,7 +895,7 @@ export class NodeModel implements OnInit {
     if (calibration?.status === 'calibrated') {
       this.notice.set({
         title: 'Calibration finished',
-        text: `${name} is calibrated. Choose TP, KV cache and context under Edit configuration.`,
+        text: `${name} is calibrated. Choose TP, KV cache and context under Edit model settings.`,
       });
     } else if (calibration?.status === 'unsupported') {
       this.notice.set({
@@ -844,7 +935,8 @@ export class NodeModel implements OnInit {
     } catch (e) {
       if (page === this.pageKey()) {
         this.calibrationErrorOf.set('stop');
-        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be stopped.'));
+        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be stopped.'),
+        );
       }
     } finally {
       if (page === this.pageKey()) {
@@ -860,17 +952,47 @@ export class NodeModel implements OnInit {
     if (id === null || this.calibrationStarting() || !this.canCalibrate()) {
       return;
     }
+    await this.startCalibration(
+      () => this.service.calibrateModel(id, this.modelName()),
+      'This model does not need calibration.',
+      'The calibration could not be started.',
+    );
+  }
+
+  /**
+   * Drops the verdict "unsupported" and measures the model again, for a worker whose engine may support it now.
+   * The admin confirmed first.
+   */
+  async retryCalibration(): Promise<void> {
+    this.retryAsk.set(false);
+    const id = this.providerId();
+    if (id === null || this.calibrationStarting() || !this.unsupported()) {
+      return;
+    }
+    await this.startCalibration(
+      () => this.service.retryCalibration(id, this.modelName()),
+      'The worker did not start a calibration of this model.',
+      'The calibration could not be retried.',
+    );
+  }
+
+  /** Sends a request that starts a calibration and shows what it answered, then reads the state again. */
+  private async startCalibration(
+    request: () => Promise<{ message?: string; count?: number }>,
+    nothingStarted: string,
+    failed: string,
+  ): Promise<void> {
     const page = this.pageKey();
     this.calibrationStarting.set(true);
     this.calibrationError.set(null);
     try {
-      const result = await this.service.calibrateModel(id, this.modelName());
+      const result = await request();
       if (page !== this.pageKey()) {
         return;
       }
       if (result.count === 0) {
         this.calibrationErrorOf.set('start');
-        this.calibrationError.set(result.message || 'This model does not need calibration.');
+        this.calibrationError.set(result.message || nothingStarted);
       } else {
         this.notice.set({
           title: 'Calibration started',
@@ -882,7 +1004,9 @@ export class NodeModel implements OnInit {
     } catch (e) {
       if (page === this.pageKey()) {
         this.calibrationErrorOf.set('start');
-        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', 'The calibration could not be started.'));
+        this.calibrationError.set(saveFailure(e).message.replace('The configuration could not be saved.', failed));
+        // A refusal can mean the page shows an old state, e.g. a verdict another admin already dropped.
+        await this.tryRefresh();
       }
     } finally {
       if (page === this.pageKey()) {
@@ -903,6 +1027,7 @@ export class NodeModel implements OnInit {
       this.editing.set(false);
       this.editRevision = null;
       this.draft.set(null);
+      this.placementTouched.set(false);
       this.adv.set(null);
       this.failure.set(null);
     } catch (e) {

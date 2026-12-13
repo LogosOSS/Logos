@@ -45,7 +45,7 @@ export interface StatsWsHandlers {
    * open, which is what keeps the KPI counters moving.
    */
   onStats: (payload: TimelineInitPayload) => void;
-  onRequestsData: (payload: { requests?: Array<any> }) => void;
+  onRequestsData: (payload: { requests?: Array<any>; total?: number }) => void;
 }
 
 /**
@@ -58,6 +58,8 @@ export interface StatsScope {
   userId: number | null;
   teamId: number | null;
   providerId: number | null;
+  /** 'logosnode' or 'cloud' — every provider of one kind, or null for every provider. */
+  providerType: string | null;
   apiKeyId: number | null;
   errorsOnly: boolean;
 }
@@ -67,9 +69,8 @@ export interface StatsWsConnectOptions {
   timeline: TimelineRequestConfig;
   scope?: StatsScope;
   /**
-   * State bucket the request feed is narrowed to (queued/running/error/
-   * finished), or null for all states. Feed-only: it never touches the page
-   * scope, so the KPI cards and charts keep their full team/user totals.
+   * Lifecycle bucket for the Requests tab (queued/running/error/finished),
+   * or null for all states. The wire field name remains unchanged.
    */
   feedStatus?: string | null;
   feedModelIds?: number[];
@@ -167,6 +168,7 @@ export class StatsWebsocketService {
           user_id: scope.userId,
           team_id: scope.teamId,
           provider_id: scope.providerId,
+          provider_type: scope.providerType,
           api_key_id: scope.apiKeyId,
           errors_only: scope.errorsOnly || null,
         })
@@ -175,13 +177,8 @@ export class StatsWebsocketService {
   }
 
   /**
-   * Narrow the request feed to one lifecycle bucket (queued, running, error,
-   * finished); null shows all states.
-   *
-   * Stored on the options as well as sent, so a reconnect re-applies it — the
-   * dropdown keeps showing the filter, and a socket that came back unfiltered
-   * would quietly widen the list under it. The server answers with a forced
-   * feed push only; the aggregates are untouched by a state filter.
+   * Narrow the Requests tab to one lifecycle bucket; null shows all states.
+   * Keep it on the options so a reconnect restores the same selection.
    */
   setFeedStatus(status: string | null): void {
     if (this.opts) {
@@ -417,6 +414,7 @@ export class StatsWebsocketService {
           user_id: current.scope?.userId ?? null,
           team_id: current.scope?.teamId ?? null,
           provider_id: current.scope?.providerId ?? null,
+          provider_type: current.scope?.providerType ?? null,
           api_key_id: current.scope?.apiKeyId ?? null,
           errors_only: current.scope?.errorsOnly || null,
           status: current.feedStatus ?? null,

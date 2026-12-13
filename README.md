@@ -76,17 +76,17 @@ cd logos-ui && npm ci && ng serve
 ```
 
 Open [http://localhost:4200](http://localhost:4200) and select **Sign in**. The local Keycloak realm
-(`keycloak/tum-realm.json`) seeds these accounts, all with the password `password`:
+(`keycloak/tum-realm.json`) seeds these identities with the password `password`. Logos seeds their development roles.
 
 | Username | Role | Use it for |
 | --- | --- | --- |
-| `tobias.wasner` | `logos_admin` | Everything, including providers, policies and workers |
+| `tobias.wasner` | `logos_admin` | Everything, including providers, team privacy and workers |
 | `alexandra.szuminska` | `app_admin` | Teams, users and models |
 | `henriette.huhn`, `blub.fisch`, `fridoline.fuchs` | `app_developer` | Using models through a team |
-| `pech.vogel` | none | The no-team and no-access screens |
+| `pech.vogel` | `app_developer` | The no-team and no-access screens |
 
 A fresh stack has no teams, so `app_developer` accounts see nothing until they join one.
-[Local development](https://logososs.github.io/Logos/developer/local-setup) shows 3 ways to give them a team.
+[Local development](https://logososs.github.io/Logos/developer/local-setup) shows how to import members by CSV or add them individually.
 
 The interactive API reference is served at `/docs` (Swagger). A `GET /v1` returns 404 by design.
 
@@ -102,7 +102,7 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 | Policies and routing | Select a model and provider per request by privacy, priority, cost and quality |
 | [Scheduling and capacity](https://logososs.github.io/Logos/admin/operations) | Queues requests across vLLM lanes; the capacity planner sleeps idle lanes, wakes lanes on demand and tunes GPU memory utilization |
 | [Worker nodes](https://logososs.github.io/Logos/admin/worker-node) | GPU machines dial out to the core node over WebSocket, so they need no inbound ports; VRAM profiles are calibrated automatically and stored centrally |
-| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus a [nightly rotation](https://logososs.github.io/Logos/admin/nightly-benchmarks) that compares batching parameters per model and worker |
+| [Benchmarks](https://logososs.github.io/Logos/admin/model-benchmarks) | Manual benchmarks with saved request datasets, plus an [automatic benchmark rotation](https://logososs.github.io/Logos/admin/automatic-benchmarks) that compares batching parameters per model and worker |
 | Teams, keys and budgets | Teams with members, application keys, per-model permissions, monthly budgets and rate limits |
 | Statistics and billing | Live requests, tokens, cold starts, lane health and cloud cost; spend per team over time |
 | [Coding agents](logos-agent/README.md) | Runs coding agents in isolated containers on spare serving capacity; **AI Tools** connects Claude Code or OpenCode in guided steps |
@@ -111,14 +111,13 @@ The interactive API reference is served at `/docs` (Swagger). A `GET /v1` return
 
 ## Architecture
 
-Every client request enters through one gateway (`logos-rate-gateway`, then `traefik`), which
-load-balances it onto one of the `logos-webservice` replicas, the only component that runs ×N. The
-web service authenticates the request and checks the budget, then calls the cloud provider directly
-or hands local and mixed requests to `logos-orchestrator`, which schedules them onto GPU worker
-nodes. Workers dial out to the orchestrator over WebSocket, so they need no inbound ports.
+Public inference traffic passes through the rate gateway and Traefik to `logos-gateway`.
+The Go service authenticates Logos keys, forwards named cloud models to their providers,
+and sends automatic model selection and local GPU work to the orchestrator. The webservice owns the
+management APIs and database migrations.
 
 <p align="center">
-  <img src="docs/static/img/system-design/top-level.svg" alt="UML component diagram of Logos: every client request enters through the Gateway to the Webservice replicas" width="820">
+  <img src="docs/static/img/system-design/top-level.svg" alt="The edge proxies route inference to the Go gateway and management requests to the webservice. The gateway calls cloud providers or the orchestrator." width="820">
 </p>
 
 The [system design](https://logososs.github.io/Logos/developer/system-design) covers the deployment
@@ -131,7 +130,8 @@ classification, scheduling, context-resolution, forwarding and completion bounda
 | Directory | Stack | Contents |
 | --- | --- | --- |
 | [`logos-orchestrator/`](logos-orchestrator) | Python 3.13, FastAPI, uv | Core proxy: authentication, classification, scheduling, provider routing, request logging |
-| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and public inference gateway (`/v1`, `/openai`, `/jobs`); owns the PostgreSQL schema (Liquibase) |
+| [`logos-webservice/`](logos-webservice) | Java 25, Spring Boot | Management REST API and PostgreSQL schema migrations (Liquibase) |
+| [`logos-gateway/`](logos-gateway) | Go | Public inference, cloud streaming, admission and billing |
 | [`logos-ui/`](logos-ui) | Angular | Web application for teams, keys, models, statistics and billing |
 | [`logos-workernode/`](logos-workernode) | Python | GPU worker-node control plane: vLLM lane lifecycle, calibration, WebSocket bridge |
 | [`logos-node-manager/`](logos-node-manager) | Python | Deploys GPU worker nodes |
@@ -172,6 +172,33 @@ are pinned to a fixed archive snapshot, and tool versions are exact everywhere.
 [Local development](https://logososs.github.io/Logos/developer/local-setup) covers the dev stack, the seeded accounts, the
 PyCharm setup and every pre-commit hook. The [TUM test instance](https://logososs.github.io/Logos/developer/test-instance)
 page covers SSH and database access to `logos-test.aet.cit.tum.de`.
+
+### Reviewing dependency updates
+
+Dependabot checks Maven (including the Spring Boot parent), uv projects, pip inputs, the UI and documentation npm
+manifests, GitHub Actions, Dockerfiles and Compose images weekly. Routine groups include major, minor and patch
+versions. The agent and node manager share a uv group. GitHub Actions, benchmark tools and pre-commit hooks share a CI tooling PR.
+The orchestrator and UI keep their own SQLAlchemy and TypeScript compatibility rules. FastAPI has a separate pip
+group because the worker image must also satisfy vLLM's requirements. PostgreSQL, Redis and Liquibase image majors
+are reviewed by dependency so a migration can proceed on its own timeline. Security updates have separate groups
+in the service, application and image configurations.
+
+Maven submits its resolved graph when the POM changes on `main`, so GitHub can match advisories against BOM-managed
+versions. The repository's `file:` dependency under `docs/vendor` is maintained in tree.
+
+For pip input changes, the Test job checks the worker image, standalone worker, E2E, benchmark and hook hash locks.
+If a Dependabot change resolves and needs new locks, the Test job uploads them as the `requirements-locks` patch,
+and the [Dependabot hash lock workflow](.github/workflows/logos_dependabot-locks.yml) commits that patch to the
+Dependabot branch, which starts the checks again. It applies only diffs to the hash locks. To reproduce locally, run
+`scripts/lock-requirements.sh` and inspect the diff. An incompatible set of inputs needs a compatible pin first.
+
+The weekly [platform version report](https://github.com/LogosOSS/Logos/actions/workflows/logos_platform-versions.yml)
+compares workspace tools, CI runtimes and literal apt pins with upstream versions. Review base digests, archive
+snapshots and package versions together. A Temurin update also needs the JDK/JRE hashes for both architectures,
+the workspace package and the CI version. Align repeated tool pins in Dockerfiles and workflow inputs.
+The Linux vLLM and macOS vLLM Metal workflows handle their coupled releases and wheels. Review CUDA compatibility
+with the target driver and GPU fleet when changing that stack. The lock generator keeps compiler wheels on the
+runtime CUDA minor. Test fixtures, vendored code and model revisions require a maintainer's compatibility review.
 
 ### Conventions
 

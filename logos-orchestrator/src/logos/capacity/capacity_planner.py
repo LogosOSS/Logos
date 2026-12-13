@@ -19,7 +19,9 @@ from typing import Any, Callable, Dict, List, Optional
 
 from logos.asyncio_tasks import cancel_and_wait
 from logos.background_refresh import BackgroundRefreshedValue
+from logos.benchmarks.nightly import NIGHTLY_CONTEXT
 from logos.benchmarks.reservations import benchmark_reservations
+from logos.calibrated_context import minimum_context_tokens, parse_kv_context_pairs
 from logos.logosnode_registry import LogosNodeCommandError, LogosNodeRuntimeRegistry
 from logos.monitoring import prometheus_metrics as prom
 from logos.pipeline.latency_store import LatencyStore
@@ -261,7 +263,7 @@ class CapacityPlanner:
     #
     #   ESTIMATION_SLACK_RATIO — multiplicative slack on disk-size → memory
     #     estimates for non-calibrated profiles. Applied at the *size estimation*
-    #     site, not the gate. Calibrated/measured profiles skip it because their
+    #     site, not the gate. Calibrated profiles skip it because their
     #     base_residency was observed empirically.
     #
     #   VRAM_SAFETY_MARGIN — aggregate (whole-provider) multiplier; left at 1.0
@@ -348,6 +350,8 @@ class CapacityPlanner:
         # Writes locks' restore records, all or none: a list of (provider_id,
         # lane_id, revision, record) -> whether every lock still held its revision.
         self._lane_restore_writer = lane_restore_writer
+        # Journal of lanes a calibration stopped; set by the application.
+        self.lane_restore = None
         self._lane_idle_since: dict[tuple[int, str], float] = {}
         # Simple removes scheduling strategy, while ledgers, placement, pinned KV,
         # failure cooldowns and tenure retain the same correctness guarantees.
@@ -900,19 +904,19 @@ class CapacityPlanner:
         same settings. A lane of a locked worker that slept before is put to
         sleep again once it runs.
         """
-        registry = self._registry
-        snapshot = registry.peek_runtime_snapshot(provider_id) if registry is not None else None
-        if snapshot is None:
-            return []
-        runtime_lanes = (snapshot.get("runtime") or {}).get("lanes") or []
-        if not isinstance(runtime_lanes, list):
-            return []
         if not any(pid == provider_id and entry[0] for (pid, _), entry in self._lock_cache().peek().items()):
             return []
         await self._retry_unsettled_refusals(provider_id)
-        present = {str(lane.get("lane_id")) for lane in runtime_lanes if isinstance(lane, dict)}
         pending = self._restore_sleep_pending()
         async with self._restore_record_lock(provider_id):
+            registry = self._registry
+            snapshot = registry.peek_runtime_snapshot(provider_id) if registry is not None else None
+            if snapshot is None:
+                return []
+            runtime_lanes = (snapshot.get("runtime") or {}).get("lanes") or []
+            if not isinstance(runtime_lanes, list):
+                return []
+            present = {str(lane.get("lane_id")) for lane in runtime_lanes if isinstance(lane, dict)}
             # Read under the lock: a change waited for may have rewritten a record.
             locks = [
                 (lane_id, revision, record)
@@ -935,8 +939,13 @@ class CapacityPlanner:
             # other commands for a long time, so only a definite failure
             # (unload_refused) brings the lane back into the records.
             done = {lane_id for lane_id in unloading if lane_id not in present}
+            # Nightly owns recovery for its model. Keep its last serving
+            # config in the lock record until Nightly settles and releases it.
             observed = {
-                lane_id: entry for lane_id, entry in observed_lanes(runtime_lanes).items() if lane_id not in unloading
+                lane_id: entry
+                for lane_id, entry in observed_lanes(runtime_lanes).items()
+                if lane_id not in unloading
+                and not benchmark_reservations.is_nightly_reserved(provider_id, entry["lane_config"]["model"])
             }
             records = []
             for lock_id, revision, record in locks:
@@ -1019,6 +1028,12 @@ class CapacityPlanner:
         """Loads for recorded lanes the worker does not report, then sleeps for those put back that slept."""
         pending = self._restore_sleep_pending()
         busy = self._claimed_load_lane_ids(provider_id)
+        journal = getattr(self, "lane_restore", None)
+
+        def journaled(lane_id: str) -> bool:
+            """The calibration journal brings this lane back: one owner, so the planner does not."""
+            return journal is not None and journal.owns(provider_id, lane_id)
+
         actions: List[CapacityPlanAction] = []
         planned: set[str] = set()
         worker = self._facade.get_provider_name(provider_id) or provider_id
@@ -1035,14 +1050,22 @@ class CapacityPlanner:
                     continue
                 if lane_id in present and (provider_id, lane_id) not in pending:
                     continue  # back and asleep, or awake for good
-                if lane_id not in present and self._lane_is_in_load_failure_cooldown(provider_id, lane_id):
+                if (
+                    lane_id not in present
+                    and not journaled(lane_id)
+                    and self._lane_is_in_load_failure_cooldown(provider_id, lane_id)
+                ):
                     continue  # its load failed: do not hold the awake lanes back for it
                 gpus = self._parse_restore_gpus(entry)
                 unsettled_gpus = None if gpus is None or unsettled_gpus is None else unsettled_gpus | gpus
         for lock_id, new_record in sorted(records, key=lambda item: item[0] != WORKER_LOCK_ID):
             missing = sorted(missing_lanes(new_record, present), key=lambda item: not item[1].get("sleeping"))
             for lane_id, entry in missing:
-                if lane_id in planned or lane_id in busy:
+                if lane_id in planned or lane_id in busy or journaled(lane_id):
+                    continue
+                lane_config = dict(entry["lane_config"])
+                model_name = str(lane_config["model"])
+                if benchmark_reservations.is_nightly_reserved(provider_id, model_name):
                     continue
                 if not entry.get("sleeping") and self._overlaps(self._parse_restore_gpus(entry), unsettled_gpus):
                     continue
@@ -1051,13 +1074,12 @@ class CapacityPlanner:
                 planned.add(lane_id)
                 if cycle_reserved_lane_ids is not None:
                     cycle_reserved_lane_ids.setdefault(provider_id, set()).add(lane_id)
-                lane_config = dict(entry["lane_config"])
                 actions.append(
                     CapacityPlanAction(
                         action="load",
                         provider_id=provider_id,
                         lane_id=lane_id,
-                        model_name=str(lane_config["model"]),
+                        model_name=model_name,
                         params=lane_config,
                         reason="Restoring a locked lane as it was before the worker restarted",
                         restore=True,
@@ -1105,7 +1127,10 @@ class CapacityPlanner:
         lane_config = entry.get("lane_config") or {}
         overrides = (lane_config.get("vllm_config") or {}).get("env_overrides") or {}
         raw = str(lane_config.get("gpu_devices") or "").replace(" ", "")
-        if "CUDA_VISIBLE_DEVICES" in overrides or raw.lower() in {"", "all"}:
+        remapped = (
+            "CUDA_VISIBLE_DEVICES" in overrides or overrides.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID"
+        )
+        if remapped or raw.lower() in {"", "all"}:
             return None
         return {int(part) for part in raw.split(",") if part.isdigit()}
 
@@ -1168,6 +1193,11 @@ class CapacityPlanner:
         for pid, lane_id, attempt in [key for key in self._unsettled_refusals() if key[0] == int(provider_id)]:
             await self.unload_refused(pid, lane_id, attempt)
 
+    def _restoring_gpu_claims(self) -> dict[int, set[int]]:
+        """GPUs of locked lanes a calibration stopped; no load takes them."""
+        restore = getattr(self, "lane_restore", None)
+        return restore.reserved_gpus() if restore is not None else {}
+
     async def forget_restored_lane(self, provider_id: int, lane_id: str) -> float:
         """Mark a lane an operator unloads on purpose: it is not put back.
 
@@ -1177,6 +1207,7 @@ class CapacityPlanner:
         no longer reports it. Raises RestoreRecordError when a record could
         not be updated: the caller must not unload then, or the lane would be
         put back. Returns the attempt, which names this unload to unload_refused.
+        The calibration journal entry goes after the record is written.
         """
         self._restore_sleep_pending().discard((int(provider_id), lane_id))
         attempt = time.time()
@@ -1196,6 +1227,17 @@ class CapacityPlanner:
                 f"Lane {lane_id} is recorded to be restored after a restart, and the record could not "
                 "be updated; it was not unloaded. Try again."
             )
+        restore = getattr(self, "lane_restore", None)
+        if restore is not None:
+            # Like the mark: the journal cleanup runs to its end, and an unload that
+            # does not go out (cancelled or failed) clears its mark again.
+            cleanup = asyncio.ensure_future(asyncio.to_thread(restore.forget, int(provider_id), lane_id))
+            try:
+                await asyncio.shield(cleanup)
+            except BaseException:
+                await asyncio.gather(cleanup, return_exceptions=True)
+                await asyncio.shield(self.unload_refused(provider_id, lane_id, attempt))
+                raise
         return attempt
 
     async def _set_unloading(
@@ -1616,7 +1658,7 @@ class CapacityPlanner:
         # keyed by provider. Demand, capability-seed, and replication passes
         # share this so later free-VRAM speculation cannot treat the pre-plan
         # snapshot as still available on those devices.
-        cycle_claimed_gpus_by_provider: dict[int, set[int]] = {}
+        cycle_claimed_gpus_by_provider = self._restoring_gpu_claims()
 
         provider_ids = list(self._facade.provider_ids())
         # Sort providers by current queue pressure so the worker most under
@@ -1755,6 +1797,27 @@ class CapacityPlanner:
             self._log_action_plan(all_actions)
 
         validated = self._validate_vram_budget(all_actions)
+        if not self._uses_demand_ordering():
+            # A rejected restore releases the model for FIFO placement on other
+            # eligible workers. Never allocate a second lane around a local pin.
+            serving = {a.model_name for a in validated if a.action in {"load", "wake"}}
+            refused: dict[str, set[int]] = {}
+            for action in all_actions:
+                if action.restore and action.action == "load" and action.model_name not in serving:
+                    refused.setdefault(action.model_name, set()).add(action.provider_id)
+            if refused:
+                used = {a.provider_id for a in validated}
+                fallback = self._compute_simple_cycle_actions(
+                    provider_ids,
+                    serving,
+                    cycle_reserved_lane_ids,
+                    cycle_claimed_gpus_by_provider,
+                    refused_restores=refused,
+                    used_providers=used,
+                )
+                admitted = self._validate_vram_budget(fallback)
+                placed = {a.provider_id for a in admitted if a.action in {"load", "wake"}}
+                validated.extend(a for a in admitted if a.provider_id in placed)
 
         for action in validated:
             key = (action.provider_id, action.lane_id)
@@ -2085,23 +2148,38 @@ class CapacityPlanner:
         if self._registry and not self._registry.has_received_first_status(provider_id):
             raise RuntimeError(f"Worker {provider_id} has not reported its status yet. Retry after it connects.")
 
+        pinned = self._require_benchmark_lane_pin(provider_id, model_name)
         target = self._pick_request_target_lane(provider_id, model_name)
         if target is not None and self._benchmark_lane_is_ready(target):
             await self._drain_benchmark_lane(provider_id, model_name, target.lane_id, timeout_seconds)
+            self._require_benchmark_lane_pin(provider_id, model_name, pinned)
             return True
         if target is not None and target.runtime_state == "starting":
-            await self._wait_for_benchmark_lane_ready(provider_id, model_name, timeout_seconds)
+            await self._wait_for_benchmark_lane_ready(provider_id, model_name, timeout_seconds, lane_id=pinned)
+        elif pinned is not None:
+            raise RuntimeError(f"Nightly benchmark lane '{pinned}' on worker {provider_id} is no longer ready.")
         elif target is not None and target.runtime_state in {"sleeping", "cold"}:
             await self._prepare_existing_lane(provider_id, model_name, target, timeout_seconds, raise_on_failure=True)
         else:
             await self._cold_load_for_request(provider_id, model_name, timeout_seconds, raise_on_failure=True)
 
+        self._require_benchmark_lane_pin(provider_id, model_name, pinned)
         target = self._pick_request_target_lane(provider_id, model_name)
         if target is None or not self._benchmark_lane_is_ready(target):
             state = target.runtime_state if target is not None else "missing"
             raise RuntimeError(f"Benchmark model '{model_name}' on worker {provider_id} is not ready (state: {state}).")
         await self._drain_benchmark_lane(provider_id, model_name, target.lane_id, timeout_seconds)
+        self._require_benchmark_lane_pin(provider_id, model_name, pinned)
         return True
+
+    @staticmethod
+    def _require_benchmark_lane_pin(provider_id: int, model_name: str, expected: str | None = None) -> str | None:
+        pinned = benchmark_reservations.pinned_lane(provider_id, model_name)
+        if (NIGHTLY_CONTEXT.get() and pinned is None) or (expected is not None and pinned != expected):
+            raise RuntimeError(
+                f"Nightly benchmark for '{model_name}' on worker {provider_id} no longer owns its pinned lane"
+            )
+        return pinned
 
     def _refuse_benchmark_on_locked_worker(self, provider_id: int) -> None:
         """A benchmark wakes, loads, reconfigures and drains lanes, which a locked worker does not allow."""
@@ -2132,14 +2210,28 @@ class CapacityPlanner:
         overrides,
         timeout_seconds: float = 600.0,
         progress_callback: Callable[[str], None] | None = None,
+        *,
+        baseline_config: dict | None = None,
     ) -> bool:
-        """Reload an idle vLLM lane and wait for its new configuration to be reported."""
+        """Reuse an idle vLLM lane when it already matches, or reload and confirm the requested settings."""
         self._refuse_benchmark_on_locked_worker(provider_id)
-        from logos.benchmarks.guidellm_runner import apply_serving_overrides
+        from logos.benchmarks.guidellm_runner import (
+            apply_serving_overrides,
+            benchmark_model_lane,
+            lane_serving_configuration,
+        )
         from logos.benchmarks.worker_limits import validate_worker_overrides, worker_limits
 
+        pinned = self._require_benchmark_lane_pin(provider_id, model_name)
         validate_worker_overrides(
-            overrides, worker_limits(self._registry.peek_runtime_snapshot(provider_id), model_name)
+            overrides,
+            worker_limits(
+                self._registry.peek_runtime_snapshot(provider_id),
+                model_name,
+                lane_id=pinned,
+                baseline_config=baseline_config,
+            ),
+            nightly=baseline_config is not None,
         )
 
         target = self._pick_request_target_lane(provider_id, model_name)
@@ -2149,7 +2241,9 @@ class CapacityPlanner:
                 (
                     lane
                     for lane in self._safe_get_lanes(provider_id)
-                    if lane.model_name == model_name and lane.runtime_state in {"error", "stopped"}
+                    if lane.model_name == model_name
+                    and lane.runtime_state in {"error", "stopped"}
+                    and (pinned is None or lane.lane_id == pinned)
                 ),
                 None,
             )
@@ -2159,6 +2253,7 @@ class CapacityPlanner:
         if not recovering:
             if not await self.prepare_benchmark_lane(provider_id, model_name, timeout_seconds):
                 return False
+            self._require_benchmark_lane_pin(provider_id, model_name, pinned)
             target = self._pick_request_target_lane(provider_id, model_name)
         if target is None:
             raise RuntimeError(
@@ -2167,21 +2262,40 @@ class CapacityPlanner:
         if recovering:
             await self._drain_benchmark_lane(provider_id, model_name, target.lane_id, timeout_seconds)
         async with self._lane_lock(provider_id, target.lane_id):
+            self._require_benchmark_lane_pin(provider_id, model_name, pinned)
             snapshot = self._registry.peek_runtime_snapshot(provider_id) or {}
-            lane = next(
-                (
-                    lane
-                    for lane in (snapshot.get("runtime") or {}).get("lanes", [])
-                    if lane.get("lane_id") == target.lane_id
-                ),
-                None,
+            lane = (
+                benchmark_model_lane(snapshot, model_name, lane_id=pinned)
+                if pinned is not None
+                else next(
+                    (
+                        lane
+                        for lane in (snapshot.get("runtime") or {}).get("lanes", [])
+                        if lane.get("lane_id") == target.lane_id
+                    ),
+                    None,
+                )
             )
             config = (lane or {}).get("lane_config") or {}
             if not config.get("vllm"):
                 raise RuntimeError("Serving overrides require an existing vLLM lane on this worker")
-            validate_worker_overrides(overrides, worker_limits(snapshot, model_name))
+            validate_worker_overrides(
+                overrides,
+                worker_limits(snapshot, model_name, lane=lane, baseline_config=baseline_config),
+                nightly=baseline_config is not None,
+            )
             current = config.get("vllm_config") or {}
-            updated = apply_serving_overrides(current, overrides)
+            if pinned is not None and not recovering and baseline_config is None:
+                requested = overrides.model_dump(exclude_none=True)
+                live = lane_serving_configuration(lane)
+                # Batching flags may use a different spelling in the saved lane
+                # config. A matching Nightly baseline should keep this process.
+                if requested.keys() <= {"max_num_seqs", "max_num_batched_tokens"} and all(
+                    live.get(key) == value for key, value in requested.items()
+                ):
+                    return True
+            # Nightly candidates are relative to the original lane, including omitted automatic values.
+            updated = apply_serving_overrides(current if baseline_config is None else baseline_config, overrides)
             if updated == current and not recovering:
                 return True
             self._hold_lane_cold(provider_id, target.lane_id)
@@ -2196,6 +2310,7 @@ class CapacityPlanner:
                         "updates": {"vllm_config": updated},
                         "require_idle": True,
                         **({"force_restart": True} if recovering else {}),
+                        **({"nightly_gpu_budget": True} if pinned is not None else {}),
                     },
                     timeout_seconds=int(timeout_seconds),
                 )
@@ -2216,9 +2331,18 @@ class CapacityPlanner:
                 confirmation_timeout = min(timeout_seconds, 30.0)
                 deadline = time.monotonic() + confirmation_timeout
                 while time.monotonic() < deadline:
+                    self._require_benchmark_lane_pin(provider_id, model_name, pinned)
                     snapshot = self._registry.peek_runtime_snapshot(provider_id) or {}
                     lanes = (snapshot.get("runtime") or {}).get("lanes", [])
-                    lane = next((item for item in lanes if item.get("lane_id") == target.lane_id), {})
+                    lane = next(
+                        (
+                            item
+                            for item in lanes
+                            if item.get("lane_id") == target.lane_id
+                            and (pinned is None or item.get("model") == model_name)
+                        ),
+                        {},
+                    )
                     actual = (lane.get("lane_config") or {}).get("vllm_config") or {}
                     if all(actual.get(key) == value for key, value in updated.items()):
                         break
@@ -2230,6 +2354,7 @@ class CapacityPlanner:
                     )
             finally:
                 self._release_lane_cold(provider_id, target.lane_id)
+        self._require_benchmark_lane_pin(provider_id, model_name, pinned)
         return await self.prepare_benchmark_lane(provider_id, model_name, timeout_seconds)
 
     @staticmethod
@@ -2241,11 +2366,17 @@ class CapacityPlanner:
         provider_id: int,
         model_name: str,
         timeout_seconds: float,
+        *,
+        lane_id: str | None = None,
     ) -> bool:
         """Wait for an already-starting lane instead of issuing a duplicate load."""
         deadline = time.monotonic() + timeout_seconds
         while True:
-            matching_lanes = [lane for lane in self._safe_get_lanes(provider_id) if lane.model_name == model_name]
+            matching_lanes = [
+                lane
+                for lane in self._safe_get_lanes(provider_id)
+                if lane.model_name == model_name and (lane_id is None or lane.lane_id == lane_id)
+            ]
             target = best_lane([lane for lane in matching_lanes if lane.runtime_state not in {"stopped", "error"}])
             if target is not None:
                 if target.runtime_state in {"loaded", "running"} and target.sleep_state != "sleeping":
@@ -4434,11 +4565,11 @@ class CapacityPlanner:
             else:
                 needed_mb = 0.0
         else:
-            # Never-calibrated on a non-Metal provider can't actually load
-            # here (see _load_requires_calibration) — mark infeasible before
+            # A model never calibrated here can't actually load
+            # (see _load_requires_calibration) — mark infeasible before
             # it wins the ranking on a falsely cheap 4096 MB guess, leaving
             # every provider that could serve it deferring to a dead end.
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 return None
             target_cost = self.TARGET_ACTION_COST_S["load"]
             # Cold-load VRAM need = full base_residency (with KV+TP if profile knows).
@@ -4462,10 +4593,8 @@ class CapacityPlanner:
                 for lane in lanes
                 if lane.model_name != model_name and not self.is_lane_locked(provider_id, lane.lane_id)
             ]
-            if len(victims) < sum(1 for lane in lanes if lane.model_name != model_name):
-                freeable_mb = sum(float(lane.effective_vram_mb or 0.0) for lane in victims)
-                if free_vram + freeable_mb < needed_mb:
-                    return None
+            if self._locked_lanes_hold_needed_room(provider_id, model_name, lanes, needed_mb, free_vram):
+                return None
             other_can_sleep = any(
                 lane.runtime_state in ("loaded", "running") and lane.sleep_state == "awake" for lane in victims
             )
@@ -4480,6 +4609,111 @@ class CapacityPlanner:
                 return None
 
         return (target_cost + victim_cost, free_vram)
+
+    def _locked_lanes_hold_needed_room(
+        self,
+        provider_id: int,
+        model_name: str,
+        lanes: List[LaneSchedulerSignals],
+        needed_mb: float,
+        free_vram: float,
+        wake_target_lane_id: Optional[str] = None,
+    ) -> bool:
+        """Whether ``needed_mb`` stays out of reach because locked lanes keep the VRAM.
+
+        True only when a locked lane is in the way: free VRAM plus everything
+        the unlocked lanes could give back is still short. Lanes of other
+        models can always give room; with ``wake_target_lane_id`` set, so can
+        the model's own sleeping replicas other than the one being woken,
+        since a wake may stop a sleeping sibling.
+        """
+        others = [
+            lane
+            for lane in lanes
+            if lane.model_name != model_name
+            or (
+                wake_target_lane_id is not None
+                and lane.lane_id != wake_target_lane_id
+                and lane.sleep_state == "sleeping"
+            )
+        ]
+        victims = [lane for lane in others if not self.is_lane_locked(provider_id, lane.lane_id)]
+        if len(victims) == len(others):
+            return False
+        freeable_mb = sum(float(lane.effective_vram_mb or 0.0) for lane in victims)
+        return free_vram + freeable_mb < needed_mb
+
+    def locked_lanes_block_model(self, provider_id: int, model_name: str) -> bool:
+        """Whether locked lanes leave no room to load or wake ``model_name`` on this worker.
+
+        A locked lane is never slept or stopped to make room, so a request
+        queued for such a worker would wait for a lane that cannot appear. The
+        scheduler asks this before it ranks a worker that has no awake lane of
+        the model. Answers False whenever the worker's state or the model's
+        footprint is unknown: only a known shortfall rules a worker out.
+
+        Args:
+            provider_id: The worker to check.
+            model_name: The model a request wants served there.
+
+        Returns:
+            True when the model's VRAM need exceeds what the worker has free
+            plus what its unlocked lanes could release.
+        """
+        try:
+            lanes = self._facade.get_all_provider_lane_signals(provider_id)
+            profile = self._facade.get_model_profiles(provider_id).get(model_name)
+            capacity = self._facade.get_capacity_info(provider_id)
+        except Exception:
+            return False
+        if profile is None or capacity is None:
+            return False
+
+        model_lanes = [lane for lane in lanes if lane.model_name == model_name]
+        # A lane that serves, or one whose start or wake is already under way,
+        # needs no further room: its VRAM is taken out of the free figure
+        # already.
+        if any(
+            lane.runtime_state == "starting"
+            or (lane.runtime_state in ("loaded", "running") and lane.sleep_state != "sleeping")
+            for lane in model_lanes
+        ):
+            return False
+        if self._model_wake_in_progress(provider_id, model_name):
+            return False
+
+        needed_mb = self._estimate_model_loaded_vram(profile)
+        wake_target = next((lane for lane in model_lanes if lane.sleep_state == "sleeping"), None)
+        if wake_target is not None:
+            # A wake only re-allocates what the sleeping lane gave up.
+            needed_mb = max(needed_mb - float(profile.sleeping_residual_mb or 0.0), 0.0)
+        free_vram = float(getattr(capacity, "available_vram_mb", 0) or 0)
+        return self._locked_lanes_hold_needed_room(
+            provider_id,
+            model_name,
+            lanes,
+            needed_mb,
+            free_vram,
+            wake_target_lane_id=wake_target.lane_id if wake_target is not None else None,
+        )
+
+    def _model_wake_in_progress(self, provider_id: int, model_name: str) -> bool:
+        """Whether the worker reports a lane of ``model_name`` in the middle of waking.
+
+        A waking lane keeps reporting itself as sleeping until the wake has
+        finished, while the VRAM it allocates is already missing from the
+        worker's free figure.
+        """
+        if self._registry is None:
+            return False
+        snap = self._registry.peek_runtime_snapshot(provider_id)
+        lanes = ((snap or {}).get("runtime") or {}).get("lanes") or []
+        if not isinstance(lanes, list):
+            return False
+        return any(
+            isinstance(lane, dict) and lane.get("model") == model_name and lane.get("transition") == "waking"
+            for lane in lanes
+        )
 
     def _rank_providers_for_demanded_models(
         self,
@@ -5390,10 +5624,7 @@ class CapacityPlanner:
             if profile and profile.tensor_parallel_size and int(profile.tensor_parallel_size) > 1:
                 tp = int(profile.tensor_parallel_size)
             load_cost = self._estimate_model_loaded_vram(profile) if profile else 4096.0
-            is_calibrated = profile is not None and profile.residency_source in (
-                "calibrated",
-                "measured",
-            )
+            is_calibrated = profile is not None and profile.residency_source == "calibrated"
             if tp > 1 and not is_calibrated:
                 # Calibrated base_residency already includes TP overhead from
                 # the actual measured run.  Only add the estimate for unknown models.
@@ -5468,9 +5699,9 @@ class CapacityPlanner:
             # The contention branch below skips _passes_minimum_load_
             # feasibility entirely (see its own comment), so gate
             # calibration here instead, before the if/else split.
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 logger.info(
-                    "Skipping load of %s on worker=%s: never calibrated here " "and not a Metal/MLX provider",
+                    "Skipping load of %s on worker=%s: never calibrated here",
                     model_name,
                     self._facade.get_provider_name(provider_id) or provider_id,
                 )
@@ -5967,6 +6198,9 @@ class CapacityPlanner:
         planned: set[str],
         reserved_ids: dict[int, set[str]],
         claimed_gpus: dict[int, set[int]],
+        *,
+        refused_restores: Optional[dict[str, set[int]]] = None,
+        used_providers: Optional[set[int]] = None,
     ) -> list[CapacityPlanAction]:
         """Plan feasible models globally in FIFO order, with stable worker selection."""
         providers = [pid for pid in sorted(provider_ids) if self._is_plannable(pid) and not self.is_worker_locked(pid)]
@@ -5975,6 +6209,8 @@ class CapacityPlanner:
         for pid in providers:
             models.update(self._facade.get_worker_capabilities(pid))
             models.update(self._lane_waiter_models(pid))
+        if refused_restores is not None:
+            models.intersection_update(refused_restores)
         ordered = sorted(
             models,
             key=lambda model: (
@@ -5983,7 +6219,7 @@ class CapacityPlanner:
             ),
         )
         actions: list[CapacityPlanAction] = []
-        used_providers: set[int] = set()
+        used_providers = set(used_providers or ())
         for model in ordered:
             if model in planned:
                 continue
@@ -5998,7 +6234,7 @@ class CapacityPlanner:
             ):
                 continue
             for pid in providers:
-                if pid in used_providers:
+                if pid in used_providers or (refused_restores and pid in refused_restores[model]):
                     continue
                 result = self._compute_demand_actions(
                     pid,
@@ -6225,10 +6461,13 @@ class CapacityPlanner:
         provider_id: int,
         model_name: str,
     ) -> Optional[LaneSchedulerSignals]:
+        pinned = benchmark_reservations.pinned_lane(provider_id, model_name)
         lanes = [
             lane
             for lane in self._safe_get_lanes(provider_id)
-            if lane.model_name == model_name and lane.runtime_state not in {"stopped", "error"}
+            if lane.model_name == model_name
+            and lane.runtime_state not in {"stopped", "error"}
+            and (pinned is None or lane.lane_id == pinned)
         ]
         return best_lane(lanes)
 
@@ -6254,9 +6493,9 @@ class CapacityPlanner:
             if capacity is None:
                 return False
 
-        if self._load_requires_calibration(profile, provider_id):
+        if self._load_requires_calibration(profile):
             logger.info(
-                "ensure_capacity worker=%s model=%s: refusing — never calibrated " "on this (non-Metal) provider",
+                "ensure_capacity worker=%s model=%s: refusing — never calibrated here",
                 self._facade.get_provider_name(provider_id) or provider_id,
                 target.model_name,
             )
@@ -6346,7 +6585,7 @@ class CapacityPlanner:
                 per_gpu_total = self._get_per_gpu_total(provider_id) or {}
                 if target_gpu_ids and per_gpu_free is not None and all(dev in per_gpu_free for dev in target_gpu_ids):
                     tp = len(target_gpu_ids)
-                    is_calibrated = profile is not None and profile.residency_source in ("calibrated", "measured")
+                    is_calibrated = profile is not None and profile.residency_source == "calibrated"
                     if tp > 1:
                         if is_calibrated:
                             # Calibrated base_residency is the measured total across
@@ -6432,7 +6671,7 @@ class CapacityPlanner:
                         inferred = self._infer_tensor_parallel(profile, capacity, provider_id)
                         if inferred and inferred > 1:
                             tp = inferred
-                    is_calibrated_tp = profile is not None and profile.residency_source in ("calibrated", "measured")
+                    is_calibrated_tp = profile is not None and profile.residency_source == "calibrated"
                     if tp > 1:
                         if is_calibrated_tp:
                             footprint_per_gpu = needed / tp
@@ -7446,21 +7685,10 @@ class CapacityPlanner:
         devices = runtime.get("devices") if isinstance(runtime, dict) else None
         return isinstance(devices, dict) and devices.get("mode") == "metal"
 
-    def _load_requires_calibration(
-        self,
-        profile: Optional[ModelProfile],
-        provider_id: Optional[int],
-    ) -> bool:
-        """True when this profile must not be used to load a lane.
-
-        No profile at all always fails, even on Metal — only an override
-        profile is exempt there, not having nothing (see load_lane_manually).
-        """
-        if profile is None:
-            return True
-        if profile.residency_source in ("calibrated", "measured"):
-            return False
-        return not (profile.residency_source == "override" and self._provider_is_metal(provider_id))
+    @staticmethod
+    def _load_requires_calibration(profile: Optional[ModelProfile]) -> bool:
+        """True unless the profile is a calibration."""
+        return profile is None or profile.residency_source != "calibrated"
 
     def _passes_minimum_load_feasibility(
         self,
@@ -7473,8 +7701,7 @@ class CapacityPlanner:
         """Quick gate before emitting a planner-initiated load action.
 
         Refuses outright when the model has never been calibrated on this
-        node and the provider is not Metal/MLX, and refuses a missing
-        profile outright too, even on Metal — see
+        node, and a missing profile too — see
         _load_requires_calibration. Past that gate, base_residency comes
         from the profile itself, never guessed at from the model's name.
 
@@ -7493,10 +7720,9 @@ class CapacityPlanner:
         if available_mb <= 0:
             return False
 
-        if self._load_requires_calibration(profile, provider_id):
+        if self._load_requires_calibration(profile):
             logger.info(
-                "Feasibility FAILED for %s: never calibrated on worker=%s and "
-                "not a Metal/MLX provider — calibrate it before loading",
+                "Feasibility FAILED for %s: never calibrated on worker=%s — calibrate it before loading",
                 model_name,
                 provider_id,
             )
@@ -7516,10 +7742,7 @@ class CapacityPlanner:
             )
             return False
 
-        is_calibrated = profile is not None and profile.residency_source in (
-            "calibrated",
-            "measured",
-        )
+        is_calibrated = profile is not None and profile.residency_source == "calibrated"
 
         if is_calibrated:
             # Use the realistic loaded footprint — min(base_residency, observed
@@ -7827,6 +8050,10 @@ class CapacityPlanner:
             params = action.params if isinstance(action.params, dict) else {}
             pinned = self._parse_gpu_device_ids(params.get("gpu_devices") if params else None)
             required_gpus: Optional[tuple[int, ...]] = pinned if pinned else None
+            if action.restore and required_gpus:
+                # The saved selector is the width of the lane being restored. A
+                # newer calibration may describe a different parallel topology.
+                tp = len(required_gpus)
             free_map = _ensure_working(provider_id)
 
             if free_map is not None:
@@ -7840,6 +8067,16 @@ class CapacityPlanner:
                         required_gpus=required_gpus,
                         model_name=action.model_name,
                     )
+                    if selected is None and action.restore and required_gpus:
+                        alternate = self._restore_gpu_candidates(action, required_gpus, free_map)
+                        selected = self._select_cold_load_gpus(
+                            provider_id,
+                            profile,
+                            estimated_vram,
+                            tp=tp,
+                            per_gpu_free=alternate,
+                            model_name=action.model_name,
+                        )
                     if selected is None:
                         gmu = self._startup_gmu_for_model(provider_id, action.model_name, profile)
                         logger.warning(
@@ -7853,7 +8090,7 @@ class CapacityPlanner:
                         continue
                     # Communicate auto-chosen placement so later accounting and the
                     # worker share one concrete set. Pinned sets stay unchanged.
-                    if required_gpus is None:
+                    if selected != required_gpus:
                         if action.params is None:
                             action.params = {}
                         if isinstance(action.params, dict):
@@ -8107,24 +8344,55 @@ class CapacityPlanner:
             return "No capacity information for this provider yet; its free VRAM is unknown."
         if model_name is not None:
             profile = self._safe_get_profiles(provider_id).get(model_name)
-            if self._load_requires_calibration(profile, provider_id):
+            if self._load_requires_calibration(profile):
                 return (
                     f"Model {model_name!r} has never been calibrated on this " "provider; calibrate it before loading."
                 )
         return None
 
-    async def load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    def manual_lane_default(self, provider_id: int, model_name: str) -> dict[str, Any]:
+        """Preview the same sizing path as a manual load without a KV override."""
+        capacity = self._safe_get_capacity(provider_id)
+        if capacity is None:
+            return {}
+        profile = self._safe_get_profiles(provider_id).get(model_name)
+        params = self._build_load_params(model_name, "", profile, capacity, provider_id, preview=True)
+        return params.get("vllm_config", {})
+
+    def manual_kv_context(self, provider_id: int, model_name: str, kv_cache_mib: int) -> Optional[int]:
+        """Use a real calibrated point, never interpolate a deployment setting."""
+        profile = self._safe_get_profiles(provider_id).get(model_name)
+        if (
+            profile is None
+            or profile.engine != "vllm"
+            or profile.residency_source != "calibrated"
+            or profile.calibration_stale
+            or profile.calibration_unsupported
+        ):
+            return None
+        floor = self._min_context_tokens(profile)
+        return max(
+            (ctx for kv, ctx in self._parse_kv_max_model_len_pairs(profile) if kv == kv_cache_mib and ctx >= floor),
+            default=None,
+        )
+
+    async def load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """The endpoint-facing wrapper: releases the admission marker when the
         attempt settles, whatever its outcome, so a retry is admitted again.
         The marker is what a second click for the same model meets while this
         runs (see manual_load_admission_rejection).
         """
         try:
-            return await self._load_lane_manually(provider_id, model_name)
+            options = {} if kv_cache_mib is None else {"kv_cache_mib": kv_cache_mib}
+            return await self._load_lane_manually(provider_id, model_name, **options)
         finally:
             self._release_manual_load_admission(provider_id, model_name)
 
-    async def _load_lane_manually(self, provider_id: int, model_name: str) -> bool:
+    async def _load_lane_manually(
+        self, provider_id: int, model_name: str, *, kv_cache_mib: Optional[int] = None
+    ) -> bool:
         """Operator-initiated load ("Load lane" in the statistics UI).
 
         Runs on the planner's own execution path rather than dispatching
@@ -8302,14 +8570,31 @@ class CapacityPlanner:
                         return False
 
                     profile = self._safe_get_profiles(provider_id).get(model_name)
+                    params = self._build_load_params(model_name, lane_id, profile, capacity, provider_id)
+                    if kv_cache_mib is not None:
+                        context = self.manual_kv_context(provider_id, model_name, kv_cache_mib)
+                        if context is None or "vllm_config" not in params:
+                            self.record_manual_load_outcome(
+                                provider_id,
+                                model_name,
+                                "failed",
+                                lane_id=lane_id,
+                                reason="The selected KV cache is no longer calibrated for this worker.",
+                            )
+                            return False
+                        params["vllm_config"].update(
+                            kv_cache_memory_bytes=self._format_bytes_human(kv_cache_mib * 1024**2),
+                            max_model_len=context,
+                        )
                     action = CapacityPlanAction(
                         action="load",
                         provider_id=provider_id,
                         lane_id=lane_id,
                         model_name=model_name,
-                        params=self._build_load_params(model_name, lane_id, profile, capacity, provider_id),
+                        params=params,
                         reason="Manual load requested by an operator",
                         operator_initiated=True,
+                        manual_kv_cache_mib=kv_cache_mib,
                     )
                     self.clear_lane_action_failure(provider_id, lane_id)
                     self.record_manual_load_outcome(provider_id, model_name, "running", lane_id=lane_id)
@@ -8588,6 +8873,8 @@ class CapacityPlanner:
         profile: Optional[ModelProfile],
         capacity=None,
         provider_id: Optional[int] = None,
+        *,
+        preview: bool = False,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lane_id": lane_id,
@@ -8634,13 +8921,14 @@ class CapacityPlanner:
             # Say so. This value appears in no config file, so a lane running
             # eager without an operator asking for it is otherwise invisible —
             # and it is expensive enough to be worth naming.
-            logger.info(
-                "%s: forcing enforce_eager for the tp=%d lane (calibration did not record a "
-                "successful graph capture at that tensor-parallel size). Set enforce_eager "
-                "under engines.vllm.model_overrides on the worker to override.",
-                model_name,
-                tp,
-            )
+            if not preview:
+                logger.info(
+                    "%s: forcing enforce_eager for the tp=%d lane (calibration did not record a "
+                    "successful graph capture at that tensor-parallel size). Set enforce_eager "
+                    "under engines.vllm.model_overrides on the worker to override.",
+                    model_name,
+                    tp,
+                )
         available_for_kv_mb = self._estimate_available_for_kv_mb(profile, capacity, provider_id, tp)
         min_context = self._min_context_tokens(profile)
         kv_mb, selected_max_model_len = self._select_kv_mb_max_model_len_pair(
@@ -8655,7 +8943,7 @@ class CapacityPlanner:
             # model. Say so, because the lane will advertise less than the
             # operator asked for until it is replaced.
             kv_mb, selected_max_model_len = self._select_kv_mb_max_model_len_pair(profile, available_for_kv_mb)
-            if kv_mb is not None:
+            if kv_mb is not None and not preview:
                 logger.warning(
                     "%s: placing a lane at max_model_len=%s, below the configured floor of %d "
                     "context tokens — no wider calibrated point fits the available KV headroom",
@@ -8801,72 +9089,17 @@ class CapacityPlanner:
         return self._format_bytes_human(int(kv_mb * 1024 * 1024))
 
     @staticmethod
-    def _native_context_length(profile: Optional[ModelProfile]) -> int:
-        """The model's own context length, 0 when the profile does not say.
-
-        ``max_context_length`` when calibration recorded it, otherwise the
-        widest window any calibrated KV point reached — which is the best
-        available proxy for "all the context this model has".
-        """
+    def _min_context_tokens(profile: Optional[ModelProfile]) -> int:
+        """Narrowest window a lane may offer; 0 if the worker sets no floor."""
         if profile is None:
             return 0
-        native = 0
-        try:
-            if profile.max_context_length:
-                native = int(profile.max_context_length)
-        except (TypeError, ValueError):
-            native = 0
-        for _kv_mb, max_model_len in CapacityPlanner._parse_kv_max_model_len_pairs(profile):
-            native = max(native, max_model_len)
-        return native if native > 0 else 0
-
-    @classmethod
-    def _min_context_tokens(cls, profile: Optional[ModelProfile]) -> int:
-        """Narrowest window a lane for this model may be placed with.
-
-        The share comes from ``min_context_fraction`` on the profile, which the
-        operator sets per model under ``logos.capabilities_models`` in the
-        worker's config.yml — the worker's hardware decides which windows are
-        reachable, so that is where the floor belongs.
-
-        0 means "no floor": either the worker sets none, or the profile does not
-        report a context length to take a share of. A model whose context length
-        is unknown is never blocked by this gate — the floor exists to stop the
-        planner from *choosing* a narrow window, not to stop uncalibrated models
-        from loading.
-        """
-        if profile is None:
-            return 0
-        try:
-            fraction = float(profile.min_context_fraction or 0.0)
-        except (TypeError, ValueError):
-            return 0
-        fraction = max(0.0, min(1.0, fraction))
-        if fraction <= 0:
-            return 0
-        native = cls._native_context_length(profile)
-        if native <= 0:
-            return 0
-        return int(native * fraction)
+        return minimum_context_tokens(
+            profile.min_context_fraction, profile.max_context_length, profile.kv_cache_to_max_model_len_pairs
+        )
 
     @staticmethod
     def _parse_kv_max_model_len_pairs(profile: ModelProfile) -> List[tuple[float, int]]:
-        """Parse and normalize ``kv_cache_to_max_model_len_pairs`` from profile."""
-        raw_pairs = profile.kv_cache_to_max_model_len_pairs or []
-        parsed: List[tuple[float, int]] = []
-        for item in raw_pairs:
-            if not isinstance(item, dict):
-                continue
-            try:
-                kv_mb = float(item.get("kv_mb"))
-                max_model_len = int(item.get("max_model_len"))
-            except (TypeError, ValueError):
-                continue
-            if kv_mb <= 0 or max_model_len <= 0:
-                continue
-            parsed.append((kv_mb, max_model_len))
-        parsed.sort(key=lambda pair: pair[0])
-        return parsed
+        return parse_kv_context_pairs(profile.kv_cache_to_max_model_len_pairs)
 
     # Minimum achievable concurrency (parallelity factor = kv_cache_tokens /
     # max_model_len) we try to give a lane when GPU memory allows. Serving a
@@ -9136,7 +9369,7 @@ class CapacityPlanner:
     def _estimate_model_loaded_vram(self, profile: ModelProfile) -> float:
         """Total GPU memory (MB) used by a model when fully loaded and awake.
 
-        For calibrated/measured vLLM profiles: prefer the live-observed
+        For calibrated vLLM profiles: prefer the live-observed
         loaded_vram_mb over base_residency_mb. Calibration measures
         base_residency from total nvidia-smi VRAM while vLLM holds its
         gpu_memory_utilization KV pool, so base_residency comes out ≈ a whole
@@ -9158,7 +9391,7 @@ class CapacityPlanner:
         """
         if profile.engine == "vllm":
             base = float(profile.estimate_base_residency_mb() or 0.0)
-            if profile.residency_source in ("calibrated", "measured"):
+            if profile.residency_source == "calibrated":
                 observed = float(profile.loaded_vram_mb or 0.0)
                 if observed > 0.0:
                     return min(base, observed) if base > 0.0 else observed
@@ -9197,7 +9430,7 @@ class CapacityPlanner:
         """
         if profile is not None and profile.engine == "vllm":
             base_residency = float(profile.estimate_base_residency_mb() or 0.0)
-            is_calibrated = profile.residency_source in ("calibrated", "measured")
+            is_calibrated = profile.residency_source == "calibrated"
 
             if is_calibrated:
                 # Prefer the live-observed footprint over the inflated calibrated
@@ -9206,6 +9439,13 @@ class CapacityPlanner:
                 # min(base, observed) so wake/load costs reflect what the lane
                 # actually occupies. TP overhead is baked into both measurements.
                 loaded_vram = self._estimate_model_loaded_vram(profile)
+                if action.manual_kv_cache_mib is not None:
+                    tp = self._profile_tp(profile)
+                    # Never subtract an assumed KV size from a measured footprint.
+                    # Legacy profiles without an allocation record stay conservative.
+                    measured_kv = profile.calibrated_kv_mb or 0.0
+                    non_kv = max(0.0, base_residency - measured_kv * tp)
+                    loaded_vram = non_kv + action.manual_kv_cache_mib * tp
             else:
                 # Uncalibrated: base_residency is weights only — add KV estimate
                 # and apply ESTIMATION_SLACK_RATIO for disk → memory spread.
@@ -10268,6 +10508,32 @@ class CapacityPlanner:
         # Prefer more free headroom above each card's own need.
         feasible.sort(key=lambda gpu_id: free_map[gpu_id] - _need(gpu_id), reverse=True)
         return tuple(sorted(feasible[:tp]))
+
+    def _restore_gpu_candidates(self, action, previous, free):
+        """Move a historical placement only within a worker-confirmed pool of equivalent cards."""
+        config = (action.params or {}).get("vllm_config") or {}
+        env = config.get("env_overrides") or {}
+        # Visible-device overrides change physical numbering. Parallel layouts
+        # beyond simple tensor parallelism need their own placement evidence.
+        if (
+            self._kept_asleep(action.provider_id)
+            or "CUDA_VISIBLE_DEVICES" in env
+            or env.get("CUDA_DEVICE_ORDER", "PCI_BUS_ID") != "PCI_BUS_ID"
+            or any(config.get(key, 1) != 1 for key in ("pipeline_parallel_size", "data_parallel_size"))
+            or config.get("tensor_parallel_size", len(previous)) != len(previous)
+        ):
+            return {}
+        runtime = self._runtime_dict_for_provider(action.provider_id)
+        pool = (runtime.get("restore_gpu_pool_by_model") or {}).get(action.model_name, [])
+        names = {
+            int(device["extra"]["index"]): device.get("name")
+            for device in (runtime.get("devices") or {}).get("devices", [])
+            if str((device.get("extra") or {}).get("index", "")).isdigit()
+        }
+        kinds = {names.get(gpu) for gpu in previous}
+        if len(kinds) != 1 or not all(kinds):
+            return {}
+        return {gpu: free[gpu] for gpu in pool if gpu in free and names.get(gpu) in kinds}
 
     def _gpus_can_admit_cold_load(
         self,

@@ -208,6 +208,13 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
     reasons = []
     if data.get("synthetic") is not True or data.get("source_sha") != sha:
         reasons.append("performance identity mismatch")
+    engine = data.get("engine") or {}
+    if (engine.get("name"), engine.get("version")) != ("aisim-core", "0.14.0") or not re.fullmatch(
+        r"[0-9a-f]{64}", str(engine.get("binary_sha256", ""))
+    ):
+        reasons.append("AISim engine identity or binary digest missing")
+    if not data.get("timing_profile") or not re.fullmatch(r"[0-9a-f]{64}", str(data.get("timing_profile_sha256", ""))):
+        reasons.append("calibration profile or digest missing")
     speed = data.get("time_factor")
     if not isinstance(speed, (int, float)) or not math.isfinite(speed) or speed <= 0:
         reasons.append("invalid performance time factor")
@@ -216,6 +223,14 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
         reasons.append("performance matrix incomplete")
     if {case.get("pattern") for case in cases} != set(REQUIRED_PATTERNS):
         reasons.append("performance patterns incomplete")
+    ci_workload = os.environ.get("LOGOS_SIM_REQUIRE_PERFORMANCE") == "1"
+    run_id = data.get("workflow_run_id")
+    if ci_workload and (
+        not isinstance(run_id, str)
+        or not re.fullmatch(r"[1-9][0-9]*", run_id)
+        or run_id != os.environ.get("GITHUB_RUN_ID", run_id)
+    ):
+        reasons.append("performance artifact has the wrong GitHub run ID")
     seen = set()
     for case in cases:
         key = (case.get("pattern"), case.get("seed"))
@@ -233,6 +248,17 @@ def validate_performance(data: Any, policy: str, sha: str) -> List[str]:
             or summary.get("failures") != 0
         ):
             reasons.append("performance requests incomplete")
+        requests = case.get("requests") or []
+        models = {request.get("model") for request in requests}
+        started = {
+            e.get("model")
+            for e in case.get("events", [])
+            if e.get("event") == "aisim_ready" and e.get("engine") == "aisim-core" and e.get("version") == "0.14.0"
+        }
+        if len(requests) != summary.get("submitted") or len(models) != 5 or not models <= started:
+            reasons.append("AISim start evidence missing for workload models")
+        if ci_workload and (type(case.get("seed")) is not int or str(case["seed"]) != run_id or len(requests) != 25):
+            reasons.append("CI requires the GitHub run ID as the seed and 25 requests per pattern")
         if summary.get("vram_violations") != 0 or summary.get("vram_observations", 0) < 1:
             reasons.append("performance VRAM evidence invalid")
         for metric in ("ttft_s", "ttlt_s", "time_to_outcome_s"):
@@ -384,14 +410,29 @@ def build_markdown(
             f"{_cell_int(data, 'vram', 'violations')} | {verdict} |"
         )
 
-    if any((policy_reports.get(policy) or {}).get("performance") for policy in REQUIRED_POLICIES):
+    performance = [(policy_reports.get(policy) or {}).get("performance") for policy in REQUIRED_POLICIES]
+    if any(performance):
+        profiles = sorted({str(perf["timing_profile"]) for perf in performance if perf and perf.get("timing_profile")})
+        calibration = ", ".join(f"`{name}`" for name in profiles) or NA
         lines += [
             "",
             "### Synthetic performance (short CI run)",
             "",
-            "Latencies are simulated seconds: observed wall time multiplied by the reported factor. "
-            "Prefill and concurrency contain explicit estimates. No GPU performance or energy claim.",
+            "The simulated worker lanes run the AISim vLLM scheduler (aisim-core 0.14.0). "
+            f"Calibration profiles {calibration} supply observed decode rates and cold-load and wake timings. "
+            "Prefill rates are estimated from time to first token, and concurrent decode slowdown is assumed. "
+            "Latencies are observed wall time multiplied by the reported factor. No GPU performance or energy claim.",
             "",
+        ]
+        run_id = next((p["workflow_run_id"] for p in performance if p and p.get("workflow_run_id")), None)
+        if isinstance(run_id, str) and re.fullmatch(r"[1-9][0-9]*", run_id):
+            lines += [
+                "To replay this run's request schedules from `e2e/` on the reported commit, use",
+                f"`.venv/bin/python -m harness.stack.run_performance_benchmark --local-images --seed {run_id} "
+                "--requests-per-pattern 25 --out /tmp/residency-replay/performance.json`.",
+                "",
+            ]
+        lines += [
             "| Policy | Pattern | Seed | Factor | Completion | TTFT p50/p95/p99 | TTLT p50/p95/p99 | "
             "Cold | Sleep | Wake | 507 | VRAM violations |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -511,17 +552,26 @@ def load_aggregate(root: Path) -> Tuple[
         else:
             reasons.setdefault(policy, [])
 
-    workloads = {}
+    workloads = set()
     settings = set()
     for policy, data in reports.items():
         perf = (data or {}).get("performance") or {}
         if not perf:
             continue
-        settings.add((perf.get("timing_profile_sha256"), perf.get("time_factor"), perf.get("rate_per_simulated_s")))
-        for case in perf.get("cases", []):
-            key = (case.get("pattern"), case.get("seed"))
-            workloads.setdefault(key, set()).add(case.get("workload_sha256"))
-    if len(settings) > 1 or any(len(values) > 1 for values in workloads.values()):
+        settings.add(
+            (
+                perf.get("timing_profile_sha256"),
+                perf.get("time_factor"),
+                perf.get("rate_per_simulated_s"),
+                (perf.get("engine") or {}).get("binary_sha256"),
+            )
+        )
+        workloads.add(
+            frozenset(
+                (case.get("pattern"), case.get("seed"), case.get("workload_sha256")) for case in perf.get("cases", [])
+            )
+        )
+    if len(settings) > 1 or len(workloads) > 1:
         for policy in REQUIRED_POLICIES:
             reasons.setdefault(policy, []).append("performance workloads or timing settings differ across policies")
 

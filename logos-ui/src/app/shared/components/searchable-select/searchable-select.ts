@@ -16,6 +16,8 @@ export class SearchableSelectComponent {
   readonly label = input.required<string>();
   readonly disabled = input(false);
   readonly ariaLabel = input<string | undefined>(undefined);
+  /** Trigger text while no option is selected; defaults to the empty option's label or "All <label>". */
+  readonly placeholder = input<string | undefined>(undefined);
   readonly valueChange = output<string | null>();
   readonly opened = signal(false);
   readonly query = signal('');
@@ -33,6 +35,8 @@ export class SearchableSelectComponent {
   });
 
   private emptyLabel(): string {
+    const placeholder = this.placeholder();
+    if (placeholder !== undefined) return placeholder;
     return this.options().find((option) => option.value === '')?.label ?? `All ${this.label().toLocaleLowerCase()}`;
   }
 

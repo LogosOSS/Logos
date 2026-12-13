@@ -3,8 +3,8 @@
 Linked application repos (``team_repositories``) need AI-workflow diagrams and
 SLO recommendations. Owners can trigger that from the UI; this poller also
 queues spare-capacity analysis when a link has no succeeded analysis yet, and
-once a night (``LOGOS_AGENT_ANALYSIS_NIGHTLY_HOUR_UTC``) for every analysed
-link whose branch head moved past the analysed commit.
+once a night for newly published stable releases or sufficiently old analyses
+whose linked branch has moved.
 
 Sessions are ``no_push``, ``trigger_kind=analysis``, low priority, and write
 ``/artifacts/analysis.json`` for :mod:`analysis_ingest`.
@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 
-from . import controls, db, github, model_policy
+from . import controls, db, github, inference_settings
+from .analysis_cadence import MAX_TARGET_ATTEMPTS, commit_sha, link_scope
 from .asyncio_tasks import cancel_and_wait
 from .config import settings
 from .schemas import ACTIVE_STATUSES, SessionStatus
@@ -87,16 +88,6 @@ Clone URL: {repo_url}
 Focus paths (empty means whole tree): {paths}
 """
 
-# Appended for a nightly run whose branch head the runner could not look up
-# (e.g. a private repository): the session itself stops at once when nothing
-# changed, instead of analysing the same commit again.
-UNCHANGED_CHECK = """
-The previous analysis described commit {previous_commit}. Before anything else
-run `git rev-parse HEAD`. If it prints that commit, the repository has not
-changed: write `{{"unchanged": true, "commit_sha": "{previous_commit}"}}` to
-`/artifacts/analysis.json` and stop immediately, without analysing anything.
-"""
-
 
 class AnalysisPoller:
     """Periodically queues analysis sessions for team repository links."""
@@ -107,8 +98,8 @@ class AnalysisPoller:
         self._last_error: str = ""
         self._last_pass: datetime | None = None
         self._queued_total = 0
-        # The UTC date whose nightly re-analysis already ran. Lost on restart,
-        # which is harmless: a second pass that night finds every head unchanged.
+        # The schedule is in memory; existing analysis and session rows
+        # deduplicate a pass after restart.
         self._nightly_done_for: date | None = None
         self._skipped_unchanged_total = 0
         self.on_queued: Callable[[], Awaitable[None]] | None = None
@@ -150,9 +141,9 @@ class AnalysisPoller:
         blocked = control.admission_block()
         if blocked:
             logger.debug("analysis poll queueing while stopped: %s", blocked)
-        policy = model_policy.current()
-        if not policy.ok:
-            logger.debug("analysis poll skipped: %s", policy.detail)
+        selected = await inference_settings.automation_selection()
+        if selected is None:
+            logger.debug("analysis poll skipped: no permitted Agent inference selection")
             self._last_pass = now
             return []
 
@@ -162,11 +153,11 @@ class AnalysisPoller:
 
         queued: list[int] = []
         for link in links:
-            session_id = await self._queue(link)
+            session_id = await self._queue(link, selected=selected)
             if session_id is not None:
                 queued.append(session_id)
         if self._nightly_due(now):
-            queued.extend(await self._nightly_pass())
+            queued.extend(await self._nightly_pass(selected=selected))
             # Only a pass that got through counts: one that raised is retried
             # by the next poll within the same hour.
             self._nightly_done_for = now.date()
@@ -183,26 +174,82 @@ class AnalysisPoller:
         hour = settings.analysis_nightly_hour_utc
         return 0 <= hour <= 23 and now.hour == hour and self._nightly_done_for != now.date()
 
-    async def _nightly_pass(self) -> list[int]:
-        """Re-analyse every analysed repository whose branch moved on.
-
-        A repository whose head is still the commit of its latest succeeded
-        analysis is skipped outright. When the head cannot be looked up, the
-        session is queued with the previous commit and stops by itself if it
-        finds the same one.
-        """
+    async def _nightly_pass(self, *, selected: dict[str, Any] | None = None) -> list[int]:
+        """Refresh proven targets without treating an unreadable branch as changed."""
+        now = datetime.now(timezone.utc)
         queued: list[int] = []
         skipped = 0
+        release_lists: dict[str, list[github.StableRelease] | None] = {}
+        branch_heads: dict[tuple[str, str], str | None] = {}
+        tag_commits: dict[tuple[str, str], str | None] = {}
+        comparisons: dict[tuple[str, str, str], bool | None] = {}
+
+        async def ancestor(slug: str, older: str, newer: str) -> bool | None:
+            key = (slug, older, newer)
+            if key not in comparisons:
+                comparisons[key] = await github.commit_is_ancestor(*key)
+            return comparisons[key]
+
         for link in await self._links_for_nightly():
-            previous = str(link.get("last_commit") or "").strip() or None
-            head = await github.branch_head(str(link["repo_slug"]), str(link.get("branch") or "main"))
-            if head is not None and previous is not None and head == previous:
-                skipped += 1
-                logger.info("nightly analysis of %s skipped: still at %s", link["repo_slug"], head[:12])
-                continue
-            session_id = await self._queue(link, previous_commit=previous if head is None else None)
-            if session_id is not None:
-                queued.append(session_id)
+            slug = str(link["repo_slug"])
+            scope = link_scope(link)
+            key = (slug, str(link.get("branch") or "main"))
+            if key not in branch_heads:
+                branch_heads[key] = await github.branch_head(*key)
+            head = branch_heads[key]
+            previous = commit_sha(link.get("last_commit"))
+            covered = set(link.get("successful_commits") or [])
+            last_success_id = link.get("last_success_id")
+            cycle = str(last_success_id) if last_success_id is not None else None
+            attempts = [item for item in (link.get("attempted_targets") or []) if item and item.get("scope") == scope]
+            release_attempts = Counter(item["sha"] for item in attempts)
+            branch_attempts = Counter(
+                item["sha"] for item in attempts if item.get("kind") == "branch" and item.get("cycle") == cycle
+            )
+
+            if slug not in release_lists:
+                release_lists[slug] = await github.stable_releases(slug)
+            releases = release_lists[slug]
+            last_success_at = link.get("last_success_at")
+            target = None
+            if releases is not None and head and last_success_at is not None:
+                for release in releases:
+                    if release.published_at <= last_success_at:
+                        continue
+                    tag = (slug, release.tag)
+                    if tag not in tag_commits:
+                        tag_commits[tag] = await github.release_commit(*tag)
+                    sha = commit_sha(tag_commits[tag])
+                    if not sha or sha in covered or release_attempts[sha] >= MAX_TARGET_ATTEMPTS or sha == previous:
+                        continue
+                    if await ancestor(slug, sha, head) is not True:
+                        continue
+                    if previous and await ancestor(slug, sha, previous) is not False:
+                        continue
+                    target = sha
+                    break
+
+            due = last_success_at is not None and now - last_success_at >= timedelta(
+                days=settings.analysis_refresh_days
+            )
+            target_kind = "release"
+            if target is None and due and head:
+                if head == previous:
+                    skipped += 1
+                elif previous and cycle and branch_attempts[head] < MAX_TARGET_ATTEMPTS:
+                    # A rollback can return to a historically scanned SHA while
+                    # the displayed analysis still describes a different one.
+                    target = head
+                    target_kind = "branch"
+            if target is not None and cycle is not None:
+                # Lock-time admission verifies the same successful analysis
+                # this pass used for its ancestry or refresh decision.
+                request = {"sha": target, "scope": scope, "cycle": cycle}
+                if target_kind == "branch":
+                    request["kind"] = "branch"
+                session_id = await self._queue(link, target=request, selected=selected)
+                if session_id is not None:
+                    queued.append(session_id)
         self._skipped_unchanged_total += skipped
         logger.info("nightly analysis pass: %s queued, %s unchanged", len(queued), skipped)
         return queued
@@ -213,19 +260,26 @@ class AnalysisPoller:
             rows = (
                 (
                     await conn.execute(
-                        text("""
+                        text(f"""
                         SELECT tr.id, tr.team_id, tr.repo_url, tr.repo_slug, tr.branch, tr.paths,
-                               (SELECT a.commit_sha FROM ai_workflow_analyses a
-                                 WHERE a.team_repository_id = tr.id
-                                   AND a.status IN ('succeeded', 'skipped')
-                                 ORDER BY a.finished_at DESC NULLS LAST, a.id DESC
-                                 LIMIT 1) AS last_commit
+                               latest.id AS last_success_id,
+                               latest.commit_sha AS last_commit,
+                               latest.finished_at AS last_success_at,
+                               ARRAY(SELECT a.commit_sha FROM ai_workflow_analyses a
+                                      WHERE a.team_repository_id = tr.id AND a.status = 'succeeded'
+                                        AND a.commit_sha IS NOT NULL) AS successful_commits,
+                               ARRAY(SELECT {db._ANALYSIS_TARGET_FROM_REF}
+                                      FROM agent_sessions s JOIN ai_workflow_analyses a ON a.agent_session_id = s.id
+                                     WHERE a.team_repository_id = tr.id AND a.automatically_queued
+                                       AND s.trigger_ref LIKE 'workflow-analysis:%') AS attempted_targets
                           FROM team_repositories tr
-                         WHERE EXISTS (
-                                 SELECT 1 FROM ai_workflow_analyses a
-                                  WHERE a.team_repository_id = tr.id
-                                    AND a.status = 'succeeded'
-                               )
+                          JOIN LATERAL (
+                              SELECT a.id, a.commit_sha, a.finished_at
+                                FROM ai_workflow_analyses a
+                               WHERE a.team_repository_id = tr.id AND a.status = 'succeeded'
+                               ORDER BY a.finished_at DESC NULLS LAST, a.id DESC LIMIT 1
+                          ) latest ON true
+                         WHERE tr.automatic_workflow_analysis
                            AND NOT EXISTS (
                                  SELECT 1 FROM ai_workflow_analyses a
                                   WHERE a.team_repository_id = tr.id
@@ -322,7 +376,8 @@ class AnalysisPoller:
                         SELECT tr.id, tr.team_id, tr.repo_url, tr.repo_slug,
                                tr.branch, tr.paths
                           FROM team_repositories tr
-                         WHERE NOT EXISTS (
+                         WHERE tr.automatic_workflow_analysis
+                           AND NOT EXISTS (
                                  SELECT 1 FROM ai_workflow_analyses a
                                   WHERE a.team_repository_id = tr.id
                                     AND a.status = 'succeeded'
@@ -349,7 +404,9 @@ class AnalysisPoller:
             )
         return [dict(r) for r in rows]
 
-    async def _queue(self, link: dict[str, Any], *, previous_commit: str | None = None) -> int | None:
+    async def _queue(
+        self, link: dict[str, Any], *, target: dict[str, str] | None = None, selected: dict[str, Any] | None = None
+    ) -> int | None:
         link_id = int(link["id"])
         team_id = int(link["team_id"])
         repo_url = str(link["repo_url"])
@@ -358,19 +415,16 @@ class AnalysisPoller:
         paths = link.get("paths")
         paths_label = ", ".join(paths) if isinstance(paths, list) and paths else "(entire repository)"
         trigger_ref = f"team-repository:{link_id}"
-
-        # The analysis row first: the partial unique index on in-flight
-        # analyses admits one per repository across this poller and the
-        # webservice's individual and bulk queueing, so a lost race ends here,
-        # before any session exists.
-        analysis_id = await self._insert_queued_analysis(team_id, link_id)
-        if analysis_id is None:
-            logger.info("analysis of %s already queued or running; not queueing another", repo_slug)
+        if selected is None:
+            selected = await inference_settings.automation_selection()
+        if selected is None or not await inference_settings.permits_automation_repository(
+            selected, link_id, repo_slug, workflow_analysis=True
+        ):
+            logger.info("not queueing analysis for team_repository %s: no permitted Agent inference selection", link_id)
             return None
 
         workspace_id = await self._ensure_workspace(team_id, link_id, branch)
         if workspace_id is None:
-            await self._drop_queued_analysis(analysis_id)
             return None
 
         task = ANALYSIS_TASK.format(
@@ -378,8 +432,8 @@ class AnalysisPoller:
             repo_url=repo_url,
             paths=paths_label,
         )
-        if previous_commit:
-            task += UNCHANGED_CHECK.format(previous_commit=previous_commit)
+        if target:
+            task += f"\nAnalyse the prepared checkout at commit {target['sha']}. Do not switch revisions.\n"
         try:
             session_id = await db.create_session(
                 workspace_id=workspace_id,
@@ -397,13 +451,14 @@ class AnalysisPoller:
                 repo_url=repo_url,
                 repo_slug=repo_slug,
                 team_repository_id=link_id,
+                repo_base_branch=branch if target else None,
+                workflow_analysis_target=target,
+                automatic_analysis=True,
+                expected_inference=selected,
             )
         except ValueError as exc:
             logger.warning("could not queue analysis for team_repository %s: %s", link_id, exc)
-            await self._drop_queued_analysis(analysis_id)
             return None
-
-        await self._attach_session(analysis_id, session_id)
 
         self._queued_total += 1
         logger.info("queued analysis session %s for %s", session_id, repo_slug)
@@ -443,45 +498,6 @@ class AnalysisPoller:
                 logger.info("analysis workspace %s unavailable", name)
                 return None
             return int(row["id"])
-
-    async def _insert_queued_analysis(self, team_id: int, link_id: int) -> int | None:
-        """Claim the repository's in-flight slot, or None when another writer holds it."""
-        async with db.sessionmaker()() as conn:
-            try:
-                analysis_id = (
-                    await conn.execute(
-                        text("""
-                            INSERT INTO ai_workflow_analyses
-                                (team_id, team_repository_id, status, source, started_at)
-                            VALUES
-                                (:team_id, :repo_id, 'queued', 'agent', :now)
-                            RETURNING id
-                            """),
-                        {"team_id": team_id, "repo_id": link_id, "now": datetime.now(timezone.utc)},
-                    )
-                ).scalar_one()
-            except IntegrityError:
-                await conn.rollback()
-                return None
-            await conn.commit()
-        return int(analysis_id)
-
-    async def _attach_session(self, analysis_id: int, session_id: int) -> None:
-        async with db.sessionmaker()() as conn:
-            await conn.execute(
-                text("UPDATE ai_workflow_analyses SET agent_session_id = :session_id WHERE id = :id"),
-                {"session_id": session_id, "id": analysis_id},
-            )
-            await conn.commit()
-
-    async def _drop_queued_analysis(self, analysis_id: int) -> None:
-        """Release a claimed slot whose session could not be created."""
-        async with db.sessionmaker()() as conn:
-            await conn.execute(
-                text("DELETE FROM ai_workflow_analyses WHERE id = :id AND agent_session_id IS NULL"),
-                {"id": analysis_id},
-            )
-            await conn.commit()
 
     def status(self) -> dict[str, Any]:
         return {

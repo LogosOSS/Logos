@@ -5,9 +5,12 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from app import capacity
+from app import capacity, controls, model_policy, sessions
+from app.schemas import SessionStatus
 
 LANE = frozenset({("1", "1")})
 
@@ -99,6 +102,75 @@ def test_compatible_clear_provider_counts_but_unauthorized_provider_does_not():
     assert not capacity.pause_decision(both)[0]
     assert both.available_slots == 1
     assert {pid for pid, _, _ in both.sample_id} == {"2"}
+
+
+def test_benchmark_waiters_do_not_hold_an_available_peer():
+    payload = state(engine(3, 2), available=0, active=5)
+    model(payload).update(
+        active_by_api_key={"-53": 5},
+        benchmark_reserved=True,
+        benchmark_active=5,
+        queue_depth=4,
+        benchmark_queue_depth=4,
+    )
+    payload["logosnode"]["providers"]["2"] = provider(state(engine(1), available=2))
+    # Both deployments carry the same model-wide backlog.
+    model(payload, "2").update(queue_depth=4, benchmark_queue_depth=4)
+    lane = LANE | {("2", "1")}
+
+    measured = capacity.parse_scheduler_state(payload, lane=lane, own_api_key_id=7, discount_own=False)
+
+    assert measured.queue_total == 0
+    assert (measured.busy_slots, measured.available_slots) == (6, 2)
+    assert capacity.start_decision(measured, running=0, paused=0)[0]
+    assert not capacity.pause_decision(measured)[0]
+    assert capacity.resume_decision(measured)[0]
+
+    # A real user queued for the same model, distinct from the four benchmark requests.
+    for pid in ("1", "2"):
+        model(payload, pid)["queue_depth"] = 5
+    queued = capacity.parse_scheduler_state(payload, lane=lane)
+    assert queued.queue_total == 1
+    assert capacity.start_decision(queued, running=0, paused=0) == (False, "users are queueing (1 waiting)")
+    assert capacity.pause_decision(queued)[0]
+    assert not capacity.resume_decision(queued)[0]
+
+
+@pytest.mark.parametrize(
+    "active,benchmarks,reserved,expected",
+    [(5, 5, True, 0), (5, 4, True, 1), (6, 6, True, 2), (4, 4, True, 2), (5, 5, False, 2)],
+)
+def test_only_provable_engine_benchmark_waiters_are_discounted(active, benchmarks, reserved, expected):
+    payload = state(engine(3, 2), available=0, active=active)
+    model(payload).update(benchmark_reserved=reserved, benchmark_active=benchmarks)
+    reading = parse(payload)
+    assert reading.queue_total == expected
+    assert not capacity.start_decision(reading, running=0, paused=0)[0]
+    assert capacity.pause_decision(reading)[0] is bool(expected)
+
+
+def test_benchmark_reservation_does_not_offer_headroom_or_hide_another_providers_waiters():
+    payload = state(engine(2), available=2)
+    model(payload).update(benchmark_reserved=True, benchmark_active=2)
+    reserved = parse(payload)
+    assert reserved.ok and reserved.available_slots == 0
+    assert reserved.busy_slots == 2
+    assert not capacity.start_decision(reserved, running=0, paused=0)[0]
+    assert not capacity.resume_decision(reserved)[0]
+
+    payload["logosnode"]["providers"]["2"] = provider(state(engine(3, 1), available=0, active=4))
+    waiting = capacity.parse_scheduler_state(payload, lane=LANE | {("2", "1")})
+    assert waiting.queue_total == 1
+    assert capacity.pause_decision(waiting)[0]
+
+
+def test_unavailable_worker_does_not_create_headroom_from_benchmark_attribution():
+    payload = state(engine(3, 2), available=0, active=5, age=400)
+    model(payload).update(benchmark_reserved=True, benchmark_active=5, queue_depth=4, benchmark_queue_depth=4)
+    reading = parse(payload)
+    assert not reading.ok
+    assert not capacity.start_decision(reading, running=0, paused=0)[0]
+    assert capacity.pause_decision(reading)[0]
 
 
 def test_saturated_peer_updates_cannot_replenish_clear_peers_sample_budget():
@@ -271,3 +343,100 @@ def test_modern_worker_without_any_model_observation_fails_closed():
     reading = parse(payload)
     assert reading.dynamic and not reading.ok
     assert capacity.pause_decision(reading)[0]
+
+
+async def test_capacity_read_timeout_pauses_and_recovers_the_same_session(monkeypatch):
+    healthy = state(available=4)
+    embedder = deepcopy(model(healthy))
+    embedder.update(model_name="embedder", queue_depth=6)
+    provider(healthy)["models"]["2"] = embedder
+    later = deepcopy(healthy)
+    provider(healthy)["runtime"]["observed_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+
+    clock = SimpleNamespace(now=0, payload=None)
+
+    class Client:
+        def __init__(self, *, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def get(self, url, **_kwargs):
+            if clock.payload is None:
+                raise capacity.httpx.ReadTimeout("scheduler state timed out")
+            return capacity.httpx.Response(200, json=clock.payload)
+
+    monkeypatch.setattr(capacity.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(capacity, "settings", replace(capacity.settings, internal_secret="test-secret"))
+    monkeypatch.setattr(sessions, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(sessions, "settings", replace(sessions.settings, capacity_resume_quiet_s=10))
+    policy = model_policy.ModelPolicy(
+        local_models=frozenset({"local-model", "embedder"}),
+        offered=("local-model", "embedder"),
+        local_deployments=LANE | {("1", "2")},
+        deployments_by_model={"local-model": LANE, "embedder": frozenset({("1", "2")})},
+        ok=True,
+        unknown=False,
+        detail="two local models",
+    )
+    monkeypatch.setattr(model_policy, "refresh", AsyncMock(return_value=policy))
+    monkeypatch.setattr(controls, "current", AsyncMock(return_value=controls.Controls(mode="running")))
+
+    session = {"id": 1, "model": "local-model", "container_id": "same-container"}
+    session_status = SessionStatus.RUNNING
+
+    async def rows(status):
+        return [session] if session_status is status else []
+
+    async def transition(sid, status, *, capacity_reason):
+        nonlocal session_status
+        assert sid == session["id"]
+        if status is SessionStatus.PAUSED:
+            assert capacity_reason == "capacity unknown (orchestrator unreachable)"
+        session_status = status
+        return True
+
+    monkeypatch.setattr(sessions.db, "sessions_in_status", rows)
+    monkeypatch.setattr(sessions.db, "transition_session", transition)
+    operations = {
+        name: AsyncMock(return_value=value)
+        for name, value in {
+            "pause_container": True,
+            "unpause_container": True,
+            "container_state": ("paused", None),
+            "container_ip": None,
+            "disconnect_network": True,
+            "connect_network": True,
+            "stop_container": None,
+            "remove_container": None,
+        }.items()
+    }
+    for name, operation in operations.items():
+        monkeypatch.setattr(sessions.docker_engine, name, operation)
+    manager = sessions.SessionManager()
+    settle = AsyncMock()
+    monkeypatch.setattr(manager, "_settle", settle)
+
+    await manager._capacity_watch_pass()
+    assert session_status is SessionStatus.PAUSED
+    operations["pause_container"].assert_awaited_once_with("same-container")
+
+    clock.payload = healthy
+    for second in range(0, 10, 2):
+        clock.now = second
+        await manager._capacity_watch_pass()
+        await manager.scheduler_pass()
+    assert session_status is SessionStatus.PAUSED
+
+    clock.now, clock.payload = 10, later
+    await manager._capacity_watch_pass()
+    await manager.scheduler_pass()
+    assert session_status is SessionStatus.RUNNING
+    operations["unpause_container"].assert_awaited_once_with("same-container")
+    operations["stop_container"].assert_not_awaited()
+    operations["remove_container"].assert_not_awaited()
+    settle.assert_not_awaited()

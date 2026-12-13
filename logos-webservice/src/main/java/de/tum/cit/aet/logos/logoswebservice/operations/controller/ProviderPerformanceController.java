@@ -5,7 +5,9 @@ import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -53,7 +55,9 @@ public class ProviderPerformanceController {
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
     public ResponseEntity<?> modelBenchmarks(@RequestBody ModelBenchmarkRequestDTO request) {
         try {
-            return ResponseEntity.ok(providerPerformanceService.getModelBenchmarks(request.modelId()));
+            return ResponseEntity.ok(providerPerformanceService.getModelBenchmarks(
+                request.modelId(), Boolean.TRUE.equals(request.summaryOnly())
+            ));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -191,6 +195,18 @@ public class ProviderPerformanceController {
     @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
     public ResponseEntity<?> configureNightly(@RequestBody Map<String, Object> body) {
         return nightlyResponse("configure", body);
+    }
+
+    @GetMapping("/maintenance/window")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> maintenanceWindow() {
+        return nightlyResponse("window/status", Map.of());
+    }
+
+    @PutMapping("/maintenance/window")
+    @PreAuthorize("hasAuthority('" + Role.Names.LOGOS_ADMIN + "')")
+    public ResponseEntity<?> configureMaintenanceWindow(@RequestBody Map<String, Object> body) {
+        return nightlyResponse("window", body);
     }
 
     private ResponseEntity<?> nightlyResponse(String operation, Map<String, Object> body) {

@@ -112,9 +112,8 @@ services:
   # the new container, checks that it comes up, and starts the previous version
   # again if it does not. See logos-node-manager/README.md.
   #
-  # The service only exists on hosts that enable its profile. The deploy
-  # workflows write this line to .env for every worker with `node-manager: true`
-  # in its matrix entry:
+  # The service only exists on hosts that enable its profile. Add this line
+  # to the .env file of the worker:
   #   COMPOSE_PROFILES=node-manager
   # Where the node manager runs, it is the only thing that restarts the worker.
   #
@@ -123,14 +122,19 @@ services:
   # it sends them to the Docker engine, so the path has to mean the same thing in
   # both places. The directory is read-only except for the state of the manager.
   #
-  # The node manager reads its registry login from the directory .docker of the
-  # worker directory (DOCKER_CONFIG, below). The directory is part of the
-  # read-only mount of the worker directory, so the login does not depend on who
-  # runs `docker compose`, and a new login is visible at once. The deploy
-  # workflows write the login there. Without them, run this on the host:
+  # The images come from GHCR, which needs no login. If REGISTRY names another
+  # registry that needs one, the node manager reads its registry login from the
+  # directory .docker of the worker directory (DOCKER_CONFIG, below). The
+  # directory is part of the read-only mount of the worker directory, so the
+  # login does not depend on who runs `docker compose`, and a new login is
+  # visible at once. Run this on the host:
   #   DOCKER_CONFIG=<worker directory>/.docker docker login <registry>
   # A host without a login still starts the service. Only a pull from a registry
   # that needs a login fails.
+  #
+  # The manager can replace this service with the image of another tag (see "Self-update" in
+  # logos-node-manager/README.md). A helper container does the swap. It needs the names in this service: the
+  # service and its container are both called logos-node-manager, and Compose must have made the container.
   #
   # The Docker socket is root on the host, and a read-only mount does not change
   # that. The container therefore gets nothing else: no published port, no new
@@ -163,13 +167,17 @@ services:
       # worker health check (10 min) by the check interval (30 s) plus the poll interval of the manager (5 s): a worker
       # that opens its port at the end of the start period is seen as healthy up to 35 s later. 660 s leaves margin.
       NODE_MANAGER_VERIFY_TIMEOUT_S: ${NODE_MANAGER_VERIFY_TIMEOUT_S:-660}
-      # Draining. The deploy workflows write NODE_MANAGER_DRAIN_ENABLED to .env for every worker with `node-manager: true`
-      # (`true` when its matrix entry also has `drain: true`). A drain cordons the node at the orchestrator, where the
+      # Draining. NODE_MANAGER_DRAIN_ENABLED=true in the .env file turns it on. A drain cordons the node at the orchestrator, where the
       # node is known by the key of the worker: the manager reuses LOGOS_URL and LOGOS_API_KEY, so it can cordon this
       # node and no other. Without both values the manager replaces the container without a drain.
       NODE_MANAGER_DRAIN_ENABLED: ${NODE_MANAGER_DRAIN_ENABLED:-false}
       NODE_MANAGER_ORCHESTRATOR_URL: ${LOGOS_URL:-}
       NODE_MANAGER_NODE_KEY: ${LOGOS_API_KEY:-}
+      # The Logos that this host obeys. Orders come from it, and it is told how the deployments go. It is LOGOS_URL. The
+      # worker is known to Logos by its worker key, LOGOS_API_KEY (the node key above), so it needs no deployer key. A
+      # host obeys its own Logos only. Without LOGOS_URL or LOGOS_API_KEY, the host takes no orders from Logos. The
+      # command line still works.
+      NODE_MANAGER_LOGOS_URL: ${LOGOS_URL:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${NODE_MANAGER_PROJECT_DIR:-/opt/logos-workernode}:${NODE_MANAGER_PROJECT_DIR:-/opt/logos-workernode}:ro

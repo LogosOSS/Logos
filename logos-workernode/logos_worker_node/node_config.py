@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,15 @@ from pydantic import ValidationError
 
 from logos_worker_node.config import _wire_kv_budget
 from logos_worker_node.model_profiles import PROFILE_OVERRIDE_KEYS, profile_override_errors
-from logos_worker_node.models import AppConfig, VllmConfig
+from logos_worker_node.models import AppConfig, VllmConfig, capability_item
+
+logger = logging.getLogger(__name__)
 
 SYNC_NODE_CONFIG_ACTION = "sync_node_config"
 VALIDATE_NODE_CONFIG_ACTION = "validate_node_config"
 # Settings of the calibration plan that are neither engine nor profile keys.
 PLAN_ONLY_KEYS = frozenset({"model_kind"})
+LEGACY_NIGHTLY_CAPABILITIES = ("nightly_prefix_caching", "nightly_ngram")
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -63,14 +67,11 @@ def entries_from_yaml(raw: dict[str, Any]) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in logos.get("capabilities_models") or []:
-        if isinstance(item, str):
-            name, capability = item, {}
-        elif isinstance(item, dict) and item.get("model"):
-            name = str(item["model"])
-            capability = {key: value for key, value in item.items() if key != "model"}
-        else:
+        parsed = capability_item(item)
+        if parsed is None:
+            logger.warning("config.yml: skipped a capabilities_models entry that names no model: %r", item)
             continue
-        name = name.strip()
+        name, capability = parsed[0].strip(), parsed[1]
         if not name or name in seen:
             continue
         seen.add(name)
@@ -91,7 +92,11 @@ def plans_from_entries(entries: list[dict[str, Any]], global_args: list[str]) ->
     """Calibration plans: capability first, then overrides for what is unset."""
     plans: list[dict[str, Any]] = []
     for entry in entries:
-        plan: dict[str, Any] = {"model": entry["model_name"], **entry["capability"]}
+        # Older node configurations may still carry Nightly flags outside the serving plan.
+        plan = {"model": entry["model_name"]}
+        plan.update(
+            {key: value for key, value in entry["capability"].items() if key not in LEGACY_NIGHTLY_CAPABILITIES}
+        )
         # All overrides count: the plan must describe the lane that is served.
         for key, value in entry["overrides"].items():
             if key != "model" and not key.startswith("_"):

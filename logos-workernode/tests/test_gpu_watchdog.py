@@ -3,7 +3,7 @@
 These exercise ``record_tick()`` directly with a fake reboot function so
 the test process never actually risks calling ``reboot(2)``. The async
 ``start()`` / ``_poll_loop()`` plumbing is tested separately with a
-mocked health function and a small sleep.
+mocked health function and a reboot callback.
 """
 
 from __future__ import annotations
@@ -188,10 +188,7 @@ def test_reboot_eperm_does_not_crash(tmp_path: Path) -> None:
 async def test_poll_loop_calls_health_and_triggers_reboot(tmp_path: Path) -> None:
     """End-to-end check of the async loop: feed three failure samples
     via the injected health_fn, ensure reboot fires."""
-    reboots: list[bool] = []
-
-    def fake_reboot() -> None:
-        reboots.append(True)
+    rebooted = asyncio.Event()
 
     samples = [_gpu_failure(), _gpu_failure(), _gpu_failure()]
     samples_iter = iter(samples)
@@ -208,11 +205,11 @@ async def test_poll_loop_calls_health_and_triggers_reboot(tmp_path: Path) -> Non
         trigger_threshold=3,
         rate_limit_seconds=3600,
         startup_grace_seconds=0.0,
-        reboot_fn=fake_reboot,
+        reboot_fn=rebooted.set,
         health_fn=health,
     )
     await wd.start()
-    # Let the loop run long enough to consume the three samples.
-    await asyncio.sleep(0.15)
-    await wd.stop()
-    assert reboots == [True]
+    try:
+        await asyncio.wait_for(rebooted.wait(), timeout=5)
+    finally:
+        await wd.stop()

@@ -133,6 +133,15 @@ def test_get_usage_cost_micro_cents_returns_cloud_billing_amount():
     assert params["response_at"] == response_at
 
 
+def test_missing_image_usage_prices_the_full_request_as_unknown(monkeypatch):
+    monkeypatch.setattr(dbmanager, "text", lambda query: query)
+    db = _db_fetchone({"cost_micro_cents": None})
+    assert db.get_usage_cost_micro_cents(7, 9, {"prompt_tokens": 12}, None, image_tool=("image-model", {})) is None
+    sql, params = db.session.execute.call_args.args
+    assert "logos_price_image_request" in str(sql)
+    assert params["image_model"] == "image-model" and params["image_usage"] == "{}"
+
+
 def test_get_usage_cost_micro_cents_returns_none_for_local_provider():
     db = _db_fetchone({"cost_micro_cents": None})
 

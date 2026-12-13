@@ -4,13 +4,7 @@ title: App Admin
 
 # App Admin
 
-The App Admin role (`app_admin`) manages the application for its people:
-users, teams and keys. An App Admin does not change the platform-level
-settings (providers, policies, billing, agent sessions). These settings stay
-with the [Logos Admin](logos-admin.md). On the identity provider, an account
-becomes an App Admin if the account has the OIDC role that is configured in
-`KEYCLOAK_ROLES_APP_ADMIN` (see the
-[installation guide](../admin/installation.md)).
+The App Admin role (`app_admin`) manages users, teams and keys. A [Logos Admin](logos-admin.md#users) assigns this role in Logos. Ownership grants management access to a specific team.
 
 The UI shows the role badge "App Admin" in the header menu.
 
@@ -25,6 +19,9 @@ This page shows the model catalogue of the deployment: the name, the
 description and the capabilities of each model. App Admins see the list. They
 do not see the operator controls for each model (weights, aliases, add and
 delete).
+
+Use **Active models** to browse the catalogue. Use **Model requests** to request a model for your team.
+Enter the Hugging Face repository name, select your team, and select **Vote for this model**.
 
 ![Models page](/img/roles/app-admin-models.png)
 
@@ -59,12 +56,17 @@ key or a member has no individual limit.
 
 ### Members
 
-This tab shows the owners and the members, with budget and rate-limit
-overrides for each person. Add or remove people here. If a Keycloak group is
-linked to the team, then you cannot remove the members that Keycloak added.
-Logos makes these members agree with the group at each login.
+When you open your own developer key, Logos can ask you to [choose a logging level](app-developer.md#choose-a-logging-level).
 
-![Team detail — Members](/img/roles/team-detail-members.png)
+Open **Members → Import CSV** to add people to this team. **Add Member** remains available for a single account. The tab also shows owners and each person’s budget and rate-limit overrides.
+
+![Team members and the Import CSV action](/img/roles/team-detail-members.png)
+
+Choose a file, map the first name, last name and email columns, and select the rows to import. Existing accounts are matched by email, including Keycloak accounts. A repeated row leaves the membership and its developer key in place. Membership grants no global role or ownership.
+
+![Mapped CSV rows and the selected team](/img/roles/team-members-csv.png)
+
+In **Users → Import CSV** you can also choose one target team, map a team name column for assignments across teams, or import users without teams. Each team name must match an existing team you manage. An unknown team fails that row and other valid rows can still succeed. New users receive the App Developer role.
 
 ### Application Keys
 
@@ -72,12 +74,16 @@ This tab shows the application (service) keys of the team. You can create,
 rotate and revoke keys. You can also set limits and model permissions for each
 key.
 
-![Team detail — Application Keys](/img/roles/team-detail-application-keys.png)
+Select **Show permissions** next to a key to see which models it can use and which providers serve each model.
+In **Members**, expand a developer key to see the same list.
+
+![Application Keys with the reachable models and providers expanded](/img/roles/team-detail-application-keys.png)
 
 #### API Key Model Permissions
 
 The model and provider permissions of the team are the default for the API
-keys of the team. They are not a maximum.
+keys of the team. Defaults also include synced Azure deployments when a [Logos Admin enables automatic access](logos-admin.md#teams) for the team and provider.
+Custom grants may include other catalog entries within the team’s privacy setting.
 
 | **Override Team Permissions** | Models and providers that the key can use |
 |-------------------------------|-------------------------------------------|
@@ -91,6 +97,11 @@ the team permissions, then the custom permissions of the keys do not change.
 If you remove a provider from a key, then the key also loses the models of
 that provider.
 
+The key settings also show an **Aliases** list. An alias grant on a key works
+like an alias grant on the team (see [Alias Grants](#alias-grants)). The key can use the
+model that has the alias now, through the providers of the key. If you remove
+a provider from a key, then the key keeps its alias grants.
+
 In the key settings, the model list shows all models that the selected
 providers serve. The **Models** page shows the models that you can use now.
 
@@ -98,16 +109,14 @@ providers serve. The **Models** page shows the models that you can use now.
 
 This tab shows the GitHub repositories that contain the applications of the
 team. Owners link a repository URL, a branch and optional path filters. For
-private repositories, owners can paste a read-only deploy key. LogosOSSAgent
-finds a newly linked repository automatically within a few minutes. To start
-an analysis sooner, queue it on the same tab. You can queue only one analysis
-at a time. Logos refuses a second request while an analysis is queued or runs.
-Each night, LogosOSSAgent analyzes again each repository whose branch has new
-commits. It does not analyze a repository that has no change.
+private repositories, owners can paste a read-only deploy key. Only one workflow analysis per repository can be in progress at a time.
+**Automatic workflow analysis** is on by default. It includes the repository in the first analysis, nightly refresh checks, and bulk analyses. The nightly check analyses a stable GitHub release published after the last successful analysis, if its commit is on the linked branch. Without a new release, it checks a changed linked branch after 30 days since the last successful analysis by default.
+Clear the checkbox to cancel queued automatic analyses. Analyses that already started can finish.
+Use **Queue agent analysis** to request one analysis at any time. The coding agent has a separate setting.
 
 ![Team detail — Repositories](/img/roles/team-detail-repositories.png)
 
-#### Enable the coding agent
+#### Enable the Coding Agent
 
 Repository analysis uses read-only access. The coding agent can also change
 files and create pull requests after a repository owner requests work on GitHub.
@@ -121,9 +130,11 @@ files and create pull requests after a repository owner requests work on GitHub.
 
 ![Team detail — Repository coding agent settings](/img/roles/team-detail-repository-agent.png)
 
+The example enables the coding agent and disables **Automatic workflow analysis**.
 The **Branch** is the base for new issue work. The command runs without
 credentials or internet access. The required tools and dependencies must exist
-in the agent image. A failed command permits only a draft pull request.
+in the agent image or in the workspace cache (see below). A failed command
+permits only a draft pull request.
 
 Assign an issue or pull request to the agent on GitHub to request work.
 You can also request a review or mention the agent in a comment.
@@ -135,6 +146,64 @@ Clear the option and select **Save** to stop new requests.
 Queued work and retries keep their saved repository and command.
 If several teams enable the same repository, the oldest enabled link supplies
 the settings. Linked repositories do not use Logos deployment workflows.
+
+##### Agent Sandbox Permissions
+
+Three settings in the coding agent section control access outside the
+sandbox. Only a Logos Admin can change them:
+
+| Setting | Effect |
+|---|---|
+| **Allow unrestricted internet access (HTTPS to any public host)** | If selected, agent sessions for this repository can reach all public HTTPS hosts. Logos then does not use the list of allowed network hosts. This setting is off by default. |
+| **Allowed network hosts** | The HTTPS hosts that agent sessions for this repository can reach, for example to download toolchains. Write one host per line. If the list is empty, then sessions have no internet access. |
+| **Let LogosOSSAgent comment on issues and pull requests during a session** | If selected, the agent can comment on issues and pull requests of this repository while a session runs. The comments use the GitHub account of the agent. |
+
+The screenshot in [Enable the Coding Agent](#enable-the-coding-agent) shows
+the settings as a Logos Admin sees them. An App Admin sees them in the
+read-only block **Agent sandbox permissions** of the dialog. If a link has
+these permissions, then the list shows, for example, **Network: 2 hosts** (or
+**Network: Any public host**) and **Comments during sessions: Allowed**.
+
+A host is a DNS name, for example `github.com`. A leading `*.` permits all
+subdomains, for example `*.githubusercontent.com`. Logos refuses a scheme, a
+port, a path, an IP address, `localhost` and a top-level wildcard such as
+`*.com`. The list holds a maximum of 64 hosts. Logos always blocks private and
+internal addresses.
+
+Select unrestricted internet access only if a list of hosts is not
+practical. The agent reads issues and comments that other persons write. If
+the agent has unrestricted internet access, then such text can make the agent
+send repository content or session data to a server. Also with this setting,
+sessions can use only HTTPS on port 443 to public addresses, and only while
+the session runs.
+
+Changing the repository URL of a link resets the three settings, because they
+were granted for the previous repository. Logos ignores the three settings in
+the same save. To grant them for the new repository, edit the link again
+after the save.
+
+Every session on a linked repository also gets the following, independent of
+the three settings:
+
+- **Workspace cache.** `$LOGOS_CACHE_DIR` (`/cache`) keeps toolchains and
+  downloaded dependencies between the sessions of a workspace. The build and
+  test command can read it, but it still runs without credentials or internet
+  access.
+- **GitHub reads.** The command `logos-github` in the session reads issues
+  and pull requests of the repository. With the comment permission it also
+  posts comments, for example to claim an issue as the contribution guide of
+  the repository asks.
+- **Fork.** If the agent account cannot push to the repository, the agent
+  pushes to its own fork and opens the pull request from there.
+- **Closing references.** The pull request closes the issues that the agent
+  names, but only open issues that are assigned to the agent account.
+- **Model disclosure.** Every comment, review and pull request description of
+  the agent names the model that wrote it.
+
+An App Admin sees the two settings read-only in the edit dialog, as
+**Network access** and **Comments during sessions**. To change them, ask a
+Logos Admin. The list shows **Network: N hosts** if the repository permits
+hosts, and **Comments during sessions: Allowed** if the agent can comment.
 
 ### Workflows
 
@@ -178,14 +247,54 @@ has Likert profile ratings, the tab shows a spider chart next to it.
 
 This tab shows which catalogue models the team can use.
 
-![Team detail — Models](/img/roles/team-detail-models.png)
+#### Alias Grants
+
+The **Aliases** section is below the model list. An alias is a second name of a
+model, for example `local-default`. An application can send the alias instead
+of the model name. A Logos Admin can move the alias to another model. Then the
+application uses the new model, and you do not change the application.
+
+Each row shows the alias and, after the arrow, the model that has the alias now.
+Use the switch of a row to grant or revoke the alias for the team. The change
+applies at once.
+
+- An alias grant gives access to the model that has the alias now. Requests
+  can use the alias or the model name.
+- If a Logos Admin moves the alias, then the access moves with it. You do not
+  change the team permissions.
+- If a Logos Admin removes the alias, then Logos also removes its grants.
+- The team privacy setting and the provider permissions also apply to an alias
+  grant. **Outside the team's privacy scope** identifies an alias whose model
+  the team cannot use. You cannot grant this alias. You can revoke an existing
+  grant.
+
+![Team detail — Models with the Aliases section](/img/roles/team-detail-models.png)
+
+#### Model Requests
+
+The **Model requests** section at the bottom of the Models tab (above) lists
+the models this team asked for first. The team's app admin accepts their
+license agreements here; the Logos admin does not.
+
+Select the icon under **License agreement** to open the agreement.
+Read the license and the use policy if the repository provides one.
+If you accept the terms, select the checkbox and then **Save**.
+
+![Model requests — license agreement](/img/roles/team-detail-models-requests-license.png)
+
+The icon shows the agreement's state: a check once it is accepted, a × for an
+agreement you can accept now, a clock while the Logos admin's acceptance is
+still pending, and a warning for a gated model.
+The Logos admin handles access and the license of a gated model.
 
 ### Activity
 
 This tab shows the live queue state of the team, the recent request log, the
 token totals and the export function.
+Under **Requests**, open **Everyone in this team** and type part of a requester’s name.
+Select a result to show that person’s requests.
 
-![Team detail — Activity](/img/roles/team-detail-activity.png)
+![Team activity with the request log filtered to one requester](/img/roles/team-detail-activity.png)
 
 ### Cloud Usage
 
@@ -198,18 +307,31 @@ the team. Local models do not show here. For local models, see Activity.
 
 This tab shows the monthly budget of the team, the default key budget and the
 default cloud and local rate limits. An owner can also delete the team here.
-If a Keycloak group is linked to the team, then the tab shows the name of the
-group and no delete control. Only a Logos Admin can change or remove the link.
-See [Logos Admin → Keycloak Group Links](logos-admin.md#keycloak-group-links).
+The **Team privacy** section shows where the team’s requests can be processed. A Logos Admin can change it. See [Team privacy](logos-admin.md#team-privacy).
 
 Under **Public stats** you decide whether the team appears on the public
-statistics page (`/stats`). There you can also give the team a **Category**,
+statistics page (`/usage`). There you can also give the team a **Category**,
 for example "Research" or "Teaching". The public page groups teams by this
 label. Select an existing category from the list, explicitly create a new one, or
 select **Uncategorized** to clear it. Apply these choices with **Save Public Stats**
 in the same section; **Save Settings** below only saves the budget and rate limits.
 A confirmation appears after saving. The public page refreshes periodically, so
 changes may take up to 30 minutes to appear with the default cache setting.
+
+The **Average local requests by hour** chart counts arrivals routed to local Logos
+workers, regardless of the response status. It excludes cloud requests and
+requests with no known route. The chart is an exception to the Public Stats
+setting: it counts all teams but does not identify individual teams or workers.
+Other public usage figures still use only published teams.
+
+The page’s time selector controls the chart. Each bar is the average for one
+Berlin clock hour over the selected period. For example, 14:00 averages the
+arrivals between 14:00 and 15:00, including occurrences with no traffic.
+Only complete hours of recorded history at least 24 hours old are included.
+Select **Include Logos Agent** or **Include benchmarks** to add that traffic.
+Both options are off by default. This chart does not show GPU utilization.
+
+![Public stats page with hourly local request arrivals](/img/roles/public-stats-hourly-load.png)
 
 Provider batches do not reserve budget. At batch creation, Logos checks only costs that it already settled.
 A provider batch counts against the budget only after it finishes and Logos settles its costs.
@@ -241,9 +363,15 @@ at the progress of the job and download the result file. For the server-side
 process, see [batch processing](../batch-processing.md). The page is the same
 for every role that can open it (App Admin and Logos Admin).
 
-In **New batch**, select an API key and an input file.
-The form reads the model names from the file and shows an **Estimated cost**.
-Set **Average response length (tokens per request)** to change the estimate.
-The estimate uses standard token prices. It does not reserve budget, and actual costs can differ.
+In **New batch**, select your developer key and an input file. If you need
+help creating the file, select **Copy the batch setup prompt** under the file picker.
+The prompt guides the agent through preparing the file and estimating costs
+without submitting a batch.
 
-![Batches page](/img/roles/batches.png)
+The form counts requests per model and estimates the cost from recent
+successful requests on the selected key. Automatic mode shows separate
+estimates for provider batch and Logos replay. If any model lacks enough
+history for a mode, its estimate is unavailable. Actual cost can be higher:
+the estimate does not set a spending cap or reserve budget.
+
+![Batches page with separate provider batch and Logos replay estimates](/img/roles/batches.png)

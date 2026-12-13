@@ -1,3 +1,5 @@
+import { benchmarkDurationPair, formatBenchmarkDuration } from '../utils/benchmark-duration';
+
 /** The stored model list of a logosnode and what Logos knows about each model. */
 
 export interface NodeConfigEntry {
@@ -19,6 +21,7 @@ export interface CalibrationPair {
   kv_mb: number | null;
   max_model_len: number | null;
   measured: boolean;
+  parallelity?: number | null;
 }
 
 /** One calibrated tensor-parallel size of a model; today a model has one. */
@@ -46,16 +49,39 @@ export interface CalibrationInsight {
   results: CalibrationResult[];
 }
 
-export interface BenchmarkResult {
+export const RESPONSE_TIME_POLICY = 'end_to_end_latency_v1';
+
+export interface BenchmarkSelectionMetrics {
+  selection_policy?: string | null;
+  median_latency_ms?: number | null;
+  baseline_median_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
+  baseline_p95_latency_ms?: number | null;
+  throughput: number | null;
+  baseline_throughput?: number | null;
+}
+
+/** Present the recorded selection metric for this policy, including earlier throughput-based runs. */
+export function selectionMetric(result: BenchmarkSelectionMetrics, compare = false): string {
+  if (result.selection_policy === RESPONSE_TIME_POLICY) {
+    if (result.median_latency_ms == null) return 'Measurement unavailable';
+    const duration = compare && result.baseline_median_latency_ms != null
+      ? benchmarkDurationPair(result.baseline_median_latency_ms, result.median_latency_ms).join(' → ')
+      : formatBenchmarkDuration(result.median_latency_ms);
+    return `${duration} median`;
+  }
+  if (result.throughput == null) return 'Measurement unavailable';
+  const from = compare && result.baseline_throughput != null ? `${result.baseline_throughput.toFixed(1)} → ` : '';
+  return `${from}${result.throughput.toFixed(1)} tok/s`;
+}
+
+export interface BenchmarkResult extends BenchmarkSelectionMetrics {
   benchmark_id: number;
-  throughput: number;
   settings: Record<string, unknown>;
   recorded_at: string | null;
   /** Mean time to first token and mean response time, in seconds, when the run measured them. */
   ttft_s?: number | null;
   latency_s?: number | null;
-  /** Throughput of the run this one was compared with: what the model ran with before. */
-  baseline_throughput?: number | null;
 }
 
 export interface BenchmarkInsight {
@@ -64,6 +90,14 @@ export interface BenchmarkInsight {
   /** Serving settings of the lane that runs now. */
   current: Record<string, unknown>;
   eligible_for_comparison: boolean;
+}
+
+export interface NodeDeploymentReplica {
+  lane_id: string | null;
+  configuration: Record<string, unknown>;
+  resolved_kv_cache_dtype?: string;
+  /** The GPU indexes the lane occupies, e.g. "0,1". Older orchestrators omit it. */
+  occupied_gpu_devices?: string;
 }
 
 export interface NodeModelInsight {
@@ -77,6 +111,11 @@ export interface NodeModelInsight {
   source: 'ui' | 'yaml_import' | null;
   /** The row places the model: TP, KV cache and context are set. */
   configured: boolean;
+  configured_kv?: string | number | null;
+  configured_context?: number | string | null;
+  min_context_tokens?: number;
+  manual_lane_default_kv_bytes?: number | null;
+  manual_lane_default_context?: number | string | null;
   /** TP, KV cache and context of that placement; null while the worker places the model itself. */
   placement?: Record<string, unknown> | null;
   /** What a lane of the model runs with now; for a model without a placement, what the worker chose. */
@@ -85,9 +124,11 @@ export interface NodeModelInsight {
   expected?: (Record<string, unknown> & { kv_min_mb?: number }) | null;
   /** The settings besides the placement that a lane of the model runs with now. */
   running_settings?: Record<string, unknown> | null;
+  /** Current serving lanes. Older orchestrators omit this report. */
+  deployment?: { status: string; replicas: NodeDeploymentReplica[] };
   calibration: CalibrationInsight;
   benchmark: BenchmarkInsight | null;
-  /** The worker calibrates (for the whole node, not this model alone). */
+  /** The worker calibrates this model right now. */
   calibrating: boolean;
 }
 
@@ -102,6 +143,8 @@ export interface NodeInsights {
   provider_id: number;
   worker: {
     online: boolean;
+    /** The worker runs a calibration, of whichever model. */
+    calibrating: boolean;
     supports_actions: Record<string, boolean>;
     config_revision: number;
   };

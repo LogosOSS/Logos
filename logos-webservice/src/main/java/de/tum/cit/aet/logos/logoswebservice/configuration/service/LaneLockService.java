@@ -139,14 +139,33 @@ public class LaneLockService {
      */
     @Transactional
     public boolean unlock(int providerId, String laneId) {
+        return release(providerId, laneId, null);
+    }
+
+    public Long lockedRevision(int providerId, String laneId) {
+        return jdbc.queryForList("""
+            SELECT revision FROM lane_locks
+            WHERE provider_id = :providerId AND lane_id = :laneId AND locked
+            """, Map.of("providerId", providerId, "laneId", laneId), Long.class).stream().findFirst().orElse(null);
+    }
+
+    /** Do not remove a lock explicitly retaken while the old lane was unloading. */
+    @Transactional
+    public boolean unlockIfUnchanged(int providerId, String laneId, long revision) {
+        return release(providerId, laneId, revision);
+    }
+
+    private boolean release(int providerId, String laneId, Long revision) {
         List<Map<String, Object>> released = jdbc.queryForList("""
             UPDATE lane_locks
-            SET locked = FALSE, revision = nextval('lane_lock_revision_seq')
+            SET locked = FALSE, restore_lanes = NULL, revision = nextval('lane_lock_revision_seq')
             WHERE provider_id = :providerId AND lane_id = :laneId AND locked
+                AND (CAST(:expectedRevision AS BIGINT) IS NULL OR revision = :expectedRevision)
             RETURNING provider_id, lane_id, model_name, locked_by, locked_at, revision
             """, new MapSqlParameterSource()
                 .addValue("providerId", providerId)
-                .addValue("laneId", laneId));
+                .addValue("laneId", laneId)
+                .addValue("expectedRevision", revision, java.sql.Types.BIGINT));
         if (released.isEmpty()) {
             return false;
         }

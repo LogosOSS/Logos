@@ -29,6 +29,7 @@ last works either way.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -463,7 +464,9 @@ async def _execute_lines(
                 delay = heartbeat_interval
                 if deadline is not None and not expired:
                     delay = min(delay, max(0.0, (deadline - datetime.now(timezone.utc)).total_seconds()))
-                await asyncio.sleep(delay)
+                # Wake early when a worker loses the lease instead of sleeping the full interval.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(lost.wait(), timeout=delay)
                 if lost.is_set():
                     return
                 if deadline is not None and datetime.now(timezone.utc) >= deadline:

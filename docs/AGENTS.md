@@ -207,6 +207,45 @@ is on `:18085`, DB on `127.0.0.1:15432`. Tear down with
 `docker compose -f docker-compose.screenshots.yaml --project-name logos-doks down -v`
 when finished.
 
+The screenshots stack does not run the agent runner, so the capture script
+skips the Agent Sessions shots unless you name them. For these
+shots, serve the `logos-agent` API against `doks-db` (`DB_PORT=15432`)
+without its scheduler, because the scheduler starts the seeded sessions. Add a
+`/api/agent` entry (path rewrite to `/`) before `/api` in the proxy
+configuration. Set `LOGOS_AGENT_API_KEY` to a key of the team **Logos** that
+reaches only the models of **Docs Local Worker**; otherwise the page shows a
+model policy error. For the expanded message view, copy `docs/seed/agent-messages.json`
+to `<fixture-runner-artifact-root>/<seeded-session-id>/messages.json` for the running
+`docs-role-screenshots` session whose task starts with “Fix the flaky login spec”.
+
+For the Security incidents and Fleet security shots, run `logos-agent` with the
+poller and runner off, so that nothing queues or changes the seeded rows:
+
+```bash
+cd logos-agent
+DB_HOST=127.0.0.1 DB_PORT=15432 DB_PASSWORD=root \
+KEYCLOAK_JWKS_URI=http://localhost:18085/realms/tum/protocol/openid-connect/certs \
+KEYCLOAK_ISSUER_URI=http://localhost:18085/realms/tum \
+.venv/bin/python -m uvicorn app.main:app --port 8082 --lifespan off
+```
+
+Add `"/api/agent": {"target": "http://127.0.0.1:8082", "secure": false, "changeOrigin": true,
+"pathRewrite": {"^/api/agent": ""}}` before `/api` in the proxy configuration. Apply the
+seeds over TCP with `logos-agent/.venv/bin/python docs/seed/apply_sql.py <file>`, first
+`seed/security-incidents.sql`, then `seed/fleet-security.sql`. The capture of these shots
+calls no `docker` command (see the comment at the top of `seed/capture-screenshots.cjs`).
+`fleet-security.sql` uses `example.org` hosts and the `CVE-2099-` range only. It also
+creates the team `Fleet intake` with a placeholder configuration repository. Start
+`logos-agent` with `LOGOS_AGENT_SECURITY_INGEST_TEAM_ID` set to the ID of that team, so
+that the top of the Fleet security page names the repository.
+
+For `logos-admin-agent-inference.png`, apply `seed/agent-inference.sql` on the
+same disposable database after the standard seed. The fixture selects Cloud
+from the registered Logos provider and pins the example queued sessions to it.
+It does not require an extra runner setting. Its origin does
+not resolve, and the fixture never sends inference. Capture this view separately
+from the local runner views.
+
 The ordinary `docker-compose.dev.yaml` + `ng serve` on `:4200` also works; point
 `psql` at that stack's DB instead of `15432`.
 
@@ -238,9 +277,13 @@ capturing.
 
    The seed creates: team **Logos** with the three users as members; developer
    + application keys with rate-limit settings; cloud + local-looking
-   providers and three models (capabilities, aliases, prices); policies;
+   providers and three models (capabilities, aliases, prices), a team grant on
+the alias `local-default`, application-key requests sent with an alias, plus one model
+   automatically allowed through Azure only; policies;
    priced `log_entry` rows (billing + statistics + My Workspace usage bars);
    one `in_progress` and one `completed` batch; agent workspaces/sessions;
+   the linked repository `docs-example/sample-app` with the coding agent,
+   2 allowed network hosts and the comment permission, and 1 session on it;
    and team budget / default rate limits for the team-detail overview. It
    also creates a fourth, catalog-only model (`gpt-4o-mini`), gives it usage,
    and deletes it again — the delete trigger keeps that usage under the
@@ -264,24 +307,50 @@ docker exec -i doks-orchestrator python - < docs/seed/request-workload-example.p
 ```
 
 The example replaces documentation measurements with a saved request workload.
+It adds **Docs Secondary Worker** for the worker selection on this model.
 The throughput values remain illustrative. They are not GPU results.
 This example worker supplies telemetry for **Docs Local Worker** and
-the 3 example models. It uses sequence limit 20 and batch-token limit 4096.
+the 3 example models. It reports 24 sequences and a batch-token limit of 8192.
+The saved benchmark uses 20 sequences and a batch-token limit of 4096.
 The seed adds illustrative baseline and variant measurements for 3 nights.
+To show a latency recheck, run the workload seed with `LOGOS_DOCS_LATENCY_RECHECK=true` in the documentation container:
+
+```bash
+docker exec -i -e LOGOS_DOCS_LATENCY_RECHECK=true doks-orchestrator python - < docs/seed/request-workload-example.py
+```
+
+The first candidate has a higher p95. Its repeat passes the checks against the repeat baseline.
+For the completed notification and its linked variants, add the optional example after the workload seed:
+
+```bash
+docker exec -i doks-orchestrator python - < docs/seed/baseline-notification.py
+```
+
 These are not GPU measurements.
-It rejects inference and control commands. Authentication, schedule changes,
+It answers runtime queries and rejects inference and lane changes. Authentication, schedule changes,
 parameter plans and dataset previews use the local application services.
 
 Open **llama-3.1-8b-instruct → Performance** as `tobias.wasner`.
-Capture the **Performance** overview with the deployed result and record timeline.
-Select **Run benchmark** before capture. Capture the activation dialog,
-confirm activation, then capture the active card and deactivation dialog.
+Capture **Performance → Overview** with the worker selection, nightly participation, deployed result and timeline.
+For the schedule states, select **Docs Local Worker** and open **Edit schedule**.
+Capture **Disabled**, select **Enable automatic benchmarks**,
+and then capture **Enabled** and the **Disable automatic benchmarks?** confirmation.
+Open **Benchmarks** for the manual benchmark setup shots.
 The example results are illustrative measurements, not a live GPU benchmark.
 For the running status card, run the seed with `LOGOS_DOCS_ACTIVE_BENCHMARK=true` inside the documentation container.
 This flag adds a status row only. It does not execute inference.
 After capture, delete jobs whose `request_payload->>'purpose'` equals `docs-performance-status`.
 Disable the schedule after capture and stop the example worker with Ctrl+C.
 Then stop the screenshots stack.
+
+### Public hourly load example
+
+Use the disposable screenshot stack. Apply `seed/public-hourly-request-load.sql`
+to its database after the role seed. This adds 2 example teams and
+requests in the latest publication period. Allow the public stats cache to
+refresh before capture. Open `/usage` without signing in. Capture **Average local requests by hour** after the chart appears.
+Open **Statistics → Maintenance** as a Logos Admin for the maintenance window and the same hourly chart.
+The capture script supplies an example node lease for the 2 lease screenshots.
 
 ### Shot matrix
 
@@ -295,21 +364,34 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `account-settings-passkeys.png` | same | `/settings` — 2 local test passkeys | same |
 | `account-settings-add-passkey.png` | same | `/settings` — **Add passkey** dialog | same |
 | `account-settings-remove-passkey.png` | same | `/settings` — **Remove passkey?** confirmation | same |
-| `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics` — active node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
-| `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
-| `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**) | `roles/logos-admin.md` |
+| `logos-admin-maintenance-window.png` | `tobias.wasner` | `/statistics?tab=maintenance` — daily window and **Typical hourly request load** | `roles/logos-admin.md#maintenance-status` |
+| `logos-admin-deployer-agent-worker.png` | `tobias.wasner` | **Deployments → Add a deployer** with **Agent worker** selected | `roles/logos-admin.md#add-a-core-or-agent-worker-deployer` |
+| `logos-admin-deployment-detail.png` | `tobias.wasner` | **Deployments → View details**, with completed core and agent worker verification | `roles/logos-admin.md#read-the-result` |
+| `logos-admin-node-maintenance.png` | `tobias.wasner` | `/statistics?tab=maintenance` — example node deployment lease | `roles/logos-admin.md#release-a-node-deployment-lease` |
+| `logos-admin-node-maintenance-release.png` | `tobias.wasner` | `/statistics?tab=maintenance` — **Release node lease** confirmation | `roles/logos-admin.md#release-a-node-deployment-lease` |
+| `logos-admin-statistics.png` | `tobias.wasner` | `/statistics?tab=requests` (the plain route opens **Local Providers**), application-key requests **via mistral-3.2** | `roles/logos-admin.md` |
 | `logos-admin-statistics-lanes.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a lane locked (needs a connected worker: the e2e stack, `../e2e`, with a lane loaded) | `roles/logos-admin.md#idle-lanes-and-lane-locks` |
 | `logos-admin-statistics-worker-lock.png` | `tobias.wasner` | `/statistics` — **Local Providers**, a worker locked with two lanes (e2e stack; capture the lane panel) | `roles/logos-admin.md#worker-locks` |
 | `logos-admin-statistics-requesters.png` | `tobias.wasner` | `/statistics?tab=requests` — **Requesters** list open | `roles/logos-admin.md` |
 | `logos-admin-models.png` | `tobias.wasner` | `/models` | `roles/logos-admin.md` |
-| `logos-admin-nightly-enable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — nightly schedule ready to enable | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Run a benchmark** and compact nightly status | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-plan.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Manage → Schedule and test plan** | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed** summary and **Timeline** record chart | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — selected result and parameter changes | `roles/logos-admin.md#nightly-benchmarks` |
+| `logos-admin-model-alias-move.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, alias `local-default` entered, **Move here** selected (not saved) | `roles/logos-admin.md#model-aliases` |
+| `logos-admin-model-default.png` | `tobias.wasner` | `/models` — **Edit Model** of `mistral-small-3.2-24b`, **Recommended default model** selected, the default moves from `qwen-2.5-72b-instruct` (not saved) | `roles/logos-admin.md#recommended-default-model` |
+| `logos-admin-model-alias-remove.png` | `tobias.wasner` | `/models` — **Edit Model** of `llama-3.1-8b-instruct` without `local-default`, **Remove aliases with grants?** (not confirmed) | `roles/logos-admin.md#model-aliases` |
+| `model-requests.png` | `tobias.wasner` | **Model requests** tab with a team vote | `roles/logos-admin.md#model-requests` |
+| `model-request-license.png` | `tobias.wasner` | **License agreement** with a use policy | `roles/logos-admin.md#model-requests` |
+| `model-request-gated.png` | `tobias.wasner` | **Gated model** dialog | `roles/logos-admin.md#model-requests` |
+| `logos-admin-nightly-enable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — nightly schedule ready to enable | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-benchmarks.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Overview → Workers → Edit schedule** with nightly runs enabled | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-automatic-source.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — automatic recent-user source policy | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-workload.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — request dataset form | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-nightly-results.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Workers**, **Currently deployed** and **Timeline** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-timeline-settings.png` | `tobias.wasner` | **Timeline** — open the info icon above a measurement settings change | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-benchmark-notification.png` | `tobias.wasner` | Notification inbox — benchmark with captured result link | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-notification-details.png` | `tobias.wasner` | Open benchmark notification showing its full message | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-baseline-notification.png` | `tobias.wasner` | Completed benchmark notification for a session with no adoption and a linked round baseline | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-baseline-variants.png` | `tobias.wasner` | **View benchmark** from a round baseline notification — baseline settings and links to measured variants | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-linked-result.png` | `tobias.wasner` | `/models/<id>/details?tab=performance&benchmark=<id>` — benchmark dialog with parameter changes | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-benchmark-latency-recheck.png` | `tobias.wasner` | **Latency recheck** in the candidate dialog after the optional workload seed | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-saved-requests.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — manual benchmark with a saved request dataset | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-frozen-batch.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — frozen request batch plan and fixed settings | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-status.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — illustrative running batch status with progress and stop action | `roles/logos-admin.md#model-benchmarks` |
@@ -319,48 +401,73 @@ flows use a **concept** name (no role prefix); role-only list pages keep the
 | `logos-admin-benchmark-comparison.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — selected parameter comparison with reference | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — run details and expanded configuration | `roles/logos-admin.md#model-benchmarks` |
 | `logos-admin-benchmark-glossary.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — glossary groups | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#nightly-benchmarks` |
-| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Configuration & selection details** | `roles/logos-admin.md#model-benchmarks` |
-| `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** of a model with requests at more than one reasoning effort (local or cloud provider) | `roles/logos-admin.md#models` |
-| `logos-admin-providers.png` | `tobias.wasner` | `/providers` | `roles/logos-admin.md` |
+| `logos-admin-nightly-disable.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — deactivation dialog | `roles/logos-admin.md#automatic-benchmarks` |
+| `logos-admin-deployed-configuration.png` | `tobias.wasner` | `/models/<id>/details?tab=performance` — **Currently deployed → Benchmark history** | `roles/logos-admin.md#model-benchmarks` |
+| `logos-admin-model-request-measurements.png` | `tobias.wasner` | `/models/<id>/details` — **Performance → Request measurements** with two example workers at the same reasoning effort | `roles/logos-admin.md#models` |
+| `logos-admin-providers.png` | `tobias.wasner` | `/providers` — two cloud providers with their **Routing order** controls | `roles/logos-admin.md` |
 | `logos-admin-provider-connections.png` | `tobias.wasner` | `/providers` — a cloud provider expanded, connected models with their **Batch** labels | `roles/logos-admin.md` |
+| `logos-admin-provider-spend-cap.png` | `tobias.wasner` | `/providers` — **Monthly spend cap** editor for an expanded cloud provider | `roles/logos-admin.md#schedule-a-monthly-cloud-spend-cap` |
+| `logos-admin-add-provider.png` | `tobias.wasner` | `/providers` — **Add Provider** dialog, cloud provider **anthropic** selected, proposed base URL | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-add-reserved-worker.png` | `tobias.wasner` | `/providers` — **Add Provider** dialog, **Worker Access → Reserved (team opt-in)** | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-edit-cloud-key.png` | `tobias.wasner` | **Edit Provider** for a cloud provider with a configured key | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-rotate-cloud-key.png` | `tobias.wasner` | **Rotate** for a cloud provider, empty **New API key** field | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-remove-cloud-key.png` | `tobias.wasner` | **Remove** confirmation for a cloud provider key | `roles/logos-admin.md#add-a-provider` |
+| `logos-admin-rotate-worker-key.png` | `tobias.wasner` | **Rotate** confirmation for a worker node | `roles/logos-admin.md#provision-a-worker-key` |
+| `logos-admin-worker-key-created.png` | `tobias.wasner` | **Worker key rotated** with a disposable example key | `roles/logos-admin.md#provision-a-worker-key` |
 | `logos-admin-node-models.png` | `tobias.wasner` | `/providers` — the documentation worker expanded: **Node models** list, **Node settings** and **Connect model** | `roles/logos-admin.md` |
 | `logos-admin-node-model-view.png` | `tobias.wasner` | `/providers/:id/models?model=llama-3.1-8b-instruct` — the model page in view mode | `roles/logos-admin.md` |
-| `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit configuration**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
+| `logos-admin-node-model-edit.png` | `tobias.wasner` | the same page after **Edit model settings**: TP tiles, KV cache, context, **Advanced settings** | `roles/logos-admin.md` |
 | `logos-admin-node-model-calibrate.png` | `tobias.wasner` | the page of `mistral-small-3.2-24b`: **Calibration settings** with **Calibrate model** | `roles/logos-admin.md` |
-| `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog; the capture adds a fourth catalog model to the answer of `get_models` | `roles/logos-admin.md` |
+| `logos-admin-node-model-lane-report.png` | `tobias.wasner` | Configured model with a row expanded under **Running lanes** | `roles/logos-admin.md` |
+| `logos-admin-node-model-field-help.png` | `tobias.wasner` | **Edit model settings → All engine settings** filtered to **Speculative decoding** | `roles/logos-admin.md#edit-the-configuration-of-a-model` |
+| `logos-admin-node-model-edit-settings.png` | `tobias.wasner` | **Edit model settings** on the uncalibrated model page | `roles/logos-admin.md#calibrate-a-model` |
+| `logos-admin-node-model-unsupported.png` | `tobias.wasner` | **Calibration not supported** on the model page, with **Open the error report** and **Retry calibration**. The capture supplies an example failure in the node insights response. | `roles/logos-admin.md#calibrate-a-model` |
+| `logos-admin-node-connect-model.png` | `tobias.wasner` | the **Connect model** dialog, **Model** list open with the search `qwen4`; the capture adds example catalog models to the answer of `get_models` | `roles/logos-admin.md` |
 | `logos-admin-node-settings.png` | `tobias.wasner` | `/providers/:id/node-settings` — **GPU pool**, **Engine defaults**, **Node care** | `roles/logos-admin.md` |
-| `logos-admin-policies.png` | `tobias.wasner` | `/policies` | `roles/logos-admin.md` |
 | `logos-admin-billing.png` | `tobias.wasner` | `/billing` | `roles/logos-admin.md` |
+| `logos-admin-cloud-billing-notifications.png` | `tobias.wasner` | `/billing` — open **Notifications** after applying `seed/billing-notices.sql` and allowing the webservice to publish the notices | `roles/logos-admin.md#cloud-billing-notifications` |
 | `logos-admin-user-management.png` | `tobias.wasner` | `/user-management` | `roles/logos-admin.md` |
 | `logos-admin-team-management.png` | `tobias.wasner` | `/team-management` | `roles/logos-admin.md` |
-| `logos-admin-permission-audit.png` | `tobias.wasner` | `/permission-audit-log` | `roles/logos-admin.md#permission-audit` |
-| `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, Keycloak group filled | `roles/logos-admin.md#keycloak-group-links` |
+| `logos-admin-audit-log.png` | `tobias.wasner` | `/audit-log` | `roles/logos-admin.md#audit-log` |
+| `logos-admin-new-team.png` | `tobias.wasner` | `/team-management` — **New Team** dialog, EU processing and a searched owner selected | `roles/logos-admin.md#team-privacy` |
 | `logos-admin-security-incidents.png` | `tobias.wasner` | `/agents/security` — all statuses; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-repositories.png` | `tobias.wasner` | `/agents/security` — Monitored repositories expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-intake.png` | `tobias.wasner` | `/agents/security` — Report an important incident expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-evidence.png` | `tobias.wasner` | `/agents/security` — Evidence & history expanded; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
 | `logos-admin-security-confirm.png` | `tobias.wasner` | `/agents/security` — Confirm resolved form; `seed/security-incidents.sql` after the role seed | `roles/logos-admin.md#security-incidents` |
-| `logos-admin-agents.png` | `tobias.wasner` | `/agents` | `roles/logos-admin.md` |
+| `logos-admin-fleet-security.png` | `tobias.wasner` | `/agents/security/fleet` — class totals, **Critical hosts**, collapsed classes; `seed/fleet-security.sql` (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#fleet-security` |
+| `logos-admin-fleet-host.png` | `tobias.wasner` | `/agents/security/fleet` — host `web02.example.org` expanded with containers and findings; `seed/fleet-security.sql` | `roles/logos-admin.md#read-a-host` |
+| `logos-admin-fleet-question.png` | `tobias.wasner` | `/agents/security/fleet` — finding `CVE-2099-2001` expanded, open question with a typed answer, override form; `seed/fleet-security.sql` | `roles/logos-admin.md#answer-a-question` |
+| `logos-admin-fleet-facts.png` | `tobias.wasner` | `/agents/security/fleet` — **Standing facts** opened with the seeded facts (one matching no host), the form filled for a new fact; `seed/fleet-security.sql` | `roles/logos-admin.md#keep-standing-facts` |
+| `logos-admin-agents.png` | `tobias.wasner` | `/agents` — current RAM, observed peak, and container limit (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#agent-sessions` |
+| `logos-admin-agent-inference.png` | `tobias.wasner` | `/agents` — **Cloud admission** and **Model inference** with the example cloud gateway active (separate synthetic seed) | `roles/logos-admin.md#choose-a-model-for-new-sessions` |
+| `logos-admin-agents-messages.png` | `tobias.wasner` | Expanded **Agent messages** with parent and child output, a list and code | `roles/logos-admin.md#agent-sessions` |
+| `logos-admin-agents-new-session.png` | `tobias.wasner` | `/agents` — **New session**, **Repository** `docs-example/sample-app (develop)` selected (needs the agent runner API on `/api/agent`) | `roles/logos-admin.md#start-a-session` |
 | `logos-admin-my-workspace.png` | `tobias.wasner` | `/my-workspace` | `roles/logos-admin.md` |
+| `public-stats-hourly-load.png` | no sign-in | `/usage` — **Average local requests by hour**, with `seed/public-hourly-request-load.sql` applied | `roles/app-admin.md#settings` |
 | `app-admin-models.png` | `alexandra.szuminska` | `/models` | `roles/app-admin.md` |
 | `app-admin-user-management.png` | `alexandra.szuminska` | `/user-management` | `roles/app-admin.md` |
 | `app-admin-team-management.png` | `alexandra.szuminska` | `/team-management` | `roles/app-admin.md` |
 | `team-detail-overview.png` | owner or `logos_admin` | `/teams/<id>` — **Overview** | `roles/app-admin.md#teams` |
+| `team-members-csv.png` | `alexandra.szuminska` | **Members → Import CSV**, file mapped and existing team selected | `roles/app-admin.md#members` |
 | `team-detail-members.png` | same | `/teams/<id>` — **Members** | same |
-| `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys** | same |
+| `team-detail-application-keys.png` | owner or `logos_admin` | `/teams/<id>` — **Application Keys**, **Show permissions** for a default key | same |
 | `team-detail-repositories.png` | owner or `logos_admin` | `/teams/<id>` — **Repositories** | same |
-| `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled | `roles/app-admin.md#enable-the-coding-agent` |
+| `team-detail-repository-agent.png` | same | `/teams/<id>` — **Repositories → Edit**, coding agent enabled and automatic workflow analysis off | `roles/app-admin.md#enable-the-coding-agent` |
 | `team-detail-workflows.png` | owner or `logos_admin` | `/teams/<id>` — **Workflows** | same |
-| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models** | same |
-| `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity** | same |
+| `team-detail-models.png` | owner or `logos_admin` | `/teams/<id>` — **Models**, full page with **Aliases** (`local-default` granted) and the **Model requests** section | `roles/app-admin.md#alias-grants` |
+| `team-detail-models-requests-license.png` | `alexandra.szuminska` (owner) | **License agreement** of an open model request | `roles/app-admin.md#model-requests` |
+| `team-detail-activity.png` | owner or `logos_admin` | `/teams/<id>` — **Activity**, one requester selected by name | same |
 | `team-detail-cloud-usage.png` | owner or `logos_admin` | `/teams/<id>` — **Cloud Usage** | same |
 | `team-detail-settings.png` | owner or `logos_admin` | `/teams/<id>` — **Settings** | same |
 | `team-detail-providers.png` | `tobias.wasner` (`logos_admin` only) | `/teams/<id>` — **Providers** | `roles/logos-admin.md#teams` |
+| `logos-admin-model-details-access.png` | `tobias.wasner` (`logos_admin` only) | `/models/<id>/details?tab=access` — **Access**, with the Azure auto provider label | `roles/logos-admin.md#access` |
 | `app-admin-my-workspace.png` | `alexandra.szuminska` | `/my-workspace` | `roles/app-admin.md` |
-| `batches.png` | any admin role | `/batches` | `roles/app-admin.md#batches` (Logos Admin links) |
+| `batches.png` | `alexandra.szuminska` | `/batches` — sample file loaded, cost estimates and warning visible | `roles/app-admin.md#batches` (Logos Admin links) |
 | `app-developer-models.png` | `henriette.huhn` | `/models` | `roles/app-developer.md` |
 | `app-developer-my-workspace.png` | `henriette.huhn` | `/my-workspace` | `roles/app-developer.md` |
+| `my-workspace-logging-choice.png` | `henriette.huhn` | `/my-workspace` — **Expand models** on the **Logos** developer key, before a logging choice | `roles/app-developer.md#choose-a-logging-level` |
+| `app-developer-my-workspace-budget.png` | `henriette.huhn` | `/my-workspace` — exhausted cloud budget, available models expanded | `roles/app-developer.md#my-workspace` |
 | `ai-tools-step-tool.png` | any role with a key | `/ai-tools` — step **Tool** | `roles/app-developer.md#ai-tools` |
 | `ai-tools-step-team.png` | same (needs **>1** API key) | `/ai-tools` — step **Team** | same |
 | `ai-tools-step-model.png` | same | `/ai-tools` — step **Model** | same |

@@ -1,6 +1,7 @@
 package de.tum.cit.aet.logos.logoswebservice.configuration.repository;
 
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -23,6 +24,8 @@ public interface ModelAliasRepository extends JpaRepository<ModelAlias, Integer>
     List<ModelAlias> findByModelId(Integer modelId);
 
     boolean existsByAliasIgnoreCase(String alias);
+
+    Optional<ModelAlias> findByAliasIgnoreCase(String alias);
 
     /**
      * Acquires a transaction-scoped advisory lock on the given key, blocking

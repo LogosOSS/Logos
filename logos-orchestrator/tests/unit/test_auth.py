@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import pytest
-from fastapi import HTTPException
+from unittest.mock import Mock
 
-from logos import auth
+import pytest
+from fastapi import HTTPException, Request
+
+from logos import auth, refcache, role_auth
 from logos.dbutils.dbmodules import LoggingLevel
 
 
@@ -26,6 +28,7 @@ class _FakeDBManager:
     def __init__(self, row):
         self.row = row
         self.seen_key = None
+        self.key_reads = 0
 
     def __enter__(self):
         return self
@@ -35,7 +38,8 @@ class _FakeDBManager:
 
     def get_api_key_by_value(self, key_value: str):
         self.seen_key = key_value
-        return self.row
+        self.key_reads += 1
+        return self.row if self.row and self.row["key_value"] == key_value else None
 
 
 def _patch_db(monkeypatch, row):
@@ -70,6 +74,140 @@ def test_authenticate_api_key_invalid_key_raises_401(monkeypatch):
 
     assert fake_db.seen_key == "bad-key"
     assert exc.value.status_code == 401
+
+
+@pytest.fixture
+def auth_clock(monkeypatch):
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(refcache.time, "monotonic", clock)
+    return clock
+
+
+def test_warm_instances_share_positive_lookups_between_key_and_batch_auth(monkeypatch, auth_clock):
+    key = "lg-test-regular-bearer"
+    fake_db = _patch_db(monkeypatch, {**_api_key_row(key), "role": "app_admin"})
+    headers = {"Authorization": f"Bearer {key}"}
+    for instance in range(1, 3):
+        cache = refcache.RefCache(ttl_s=60)
+        monkeypatch.setattr(refcache, "_cache", cache)
+        for authenticate in (auth.authenticate_api_key, auth.authenticate_batch_api_key, auth.authenticate_api_key):
+            ctx = authenticate(headers)
+            assert ctx.key_value == key
+            assert ctx.role == ctx.user_role == "app_admin"
+        assert fake_db.key_reads == instance
+        assert key not in repr(cache._entries)
+
+
+@pytest.mark.parametrize("authenticate", [auth.authenticate_api_key, auth.authenticate_batch_api_key])
+def test_warm_instances_observe_rotation_and_deactivation_after_ttl(monkeypatch, auth_clock, authenticate):
+    fake_db = _patch_db(monkeypatch, _api_key_row("old-key"))
+    instances = [refcache.RefCache(ttl_s=3600), refcache.RefCache(ttl_s=3600)]
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        assert authenticate({"logos-key": "old-key"}).api_key_id == 5
+
+    fake_db.row = _api_key_row("new-key")
+    auth_clock.return_value = 100.75
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        assert authenticate({"logos-key": "old-key"}).api_key_id == 5
+        assert authenticate({"logos-key": "new-key"}).key_value == "new-key"
+    assert fake_db.key_reads == 4
+
+    auth_clock.return_value = 101.0
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        with pytest.raises(HTTPException) as exc:
+            authenticate({"logos-key": "old-key"})
+        assert exc.value.status_code == 401
+
+    fake_db.row = None
+    auth_clock.return_value = 101.75
+    for cache in instances:
+        monkeypatch.setattr(refcache, "_cache", cache)
+        with pytest.raises(HTTPException) as exc:
+            authenticate({"logos-key": "new-key"})
+        assert exc.value.status_code == 401
+
+
+@pytest.mark.parametrize("ttl", [0.0, 0.25])
+def test_admin_check_observes_demotion_at_configured_ttl(monkeypatch, auth_clock, ttl):
+    monkeypatch.setenv("LOGOS_REF_CACHE_TTL_S", str(ttl))
+    monkeypatch.setattr(refcache, "_cache", None)
+    fake_db = _patch_db(monkeypatch, {**_api_key_row(), "role": "logos_admin"})
+    monkeypatch.setattr(role_auth, "authenticate_api_key", auth.authenticate_api_key)
+    request = Request({"type": "http", "headers": [(b"logos-key", b"lg-test-abc")]})
+    assert role_auth.require_logos_admin(request) == "lg-test-abc"
+
+    fake_db.row = {**fake_db.row, "role": "app_developer"}
+    if ttl:
+        auth_clock.return_value += ttl / 2
+        assert role_auth.require_logos_admin(request) == "lg-test-abc"
+    auth_clock.return_value = 100.0 + ttl
+    with pytest.raises(HTTPException) as exc:
+        role_auth.require_logos_admin(request)
+    assert exc.value.status_code == 403
+    assert fake_db.key_reads == 2
+
+
+def test_slow_positive_lookup_expires_from_its_start(monkeypatch, auth_clock):
+    monkeypatch.setattr(refcache, "_cache", refcache.RefCache(ttl_s=60))
+    fake_db = _patch_db(monkeypatch, _api_key_row())
+    read = fake_db.get_api_key_by_value
+
+    def slow_read(key):
+        row = read(key)
+        auth_clock.return_value += 0.75
+        return row
+
+    monkeypatch.setattr(fake_db, "get_api_key_by_value", slow_read)
+    headers = {"logos-key": "lg-test-abc"}
+    assert auth.authenticate_api_key(headers).api_key_id == 5
+    fake_db.row = None
+    auth_clock.return_value = 101.0
+    with pytest.raises(HTTPException) as exc:
+        auth.authenticate_api_key(headers)
+    assert exc.value.status_code == 401
+    assert fake_db.key_reads == 2
+
+
+def test_invalidation_during_database_read_keeps_old_role_out_of_new_cache(monkeypatch, auth_clock):
+    fake_db = _patch_db(monkeypatch, {**_api_key_row(), "role": "logos_admin"})
+    read = fake_db.get_api_key_by_value
+
+    def demote_while_reading(key):
+        row = read(key)
+        fake_db.row = {**row, "role": "app_developer"}
+        refcache.invalidate_ref_cache()
+        return row
+
+    headers = {"logos-key": "lg-test-abc"}
+    monkeypatch.setattr(fake_db, "get_api_key_by_value", demote_while_reading)
+    assert auth.authenticate_api_key(headers).role == "logos_admin"
+    monkeypatch.setattr(fake_db, "get_api_key_by_value", read)
+    assert auth.authenticate_api_key(headers).role == "app_developer"
+    assert fake_db.key_reads == 2
+
+
+def test_unknown_key_can_be_activated_within_the_same_window(monkeypatch, auth_clock):
+    monkeypatch.setattr(refcache, "_cache", refcache.RefCache(ttl_s=1))
+    fake_db = _patch_db(monkeypatch, None)
+    headers = {"logos-key": "lg-test-new-key"}
+    for authenticate in (auth.authenticate_api_key, auth.authenticate_batch_api_key):
+        with pytest.raises(HTTPException) as exc:
+            authenticate(headers)
+        assert exc.value.status_code == 401
+    fake_db.row = _api_key_row("lg-test-new-key")
+    assert auth.authenticate_api_key(headers).api_key_id == 5
+    assert fake_db.key_reads == 3
+
+
+def test_auth_context_is_independent_for_each_request(monkeypatch):
+    _patch_db(monkeypatch, _api_key_row())
+    first = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
+    second = auth.authenticate_api_key({"logos-key": "lg-test-abc"})
+    first.cloud_rl = {"rpm": 1, "tpm": 2}
+    assert second.cloud_rl is None
 
 
 def test_authenticate_api_key_missing_key_raises_401(monkeypatch):
@@ -171,8 +309,7 @@ def test_the_batch_path_still_accepts_the_plain_key_value(monkeypatch):
 def test_a_dead_or_tampered_credential_is_a_401_like_any_bad_key(monkeypatch):
     fake, credential = _patch_credential_db(monkeypatch, _api_key_row("lg-secret-value"))
 
-    # The key the credential names is gone (revoked after the hand-out): the
-    # row lookup is what kills it, at presentation time.
+    assert auth.authenticate_batch_api_key({"logos_key": credential}).api_key_id == 5
     fake.row = None
     with pytest.raises(HTTPException) as exc:
         auth.authenticate_batch_api_key({"logos_key": credential})

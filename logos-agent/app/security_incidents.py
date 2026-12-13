@@ -6,13 +6,12 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import httpx
 from sqlalchemy import text
 
 from . import db, github, security_feeds, security_store
-from .artifacts import read_artifact
+from .artifacts import assessment_evidence, fetch_assessment
 from .asyncio_tasks import cancel_and_wait
 from .config import settings
 from .security_models import AssessmentReport, RepositoryReference
@@ -212,11 +211,11 @@ async def queue_assessment(row: dict) -> None:
         await conn.commit()
 
 
-def read_report(session_id: int) -> AssessmentReport:
-    raw = read_artifact(Path(settings.artifact_root) / str(session_id), "security-assessment.json", limit=128_000)
-    report = AssessmentReport.model_validate_json(raw)
-    baseline = json.loads((Path(settings.state_root) / str(session_id) / "checkout_baseline.json").read_text())
-    if report.commit_sha != baseline["checkout_sha"]:
+def read_report(session_id: int, evidence: dict | None = None) -> AssessmentReport:
+    if evidence is None:
+        evidence = assessment_evidence(session_id, "incident", True, settings)
+    report = AssessmentReport.model_validate(evidence["document"])
+    if report.commit_sha != evidence["checkout_sha"]:
         raise ValueError("Assessment does not describe the trusted checkout commit")
     return report
 
@@ -230,7 +229,7 @@ async def reconcile() -> None:
                 for r in (
                     await conn.execute(
                         text("""
-            SELECT a.*, s.status AS session_status, s.error AS session_error, s.pr_url AS session_pr_url,
+            SELECT a.*, s.status AS session_status, s.error AS session_error, s.pr_url AS session_pr_url, s.worker_id,
                    r.repo_slug FROM security_assessments a
             LEFT JOIN agent_sessions s ON s.id=a.session_id
             JOIN security_repositories r ON r.id=a.repository_id
@@ -278,7 +277,9 @@ async def reconcile_one(row: dict) -> None:
         error = None if pr_url else "No remediation PR was produced; inspect the session and recheck"
     else:
         try:
-            parsed = read_report(int(row["session_id"]))
+            sid = int(row["session_id"])
+            evidence = await fetch_assessment(row["worker_id"], sid, "incident", True) if row.get("worker_id") else None
+            parsed = read_report(sid, evidence)
             report = parsed.model_dump()
             target = parsed.outcome
             delay = timedelta(days=1) if target == "not_affected" else timedelta(hours=6)
@@ -315,6 +316,7 @@ class SecurityPoller:
         self._task = None
         self._stopping = asyncio.Event()
         self.last_error = ""
+        self._fleet_cleaned_at: datetime | None = None
 
     async def start(self):
         if settings.security_enabled:
@@ -327,8 +329,15 @@ class SecurityPoller:
         self._task = None
 
     async def poll_once(self):
+        # Imported here: the fleet assessment module reads ACTIVE from this module.
+        from . import security_fleet, security_fleet_assess
+
         # Reconcile completed sessions even when the model or feed is down.
         await reconcile()
+        try:
+            await security_fleet_assess.reconcile_fleet()
+        except Exception:
+            logger.exception("Could not reconcile fleet assessments")
         if settings.security_feeds_enabled:
             await security_feeds.poll_feeds()
         await ensure_assessments()
@@ -338,6 +347,28 @@ class SecurityPoller:
             except Exception:
                 logger.exception("Could not queue security assessment %s", row["id"])
                 raise
+        # Fleet work comes after repository work, and its failures never stop it.
+        try:
+            await security_fleet.sync_assessments()
+        except Exception:
+            logger.exception("Could not sync fleet assessments")
+        try:
+            batches = await security_fleet_assess.due_batches()
+        except Exception:
+            logger.exception("Could not select fleet assessment batches")
+            batches = []
+        for batch in batches:
+            try:
+                await security_fleet_assess.queue_batch(batch)
+            except Exception:
+                logger.exception("Could not queue fleet assessment batch %s", batch["assessment_ids"])
+        now = datetime.now(timezone.utc)
+        if self._fleet_cleaned_at is None or now - self._fleet_cleaned_at >= timedelta(hours=1):
+            try:
+                await security_fleet.cleanup(now)
+                self._fleet_cleaned_at = now
+            except Exception:
+                logger.exception("Could not clean up fleet data")
 
     async def _loop(self):
         while not self._stopping.is_set():

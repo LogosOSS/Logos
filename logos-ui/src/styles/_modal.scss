@@ -38,3 +38,48 @@
     }
   }
 }
+
+// Let the design system set header, content and footer padding inside these dialogs.
+// The unlayered Logos reset would otherwise override the library's padding utilities.
+.tumaet-ui-dialog:has(.modal-actions-grid) > *,
+.tumaet-ui-dialog:has(.connect-model-form) > * {
+  padding: revert-layer;
+}
+
+.modal-actions-grid {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  width: 100%;
+
+  > button {
+    min-width: 0;
+    min-height: 44px;
+    height: auto;
+    padding: 8px;
+    border-radius: 8px;
+    justify-content: center;
+    text-align: center;
+  }
+}
+
+.tumaet-ui-dialog:has(.benchmark-result-dialog) {
+  --benchmark-dialog-inset: 40px;
+  @media (max-width: 600px) { --benchmark-dialog-inset: 24px; }
+
+  > .tumaet-ui-dialog-header {
+    padding: var(--benchmark-dialog-inset) var(--benchmark-dialog-inset) 24px;
+  }
+  > .tumaet-ui-dialog-content {
+    padding: 0 var(--benchmark-dialog-inset) 28px;
+  }
+  > .tumaet-ui-dialog-footer {
+    border-top: 1px solid rgb(var(--color-outline-200) / .4);
+    padding: 20px var(--benchmark-dialog-inset) var(--benchmark-dialog-inset);
+  }
+
+  @media (max-height: 480px) {
+    > .tumaet-ui-dialog-header, > .tumaet-ui-dialog-footer { padding-block: 16px; }
+  }
+}

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -203,16 +204,30 @@ class TestLaunchAndSupervision:
 
         return fake
 
-    async def test_failed_launch_removes_its_container_and_binds_its_own_artifacts(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("remove_fails", [False, True])
+    async def test_failed_launch_removes_its_container_and_binds_its_own_artifacts(
+        self, monkeypatch, tmp_path, remove_fails
+    ):
         # A start that fails after the container exists must not leak it:
         # settlement removes the container by the id in the database, which is
         # still null at that point. And the artefact bind must be this
         # session's own directory on the host, not the shared volume.
-        from app import sessions
+        from app import controls, memory_budget, sessions
 
         patched = replace(sessions.settings, artifact_root=str(tmp_path))
         monkeypatch.setattr(sessions, "settings", patched)
         monkeypatch.setattr(sessions.os, "chown", lambda *args, **kwargs: None)
+        memory_budget.set_for_tests(memory_budget.Budget(5800, None, "test"))
+        monkeypatch.setattr(sessions, "_held_memory", {})
+        monkeypatch.setattr(sessions.db, "reserved_memory_mb", self._async_value(0))
+        can_exit = asyncio.Event()
+
+        async def container_state(cid):
+            assert cid == "cid-7"
+            await can_exit.wait()
+            return "gone", None
+
+        monkeypatch.setattr(sessions.docker_engine, "container_state", container_state)
         created: list = []
         removed: list = []
         starts: list = []
@@ -233,6 +248,16 @@ class TestLaunchAndSupervision:
 
         async def fake_remove(cid, **_kwargs):
             removed.append(cid)
+            if remove_fails and cid == "cid-7":
+                raise OSError("removal failed")
+
+        async def transition(_sid, target, **_fields):
+            assert target == SessionStatus.FAILED
+            assert (
+                bool(await sessions.memory_admission_block(controls.Controls(session_memory_override=4096)))
+                == remove_fails
+            )
+            return True
 
         async def noop(*_args, **_kwargs):
             return None
@@ -251,10 +276,13 @@ class TestLaunchAndSupervision:
         monkeypatch.setattr(
             sessions.db, "get_session", self._async_value({"container_id": None, "deploy_to_dev": False})
         )
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
+        monkeypatch.setattr(sessions.db, "transition_session", transition)
         monkeypatch.setattr(sessions.db, "add_event", noop)
 
-        await sessions.manager._launch(self.SESSION)
+        await sessions.manager._launch({**self.SESSION, "memory_mb": 4096})
+        can_exit.set()
+        await asyncio.gather(*sessions._release_tasks)
+        assert await sessions.reserved_memory_mb() == 0
 
         # Neither container leaks: the helper removes its own, the launch
         # removes the agent container it just failed to start.
@@ -492,14 +520,14 @@ class TestLaunchAndSupervision:
         # While the cancel's stop is in flight the supervisor can observe
         # the exit and settle it. The cancel must own the row before any
         # container I/O, so the settle's terminal transition loses and the
-        # session ends CANCELLED — no succeeded event, no deploy, no
+        # session ends CANCELLED — no succeeded event and no
         # screenshots for a session the operator just cancelled.
         from app import sessions
 
         monkeypatch.setattr(
             sessions,
             "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), deploy_enabled=True),
+            replace(sessions.settings, artifact_root=str(tmp_path)),
         )
         row = {
             "status": "running",
@@ -510,7 +538,6 @@ class TestLaunchAndSupervision:
         }
         order: list = []
         removed: list = []
-        dispatched: list = []
         events: list = []
         claimed: dict = {}
 
@@ -535,9 +562,8 @@ class TestLaunchAndSupervision:
         async def fake_remove(cid, **_kwargs):
             removed.append(cid)
 
-        async def fake_dispatch(**kwargs):
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/1"
+        async def unexpected_screenshots(_sid):
+            pytest.fail("a cancelled session cannot start screenshot work")
 
         async def noop(*_args, **_kwargs):
             return None
@@ -548,7 +574,7 @@ class TestLaunchAndSupervision:
         monkeypatch.setattr(sessions.docker_engine, "unpause_container", noop)
         monkeypatch.setattr(sessions.docker_engine, "stop_container", fake_stop)
         monkeypatch.setattr(sessions.docker_engine, "remove_container", fake_remove)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
+        monkeypatch.setattr(sessions.manager, "_capture_screenshots", unexpected_screenshots)
         # The settled exit is a clean one, so settlement would run the
         # finalizer; this test is about the cancel race, not the helper.
         monkeypatch.setattr(sessions.SessionManager, "_finalize", self._async_value(True))
@@ -560,7 +586,6 @@ class TestLaunchAndSupervision:
         # settle's finalizing claim — the move that would have handed the
         # session to the finalizer — loses the race to it.
         assert order == [("transition", SessionStatus.CANCELLED), "stop", ("transition", SessionStatus.FINALIZING)]
-        assert dispatched == []
         assert events == [(EventKind.STATUS, {"status": "cancelled"})]
         assert removed.count("cid-7") >= 1
 
@@ -1021,7 +1046,7 @@ class TestAnAnswerThatWasNeverWritten:
         async def get_session(_session_id):
             return row
 
-        async def post_issue_comment(number, body):
+        async def post_issue_comment(number, body, *, footer):
             posted.append((number, body))
             return f"https://github.com/x/y/issues/{number}#issuecomment-1"
 
@@ -1132,7 +1157,7 @@ class TestAnAnswerThatWasNeverWritten:
         async def get_session(_session_id):
             return row
 
-        async def post_issue_comment(number, body):
+        async def post_issue_comment(number, body, *, footer):
             await asyncio.sleep(0)  # let a concurrent caller in, as the loop does
             posted.append((number, body))
             return f"https://github.com/x/y/issues/{number}#issuecomment-1"
@@ -2808,13 +2833,13 @@ class TestScreenshotOrchestration:
 
         return fake
 
-    def _patch_base(self, monkeypatch, tmp_path, *, deploy_enabled=False):
+    def _patch_base(self, monkeypatch, tmp_path):
         from app import sessions
 
         monkeypatch.setattr(
             sessions,
             "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), deploy_enabled=deploy_enabled),
+            replace(sessions.settings, artifact_root=str(tmp_path)),
         )
         monkeypatch.setattr(sessions.os, "chown", lambda *args, **kwargs: None)
         monkeypatch.setattr(sessions.docker_engine, "volume_mountpoint", self._async_value("/vol/data"))
@@ -2825,14 +2850,32 @@ class TestScreenshotOrchestration:
         return sessions
 
     async def test_screenshots_are_captured_in_settlement_without_a_deploy(self, monkeypatch, tmp_path):
-        from app import sessions
+        from app import controls, memory_budget, sessions
 
         self._patch_base(monkeypatch, tmp_path)
+        row = {**self.SESSION_ROW, "memory_mb": 4096}
+        memory_budget.set_for_tests(memory_budget.Budget(5800, None, "test"))
+        monkeypatch.setattr(sessions, "_held_memory", {})
+        manager = sessions.SessionManager()
+        monkeypatch.setattr(sessions.db, "session_memory_mb", self._async_value(4096))
+        monkeypatch.setattr(sessions, "_session_memory", {})
+        # Fail on the first admission attempt if settlement retained the only slot.
+        monkeypatch.setattr(manager, "_hold_memory", partial(manager._hold_memory, timeout_s=0))
+
+        async def transition(_sid, status, **_fields):
+            row["status"] = status.value
+            return True
+
+        async def reserved(_default_mb):
+            return 0 if row["status"] == "succeeded" else 4096
+
         created: list = []
         removed: list = []
         events: list = []
 
         async def fake_create(**kwargs):
+            assert row["status"] == "succeeded" and "cid-7" in removed
+            assert await sessions.reserved_memory_mb() == 4096
             created.append(kwargs)
             return f"cid-shot-{len(created)}"
 
@@ -2840,6 +2883,9 @@ class TestScreenshotOrchestration:
             return 0
 
         async def fake_remove(cid, **_kwargs):
+            if cid == "cid-7":
+                assert row["status"] == "succeeded"
+                assert await sessions.memory_admission_block(controls.Controls(session_memory_override=4096))
             removed.append(cid)
 
         async def fake_start(_cid):
@@ -2852,11 +2898,14 @@ class TestScreenshotOrchestration:
         monkeypatch.setattr(sessions.docker_engine, "start_container", fake_start)
         monkeypatch.setattr(sessions.docker_engine, "wait_container", fake_wait)
         monkeypatch.setattr(sessions.docker_engine, "remove_container", fake_remove)
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
+        monkeypatch.setattr(sessions.db, "get_session", self._async_value(row))
+        monkeypatch.setattr(sessions.db, "transition_session", transition)
         monkeypatch.setattr(sessions.db, "add_event", fake_event)
 
-        await sessions.manager._settle(7, exit_code=0, error=None)
+        monkeypatch.setattr(sessions.db, "reserved_memory_mb", reserved)
+
+        await manager._settle(7, exit_code=0, error=None)
+        assert await sessions.reserved_memory_mb() == 0
 
         base = sessions.settings.dev_base_url.rstrip("/")
         # One one-shot container per requested page, pointed at the session's
@@ -2871,554 +2920,108 @@ class TestScreenshotOrchestration:
         names = [p["name"] for k, p in events if k == EventKind.SCREENSHOT]
         assert names == ["00-dashboard.png", "01-models.png"]
 
-    async def test_screenshots_wait_for_a_dispatched_deploy_to_finish(self, monkeypatch, tmp_path):
-        from app import sessions
+    @pytest.mark.parametrize(("budget_mb", "expected_count"), [(5800, 1), (8192, 2)])
+    async def test_surviving_screenshots_each_keep_their_memory(self, monkeypatch, tmp_path, budget_mb, expected_count):
+        from app import memory_budget, sessions
 
-        self._patch_base(monkeypatch, tmp_path, deploy_enabled=True)
-        row = {**self.SESSION_ROW, "deploy_to_dev": True, "screenshot_paths": ["/dashboard"]}
-        result = tmp_path / "7"
-        result.mkdir(parents=True, exist_ok=True)
-        (result / "result.json").write_text(
-            json.dumps(
-                {
-                    "pr_url": "https://github.com/LogosOSS/Logos/pull/772",
-                    "pushed_sha": "f" * 40,
-                }
-            )
-        )
-        order: list = []
-        created: list = []
-        wait_calls: list = []
+        self._patch_base(monkeypatch, tmp_path)
+        memory_budget.set_for_tests(memory_budget.Budget(budget_mb, None, "test"))
+        monkeypatch.setattr(sessions, "_held_memory", {})
+        monkeypatch.setattr(sessions, "_session_memory", {7: 4096})
+        manager = sessions.SessionManager()
+        monkeypatch.setattr(manager, "_hold_memory", partial(manager._hold_memory, timeout_s=0))
+        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
+        monkeypatch.setattr(sessions.db, "reserved_memory_mb", self._async_value(0))
+        monkeypatch.setattr(sessions.db, "add_event", self._async_value(None))
+        monkeypatch.setattr(sessions.docker_engine, "start_container", self._async_value(None))
+        monkeypatch.setattr(sessions.docker_engine, "wait_container", self._async_value(None))
+        created = []
+        stopped = asyncio.Event()
 
-        async def fake_build_wait(_branch, _sha, **_kwargs):
-            return "success", "build ended: success"
+        async def create(**kwargs):
+            created.append(kwargs["name"])
+            assert await sessions.reserved_memory_mb() == len(created) * 4096
+            return created[-1]
 
-        async def fake_marker():
-            order.append("marker")
-            return 40
+        async def remove(_cid):
+            raise OSError("still running")
 
-        async def fake_dispatch(**_kwargs):
-            order.append("dispatch")
-            return "https://github.com/LogosOSS/Logos/actions/runs/41"
+        async def state(cid):
+            await stopped.wait()
+            return "gone", None
 
-        async def fake_wait(**kwargs):
-            order.append("wait")
-            wait_calls.append(kwargs)
-            return "success", "run ended: success"
+        monkeypatch.setattr(sessions.docker_engine, "create_screenshot_container", create)
+        monkeypatch.setattr(sessions.docker_engine, "remove_container", remove)
+        monkeypatch.setattr(sessions.docker_engine, "container_state", state)
 
-        async def fake_ready(_self):
-            order.append("ready")
-            return True
+        try:
+            await manager._capture_screenshots(7)
+            assert len(created) == expected_count
+            assert await sessions.reserved_memory_mb() == expected_count * 4096
+        finally:
+            stopped.set()
+            await asyncio.gather(*sessions._release_tasks)
+        assert await sessions.reserved_memory_mb() == 0
 
-        async def fake_create(**kwargs):
-            order.append("screenshot")
-            created.append(kwargs)
-            return "cid-shot"
-
-        async def noop(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-        monkeypatch.setattr(sessions.github, "latest_dev_deploy_run_id", fake_marker)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_dev_deploy", fake_wait)
-        monkeypatch.setattr(sessions.SessionManager, "_wait_dev_ready", fake_ready)
-        monkeypatch.setattr(sessions.docker_engine, "create_screenshot_container", fake_create)
-        monkeypatch.setattr(sessions.docker_engine, "start_container", noop)
-        monkeypatch.setattr(sessions.docker_engine, "wait_container", self._async_value(0))
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(row))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", noop)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        # The strict point of this fix: the photo comes only after the deploy
-        # has been dispatched, waited out, and the environment serves again.
-        # The marker is recorded before the dispatch — the run the dispatch
-        # creates is the one that turns out newer than it.
-        assert order == ["marker", "dispatch", "wait", "ready", "screenshot"]
-        # The wait is handed the marker: it may settle only a run of the
-        # deploy workflow newer than what existed before the dispatch, never
-        # a deploy that predates it.
-        assert wait_calls == [{"after_run_id": 40}]
-        assert created[0]["url"].endswith("/dashboard")
-
-    async def test_screenshots_are_skipped_when_the_deploy_does_not_succeed(self, monkeypatch, tmp_path):
-        from app import sessions
-
-        self._patch_base(monkeypatch, tmp_path, deploy_enabled=True)
-        row = {**self.SESSION_ROW, "deploy_to_dev": True}
-        result = tmp_path / "7"
-        result.mkdir(parents=True, exist_ok=True)
-        (result / "result.json").write_text(
-            json.dumps(
-                {
-                    "pr_url": "https://github.com/LogosOSS/Logos/pull/772",
-                    "pushed_sha": "f" * 40,
-                }
-            )
-        )
-        events: list = []
-        created: list = []
-
-        async def fake_build_wait(_branch, _sha, **_kwargs):
-            return "success", "build ended: success"
-
-        async def fake_marker():
-            return 40
-
-        async def fake_dispatch(**_kwargs):
-            return "https://github.com/LogosOSS/Logos/actions/runs/41"
-
-        async def fake_wait(**_kwargs):
-            return "timeout", "still running after 1200s"
-
-        async def fake_create(**kwargs):
-            created.append(kwargs)
-            return "cid-shot"
-
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def noop(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-        monkeypatch.setattr(sessions.github, "latest_dev_deploy_run_id", fake_marker)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_dev_deploy", fake_wait)
-        monkeypatch.setattr(sessions.docker_engine, "create_screenshot_container", fake_create)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(row))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        # A deploy that did not succeed means nothing was deployed; a photo
-        # of the old revision would be worse than no photo.
-        assert created == []
-        skipped = [p for k, p in events if k == EventKind.SCREENSHOT and p.get("status") == "skipped"]
-        assert len(skipped) == 1
-        assert "did not succeed" in skipped[0]["reason"]
-
-    async def test_concurrent_deploys_do_not_interleave_the_environment_sequence(self, monkeypatch, tmp_path):
-        # The dev environment is shared by every session on the runner, so
-        # the sequences that change it and then observe it — dispatch, wait
-        # for the run that dispatch created, wait for the environment to
-        # serve, take the photos — must not interleave across sessions: an
-        # interleaved pair would each settle against the other's run and
-        # photograph the other's revision.
-        from app import sessions
-
-        self._patch_base(monkeypatch, tmp_path, deploy_enabled=True)
-        for sid in (7, 8):
-            directory = tmp_path / str(sid)
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "result.json").write_text(
-                json.dumps(
-                    {
-                        "pr_url": f"https://github.com/LogosOSS/Logos/pull/{sid}",
-                        "pushed_sha": "f" * 40,
-                    }
-                )
-            )
-        order: list = []
-
-        async def fake_get_session(_sid):
-            return {
-                "status": "running",
-                "container_id": "cid-x",
-                "deploy_to_dev": True,
-                "branch_name": "agent/feature-work/session",
-                "screenshot_paths": ["/dashboard"],
-            }
-
-        async def fake_build_wait(_branch, _sha, **_kwargs):
-            return "success", "build ended: success"
-
-        async def fake_marker():
-            return 40
-
-        async def fake_dispatch(**_kwargs):
-            order.append("dispatch")
-            # Yield so the other settling session can run while this one is
-            # inside the environment sequence — only the lock keeps it out.
-            await asyncio.sleep(0)
-            return "https://github.com/LogosOSS/Logos/actions/runs/41"
-
-        async def fake_wait(**_kwargs):
-            order.append("wait")
-            await asyncio.sleep(0)
-            return "success", "run ended: success"
-
-        async def fake_ready(_self):
-            order.append("ready")
-            await asyncio.sleep(0)
-            return True
-
-        async def fake_create(**_kwargs):
-            order.append("screenshot")
-            await asyncio.sleep(0)
-            return "cid-shot"
-
-        async def fake_transition(_sid, _target, **_fields):
-            return True
-
-        async def noop(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", fake_get_session)
-        monkeypatch.setattr(sessions.db, "transition_session", fake_transition)
-        monkeypatch.setattr(sessions.db, "add_event", noop)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-        monkeypatch.setattr(sessions.github, "latest_dev_deploy_run_id", fake_marker)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_dev_deploy", fake_wait)
-        monkeypatch.setattr(sessions.SessionManager, "_wait_dev_ready", fake_ready)
-        monkeypatch.setattr(sessions.docker_engine, "create_screenshot_container", fake_create)
-        monkeypatch.setattr(sessions.docker_engine, "start_container", noop)
-        monkeypatch.setattr(sessions.docker_engine, "wait_container", self._async_value(0))
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-
-        await asyncio.gather(
-            sessions.manager._settle(7, exit_code=0, error=None),
-            sessions.manager._settle(8, exit_code=0, error=None),
-        )
-
-        # One dispatch-to-screenshot block per session, and the blocks do not
-        # interleave: each sequence ran to completion before the next began.
-        assert order == ["dispatch", "wait", "ready", "screenshot"] * 2
-
-    async def test_screenshots_are_skipped_when_the_requested_deploy_did_not_land(self, monkeypatch, tmp_path):
-        # The session asked for a deploy and it did not land (here: refused,
-        # because no pull request was opened and no image of the branch
-        # exists). The environment still serves the previous revision, so a
-        # photo attributed to this session would document the old code.
-        sessions = self._patch_base(monkeypatch, tmp_path, deploy_enabled=True)
-        row = {**self.SESSION_ROW, "deploy_to_dev": True}
-        events: list = []
-        created: list = []
-
-        async def fake_create(**kwargs):
-            created.append(kwargs)
-            return "cid-shot"
-
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def fake_dispatch(**kwargs):
-            raise AssertionError("no image exists to dispatch a deploy of")
-
-        async def fake_build_wait(_branch, _sha, **_kwargs):
-            raise AssertionError("no image exists to wait for")
-
-        async def noop(*args, **kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(row))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "create_screenshot_container", fake_create)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-
-        # No result file, hence no pull request: the deploy is refused and
-        # the photos are skipped with it.
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        assert created == []
-        skipped = [p for k, p in events if k == EventKind.SCREENSHOT and p.get("status") == "skipped"]
-        assert len(skipped) == 1
-        assert "did not land" in skipped[0]["reason"]
-
-
-class TestSettlementRaceAndDeployTag:
-    """Settlement against a lost transition, and the tag a deploy pulls.
-
-    Two races the state machine has to lose cleanly: a cancel that reaches
-    the terminal row before settlement does, and a dispatch that would pull
-    ``latest`` — which still points at main — instead of the pull request
-    build that actually contains the session's code.
-    """
-
-    SESSION_ROW = {
-        "status": "running",
-        "container_id": "cid-7",
-        "deploy_to_dev": True,
-        "branch_name": "agent/feature-work/session-7",
-        "screenshot_paths": [],
-    }
-
-    @staticmethod
-    def _async_value(value):
-        async def fake(*_args, **_kwargs):
-            return value
-
-        return fake
-
-    def _patch_base(self, monkeypatch, tmp_path):
-        from app import sessions
-
-        monkeypatch.setattr(
-            sessions,
-            "settings",
-            replace(sessions.settings, artifact_root=str(tmp_path), deploy_enabled=True),
-        )
-        monkeypatch.setattr(sessions.os, "chown", lambda *args, **kwargs: None)
-        monkeypatch.setattr(sessions.db, "update_session", self._async_value(None))
-        # These tests settle sessions directly; the finalizer is the
-        # runner's job in the real flow and is covered on its own.
-        monkeypatch.setattr(sessions.SessionManager, "_finalize", self._async_value(True))
-        return sessions
-
-    def _write_result(self, tmp_path, **payload):
-        directory = tmp_path / "7"
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "result.json").write_text(json.dumps(payload))
-
-    async def test_settlement_losing_to_a_cancel_runs_no_side_effects(self, monkeypatch, tmp_path):
-        # An operator can cancel while restart reconciliation settles an
-        # exited container. The cancel moves the row to CANCELLED first, so
-        # the settlement's terminal transition returns False: it must still
-        # remove the container, but must not emit a status event, dispatch a
-        # deploy, or take screenshots for a session that is already final.
+    @pytest.mark.parametrize("paths", [[], ["/dashboard"]])
+    async def test_legacy_deploy_request_never_dispatches_or_shows_a_stale_screenshot(
+        self, monkeypatch, tmp_path, paths
+    ):
         sessions = self._patch_base(monkeypatch, tmp_path)
-        self._write_result(tmp_path, pr_url="https://github.com/LogosOSS/Logos/pull/772")
-        removed: list = []
-        events: list = []
-        dispatched: list = []
-        build_waits: list = []
+        row = {**self.SESSION_ROW, "deploy_to_dev": True, "screenshot_paths": paths}
+        manager = sessions.SessionManager()
+        events = []
 
-        async def fake_transition(_sid, _target, **_fields):
-            return False
+        async def record(_sid, kind, payload):
+            events.append((kind, payload))
 
-        async def fake_remove(cid, **_kwargs):
+        def unexpected_github(*_args, **_kwargs):
+            pytest.fail("settlement must not dispatch or wait for a workflow")
+
+        async def unexpected_screenshot(*_args, **_kwargs):
+            pytest.fail("a legacy deploy did not put the session revision on Dev")
+
+        monkeypatch.setattr(sessions.db, "get_session", self._async_value(row))
+        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
+        monkeypatch.setattr(sessions.db, "add_event", record)
+        monkeypatch.setattr(sessions.docker_engine, "remove_container", self._async_value(None))
+        monkeypatch.setattr(sessions.github.httpx, "AsyncClient", unexpected_github)
+        monkeypatch.setattr(manager, "_take_screenshots", unexpected_screenshot)
+
+        await manager._settle(7, exit_code=0, error=None)
+        assert not any(kind == EventKind.DEPLOY for kind, _ in events)
+        screenshot_events = [payload for kind, payload in events if kind == EventKind.SCREENSHOT]
+        if paths:
+            assert screenshot_events == [
+                {"status": "skipped", "reason": "The requested automatic Dev deployment is no longer supported."}
+            ]
+        else:
+            assert screenshot_events == []
+
+    async def test_lost_settlement_cannot_take_screenshots(self, monkeypatch, tmp_path):
+        sessions = self._patch_base(monkeypatch, tmp_path)
+        manager = sessions.SessionManager()
+        events = []
+        removed = []
+
+        async def record(_sid, kind, payload):
+            events.append((kind, payload))
+
+        async def remove(cid):
             removed.append(cid)
 
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def fake_dispatch(**kwargs):
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/1"
-
-        async def fake_build_wait(branch, sha, **_kwargs):
-            build_waits.append((branch, sha))
-            return "success", "build ended: success"
+        async def unexpected_screenshot(*_args):
+            pytest.fail("a settlement that lost the transition must not take screenshots")
 
         monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", fake_transition)
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", fake_remove)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
+        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(False))
+        monkeypatch.setattr(sessions.db, "add_event", record)
+        monkeypatch.setattr(sessions.docker_engine, "remove_container", remove)
+        monkeypatch.setattr(manager, "_capture_screenshots", unexpected_screenshot)
 
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        # The container is given back, but the row belongs to the cancel:
-        # no succeeded/failed event, no deploy, no build wait — even though
-        # the result file carries a pull request.
+        await manager._settle(7, exit_code=0, error=None)
         assert removed == ["cid-7"]
         assert events == []
-        assert dispatched == []
-        assert build_waits == []
-
-    async def test_deploy_waits_for_the_pr_build_and_uses_its_tag(self, monkeypatch, tmp_path):
-        # The result carries the PR URL, so the deploy must wait for the
-        # pr-<n> build to succeed and dispatch with exactly that tag — never
-        # latest, which still points at main.
-        sessions = self._patch_base(monkeypatch, tmp_path)
-        self._write_result(
-            tmp_path,
-            pr_url="https://github.com/LogosOSS/Logos/pull/772",
-            pushed_sha="f" * 40,
-        )
-        order: list = []
-        dispatched: list = []
-        marker_at: list = []
-
-        async def fake_build_wait(branch, sha, **_kwargs):
-            order.append(("build_wait", branch, sha))
-            return "success", "build ended: success"
-
-        async def fake_marker():
-            # Position in `order` when the marker is recorded: after the
-            # build wait, before the dispatch entry exists.
-            marker_at.append(len(order))
-            return 40
-
-        async def fake_dispatch(**kwargs):
-            order.append(("dispatch", kwargs))
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/41"
-
-        async def fake_event(_sid, kind, payload):
-            order.append((kind, payload))
-
-        async def noop(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-        monkeypatch.setattr(sessions.github, "latest_dev_deploy_run_id", fake_marker)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        # The dispatch receives the prebuilt image tag and nothing branch-derived:
-        # the workflow runs on a fixed trusted ref, so the session's agent-editable
-        # branch never reaches the dev host.
-        assert dispatched == [{"image_tag": "pr-772"}]
-        # The build wait is handed the pushed commit, not just the branch:
-        # the branch is force-pushed across retries, and a completed run of
-        # an earlier commit on it is a stale image, not this session's.
-        assert ("build_wait", "agent/feature-work/session-7", "f" * 40) in order
-        # The build wait happens first, then the pre-dispatch marker — the
-        # marker must see the runs as they stood before this dispatch's own
-        # run exists — and only then the dispatch; the dispatched event
-        # records the tag the environment now serves.
-        build_idx = order.index(("build_wait", "agent/feature-work/session-7", "f" * 40))
-        dispatch_idx = next(i for i, item in enumerate(order) if item[0] == "dispatch")
-        assert build_idx < marker_at[0] <= dispatch_idx
-        deploy_events = [
-            item[1] for item in order if item[0] == EventKind.DEPLOY and item[1].get("status") == "dispatched"
-        ]
-        assert deploy_events == [
-            {
-                "status": "dispatched",
-                "environment": "logos-dev",
-                "url": "https://github.com/LogosOSS/Logos/actions/runs/41",
-                "image_tag": "pr-772",
-            }
-        ]
-
-    async def test_deploy_is_aborted_when_the_pr_build_fails(self, monkeypatch, tmp_path):
-        # A build that failed (or never ran) means the session's code is not
-        # in any image; dispatching would deploy the old revision, so the
-        # deploy is recorded as failed and nothing is dispatched.
-        sessions = self._patch_base(monkeypatch, tmp_path)
-        self._write_result(
-            tmp_path,
-            pr_url="https://github.com/LogosOSS/Logos/pull/772",
-            pushed_sha="f" * 40,
-        )
-        dispatched: list = []
-        events: list = []
-
-        async def fake_build_wait(_branch, _sha, **_kwargs):
-            return "failed", "build ended: failure"
-
-        async def fake_dispatch(**kwargs):
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/1"
-
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def noop(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        assert dispatched == []
-        failed = [p for k, p in events if k == EventKind.DEPLOY and p.get("status") == "failed"]
-        assert len(failed) == 1
-        assert "image builds did not succeed" in failed[0]["error"]
-
-    async def test_deploy_is_refused_when_the_session_opened_no_pull_request(self, monkeypatch, tmp_path):
-        # The API allows deploy_to_dev without open_pull_request. Without a
-        # pull request no image of the branch exists — the build workflow
-        # only runs for PRs — and the only tags the registry carries are
-        # main's. The deploy must be refused with a visible reason, never
-        # silently dispatched against the stale latest images.
-        sessions = self._patch_base(monkeypatch, tmp_path)
-        # No result file: the session opened no pull request.
-        events: list = []
-        dispatched: list = []
-        build_waits: list = []
-
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def fake_dispatch(**kwargs):
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/1"
-
-        async def fake_build_wait(branch, **_kwargs):
-            build_waits.append(branch)
-            return "success", "build ended: success"
-
-        async def noop(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        assert dispatched == []
-        assert build_waits == []
-        failed = [p for k, p in events if k == EventKind.DEPLOY and p.get("status") == "failed"]
-        assert len(failed) == 1
-        assert "no pull request" in failed[0]["error"]
-
-    async def test_deploy_is_refused_when_the_finalizer_recorded_no_pushed_commit(self, monkeypatch, tmp_path):
-        # The pull request exists but the finalizer recorded no commit the
-        # branch was pushed to. Without that sha the build could not be
-        # pinned to a revision — the branch may carry an earlier,
-        # already-built commit, and settling the wait on a run of it would
-        # deploy a stale image. Refuse instead of guessing.
-        sessions = self._patch_base(monkeypatch, tmp_path)
-        self._write_result(tmp_path, pr_url="https://github.com/LogosOSS/Logos/pull/772")
-        events: list = []
-        dispatched: list = []
-        build_waits: list = []
-
-        async def fake_event(_sid, kind, payload):
-            events.append((kind, payload))
-
-        async def fake_dispatch(**kwargs):
-            dispatched.append(kwargs)
-            return "https://github.com/LogosOSS/Logos/actions/runs/1"
-
-        async def fake_build_wait(branch, sha, **_kwargs):
-            build_waits.append((branch, sha))
-            return "success", "build ended: success"
-
-        async def noop(*_args, **_kwargs):
-            return None
-
-        monkeypatch.setattr(sessions.db, "get_session", self._async_value(self.SESSION_ROW))
-        monkeypatch.setattr(sessions.db, "transition_session", self._async_value(True))
-        monkeypatch.setattr(sessions.db, "add_event", fake_event)
-        monkeypatch.setattr(sessions.docker_engine, "remove_container", noop)
-        monkeypatch.setattr(sessions.github, "dispatch_dev_deploy", fake_dispatch)
-        monkeypatch.setattr(sessions.github, "wait_for_pr_builds", fake_build_wait)
-
-        await sessions.manager._settle(7, exit_code=0, error=None)
-
-        assert dispatched == []
-        assert build_waits == []
-        failed = [p for k, p in events if k == EventKind.DEPLOY and p.get("status") == "failed"]
-        assert len(failed) == 1
-        assert "no pushed commit" in failed[0]["error"]
 
 
 class TestRestartReconciliation:
@@ -3940,7 +3543,7 @@ class TestReplyDelivery:
         (tmp_path / "7" / "reply.md").write_text("the answer")
         attempts: list = []
 
-        async def failing_reply(_target, _body):
+        async def failing_reply(_target, _body, *, footer):
             raise RuntimeError("502 from GitHub")
 
         async def record(session_id, *, delivered):
@@ -3968,7 +3571,7 @@ class TestReplyDelivery:
         async def owing(_max_attempts):
             return [{"id": 7, "reply_target": "issue:772", "reply_attempts": 1}]
 
-        async def send(target, body):
+        async def send(target, body, *, footer):
             posted.append((target, body))
             return "https://github.com/x/y#c9"
 
@@ -3995,7 +3598,7 @@ class TestReplyDelivery:
         (tmp_path / "7" / "reply.md").write_text("the answer")
         posted: list = []
 
-        async def send(target, body):
+        async def send(target, body, *, footer):
             posted.append(target)
             return "url"
 
@@ -4029,7 +3632,7 @@ class TestReplyDelivery:
         async def record(session_id, *, delivered):
             attempts.append((session_id, delivered))
 
-        async def send(_target, _body):
+        async def send(_target, _body, *, footer):
             raise AssertionError("a failed look-up must not reach the POST")
 
         monkeypatch.setattr(sessions.db, "get_session", self._async_value({"reply_target": "issue:772"}))
@@ -4050,7 +3653,7 @@ class TestReplyDelivery:
         (tmp_path / "7" / "reply.md").write_text("x" * 80_000)
         posted: list = []
 
-        async def send(_target, body):
+        async def send(_target, body, *, footer):
             posted.append(body)
             return "url"
 
@@ -4098,7 +3701,7 @@ class TestReplyDelivery:
         posted: list = []
         attempts: list = []
 
-        async def send(target, body):
+        async def send(target, body, *, footer):
             posted.append((target, body))
             if len(posted) == 1:
                 raise RuntimeError("the confirmation never arrived")
@@ -4217,11 +3820,11 @@ class TestReviewReplyDelivery:
                 ]
             )
 
-        async def fake_reply(number, comment_id, body):
+        async def fake_reply(number, comment_id, body, *, footer):
             recorded["threads"].append((number, comment_id, body))
             return f"https://github.com/x/y#issuecomment-{comment_id}"
 
-        async def fake_summary(number, body):
+        async def fake_summary(number, body, *, footer):
             recorded["summaries"].append((number, body))
             return f"https://github.com/x/y#issuecomment-{number}"
 
@@ -4559,7 +4162,7 @@ class TestReviewReplyDelivery:
         (directory / "replies" / "101.md").write_text("one")
         posted_remotely = {"n": 0}
 
-        async def lost_confirmation(number, comment_id, body):
+        async def lost_confirmation(number, comment_id, body, *, footer):
             posted_remotely["n"] += 1
             if posted_remotely["n"] == 1:
                 raise RuntimeError("the confirmation never arrived")
@@ -4600,7 +4203,7 @@ class TestReviewReplyDelivery:
         (directory / "reply.md").write_text("the body point")
         posted_remotely = {"n": 0}
 
-        async def lost_summary(number, body):
+        async def lost_summary(number, body, *, footer):
             posted_remotely["n"] += 1
             if posted_remotely["n"] == 1:
                 raise RuntimeError("the confirmation never arrived")
@@ -4639,7 +4242,7 @@ class TestReviewReplyDelivery:
         async def gone(_number, _review_id):
             raise sessions.github.GitHubError("the review is gone (404)", status=404)
 
-        async def lost_summary(number, body):
+        async def lost_summary(number, body, *, footer):
             posted_remotely["n"] += 1
             if posted_remotely["n"] == 1:
                 raise RuntimeError("the confirmation never arrived")
@@ -4688,7 +4291,7 @@ class TestReviewReplyDelivery:
                 raise RuntimeError("rate limited")
             recorded["re_requests"].extend(logins)
 
-        async def post_summary(number, body):
+        async def post_summary(number, body, *, footer):
             posted["summary"] = True
             recorded["summaries"].append((number, body))
             return f"https://github.com/x/y#issuecomment-{number}"
@@ -4877,7 +4480,7 @@ class TestReviewReplyDelivery:
         (directory / "reply.md").write_text("a" * 40_000)
         posted = {"n": 0}
 
-        async def flaky_post(number, body):
+        async def flaky_post(number, body, *, footer):
             posted["n"] += 1
             if posted["n"] == 1:
                 raise RuntimeError("the confirmation never arrived")
@@ -5127,7 +4730,8 @@ class TestWorkspaceHousekeeping:
 
         await sessions.SessionManager().sweep_workspaces()
 
-        assert removed_volumes == ["logos_agent_ws_issue-812-oom"]
+        # The workspace's cache volume goes with it.
+        assert removed_volumes == ["logos_agent_ws_issue-812-oom", "logos_agent_cache_issue-812-oom"]
         assert archived == [3]
         # Deleting the row would cascade into every finished session in it:
         # the history, the trigger references that keep assignments from
@@ -5325,8 +4929,22 @@ class TestAdmissionMeasuresTheRightLane:
     it is about to claim would actually be served by.
     """
 
-    async def test_the_lane_measured_is_the_candidate_s(self, monkeypatch):
-        from app import capacity, model_policy, sessions
+    @pytest.mark.parametrize(
+        ("override_mb", "budget_mb", "mode", "parallel_override", "admitted"),
+        [
+            (None, 8192, "running", None, True),
+            (6144, 8192, "running", None, True),
+            (1024, 3072, "running", None, True),
+            (None, 3072, "running", None, False),
+            (1024, 3072, "running", 0, False),
+            (1024, 3072, "paused", None, False),
+            (1024, 3072, "draining", None, False),
+        ],
+    )
+    async def test_the_lane_and_memory_measured_are_the_candidate_s(
+        self, monkeypatch, override_mb, budget_mb, mode, parallel_override, admitted
+    ):
+        from app import capacity, controls, memory_budget, model_policy, sessions
 
         policy = model_policy.ModelPolicy(
             local_models=frozenset({"model-a", "model-b"}),
@@ -5341,6 +4959,18 @@ class TestAdmissionMeasuresTheRightLane:
             detail="two local models",
         )
         lanes: list = []
+        claims: list = []
+        memory_budget.set_for_tests(memory_budget.Budget(budget_mb, 16384, "test"))
+
+        async def current():
+            return controls.Controls(mode=mode, max_parallel_override=parallel_override, session_memory_override=4096)
+
+        monkeypatch.setattr(controls, "current", current)
+
+        async def reserved(_default):
+            return 1024
+
+        monkeypatch.setattr(sessions.db, "reserved_memory_mb", reserved)
 
         async def refresh():
             return policy
@@ -5350,12 +4980,15 @@ class TestAdmissionMeasuresTheRightLane:
             return capacity.Reading(load=0.0, busy_slots=0, total_slots=20, queue_total=0, ok=True)
 
         async def peek(*, include_triggered: bool = True):
-            return {"id": 7, "model": "model-b", "workspace_id": 1}
+            return {"id": 7, "model": "model-b", "workspace_id": 1, "memory_override_mb": override_mb}
 
         async def claim(_limit, *, include_triggered: bool = True):
             return []
 
-        async def claim_session(_session_id, *, trigger_quota=None):
+        async def claim_session(_session_id, *, max_active=None, memory_mb=None, **reservation):
+            assert reservation["memory_budget_mb"] == budget_mb
+            assert reservation["legacy_default_mb"] == sessions.settings.session_memory_mb
+            claims.append(memory_mb)
             return None
 
         async def none(_status):
@@ -5375,7 +5008,78 @@ class TestAdmissionMeasuresTheRightLane:
         # decides whether to hand capacity back — and admission measures the
         # one model it is about to admit.
         assert lanes[0] == policy.local_deployments
-        assert lanes[-1] == frozenset({("15", "2")})
+        if admitted:
+            assert lanes[-1] == frozenset({("15", "2")})
+        assert claims == ([override_mb or 4096] if admitted else [])
+
+    async def test_an_unrelated_model_without_telemetry_does_not_hold_back_the_default(self, monkeypatch):
+        """A queued session on the default alias starts while another lane of the key is unknown."""
+        from app import capacity, model_policy, sessions
+
+        healthy = frozenset({("15", "1")})
+        policy = model_policy.ModelPolicy(
+            local_models=frozenset({"big-model", "local-most-powerful", "embedder"}),
+            offered=("big-model", "embedder"),
+            local_deployments=frozenset({("15", "1"), ("15", "2")}),
+            deployments_by_model={
+                "big-model": healthy,
+                "local-most-powerful": healthy,
+                "embedder": frozenset({("15", "2")}),
+            },
+            canonical_names={"local-most-powerful": "big-model"},
+            ok=True,
+            unknown=False,
+            detail="two local models",
+        )
+        monkeypatch.setattr(model_policy, "settings", replace(model_policy.settings, default_model=""))
+        claimed: list = []
+
+        async def refresh():
+            return policy
+
+        async def read_load(timeout_s: float = 5.0, lane=None, ours=None, own_api_key_id=None):
+            if lane == healthy:
+                return capacity.Reading(
+                    load=0.0, busy_slots=0, total_slots=20, queue_total=0, ok=True, dynamic=True, available_slots=3
+                )
+            return capacity.Reading(
+                load=1.0,
+                busy_slots=0,
+                total_slots=0,
+                queue_total=0,
+                ok=False,
+                dynamic=True,
+                detail="no fresh engine-capacity observation for the runner's models",
+            )
+
+        async def peek(*, include_triggered: bool = True):
+            return {"id": 7, "model": None, "workspace_id": 1}
+
+        async def claim_session(session_id, *, max_active=None, memory_mb=None):
+            claimed.append(session_id)
+            return None
+
+        async def none(_status):
+            return []
+
+        monkeypatch.setattr(model_policy, "refresh", refresh)
+        monkeypatch.setattr(model_policy, "_current", policy)
+        monkeypatch.setattr(capacity, "read_load", read_load)
+        monkeypatch.setattr(sessions.db, "next_queued_session", peek)
+        monkeypatch.setattr(sessions.db, "claim_session", claim_session)
+        monkeypatch.setattr(sessions.db, "sessions_in_status", none)
+
+        async def no_triggers():
+            return 0
+
+        monkeypatch.setattr(sessions.db, "count_active_trigger_sessions", no_triggers)
+        manager = sessions.SessionManager()
+        monkeypatch.setattr(manager, "_capacity_sample_available", lambda _reading: True)
+
+        await manager.scheduler_pass()
+
+        assert policy.resolve(None) == "local-most-powerful"
+        assert claimed == [7]
 
     async def test_nothing_queued_means_nothing_measured_twice(self, monkeypatch):
         from app import capacity, sessions
@@ -5477,7 +5181,7 @@ def _claim_one(fake_claim):
     existing fakes honest without each of them growing a second one.
     """
 
-    async def claim_session(_session_id: int, *, trigger_quota=None):
+    async def claim_session(_session_id: int, *, max_active=None, memory_mb=None):
         taken = await fake_claim(1)
         return taken[0] if taken else None
 
@@ -5717,7 +5421,7 @@ class TestAPausedSessionThatCannotComeBack:
         async def peek(*, include_triggered: bool = True):
             return {"id": 37, "model": None, "workspace_id": 1}
 
-        async def claim_session(session_id, *, trigger_quota=None):
+        async def claim_session(session_id, *, max_active=None, memory_mb=None):
             admitted.append(session_id)
             return None
 
@@ -5956,6 +5660,22 @@ class TestFollowingTheChecks:
         await sessions.manager._take_up_a_red_build(dict(self.ROW), "logos/agent/issue-797", "d" * 40)
 
         assert taken and "Logos Lint" in taken[0]
+        assert (12, {"checks_watch": "done"}) in updates
+
+    @pytest.mark.parametrize("state,head", [("closed", "d" * 40), ("open", "e" * 40)])
+    async def test_closed_or_superseded_pr_ends_its_failed_check_watch(self, monkeypatch, state, head):
+        from unittest.mock import AsyncMock
+
+        from app import sessions
+
+        taken, updates = self.install(monkeypatch, checks=("failed", "test failure"))
+        monkeypatch.setattr(
+            sessions.github, "pull_request", AsyncMock(return_value={"state": state, "head": {"sha": head}})
+        )
+        await sessions.manager._take_up_a_red_build(
+            {**self.ROW, "pr_url": "https://github.com/x/y/pull/42"}, "logos/agent/issue-797", "d" * 40
+        )
+        assert taken == []
         assert (12, {"checks_watch": "done"}) in updates
 
     async def test_checks_that_have_not_concluded_are_not_a_failure(self, monkeypatch):
@@ -6428,6 +6148,12 @@ class TestAFailureThatSaysWhy:
                 {"id": 7}, {"base_branch": "main", "volume_name": "vol"}, "logos/agent/x", "/artifacts/7"
             )
 
+    async def test_diagnostics_keep_line_breaks_and_strip_color_before_truncation(self, monkeypatch):
+        from app import sessions
+
+        self.install(monkeypatch, code=1, lines=["\x1b[31m" * 50 + "compiler error\x1b[0m", "^[[2mfailed^[[22m"])
+        assert await sessions.manager._what_it_printed("cid-1") == "compiler error\nfailed"
+
     async def test_a_helper_that_worked_leaves_nothing_behind(self, monkeypatch):
         from app import sessions
 
@@ -6473,6 +6199,53 @@ class TestAFailureThatSaysWhy:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fork", ["agent-account/private", None])
+async def test_private_manual_checkout_only_reads_a_recorded_fork(monkeypatch, tmp_path, fork):
+    from unittest.mock import AsyncMock
+
+    from app import sessions
+
+    captured = {}
+
+    async def fake_run_helper(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    lookup = AsyncMock(return_value=fork)
+    push_target = AsyncMock(side_effect=AssertionError("private checkout cannot find or create a push target"))
+    monkeypatch.setattr(sessions.db, "published_checkout_fork", lookup)
+    monkeypatch.setattr(sessions.github, "push_target", push_target)
+    monkeypatch.setattr(sessions.manager, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(sessions, "settings", replace(sessions.settings, session_github_token="ghp-test"))
+    first_branch = f"{sessions.settings.branch_prefix}ws/session-41"
+    session = {
+        "id": 42,
+        "workspace_id": 7,
+        "team_repository_id": 5,
+        "repo_slug": "example/private",
+        "no_push": True,
+    }
+    await sessions.manager._prepare_checkout(
+        session,
+        {"base_branch": first_branch, "volume_name": "vol"},
+        f"{sessions.settings.branch_prefix}ws/session-42",
+        str(tmp_path / "42"),
+    )
+
+    lookup.assert_awaited_once_with(7, "example/private", first_branch, has_publication_receipt=False)
+    push_target.assert_not_called()
+    env = captured["env"]
+    assert env["LOGOS_SESSION_BASE_BRANCH"] == first_branch
+    if fork:
+        assert env["LOGOS_CHECKOUT_FORK_URL"] == f"https://github.com/{fork}.git"
+    else:
+        assert "LOGOS_CHECKOUT_FORK_URL" not in env
+    assert "LOGOS_PUSH_REPO_URL" not in env
+    assert "LOGOS_PUSH_REPO_SLUG" not in env
+    assert "push_repo_slug" not in session
+
+
+@pytest.mark.asyncio
 async def test_orphaned_analysis_prepare_omits_shared_github_token(monkeypatch, tmp_path):
     """Unlinked analysis sessions must not fall back to the bot token."""
     from dataclasses import replace
@@ -6508,8 +6281,9 @@ async def test_orphaned_analysis_prepare_omits_shared_github_token(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path):
-    """Analysis tasks must not call authenticated attachment collection."""
+@pytest.mark.parametrize("kind", ["analysis", "security-fleet"])
+async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path, kind):
+    """Analysis and fleet tasks embed untrusted text and must not call authenticated attachment collection."""
     from dataclasses import replace
 
     from app import sessions
@@ -6567,7 +6341,7 @@ async def test_analysis_launch_skips_attachment_collection(monkeypatch, tmp_path
         "status": "starting",
         "workspace_id": 1,
         "task": "paths: ![img](https://github.com/other-team/private/assets/1)",
-        "trigger_kind": "analysis",
+        "trigger_kind": kind,
         "team_repository_id": 5,
         "repo_url": "https://github.com/acme/app.git",
         "repo_slug": "acme/app",
@@ -6687,7 +6461,7 @@ class TestRequestedReviewDelivery:
             (tmp_path / "state" / "31").mkdir(parents=True, exist_ok=True)
             (tmp_path / "state" / "31" / "reviewed-sha").write_text(sha + "\n")
 
-        async def fake_create(number, body, comments, *, commit_id):
+        async def fake_create(number, body, comments, *, commit_id, footer):
             if refuse is not None:
                 raise github.GitHubError("refused", status=refuse)
             recorded["commits"].append(commit_id)
@@ -6789,7 +6563,7 @@ class TestRequestedReviewDelivery:
         assert recorded["reviews"] == []
         assert recorded["attempts"] == [(31, True)]
 
-    async def test_without_inline_comments_it_is_an_ordinary_answer(self, monkeypatch, tmp_path):
+    async def test_summary_only_review_is_submitted_against_the_reviewed_commit(self, monkeypatch, tmp_path):
         from app import sessions
 
         recorded = self.install(monkeypatch, tmp_path)
@@ -6797,10 +6571,11 @@ class TestRequestedReviewDelivery:
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == []
-        assert recorded["summaries"] == [
-            (772, "Looks right; I checked the migration and the tests.\n\n" + sessions._answer_marker(31))
+        assert recorded["reviews"] == [
+            (772, "Looks right; I checked the migration and the tests.\n\n" + sessions._answer_marker(31), [])
         ]
+        assert recorded["commits"] == [self.SHA]
+        assert recorded["summaries"] == []
 
     async def test_an_entry_without_a_line_is_still_said(self, monkeypatch, tmp_path):
         from app import sessions
@@ -6830,5 +6605,94 @@ class TestRequestedReviewDelivery:
 
         await sessions.SessionManager()._post_reply(31)
 
-        assert recorded["reviews"] == []
-        assert "a.py:3 this is wrong" in recorded["summaries"][0][1]
+        assert "a.py:3 this is wrong" in recorded["reviews"][0][1]
+        assert recorded["reviews"][0][2] == []
+
+
+@pytest.mark.asyncio
+async def test_private_manual_session_can_read_but_not_comment_through_github_broker(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from app import sessions
+
+    monkeypatch.setattr(sessions, "artifact_dir", lambda _sid: tmp_path)
+    monkeypatch.setattr(sessions, "state_dir", lambda _sid: tmp_path)
+    monkeypatch.setattr(sessions.db, "sandbox_permissions", AsyncMock(return_value={"agent_may_comment": True}))
+    process = AsyncMock()
+    monkeypatch.setattr(sessions.github_broker, "process", process)
+    session = {"id": 42, "team_repository_id": 5, "repo_slug": "example/math", "no_push": True}
+    await sessions.manager.serve_github_requests([session])
+    assert process.await_args.kwargs["may_comment"] is False
+
+    # Read-only triggered reviews still honor the repository's comment policy.
+    await sessions.manager.serve_github_requests([{**session, "trigger_kind": "review-request"}])
+    assert process.await_args.kwargs["may_comment"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repo_url", [None, "https://github.com/acme/app.git"])
+async def test_fleet_session_without_repository_gets_no_token_and_no_checkout(monkeypatch, tmp_path, repo_url):
+    from dataclasses import replace
+
+    from app import sessions
+
+    captured = {}
+
+    async def fake_run_helper(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(sessions.manager, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(sessions.manager, "_capture_checkout_baseline", lambda _sid: None)
+    monkeypatch.setattr(
+        sessions,
+        "settings",
+        replace(sessions.settings, artifact_root=str(tmp_path), session_github_token="ghp-secret"),
+    )
+
+    await sessions.manager._prepare_checkout(
+        {
+            "id": 98,
+            "trigger_kind": "security-fleet",
+            "team_repository_id": None,
+            "repo_url": repo_url,
+            "repo_slug": "acme/app" if repo_url else None,
+            "no_push": True,
+        },
+        {"base_branch": "main", "volume_name": "vol"},
+        "logos/agent/x",
+        str(tmp_path / "98"),
+    )
+    env = captured["env"]
+    if repo_url is None:
+        assert env["LOGOS_SESSION_NO_CHECKOUT"] == "1"
+        assert env["LOGOS_REPO_URL"] == ""
+        assert "GITHUB_TOKEN" not in env
+        assert "LOGOS_SSH_DEPLOY_KEY" not in env
+    else:
+        assert "LOGOS_SESSION_NO_CHECKOUT" not in env
+        assert env["LOGOS_REPO_URL"] == repo_url
+
+
+def test_checkout_baseline_accepts_the_evidence_only_result(monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    from app import sessions
+
+    sha = "a" * 40
+    monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
+    monkeypatch.setattr(
+        sessions.manager,
+        "_read_result",
+        lambda _sid: {
+            "checkout_sha": sha,
+            "checkout_branch_sha": "",
+            "checkout_comparison_sha": sha,
+            "checkout_pr_base_branch": "main",
+        },
+    )
+
+    sessions.manager._capture_checkout_baseline(97)
+
+    saved = json.loads((sessions.state_dir(97) / sessions._CHECKOUT_BASELINE_FILE).read_text())
+    assert saved["checkout_sha"] == sha and saved["branch_sha"] == ""

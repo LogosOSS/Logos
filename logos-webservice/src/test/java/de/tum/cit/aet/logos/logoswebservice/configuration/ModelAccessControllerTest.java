@@ -6,6 +6,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -18,6 +19,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import de.tum.cit.aet.logos.logoswebservice.TestContainersConfig;
 import de.tum.cit.aet.logos.logoswebservice.TestJwt;
+import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayDeployment;
+import de.tum.cit.aet.logos.logoswebservice.gateway.GatewayDeploymentRepository;
 
 /**
  * Seed layout: model 5001 'gpt-4' is hosted by provider 6001
@@ -71,6 +74,78 @@ class ModelAccessControllerTest {
     }
 
     @Test
+    void automaticOnlyAccessIsDisplayedOnTheExactDeploymentAndOnlyForDefaultKeys() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'EU' WHERE id = 2001");
+        jdbc.update("UPDATE providers SET cloud_provider_type = 'azure', privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER', eu_processing_verified = true WHERE id = 6001");
+        jdbc.update("""
+            UPDATE model_provider SET endpoint = 'azure-deployment', azure_synced_endpoint = 'azure-deployment',
+                azure_synced_provider_url = 'https://api.openai.com' WHERE id = 7001
+            """);
+        jdbc.update("""
+            INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (6002, 'local-host', 'logosnode', 'LOCAL', 'Authorization', 'Bearer {}')
+            """);
+        jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (6002, 5001)");
+        grantTeamProvider(2001, "[6001,6002]");
+        mvc.perform(put("/admin/teams/2001/azure-model-auto-access/6001").with(TestJwt.logosAdmin())
+                .contentType("application/json").content("{\"enabled\":true}"))
+            .andExpect(status().isNoContent());
+
+        String matrix = "/admin/models/5001/access";
+        String team = "$.teams[?(@.team_id==2001)]";
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(team + ".model_grant").value(false))
+            .andExpect(jsonPath(team + ".effective_access").value(true))
+            .andExpect(jsonPath(team + ".automatic_provider_ids[0]").value(6001));
+        mvc.perform(get("/admin/teams/2001/model-permissions").with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+
+        String key = "/admin/api-keys/3001/effective-model-deployments";
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].model_id").value(5001))
+            .andExpect(jsonPath("$[0].provider_id").value(6001))
+            .andExpect(jsonPath("$[0].provider_type").value("cloud"))
+            .andExpect(jsonPath("$[0].base_url").doesNotExist())
+            .andExpect(jsonPath("$[0].api_key").doesNotExist());
+        mvc.perform(get(key).with(TestJwt.testUser())).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/api-keys/3002/effective-model-deployments").with(TestJwt.adminUser()))
+            .andExpect(status().isForbidden());
+
+        // The manual grant is still editable and applies to both allowed hosts.
+        // With an explicit grant the matrix no longer needs an automatic-only badge.
+        grantTeamModel(2001, "[5001]");
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(team + ".model_grant").value(true))
+            .andExpect(jsonPath(team + ".automatic_provider_ids[0]").doesNotExist());
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        grantTeamModel(2001, "[]");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].provider_id").value(6001));
+
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+        jdbc.update("INSERT INTO api_key_model_permissions (api_key_id, model_id) VALUES (3001, 5001)");
+        jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3001, 6002)");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].provider_id").value(6002));
+        jdbc.update("UPDATE api_keys SET is_active = false WHERE id = 3001");
+        mvc.perform(get(key).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty());
+
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(team + ".effective_access").value(false));
+    }
+
+    @Test
     void getModelAccess_unknownModelReturns404() throws Exception {
         mvc.perform(get("/admin/models/9999/access").with(TestJwt.logosAdmin()))
            .andExpect(status().isNotFound());
@@ -108,6 +183,36 @@ class ModelAccessControllerTest {
            .andExpect(jsonPath("$.teams[?(@.team_id==2002)].effective_access").value(false))
            // No custom-permission keys in the seed
            .andExpect(jsonPath("$.api_keys.length()").value(0));
+    }
+
+    @Test
+    void getModelAccess_showsAliasGrantsOfTheCurrentTarget() throws Exception {
+        grantTeamProvider(2001, "[6001]");
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        jdbc.update("INSERT INTO api_key_provider_permissions VALUES (3001, 6001)");
+        jdbc.update("INSERT INTO model_aliases (id, model_id, alias) VALUES (8001, 5001, 'team-default')");
+        jdbc.update("INSERT INTO team_alias_permissions VALUES (2001, 8001)");
+        jdbc.update("INSERT INTO api_key_alias_permissions VALUES (3001, 8001)");
+
+        mvc.perform(get("/admin/models/5001/access").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].model_grant").value(false))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].alias_grants[0]").value("team-default"))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].automatic_provider_ids.length()").value(0))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(true))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2002)].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.api_keys.length()").value(1))
+           .andExpect(jsonPath("$.api_keys[0].model_grant").value(false))
+           .andExpect(jsonPath("$.api_keys[0].alias_grants[0]").value("team-default"))
+           .andExpect(jsonPath("$.api_keys[0].effective_access").value(true));
+
+        jdbc.update("UPDATE model_aliases SET model_id = 5002 WHERE id = 8001");
+        mvc.perform(get("/admin/models/5001/access").with(TestJwt.logosAdmin()))
+           .andExpect(status().isOk())
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(false))
+           .andExpect(jsonPath("$.api_keys[0].alias_grants.length()").value(0))
+           .andExpect(jsonPath("$.api_keys[0].effective_access").value(false));
     }
 
     @Test
@@ -223,4 +328,141 @@ class ModelAccessControllerTest {
            .andExpect(jsonPath("$.api_keys[0].provider_grants[0].granted").value(true))
            .andExpect(jsonPath("$.api_keys[0].effective_access").value(false));
     }
+
+    @Test
+    void allLocalIsDynamicPrivacySafeAndKeepsModelSelectionSeparate() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        addHost(6002, "first-local", "LOCAL");
+        addHost(6003, "third-party", "THIRD_PARTY_HARDWARE");
+        String matrix = "/admin/models/5001/access";
+        String team = "$.teams[?(@.team_id==2001)]";
+        String localMode = "/admin/teams/2001/all-local-providers";
+        String effective = "/admin/api-keys/3001/effective-model-deployments";
+
+        grantTeamProvider(2001, "[6002]"); // The inherited provider must not double the explicit grant.
+        setGrant(localMode, true);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".privacy_scope").value("LOCAL"))
+            .andExpect(jsonPath(team + ".all_local_providers").value(true))
+            .andExpect(jsonPath(team + ".effective_access").value(false));
+        setGrant("/admin/teams/2001/model-permissions/5001", true);
+        addHost(6004, "later-local", "LOCAL");
+
+        mvc.perform(get(effective).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2));
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".provider_grants[?(@.provider_id==6003)].eligible").value(false))
+            .andExpect(jsonPath(team + ".provider_grants[?(@.provider_id==6004)].inherited_local").value(true));
+
+        setGrant(localMode, false);
+        mvc.perform(get(effective).with(TestJwt.adminUser()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+            .andExpect(jsonPath("$[0].provider_id").value(6002));
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(team + ".model_grant").value(true));
+    }
+
+    @Test
+    void reservedWorkerRequiresTeamOptInEvenWithCustomKeyGrants() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        // The team's privacy rule excludes the unrelated cloud provider.
+        addHost(6002, "shared-worker", "LOCAL");
+        addHost(6003, "reserved-worker", "LOCAL");
+        jdbc.update("UPDATE providers SET reserved = true WHERE id = 6003");
+        var gateway = new GatewayDeploymentRepository(new NamedParameterJdbcTemplate(jdbc));
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        setGrant("/admin/teams/2001/all-local-providers", true);
+        setGrant("/admin/teams/2001/model-permissions/5001", true);
+        setGrant("/admin/api-keys/3001/model-permissions/5001", true);
+
+        String modelAccess = "/admin/models/5001/access";
+        String teamGrant = "$.teams[?(@.team_id==2001)].provider_grants[?(@.provider_id==6003)]";
+        String customGrant = "$.api_keys[?(@.key_id==3001)].provider_grants[?(@.provider_id==6003)]";
+        String key = "/admin/api-keys/3001";
+        String deployments = key + "/effective-model-deployments";
+        mvc.perform(get(modelAccess).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(teamGrant + ".eligible").value(true))
+            .andExpect(jsonPath(teamGrant + ".inherited_local").value(false))
+            .andExpect(jsonPath(teamGrant + ".granted").value(false))
+            .andExpect(jsonPath(customGrant + ".reserved_blocked").value(true));
+        mvc.perform(get(key + "/permission-catalog").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.id==6003)]").isEmpty());
+        mvc.perform(put(key + "/provider-permissions/6003").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":true}")).andExpect(status().isForbidden());
+        mvc.perform(put(key + "/provider-permissions").with(TestJwt.adminUser()).contentType("application/json")
+                .content("{\"provider_ids\":[6003]}")).andExpect(status().isForbidden());
+
+        // A stale/custom grant by itself is inert at request-time, even if
+        // written directly before the provider was reserved.
+        jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3001, 6003)");
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin())).andExpect(jsonPath("$").isEmpty());
+        org.assertj.core.api.Assertions.assertThat(gateway.findPermittedDeploymentsForModel(3001, "gpt-4")).isEmpty();
+        mvc.perform(get("/admin/teams/2001/provider-permissions?effective=true").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0]").value(6002));
+
+        // A standalone key cannot use the opt-in of somebody else's team.
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3002");
+        jdbc.update("INSERT INTO api_key_model_permissions (api_key_id, model_id) VALUES (3002, 5001)");
+        jdbc.update("INSERT INTO api_key_provider_permissions (api_key_id, provider_id) VALUES (3002, 6003)");
+        grantTeamProvider(2001, "[6003]");
+        mvc.perform(get("/admin/api-keys/3002/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$").isEmpty());
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].provider_id").value(6003));
+        org.assertj.core.api.Assertions.assertThat(gateway.findPermittedDeploymentsForModel(3001, "gpt-4"))
+            .extracting(GatewayDeployment::providerId).containsExactly(6003);
+        mvc.perform(get(modelAccess).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(teamGrant + ".granted").value(true))
+            .andExpect(jsonPath(teamGrant + ".inherited_local").value(false))
+            .andExpect(jsonPath(customGrant + ".reserved_blocked").value(false));
+        mvc.perform(get("/admin/api-keys/3003/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.provider_id==6003)].provider_id").value(6003));
+
+        grantTeamProvider(2001, "[]");
+        mvc.perform(get(deployments).with(TestJwt.logosAdmin())).andExpect(jsonPath("$").isEmpty());
+        mvc.perform(get("/admin/api-keys/3003/effective-model-deployments").with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath("$[?(@.provider_id==6003)]").isEmpty());
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+            "SELECT count(*) FROM api_key_provider_permissions WHERE api_key_id = 3001 AND provider_id = 6003", Integer.class));
+    }
+
+    @Test
+    void customKeysCanBeConfiguredFromEmptyWithoutChangingTeamDefaults() throws Exception {
+        jdbc.update("UPDATE teams SET privacy_scope = 'LOCAL' WHERE id = 2001");
+        addHost(6002, "local-worker", "LOCAL");
+        addHost(6003, "third-party", "THIRD_PARTY_HARDWARE");
+        jdbc.update("UPDATE api_keys SET use_custom_permissions = true WHERE id = 3001");
+        String matrix = "/admin/models/5001/access";
+        String key = "$.api_keys[?(@.key_id==3001)]";
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".model_grant").value(false))
+            .andExpect(jsonPath(key + ".provider_grants[?(@.provider_id==6003)].eligible").value(false));
+
+        String grants = "/admin/api-keys/3001/provider-permissions/";
+        mvc.perform(put(grants + "6003").with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":true}")).andExpect(status().isForbidden());
+        setGrant(grants + "6002", true);
+        setGrant("/admin/api-keys/3001/model-permissions/5001", true);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".effective_access").value(true))
+            .andExpect(jsonPath("$.teams[?(@.team_id==2001)].effective_access").value(false));
+        setGrant(grants + "6002", false);
+        mvc.perform(get(matrix).with(TestJwt.logosAdmin()))
+            .andExpect(jsonPath(key + ".effective_access").value(false));
+    }
+
+    private void addHost(int id, String name, String privacy) {
+        jdbc.update("""
+            INSERT INTO providers (id, name, provider_type, privacy_level, auth_name, auth_format)
+            VALUES (?, ?, 'logosnode', CAST(? AS threshold_enum), 'Authorization', 'Bearer {}')
+            """, id, name, privacy);
+        jdbc.update("INSERT INTO model_provider (provider_id, model_id) VALUES (?, 5001)", id);
+    }
+
+    private void setGrant(String path, boolean enabled) throws Exception {
+        mvc.perform(put(path).with(TestJwt.logosAdmin()).contentType("application/json")
+                .content("{\"enabled\":" + enabled + "}"))
+            .andExpect(status().isNoContent());
+    }
+
 }

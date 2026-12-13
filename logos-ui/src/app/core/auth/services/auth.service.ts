@@ -28,8 +28,11 @@ export class AuthService {
   status      = signal<AuthStatus>('checking');
   role        = computed<UserRole | null>(() => this.currentUser()?.role ?? null);
 
-  constructor() {
-    // initKeycloak() (APP_INITIALIZER) has already run check-sso by now.
+  /**
+   * Resolves the initial auth state. The app initializer calls this once
+   * initKeycloak() has run check-sso; the user loads in the background.
+   */
+  start(): void {
     if (this.keycloak.authenticated) {
       void this.refreshUser();
     } else {

@@ -97,7 +97,9 @@ the entry names none). Logos refuses a request with `403` when the key may not
 use the image model. A request may use one image model.
 
 On Azure, the image model is a deployment of its own on the same resource as the
-chat model. Logos names that deployment in the header that Azure requires. If the
+chat model. When several providers serve the chat model, Logos uses the first permitted provider in the administrator's cloud routing order.
+An administrator can move the resource that serves both models to the top of [Cloud Providers](../roles/logos-admin.md#providers).
+Logos names the image deployment in the header that Azure requires. If the
 resource has no deployment of the image model, Azure refuses the request. The
 image is returned base64-encoded in the `image_generation_call` output item.
 

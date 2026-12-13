@@ -1683,3 +1683,42 @@ class TestRequestTimeColdLoadBackoff:
         assert asyncio.run(planner._cold_load_for_request(1, "foo", 60.0)) is None
         assert len(allocated) == 1
         assert planner._ensure_request_capacity.called
+
+
+def test_manual_kv_is_passed_to_the_worker_and_charged_to_the_vram_budget():
+    from logos.sdi.models import ModelProfile
+
+    model = "org/calibrated-model"
+    profile = ModelProfile(
+        model_name=model,
+        engine="vllm",
+        residency_source="calibrated",
+        tensor_parallel_size=2,
+        calibrated_kv_mb=4096,
+        base_residency_mb=24576,
+        kv_cache_to_max_model_len_pairs=[{"kv_mb": 8192, "max_model_len": 131072}],
+    )
+    planner = _manual_load_planner([])
+    planner._safe_get_profiles.return_value = {model: profile}
+    planner._build_load_params.return_value = {
+        "vllm_config": {"tensor_parallel_size": 2, "max_model_len": 65536, "kv_cache_memory_bytes": "4G"}
+    }
+    dispatched = []
+
+    async def execute(action, timeout_seconds=None):
+        dispatched.append(action)
+        return True
+
+    planner._execute_action_with_confirmation = execute
+    planner._lane_exists_in_runtime = lambda provider_id, lane_id: bool(dispatched)
+    planner._runtime_lane_model = lambda provider_id, lane_id: model if dispatched else None
+
+    assert asyncio.run(planner.load_lane_manually(1, model, kv_cache_mib=8192))
+    assert len(dispatched) == 1
+    action = dispatched[0]
+    assert action.params["vllm_config"] == {
+        "tensor_parallel_size": 2,
+        "max_model_len": 131072,
+        "kv_cache_memory_bytes": "8G",
+    }
+    assert planner._estimate_action_vram(action, profile, None) == 32768

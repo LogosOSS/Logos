@@ -37,18 +37,20 @@ def compose_file() -> Path:
     return (_REPO_LOGOS / rel).resolve()
 
 
-def webservice_containers(path: Optional[Path] = None) -> List[str]:
-    """Ids of the *running* logos-webservice replicas.
-
-    --status=running, not every container compose knows about: a replica that
-    crashed and is waiting on `restart: unless-stopped` still shows up in a
-    plain `ps -q`, and both callers here care about replicas actually serving
-    — the failover leg must not kill "one of two" and take out the only live
-    one, and the concurrency ramp sizes its steps from how much admission
-    capacity is really behind Traefik.
-    """
+def gateway_containers(path: Optional[Path] = None) -> List[str]:
+    """Healthy Go gateway replicas available for capacity and failover runs."""
     out = subprocess.run(
-        ["docker", "compose", "-f", str(path or compose_file()), "ps", "-q", "--status=running", "logos-webservice"],
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(path or compose_file()),
+            "ps",
+            "--status=running",
+            "--format",
+            '{{if eq .Health "healthy"}}{{.ID}}{{end}}',
+            "logos-gateway",
+        ],
         cwd=str(_REPO_LOGOS),
         capture_output=True,
         text=True,
@@ -118,9 +120,8 @@ def _is_done(event: str) -> bool:
 async def stream_chat_completion(client: httpx.AsyncClient, url: str, headers: Dict[str, str]) -> RequestResult:
     """One streaming POST /v1/chat/completions, consumed to the end.
 
-    A held-open stream is what actually occupies a gateway executor-pool
-    slot — a client that stopped at the first chunk would under-count
-    concurrency held, not model it.
+    Consume the entire stream so the replica keeps its relay active until
+    the provider completes the response.
 
     Success needs the terminal ``data: [DONE]`` event, not just a 2xx status.
     The status line is written before the completion is relayed, so a stream
@@ -201,11 +202,8 @@ async def post_chat_completion(client: httpx.AsyncClient, url: str, headers: Dic
 async def arm_upstream_step(client: httpx.AsyncClient, hold_timeout_s: float) -> None:
     """Arm the fake upstream's hold for the next concurrency step.
 
-    The hold pins completions open so gateway ``StreamingResponseBody`` tasks
-    stay in ``transferTo`` long enough to observe a real peak. Overlap is
-    counted on each webservice replica (``GatewayRelayOccupancy``), not here:
-    ``GatewayCloudForwarder.forward()`` opens the upstream response before
-    that executor task runs, so an upstream-side counter over-counts.
+    Holding completions open lets each gateway replica count its active
+    downstream relays before the load generator releases the streams.
     """
     resp = await client.post(
         f"{upstream_url()}/_bench/step",
@@ -227,46 +225,29 @@ async def upstream_step_stats(client: httpx.AsyncClient) -> Dict[str, Any]:
     return resp.json()
 
 
-_CURL_IMAGE = os.environ.get("LOGOS_BENCH_GW_CURL_IMAGE", "curlimages/curl:8.12.1")
-
-
 def _relay_stats_on_container(cid: str, method: str = "GET", path: str = "") -> Dict[str, Any]:
-    """Hit one replica's relay-stats endpoint via its network namespace.
-
-    The webservice image has no curl, host port 18082 cannot be shared across
-    scaled replicas, and Docker Desktop cannot reach bridge IPs from the host
-    — sharing the container network with a one-shot curl image covers CI and
-    local Mac/Linux alike.
-    """
+    """Read this replica's private statistics directly over container loopback."""
     url = f"http://127.0.0.1:8081/internal/gateway_relay_stats{path}"
-    cmd = [
-        "docker",
-        "run",
-        "--rm",
-        f"--network=container:{cid}",
-        _CURL_IMAGE,
-        "-sS",
-        "-X",
-        method,
-        url,
-    ]
-    out = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    cmd = ["docker", "exec", cid, "wget", "-q", "-O", "-", "-T", "5"]
+    if method == "POST":
+        cmd.extend(["--post-data", ""])
+    out = subprocess.run([*cmd, url], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
 
 def reset_gateway_relay_stats() -> Dict[str, Any]:
-    """Reset peak/admitted on every running webservice replica."""
+    """Reset peak/admitted on every running gateway replica."""
     replicas = []
-    for cid in webservice_containers():
+    for cid in gateway_containers():
         snap = _relay_stats_on_container(cid, method="POST", path="/reset")
         replicas.append({"container": cid[:12], **snap})
     return _aggregate_relay_stats(replicas)
 
 
 def gateway_relay_stats() -> Dict[str, Any]:
-    """Aggregate StreamingResponseBody occupancy across running replicas."""
+    """Aggregate relay occupancy across running replicas."""
     replicas = []
-    for cid in webservice_containers():
+    for cid in gateway_containers():
         snap = _relay_stats_on_container(cid)
         replicas.append({"container": cid[:12], **snap})
     return _aggregate_relay_stats(replicas)

@@ -1,0 +1,3128 @@
+{
+  "artifacts": {
+    "java_war_sha256": "04574fae062bb0f4bef1bda1cba70404e6360522bb111b06203526acff49cf8b",
+    "go_sha256": "78302dc708c73aff568bc04ac8a123825afd710c1b2fda2109446ec8c5480001",
+    "http_cases_per_gateway": 32,
+    "ledger_rows_per_gateway": 21
+  },
+  "orchestrator_offline": {
+    "http": {
+      "openai-messages": {
+        "content": [
+          {
+            "text": "provider answer",
+            "type": "text"
+          }
+        ],
+        "id": "msg_chatcmpl-unit",
+        "model": "bench-cloud-model",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "cost": 3.44e-05,
+          "cost_currency": "USD",
+          "input_tokens": 100,
+          "output_tokens": 12
+        }
+      },
+      "openai-messages-stream": [
+        {
+          "message": {
+            "content": [],
+            "id": "msg_chatcmpl-unit",
+            "model": "bench-cloud-model",
+            "role": "assistant",
+            "stop_reason": null,
+            "stop_sequence": null,
+            "type": "message",
+            "usage": {
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0,
+              "input_tokens": 0,
+              "output_tokens": 0
+            }
+          },
+          "type": "message_start"
+        },
+        {
+          "content_block": {
+            "text": "",
+            "type": "text"
+          },
+          "index": 0,
+          "type": "content_block_start"
+        },
+        {
+          "delta": {
+            "text": "provider answer",
+            "type": "text_delta"
+          },
+          "index": 0,
+          "type": "content_block_delta"
+        },
+        {
+          "index": 0,
+          "type": "content_block_stop"
+        },
+        {
+          "delta": {
+            "stop_reason": "end_turn",
+            "stop_sequence": null
+          },
+          "type": "message_delta",
+          "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "input_tokens": 100,
+            "output_tokens": 12
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "native-chat": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "logprobs": null,
+            "message": {
+              "content": "provider answer",
+              "refusal": null,
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1796046144,
+        "id": "chatcmpl-unit",
+        "model": "contract-native-messages",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 12,
+          "cost": 3.59e-05,
+          "cost_currency": "USD",
+          "prompt_tokens": 130,
+          "prompt_tokens_details": {
+            "cached_tokens": 30
+          },
+          "total_tokens": 142
+        }
+      },
+      "native-chat-stream": [
+        {
+          "choices": [
+            {
+              "delta": {
+                "content": "",
+                "role": "assistant"
+              },
+              "finish_reason": null,
+              "index": 0
+            }
+          ],
+          "created": 1796046144,
+          "id": "chatcmpl-unit",
+          "model": "contract-native-messages",
+          "object": "chat.completion.chunk"
+        },
+        {
+          "choices": [
+            {
+              "delta": {
+                "content": "provider answer"
+              },
+              "finish_reason": null,
+              "index": 0
+            }
+          ],
+          "created": 1796046144,
+          "id": "chatcmpl-unit",
+          "model": "contract-native-messages",
+          "object": "chat.completion.chunk"
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop",
+              "index": 0
+            }
+          ],
+          "created": 1796046144,
+          "id": "chatcmpl-unit",
+          "model": "contract-native-messages",
+          "object": "chat.completion.chunk"
+        },
+        {
+          "choices": [],
+          "created": 1796046144,
+          "id": "chatcmpl-unit",
+          "model": "contract-native-messages",
+          "object": "chat.completion.chunk",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.59e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 130,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            },
+            "total_tokens": 142
+          }
+        },
+        "[DONE]"
+      ],
+      "native-messages": {
+        "content": [
+          {
+            "type": "text",
+            "text": "provider answer"
+          }
+        ],
+        "id": "msg_unit",
+        "model": "contract-native-messages",
+        "role": "assistant",
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "type": "message",
+        "usage": {
+          "cache_read_input_tokens": 30,
+          "cost": 3.59e-05,
+          "cost_currency": "USD",
+          "input_tokens": 100,
+          "output_tokens": 12
+        }
+      },
+      "native-messages-stream": [
+        {
+          "type": "message_start",
+          "message": {
+            "id": "msg_unit",
+            "model": "contract-native-messages",
+            "role": "assistant",
+            "type": "message",
+            "content": [],
+            "stop_reason": "end_turn",
+            "stop_sequence": null,
+            "usage": {
+              "input_tokens": 100,
+              "output_tokens": 1,
+              "cache_read_input_tokens": 30
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "provider answer"
+          }
+        },
+        {
+          "type": "content_block_stop",
+          "index": 0
+        },
+        {
+          "delta": {
+            "stop_reason": "end_turn"
+          },
+          "type": "message_delta",
+          "usage": {
+            "cost": 3.59e-05,
+            "cost_currency": "USD",
+            "output_tokens": 12
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "count-bench-cloud-model": {
+        "object": "response.input_tokens",
+        "input_tokens": 19
+      },
+      "count-contract-native-messages": {
+        "input_tokens": 19
+      },
+      "multipart": {
+        "checksum": "051d5ed31982b2ef18b455d93a4e93d321b67bade1446af6417fd2b4bd54eab4",
+        "text": "transcribed",
+        "usage": {
+          "completion_tokens": 12,
+          "cost": 3.44e-05,
+          "cost_currency": "USD",
+          "prompt_tokens": 100,
+          "total_tokens": 112
+        }
+      }
+    },
+    "ledger": [
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 658,
+        "model": 658,
+        "finalized": true,
+        "cost": 3590,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30,
+          "usage_shape_disjoint": 1
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 658,
+        "model": 658,
+        "finalized": true,
+        "cost": 3590,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30,
+          "usage_shape_disjoint": 1
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 658,
+        "model": 658,
+        "finalized": true,
+        "cost": 3590,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30,
+          "usage_shape_disjoint": 1
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 658,
+        "model": 658,
+        "finalized": true,
+        "cost": 3590,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30,
+          "usage_shape_disjoint": 1
+        }
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 658,
+        "model": 658,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      }
+    ]
+  },
+  "local_handoff": {
+    "pinned /v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/503"
+    },
+    "all-local /v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/~503,660"
+    },
+    "pinned /jobs/v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/jobs/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/503"
+    },
+    "all-local /jobs/v1/chat/completions": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/jobs/v1/chat/completions",
+      "model": "contract-mixed-handoff",
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "b54bb0f87df602aee7b845bf90f29faee288139c2abbd5d05b3a11eec150661c",
+      "local_selection": "659/~503,660"
+    },
+    "automatic": {
+      "route": "orchestrator",
+      "method": "POST",
+      "azure_model_auth": false,
+      "image_deployment": null,
+      "target": "/v1/chat/completions",
+      "model": null,
+      "consumer_header": null,
+      "hop": null,
+      "content_type": "application/json",
+      "included_usage": null,
+      "raw_sha256": "329b6eadd6f98b157eccb88d92c0fcbe4b570d7bf1704a28d8df4e1baa53c31b",
+      "local_selection": null
+    }
+  },
+  "java": {
+    "http": {
+      "full-cached": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            },
+            "cost": 2.99e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "custom-cloud": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "opt-out": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "no-team-grants": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "billing-uncached": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/completions?one=a&one=b",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "embeddings": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/embeddings",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/generations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/generations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/edits": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/edits",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/variations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/variations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "audio/transcriptions": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/audio/transcriptions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "audio/translations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/audio/translations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "azure-image-tool": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": true,
+            "image_deployment": "image-unit",
+            "target": "/openai/responses?api-version=chosen&part=one&part=two",
+            "model": "chat-unit",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "cost": 3.44e-05,
+            "cost_currency": "USD"
+          },
+          "service_tier": "default"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "permitted-local": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": "bench-local-model",
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "d10b50d03a41c9adb34ba2986a3db2fe3618a42f00f8476fe9a75e94f4924f27"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "custom-local": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": "bench-local-model",
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "d10b50d03a41c9adb34ba2986a3db2fe3618a42f00f8476fe9a75e94f4924f27"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "resource-mode": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": null,
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "5e4ce7b36ba37b78a5d5f9fd08e6b7b54ba6879d651aa46ec9e1d6fa24ebe30a"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "private-provider": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "invalid-key": {
+        "status": 401,
+        "body": {
+          "detail": "Invalid or missing API key"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "unknown-model": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "stored-response": {
+        "status": 400,
+        "body": {
+          "detail": "'previous_response_id' is not supported: Logos does not keep conversation state at the provider. Send the full conversation in 'input' instead."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "stored-item": {
+        "status": 400,
+        "body": {
+          "detail": "An input item of type 'item_reference' is not supported: Logos does not keep conversation state at the provider. Send the full conversation in 'input' instead."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "image-permission": {
+        "status": 403,
+        "body": {
+          "detail": "The image_generation tool uses 'ungranted-image-model', which this key may not use."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "cloud-error": {
+        "status": 429,
+        "body": {
+          "error": {
+            "message": "synthetic throttle"
+          },
+          "usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "total_tokens": 112,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            },
+            "cost": 2.99e-05,
+            "cost_currency": "USD"
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": "17",
+          "media_type": "application/json"
+        }
+      },
+      "sse": {
+        "status": 200,
+        "body": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "\u00f6"
+                }
+              }
+            ]
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 12,
+                "total_tokens": 112,
+                "prompt_tokens_details": {
+                  "cached_tokens": 30
+                },
+                "cost": 2.99e-05,
+                "cost_currency": "USD"
+              }
+            },
+            "provider": {
+              "route": "cloud",
+              "method": "POST",
+              "azure_model_auth": false,
+              "image_deployment": null,
+              "target": "/v1/chat/completions",
+              "model": "bench-cloud-model",
+              "consumer_header": null,
+              "hop": null,
+              "content_type": "application/json",
+              "included_usage": true,
+              "raw_sha256": null
+            }
+          }
+        ],
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "text/event-stream"
+        }
+      },
+      "sse-provider-error": {
+        "status": 200,
+        "body": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "\u00f6"
+                }
+              }
+            ]
+          },
+          {
+            "type": "response.failed",
+            "response": {
+              "error": {
+                "message": "synthetic fail"
+              },
+              "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 12,
+                "total_tokens": 112,
+                "prompt_tokens_details": {
+                  "cached_tokens": 30
+                },
+                "cost": 2.99e-05,
+                "cost_currency": "USD"
+              }
+            }
+          }
+        ],
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "text/event-stream"
+        }
+      },
+      "speech": {
+        "status": 200,
+        "body": "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9",
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "audio/mpeg"
+        }
+      },
+      "large-json": {
+        "status": 200,
+        "body": "f530c4af4028055712d377f63b44e239526504a64c4923a30758003c4cbc65c3",
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "disconnect": {
+        "status": 200,
+        "partial_stream": true
+      },
+      "cap-status": {
+        "status": 200,
+        "body": {
+          "blocked_provider_ids": [
+            654
+          ],
+          "valid_for_ms": "1..5000"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "cap-status-unauthorized": {
+        "status": 401,
+        "body": {
+          "detail": "Invalid internal authorization"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "provider-cap": {
+        "status": 402,
+        "body": {
+          "detail": "Provider monthly spend limit reached"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "budget": {
+        "status": 402,
+        "body": {
+          "detail": "Application monthly budget exceeded."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "rpm": {
+        "status": 429,
+        "body": {
+          "detail": "RPM limit reached (1/60s)"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      }
+    },
+    "ledger": {
+      "full-cached": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": "high",
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "cached",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ],
+          "reasoning_effort": "high"
+        },
+        "response_payload": {
+          "usage": {
+            "cost": 2.99e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            }
+          },
+          "provider": {
+            "hop": null,
+            "model": "bench-cloud-model",
+            "route": "cloud",
+            "method": "POST",
+            "target": "/v1/chat/completions",
+            "raw_sha256": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "consumer_header": null,
+            "azure_model_auth": false,
+            "image_deployment": null
+          },
+          "service_tier": "default"
+        },
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "custom-cloud": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": {
+          "usage": {
+            "cost": 3.44e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12
+          },
+          "provider": {
+            "hop": null,
+            "model": "bench-cloud-model",
+            "route": "cloud",
+            "method": "POST",
+            "target": "/v1/chat/completions",
+            "raw_sha256": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "consumer_header": null,
+            "azure_model_auth": false,
+            "image_deployment": null
+          },
+          "service_tier": "default"
+        },
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 653,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "opt-out": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 653,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "billing-uncached": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "embeddings": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/generations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/edits": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/variations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "audio/transcriptions": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "audio/translations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "azure-image-tool": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 656,
+        "model": 656,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "image-permission": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 403: The image_generation tool uses 'ungranted-image-model', which this key may not use.",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "cloud-error": {
+        "status": "error",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "fail",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": {
+          "error": {
+            "message": "synthetic throttle"
+          },
+          "usage": {
+            "cost": 2.99e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            }
+          }
+        },
+        "error_message": "synthetic throttle",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "sse": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "stream": true,
+          "contract": "stream",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "sse-provider-error": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "synthetic fail",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "speech": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "audio"
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 1000000,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      "large-json": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "large"
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 1000000,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      "disconnect": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "provider-cap": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 402: Provider monthly spend limit reached",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 654,
+        "model": 654,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "budget": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 402: Application monthly budget exceeded.",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 502,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "rpm": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 429: RPM limit reached (1/60s)",
+        "rate_limit_admitted": false,
+        "service_tier": null,
+        "key": 502,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      }
+    }
+  },
+  "go": {
+    "http": {
+      "full-cached": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 2.99e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            },
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "custom-cloud": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "opt-out": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/chat/completions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "no-team-grants": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "billing-uncached": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/completions?one=a&one=b",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "embeddings": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/embeddings",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/generations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/generations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/edits": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/edits",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "images/variations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/images/variations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "audio/transcriptions": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/audio/transcriptions",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "audio/translations": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": false,
+            "image_deployment": null,
+            "target": "/v1/audio/translations",
+            "model": "bench-cloud-model",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "azure-image-tool": {
+        "status": 200,
+        "body": {
+          "provider": {
+            "route": "cloud",
+            "method": "POST",
+            "azure_model_auth": true,
+            "image_deployment": "image-unit",
+            "target": "/openai/responses?api-version=chosen&part=one&part=two",
+            "model": "chat-unit",
+            "consumer_header": null,
+            "hop": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "raw_sha256": null
+          },
+          "service_tier": "default",
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 3.44e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "permitted-local": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": "bench-local-model",
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "d10b50d03a41c9adb34ba2986a3db2fe3618a42f00f8476fe9a75e94f4924f27"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "custom-local": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": "bench-local-model",
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "d10b50d03a41c9adb34ba2986a3db2fe3618a42f00f8476fe9a75e94f4924f27"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "resource-mode": {
+        "status": 200,
+        "body": {
+          "route": "orchestrator",
+          "method": "POST",
+          "azure_model_auth": false,
+          "image_deployment": null,
+          "target": "/v1/chat/completions",
+          "model": null,
+          "consumer_header": "present",
+          "hop": null,
+          "content_type": "application/json",
+          "included_usage": null,
+          "raw_sha256": "5e4ce7b36ba37b78a5d5f9fd08e6b7b54ba6879d651aa46ec9e1d6fa24ebe30a"
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "private-provider": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "invalid-key": {
+        "status": 401,
+        "body": {
+          "detail": "Invalid or missing API key"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "unknown-model": {
+        "status": 404,
+        "body": {
+          "detail": "No permitted deployment for this model"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "stored-response": {
+        "status": 400,
+        "body": {
+          "detail": "'previous_response_id' is not supported: Logos does not keep conversation state at the provider. Send the full conversation in 'input' instead."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "stored-item": {
+        "status": 400,
+        "body": {
+          "detail": "An input item of type 'item_reference' is not supported: Logos does not keep conversation state at the provider. Send the full conversation in 'input' instead."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "image-permission": {
+        "status": 403,
+        "body": {
+          "detail": "The image_generation tool uses 'ungranted-image-model', which this key may not use."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "cloud-error": {
+        "status": 429,
+        "body": {
+          "error": {
+            "message": "synthetic throttle"
+          },
+          "usage": {
+            "completion_tokens": 12,
+            "cost": 2.99e-05,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            },
+            "total_tokens": 112
+          }
+        },
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": "17",
+          "media_type": "application/json"
+        }
+      },
+      "sse": {
+        "status": 200,
+        "body": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "\u00f6"
+                }
+              }
+            ]
+          },
+          {
+            "provider": {
+              "route": "cloud",
+              "method": "POST",
+              "azure_model_auth": false,
+              "image_deployment": null,
+              "target": "/v1/chat/completions",
+              "model": "bench-cloud-model",
+              "consumer_header": null,
+              "hop": null,
+              "content_type": "application/json",
+              "included_usage": true,
+              "raw_sha256": null
+            },
+            "response": {
+              "usage": {
+                "completion_tokens": 12,
+                "cost": 2.99e-05,
+                "cost_currency": "USD",
+                "prompt_tokens": 100,
+                "prompt_tokens_details": {
+                  "cached_tokens": 30
+                },
+                "total_tokens": 112
+              }
+            },
+            "type": "response.completed"
+          }
+        ],
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "text/event-stream"
+        }
+      },
+      "sse-provider-error": {
+        "status": 200,
+        "body": [
+          {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                }
+              }
+            ]
+          },
+          {
+            "choices": [
+              {
+                "delta": {
+                  "content": "\u00f6"
+                }
+              }
+            ]
+          },
+          {
+            "response": {
+              "error": {
+                "message": "synthetic fail"
+              },
+              "usage": {
+                "completion_tokens": 12,
+                "cost": 2.99e-05,
+                "cost_currency": "USD",
+                "prompt_tokens": 100,
+                "prompt_tokens_details": {
+                  "cached_tokens": 30
+                },
+                "total_tokens": 112
+              }
+            },
+            "type": "response.failed"
+          }
+        ],
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "text/event-stream"
+        }
+      },
+      "speech": {
+        "status": 200,
+        "body": "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9",
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "audio/mpeg"
+        }
+      },
+      "large-json": {
+        "status": 200,
+        "body": "f530c4af4028055712d377f63b44e239526504a64c4923a30758003c4cbc65c3",
+        "headers": {
+          "X-Contract": "preserved",
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null,
+          "media_type": "application/json"
+        }
+      },
+      "disconnect": {
+        "status": 200,
+        "partial_stream": true
+      },
+      "cap-status": {
+        "status": 200,
+        "body": {
+          "blocked_provider_ids": [
+            654
+          ],
+          "valid_for_ms": "1..5000"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "cap-status-unauthorized": {
+        "status": 401,
+        "body": {
+          "detail": "Invalid internal authorization"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "provider-cap": {
+        "status": 402,
+        "body": {
+          "detail": "Provider monthly spend limit reached"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "budget": {
+        "status": 402,
+        "body": {
+          "detail": "Application monthly budget exceeded."
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      },
+      "rpm": {
+        "status": 429,
+        "body": {
+          "detail": "RPM limit reached (1/60s)"
+        },
+        "headers": {
+          "X-Contract": null,
+          "X-Private-Hop": null,
+          "X-Logos-Agent-Token": null,
+          "Retry-After": null
+        }
+      }
+    },
+    "ledger": {
+      "full-cached": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": "high",
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "cached",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ],
+          "reasoning_effort": "high"
+        },
+        "response_payload": {
+          "usage": {
+            "cost": 2.99e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            }
+          },
+          "provider": {
+            "hop": null,
+            "model": "bench-cloud-model",
+            "route": "cloud",
+            "method": "POST",
+            "target": "/v1/chat/completions",
+            "raw_sha256": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "consumer_header": null,
+            "azure_model_auth": false,
+            "image_deployment": null
+          },
+          "service_tier": "default"
+        },
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "custom-cloud": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": {
+          "usage": {
+            "cost": 3.44e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12
+          },
+          "provider": {
+            "hop": null,
+            "model": "bench-cloud-model",
+            "route": "cloud",
+            "method": "POST",
+            "target": "/v1/chat/completions",
+            "raw_sha256": null,
+            "content_type": "application/json",
+            "included_usage": null,
+            "consumer_header": null,
+            "azure_model_auth": false,
+            "image_deployment": null
+          },
+          "service_tier": "default"
+        },
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 653,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "opt-out": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 653,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "billing-uncached": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "embeddings": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/generations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/edits": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "images/variations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "audio/transcriptions": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "audio/translations": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "azure-image-tool": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": "default",
+        "key": 501,
+        "provider": 656,
+        "model": 656,
+        "finalized": true,
+        "cost": 3440,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12
+        }
+      },
+      "image-permission": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 403: The image_generation tool uses 'ungranted-image-model', which this key may not use.",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "cloud-error": {
+        "status": "error",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "fail",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": {
+          "error": {
+            "message": "synthetic throttle"
+          },
+          "usage": {
+            "cost": 2.99e-05,
+            "total_tokens": 112,
+            "cost_currency": "USD",
+            "prompt_tokens": 100,
+            "completion_tokens": 12,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            }
+          }
+        },
+        "error_message": "synthetic throttle",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "sse": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "stream": true,
+          "contract": "stream",
+          "messages": [
+            {
+              "role": "user",
+              "content": "synthetic input"
+            }
+          ]
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "sse-provider-error": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "synthetic fail",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "speech": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "audio"
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 1000000,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      "large-json": {
+        "status": "success",
+        "level": "FULL",
+        "reasoning": null,
+        "input_payload": {
+          "model": "bench-cloud-model",
+          "contract": "large"
+        },
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 1000000,
+        "finished": true,
+        "ordered": true,
+        "usage": null
+      },
+      "disconnect": {
+        "status": "success",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": null,
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 2990,
+        "finished": true,
+        "ordered": true,
+        "usage": {
+          "total_tokens": 112,
+          "prompt_tokens": 100,
+          "completion_tokens": 12,
+          "prompt_cached_tokens": 30
+        }
+      },
+      "provider-cap": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 402: Provider monthly spend limit reached",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 501,
+        "provider": 654,
+        "model": 654,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "budget": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 402: Application monthly budget exceeded.",
+        "rate_limit_admitted": null,
+        "service_tier": null,
+        "key": 502,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      },
+      "rpm": {
+        "status": "error",
+        "level": "BILLING",
+        "reasoning": null,
+        "input_payload": null,
+        "response_payload": null,
+        "error_message": "HTTP 429: RPM limit reached (1/60s)",
+        "rate_limit_admitted": false,
+        "service_tier": null,
+        "key": 502,
+        "provider": 501,
+        "model": 501,
+        "finalized": true,
+        "cost": 0,
+        "finished": true,
+        "ordered": null,
+        "usage": null
+      }
+    }
+  }
+}

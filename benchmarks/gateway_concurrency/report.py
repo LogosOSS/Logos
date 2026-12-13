@@ -173,12 +173,10 @@ def build_markdown(result: Dict[str, Any]) -> str:
             )
         lines.append("")
         lines.append(
-            "_Step size_ is how many requests were fired at once; _peak relayed_ is how many "
-            "``StreamingResponseBody`` tasks the webservice replicas had open at the same moment, "
-            "counted around the gateway relay task itself (sum of per-replica peaks). The fake "
-            "upstream only pins each completion open until that peak is sampled — counting overlap "
-            "there would over-count, because the gateway opens the upstream response before the "
-            "executor task runs. ⚠️ marks a step that never became fully concurrent within the "
+            "_Step size_ counts requests fired at once. _Peak relayed_ sums the largest number "
+            "of active response relays recorded by each gateway replica during the step. The "
+            "fake provider holds streams open until sampling ends. ⚠️ marks a step whose peak "
+            "fell short of the target within the "
             f"{conc.get('hold_timeout_s', 0):.0f}s hold budget — which is what reaching the ceiling "
             "looks like. _Truncated_ counts 2xx streams that ended without the terminal SSE "
             "event; they are failures. Latencies here are measured under the barrier and include "
@@ -214,7 +212,7 @@ def build_markdown(result: Dict[str, Any]) -> str:
     if fo is None:
         lines.append("## Failover under load")
         lines.append("")
-        lines.append("_Skipped — fewer than 2 `logos-webservice` replicas were running._")
+        lines.append("_Skipped — fewer than 2 `logos-gateway` replicas were running._")
         lines.append("")
     elif fo.get("skipped"):
         lines.append("## Failover under load")

@@ -1,17 +1,4 @@
-"""Keycloak bearer-token verification.
-
-The rest of the stack validates browser tokens in the Spring webservice and
-forwards internally with a shared secret. This service is reached directly from
-the UI through Traefik, so it verifies the token itself: fetch the realm's
-JWKS, cache it, check signature, issuer, audience, and expiry, then require the
-internal operator role — granted by whichever external Keycloak role the
-deployment configured for its administrators, the same mapping the webservice
-applies.
-
-Driving an agent means opening pull requests and touching the dev environment,
-so an authenticated-but-unprivileged token is not enough — the role check is
-the authorisation boundary, and it is not optional outside dev mode.
-"""
+"""Verify Keycloak identity and authorize agent operations with the active Logos user role."""
 
 from __future__ import annotations
 
@@ -19,13 +6,17 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 import httpx
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from jwt import PyJWKClient
+from sqlalchemy.exc import SQLAlchemyError
 
+from . import db
 from .config import settings
+from .db import active_user_role
 
 logger = logging.getLogger(__name__)
 
@@ -59,43 +50,6 @@ def _client() -> PyJWKClient:
         _jwk_client = PyJWKClient(settings.keycloak_jwks_uri, cache_keys=True)
         _jwk_client_created_at = now
     return _jwk_client
-
-
-def _roles_from_claims(claims: dict[str, Any]) -> frozenset[str]:
-    """The external role names a token carries for this deployment.
-
-    Same sources as the webservice's claim extraction: realm roles, the roles
-    of the configured Logos client, and the (normalized) groups. Keycloak
-    splits client roles per client under ``resource_access.<client>.roles``;
-    only the configured Logos client is read — a role granted by an unrelated
-    client in the same realm must not open the agent endpoints.
-    """
-    roles: set[str] = set()
-    realm_access = claims.get("realm_access") or {}
-    roles.update(realm_access.get("roles") or [])
-    client_access = (claims.get("resource_access") or {}).get(settings.keycloak_client_id)
-    if isinstance(client_access, dict):
-        roles.update(client_access.get("roles") or [])
-    for group in claims.get("groups") or []:
-        if isinstance(group, str):
-            # Groups arrive with a leading "/", role names never have one.
-            roles.add(group[1:] if group.startswith("/") else group)
-    return frozenset(roles)
-
-
-def _internal_roles(external_roles: frozenset[str]) -> frozenset[str]:
-    """Map external Keycloak role names onto the internal role this service
-    authorizes on.
-
-    The browser JWT carries the deployment's role name (itg-admin by
-    default), not the internal value — comparing it against
-    ``settings.required_role`` would 403 every administrator. This is the
-    webservice's mapping (KeycloakRoleMapper / logos.auth.roles.logos-admin):
-    any configured external name grants the required role, nothing else does.
-    """
-    if external_roles & frozenset(settings.keycloak_roles_logos_admin):
-        return frozenset({settings.required_role})
-    return frozenset()
 
 
 def _audience_ok(claims: dict[str, Any]) -> bool:
@@ -171,10 +125,18 @@ async def current_principal(request: Request) -> Principal:
             detail=f"Invalid token: required audience '{settings.keycloak_audience}' is missing",
         )
 
+    try:
+        subject = str(UUID(claims["sub"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=401, detail="Invalid token subject")
+    try:
+        role = await active_user_role(subject)
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Logos authorization unavailable")
     return Principal(
-        subject=str(claims.get("sub", "")),
+        subject=subject,
         username=str(claims.get("preferred_username") or claims.get("email") or claims.get("sub", "")),
-        roles=_internal_roles(_roles_from_claims(claims)),
+        roles=frozenset([role]) if role else frozenset(),
     )
 
 
@@ -182,13 +144,43 @@ async def require_agent_operator(
     principal: Principal = Depends(current_principal),
 ) -> Principal:
     if not principal.has_role(settings.required_role):
-        # Name the external role(s) that grant it: that is what an operator
-        # can actually set in Keycloak.
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Role '{settings.required_role}' is required to drive agents "
-                f"(grant one of: {', '.join(settings.keycloak_roles_logos_admin)})"
-            ),
-        )
+        raise HTTPException(status_code=403, detail=f"Logos role {settings.required_role} is required")
     return principal
+
+
+def intake_key(request: Request) -> str | None:
+    """Return the stripped intake key from `logos_key`, then `logos-key`; None when both are absent or blank.
+
+    Same order and semantics as the webservice gateway's key extractor. nginx drops header names
+    with underscores by default, so clients behind the Logos edge send `logos-key`.
+    """
+    for name in ("logos_key", "logos-key"):
+        value = request.headers.get(name)
+        if value is not None and value.strip():
+            return value.strip()
+    return None
+
+
+async def require_security_ingest(request: Request) -> Principal:
+    """Authorise fleet-security intake: a key of the designated team, or an operator.
+
+    The key value is never logged or echoed in an error detail.
+    """
+    key_value = intake_key(request)
+    if key_value is None:
+        return await require_agent_operator(await current_principal(request))
+    team_id = settings.security_ingest_team_id
+    if team_id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Security intake is not enabled")
+    try:
+        key_id = await db.ingest_key_id(key_value, team_id)
+        if key_id is None and await db.active_key_team(key_value) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Key is not authorised for security intake"
+            )
+    except SQLAlchemyError:
+        # `from None`: the database error can carry the statement parameters, the key among them.
+        raise HTTPException(status_code=503, detail="Logos authorization unavailable") from None
+    if key_id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid key")
+    return Principal(subject=f"key:{key_id}", username=f"key:{key_id}", roles=frozenset({"security_ingest"}))

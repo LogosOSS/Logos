@@ -32,6 +32,8 @@ END $$;
 -- ---------------------------------------------------------------------------
 -- Wipe previous docs-role-screenshots run
 -- ---------------------------------------------------------------------------
+DELETE FROM providers WHERE name = 'Docs Secondary Worker';
+
 DELETE FROM nightly_benchmarks
 WHERE model_provider_id IN (
     SELECT mp.id FROM model_provider mp
@@ -171,7 +173,7 @@ WHERE m.name IN (
 )
   AND NOT EXISTS (SELECT 1 FROM model_provider mp WHERE mp.model_id = m.id);
 DELETE FROM providers WHERE name IN (
-    'Docs Cloud (EU)', 'Docs Local Worker'
+    'Docs Cloud (EU)', 'Docs Cloud (Global)', 'Docs Local Worker'
 );
 
 DELETE FROM api_keys WHERE name LIKE 'docs-role-%';
@@ -186,7 +188,7 @@ INSERT INTO teams (
     default_cloud_rpm_limit, default_cloud_tpm_limit,
     default_local_rpm_limit, default_local_tpm_limit,
     default_monthly_budget_micro_cents, team_monthly_budget_micro_cents,
-    show_on_public_stats, public_category
+    show_on_public_stats, public_category, privacy_scope
 )
 SELECT
     'Logos',
@@ -194,7 +196,7 @@ SELECT
     5, 10000,
     100000000,   -- $1.00 key default / month
     500000000,   -- $5.00 team member budget / month
-    TRUE, 'Research'  -- Settings tab shows the public stats opt-in filled
+    TRUE, 'Research', 'EU'  -- Settings tab shows the public stats opt-in filled
 WHERE NOT EXISTS (SELECT 1 FROM teams WHERE name = 'Logos');
 
 -- Members: Alexandra owns; Tobias + Henriette are members.
@@ -258,15 +260,37 @@ WHERE name = 'docs-role-logos-app-key'
   AND (environment IS NULL OR environment = '-' OR char_length(environment) = 0);
 
 -- Providers + models (names match the committed shots' catalogue style).
-INSERT INTO providers (name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format)
-SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format
+INSERT INTO providers (name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format, eu_processing_verified)
+SELECT v.name, v.base_url, v.provider_type, v.cloud_provider_type, v.privacy_level, v.auth_name, v.auth_format, v.privacy_level = 'CLOUD_IN_EU_BY_US_PROVIDER'
 FROM (VALUES
     ('Docs Cloud (EU)', 'https://example.invalid/openai', 'cloud'::provider_type_enum,
      'azure'::cloud_provider_type_enum, 'CLOUD_IN_EU_BY_US_PROVIDER'::threshold_enum, 'api-key', '{}'),
+    ('Docs Cloud (Global)', 'https://global.example.invalid/v1', 'cloud'::provider_type_enum,
+     'openai'::cloud_provider_type_enum, 'CLOUD_NOT_IN_EU_BY_US_PROVIDER'::threshold_enum, 'Authorization', 'Bearer {}'),
     ('Docs Local Worker', 'http://logosnode.invalid', 'logosnode'::provider_type_enum,
      NULL::cloud_provider_type_enum, 'LOCAL'::threshold_enum, 'Authorization', 'Bearer {}')
 ) AS v(name, base_url, provider_type, cloud_provider_type, privacy_level, auth_name, auth_format)
-WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name);
+WHERE NOT EXISTS (SELECT 1 FROM providers p WHERE p.name = v.name)
+ORDER BY v.name;
+
+-- Synthetic cap and usage for the namespaced cloud provider. Never target a real provider.
+INSERT INTO provider_spend_policies (provider_id, effective_month, limit_micro_cents)
+SELECT p.id, (date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + v.month_offset)::date, v.limit_micro_cents
+FROM providers p
+CROSS JOIN (VALUES (interval '0 month', 40000000000::bigint), (interval '1 month', 50000000000::bigint))
+    AS v(month_offset, limit_micro_cents)
+WHERE p.name = 'Docs Cloud (EU)' AND p.base_url = 'https://example.invalid/openai'
+ON CONFLICT (provider_id, effective_month) DO NOTHING;
+
+INSERT INTO log_entry (provider_id, timestamp_request, result_status, cost_finalized,
+                       settled_cost_micro_cents, environment, request_id)
+SELECT id, clock_timestamp(), 'success', true, 8725000000, 'docs-role-screenshots', 'docs-provider-cap-history'
+  FROM providers WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai'
+ON CONFLICT DO NOTHING;
+
+-- Display a configured key in the provider dialogs with a nonfunctional example.
+UPDATE providers SET api_key = 'docs-example-cloud-key'
+WHERE name = 'Docs Cloud (EU)' AND base_url = 'https://example.invalid/openai';
 
 -- Documentation-only worker identity for nightly-worker.mjs. This worker
 -- reports example telemetry but rejects inference and control commands.
@@ -294,6 +318,12 @@ FROM (VALUES
 ) AS v(name, ratings)
 WHERE models.name = v.name
   AND (models.profile_ratings IS NULL OR models.profile_ratings = '{}'::jsonb);
+
+-- The recommended default model that coding tools start on. Only set when no
+-- model carries the flag yet, so a shared database keeps its own default.
+UPDATE models SET recommended_default = true
+WHERE name = 'qwen-2.5-72b-instruct'
+  AND NOT EXISTS (SELECT 1 FROM models WHERE recommended_default);
 
 -- Retired demo model: created here, given usage below, then deleted at the
 -- end of the seed. The delete trigger stamps its name onto the usage rows,
@@ -327,7 +357,8 @@ FROM models m
 JOIN (VALUES
     ('llama-3.1-8b-instruct', 'llama-3.1-8b'),
     ('qwen-2.5-72b-instruct', 'qwen-72b'),
-    ('mistral-small-3.2-24b', 'mistral-3.2')
+    ('mistral-small-3.2-24b', 'mistral-3.2'),
+    ('llama-3.1-8b-instruct', 'local-default')
 ) AS a(model_name, alias) ON a.model_name = m.name
 WHERE NOT EXISTS (
     SELECT 1 FROM model_aliases ma WHERE lower(ma.alias) = lower(a.alias)
@@ -380,12 +411,48 @@ WHERE t.name = 'Logos'
   AND m.name IN ('llama-3.1-8b-instruct', 'qwen-2.5-72b-instruct', 'mistral-small-3.2-24b')
 ON CONFLICT DO NOTHING;
 
+-- The team also holds a grant on the alias local-default. The grant follows
+-- the alias when an administrator moves it to another model.
+INSERT INTO team_alias_permissions (team_id, alias_id)
+SELECT t.id, a.id
+FROM teams t
+JOIN model_aliases a ON a.alias = 'local-default'
+WHERE t.name = 'Logos'
+ON CONFLICT DO NOTHING;
+
 INSERT INTO team_provider_permissions (team_id, provider_id)
 SELECT t.id, p.id
 FROM teams t
 CROSS JOIN providers p
 WHERE t.name = 'Logos'
   AND p.name IN ('Docs Cloud (EU)', 'Docs Local Worker')
+ON CONFLICT DO NOTHING;
+
+-- Shown in the Access matrix and expanded default key, with no manual model
+-- grant. Put it on a second allowed host to demonstrate pair scoping in docs.
+INSERT INTO models (name, weight_latency, weight_accuracy, weight_cost, weight_quality, tags, description)
+SELECT 'docs-azure-model', 0, 0, 0, 0, 'chat',
+       'Example Azure deployment. [docs-role-screenshots]'
+WHERE NOT EXISTS (SELECT 1 FROM models WHERE name = 'docs-azure-model');
+
+INSERT INTO model_provider (provider_id, model_id, endpoint, azure_synced_endpoint, azure_synced_provider_url)
+SELECT p.id, m.id,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN 'docs-azure-model' END,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN 'docs-azure-model' END,
+       CASE WHEN p.cloud_provider_type = 'azure' THEN p.base_url END
+FROM providers p
+CROSS JOIN models m
+WHERE p.name IN ('Docs Cloud (EU)', 'Docs Local Worker')
+  AND m.name = 'docs-azure-model'
+  AND m.description LIKE '%[docs-role-screenshots]'
+ON CONFLICT (provider_id, model_id) DO NOTHING;
+
+INSERT INTO team_azure_model_auto_access (team_id, provider_id)
+SELECT tpp.team_id, tpp.provider_id
+FROM team_provider_permissions tpp
+JOIN teams t ON t.id = tpp.team_id
+JOIN providers p ON p.id = tpp.provider_id
+WHERE t.name = 'Logos' AND p.name = 'Docs Cloud (EU)'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO policies (
@@ -463,12 +530,14 @@ JOIN providers pl ON pl.name = 'Docs Local Worker'
 WHERE u.username IN ('tobias.wasner', 'alexandra.szuminska', 'henriette.huhn');
 
 -- A few application-key requests so Statistics Recent requests can show the
--- environment chip (key icon + "production") next to the team.
+-- environment chip (key icon + "production") next to the team. The
+-- application sends the alias mistral-3.2, so the feed shows "via mistral-3.2".
+-- These rows are newer than the rate-limit rows, so they are on the first page.
 INSERT INTO log_entry (
     request_id, api_key_id, model_id, provider_id, result_status,
     timestamp_request, timestamp_forwarding, time_at_first_token, timestamp_response,
     was_cold_start, queue_depth_at_enqueue, user_id, team_id, environment,
-    rate_limit_admitted, cost_finalized, settled_cost_micro_cents
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, requested_model
 )
 SELECT
     'docs-role-app-' || g.n,
@@ -476,12 +545,12 @@ SELECT
     m.id,
     p.id,
     'success',
-    now() - ((g.n + 3) || ' seconds')::interval,
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.2 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.3 seconds',
-    now() - ((g.n + 3) || ' seconds')::interval + interval '0.9 seconds',
+    now() - make_interval(secs => g.n * 0.2),
+    now() - make_interval(secs => g.n * 0.2) + interval '0.2 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.3 seconds',
+    now() - make_interval(secs => g.n * 0.2) + interval '0.9 seconds',
     false, 0, NULL, k.team_id, 'docs-role-screenshots',
-    true, true, 42000
+    true, true, 42000, 'mistral-3.2'
 FROM generate_series(1, 3) AS g(n)
 JOIN api_keys k ON k.name = 'docs-role-logos-app-key'
 JOIN models m ON m.name = 'mistral-small-3.2-24b'
@@ -538,6 +607,16 @@ JOIN models m ON m.name = 'gpt-4o-mini'
              AND m.description LIKE '%[docs-role-screenshots]'
 JOIN providers p ON p.name = 'Docs Local Worker';
 
+-- The newest queued sample shows the source badge next to its usual state.
+-- It has no user, team, or API key.
+INSERT INTO log_entry (
+    request_id, model_id, provider_id, timestamp_request, environment, benchmark_job_id
+)
+SELECT 'docs-role-zz-benchmark-request', m.id, p.id, now(), 'docs-role-screenshots', 1
+FROM models m
+JOIN providers p ON p.name = 'Docs Local Worker'
+WHERE m.name = 'llama-3.1-8b-instruct';
+
 -- Retire the demo model. The BEFORE DELETE trigger stamps the model name onto
 -- every usage row before the foreign key nulls the id, so the statistics
 -- page keeps showing the usage under the model's former name — flagged
@@ -568,6 +647,22 @@ WHERE le.environment = 'docs-role-screenshots'
   );
 
 -- Batches: one running, one finished.
+-- Illustrative settled history for the App Admin's estimate preview.
+INSERT INTO log_entry (
+    request_id, api_key_id, model_id, provider_id, result_status,
+    timestamp_request, timestamp_response, user_id, team_id, environment,
+    rate_limit_admitted, cost_finalized, settled_cost_micro_cents, service_tier
+)
+SELECT CASE WHEN mode.tier = 'batch' THEN 'batch-' ELSE '' END || 'docs-estimate-' || g.n,
+       k.id, m.id, p.id, 'success',
+       now() - interval '2 days', now() - interval '2 days' + interval '1 second',
+       k.user_id, k.team_id, 'docs-role-screenshots', true, true, mode.cost, mode.tier
+FROM (VALUES ('batch', 3600000), ('default', 7200000)) AS mode(tier, cost)
+CROSS JOIN generate_series(1, 3) AS g(n)
+JOIN api_keys k ON k.name = 'docs-role-alexandra.szuminska-key'
+JOIN models m ON m.name = 'llama-3.1-8b-instruct'
+JOIN providers p ON p.name = 'Docs Cloud (EU)';
+
 INSERT INTO batch_objects (
     kind, upstream_id, execution, api_key_id, team_id, user_id, status,
     endpoint, total_requests, completed_requests, failed_requests,
@@ -619,14 +714,14 @@ WHERE id = 1;
 INSERT INTO agent_sessions (
     workspace_id, task, model, status,
     open_pull_request, created_by, created_at, started_at, finished_at,
-    tokens_in, tokens_out, cost_usd
+    tokens_in, tokens_out, cost_usd, memory_mb
 )
 SELECT w.id, s.task, 'qwen-2.5-72b-instruct', s.status,
        true, 'docs-role-screenshots',
        now() - s.created_ago,
        CASE WHEN s.status = 'queued' THEN NULL ELSE now() - s.started_ago END,
        CASE WHEN s.status IN ('succeeded', 'failed') THEN now() - s.finished_ago ELSE NULL END,
-       s.tin, s.tout, s.cost
+       s.tin, s.tout, s.cost, CASE WHEN s.status = 'running' THEN 2048 END
 FROM agent_workspaces w
 JOIN (VALUES
     ('edutelligence', 'queued',
@@ -648,6 +743,12 @@ WHERE NOT EXISTS (
     WHERE a.created_by = 'docs-role-screenshots' AND a.task = s.task
 );
 
+-- Illustrative parent estimate and one child on the running documentation session.
+UPDATE agent_sessions SET subagent_count = 1, progress_percent = 40,
+    progress_active_s = 1200, progress_reported_at = now() - interval '2 minutes',
+    active_seconds = 1200, active_since = now() - interval '2 minutes'
+WHERE created_by = 'docs-role-screenshots' AND status = 'running';
+
 -- Team → Repositories / Workflows tabs (role-guide PNGs).
 INSERT INTO team_repositories (team_id, repo_url, repo_slug, branch, paths)
 SELECT t.id,
@@ -663,21 +764,55 @@ WHERE t.name = 'Logos'
   );
 
 -- Fictional application link for the coding-agent editor. No GitHub work runs here.
+-- The agent sandbox permissions fill the Logos Admin fields of the editor.
 INSERT INTO team_repositories (
     team_id, repo_url, repo_slug, branch, paths,
-    agent_enabled, verification_command, agent_instructions
+    agent_enabled, automatic_workflow_analysis, verification_command, agent_instructions,
+    agent_egress_hosts, agent_may_comment
 )
 SELECT t.id, 'https://github.com/docs-example/sample-app.git', 'docs-example/sample-app',
-       'develop', '["src"]'::jsonb, TRUE, 'make check && make build',
-       'Use the project Makefile. Keep API behavior compatible.'
+       'develop', '["src"]'::jsonb, TRUE, FALSE, 'make check && make build',
+       'Use the project Makefile. Keep API behavior compatible.',
+       '["github.com", "*.githubusercontent.com"]'::jsonb, TRUE
 FROM teams t
 WHERE t.name = 'Logos'
 ON CONFLICT (team_id, repo_slug) DO UPDATE SET
     branch = EXCLUDED.branch,
     paths = EXCLUDED.paths,
     agent_enabled = EXCLUDED.agent_enabled,
+    automatic_workflow_analysis = EXCLUDED.automatic_workflow_analysis,
     verification_command = EXCLUDED.verification_command,
-    agent_instructions = EXCLUDED.agent_instructions;
+    agent_instructions = EXCLUDED.agent_instructions,
+    agent_egress_hosts = EXCLUDED.agent_egress_hosts,
+    agent_may_comment = EXCLUDED.agent_may_comment;
+
+-- A finished session on the linked repository: the Agents page shows its repository.
+INSERT INTO agent_workspaces (name, base_branch, volume_name, created_by)
+SELECT 'sample-app', 'develop', 'docs-role-vol-sample', 'docs-role-screenshots'
+WHERE NOT EXISTS (SELECT 1 FROM agent_workspaces w WHERE w.name = 'sample-app');
+
+INSERT INTO agent_sessions (
+    workspace_id, task, model, status,
+    open_pull_request, created_by, created_at, started_at, finished_at,
+    tokens_in, tokens_out, cost_usd, memory_mb, memory_peak_bytes,
+    repo_url, repo_slug, team_repository_id, verification_command, repo_base_branch,
+    trigger_kind, trigger_ref, trigger_title
+)
+SELECT w.id, 'Add input validation to the signup form', 'qwen-2.5-72b-instruct', 'succeeded',
+       true, 'docs-role-screenshots',
+       now() - interval '5 hours', now() - interval '5 hours', now() - interval '4 hours',
+       9000, 2500, 0.24, 2048, 1460::bigint * 1048576,
+       tr.repo_url, tr.repo_slug, tr.id, tr.verification_command, tr.branch,
+       -- An assigned issue of the fictional repository: the card leads with it.
+       'issue', 'issue-42', 'Signup form accepts an empty email address'
+FROM agent_workspaces w
+JOIN teams t ON t.name = 'Logos'
+JOIN team_repositories tr ON tr.team_id = t.id AND tr.repo_slug = 'docs-example/sample-app'
+WHERE w.name = 'sample-app'
+  AND NOT EXISTS (
+      SELECT 1 FROM agent_sessions a
+      WHERE a.created_by = 'docs-role-screenshots' AND a.task = 'Add input validation to the signup form'
+  );
 
 INSERT INTO ai_workflow_analyses (
     team_id, team_repository_id, commit_sha, status, source, finished_at
@@ -858,6 +993,28 @@ WHERE v.configuration->'metadata'->>'purpose' = 'docs-role-screenshots'
 UPDATE model_provider_benchmarks SET configuration = jsonb_set(configuration, '{nightly,baseline_id}', to_jsonb(id))
 WHERE configuration->'metadata'->>'purpose' = 'docs-role-screenshots' AND NOT configuration->'nightly' ? 'parameters';
 
+-- Two further single-parameter trials illustrate the categorical comparison charts.
+INSERT INTO model_provider_benchmarks(model_provider_id, configuration, dataset, sample_size, metrics, recorded_at)
+SELECT b.model_provider_id, b.configuration || jsonb_build_object(
+  'serving', b.configuration->'serving' || '{"enable_prefix_caching":true,"speculative_config":""}'::jsonb || trial.parameters,
+  'nightly', jsonb_build_object('baseline_id', b.id,
+    'original', b.configuration->'serving' || '{"enable_prefix_caching":true,"speculative_config":""}'::jsonb,
+    'parameters', trial.parameters),
+  'measurement', jsonb_build_object('started_at', b.recorded_at + trial.offset_time - interval '3 minutes',
+    'ended_at', b.recorded_at + trial.offset_time)),
+  b.dataset, b.sample_size, jsonb_set(b.metrics - 'aggregate_output_tokens_per_second',
+    '{output_tokens_per_second,successful,mean}', to_jsonb(trial.rate)),
+  b.recorded_at + trial.offset_time
+FROM model_provider_benchmarks b
+CROSS JOIN (VALUES
+  ('{"enable_prefix_caching":false}'::jsonb, interval '10 minutes', 40),
+  (jsonb_build_object('speculative_config',
+    '{"method":"ngram","num_speculative_tokens":3,"prompt_lookup_min":2,"prompt_lookup_max":5}'::text),
+    interval '14 minutes', 45)
+) AS trial(parameters, offset_time, rate)
+WHERE b.configuration->'metadata'->>'purpose' = 'docs-role-screenshots'
+  AND NOT b.configuration->'nightly' ? 'parameters' AND b.recorded_at::date = CURRENT_DATE;
+
 -- ---------------------------------------------------------------------------
 -- Node models and node settings of the documentation worker (Providers page).
 -- Illustrative measurements, not GPU results. The provider rows are wiped and
@@ -897,6 +1054,74 @@ INSERT INTO node_settings (provider_id, settings, settings_revision, yaml_import
 VALUES ((SELECT id FROM providers WHERE name = 'Docs Local Worker'),
         '{"gpu_devices":"all","global_extra_args":["--safetensors-load-strategy=prefetch"],"gpu_poll_interval":5}'::jsonb,
         2, now());
+
+-- Model requests shown in the role guide. Both the repository name and the terms are examples.
+INSERT INTO requested_models (name, is_gated, license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+VALUES ('logos-docs/example-chat', true, 'example-license', 'Example agreement for the documentation model.',
+        now(), 'USE_POLICY.md', 'Example use policy for the documentation model.', now())
+ON CONFLICT (lower(name)) DO NOTHING;
+
+INSERT INTO requested_model_votes (requested_model_id, user_id)
+SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
+WHERE m.name = 'logos-docs/example-chat' AND u.username = 'alexandra.szuminska'
+ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The models the "Logos" team asked for first, shown in the **Model requests**
+-- section of its Models tab. Under the default
+-- REQUIRE_LOGOS_ADMIN_LICENSE_APPROVAL the Logos admin's acceptance precedes
+-- the team's: one model is ready for the team to accept, the other is already
+-- accepted.
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-vision', false, t.id,
+       'example-license', 'Example agreement for the vision model.', now(),
+       'USE_POLICY.md', 'Example use policy for the vision model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+INSERT INTO requested_models (name, is_gated, first_requesting_team,
+                              license_id, license_text, license_fetched_date,
+                              use_policy_file, use_policy_text, use_policy_fetched_date)
+SELECT 'logos-docs/example-audio', false, t.id,
+       'example-license', 'Example agreement for the audio model.', now(),
+       'USE_POLICY.md', 'Example use policy for the audio model.', now()
+FROM teams t WHERE t.name = 'Logos'
+ON CONFLICT (lower(name)) DO NOTHING;
+
+-- The app admin's team requested both; the vote shows in the Votes column.
+INSERT INTO requested_model_votes (requested_model_id, user_id)
+SELECT m.id, u.id FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'alexandra.szuminska'
+ON CONFLICT (requested_model_id, user_id) DO NOTHING;
+
+-- The Logos admin accepted both licenses (the global, team_id NULL rows) so the
+-- team's app admin can accept them.
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, NULL, u.id, now()
+FROM requested_models m CROSS JOIN users u
+WHERE m.name IN ('logos-docs/example-vision', 'logos-docs/example-audio')
+  AND u.username = 'tobias.wasner'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id IS NULL)
+;
+
+-- The team already accepted the audio model's license (the check in the table).
+INSERT INTO model_license_approvals (requested_model_id, team_id, user_id, approved_at)
+SELECT m.id, t.id, u.id, now()
+FROM requested_models m
+CROSS JOIN teams t
+CROSS JOIN users u
+WHERE m.name = 'logos-docs/example-audio'
+  AND t.name = 'Logos'
+  AND u.username = 'alexandra.szuminska'
+  AND NOT EXISTS (
+      SELECT 1 FROM model_license_approvals a
+      WHERE a.requested_model_id = m.id AND a.team_id = t.id)
+;
 
 COMMIT;
 

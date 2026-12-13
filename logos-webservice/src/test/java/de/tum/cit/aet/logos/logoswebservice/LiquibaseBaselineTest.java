@@ -59,6 +59,89 @@ class LiquibaseBaselineTest {
     @Test
     void schemaApplied() {
         assertThat(tableExists("users")).isTrue();
+        assertThat(columnExists("security_feed_state", "retry_since")).isTrue();
+    }
+
+    @Test
+    void securityFeedRetryWindowPreservesExistingCheckpoints() throws Exception {
+        String schema = "feed_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE SCHEMA " + schema);
+        try (var connection = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var liquibase = new Liquibase("liquibase/changelog/094_security_feed_retry_window.xml",
+                    resources, new JdbcConnection(connection))) {
+            connection.setSchema(schema);
+            liquibase.getDatabase().setDefaultSchemaName(schema);
+            liquibase.getDatabase().setLiquibaseSchemaName(schema);
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            isolated.execute("CREATE TABLE security_feed_state (name text PRIMARY KEY, last_success timestamptz, error text)");
+            isolated.execute("INSERT INTO security_feed_state VALUES ('github', NULL, 'validation failed'), "
+                + "('cisa', '2026-11-16T22:59:34Z', NULL)");
+            var original = isolated.queryForList("SELECT name, last_success, error FROM security_feed_state ORDER BY name");
+            connection.commit();
+            liquibase.update(new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForList("SELECT name, last_success, error FROM security_feed_state ORDER BY name"))
+                .isEqualTo(original);
+            assertThat(isolated.queryForObject("SELECT count(*) FROM security_feed_state WHERE retry_since IS NULL", Integer.class))
+                .isEqualTo(2);
+            liquibase.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForList("SELECT name, last_success, error FROM security_feed_state ORDER BY name"))
+                .isEqualTo(original);
+        } finally {
+            jdbc.execute("DROP SCHEMA " + schema + " CASCADE");
+        }
+    }
+
+    @Test
+    void requestScopeRollbackRestoresLegacyForwardingHours() throws Exception {
+        // The rollup functions explicitly use public; isolate this reversal in a database.
+        String database = "request_scope_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
+        try (var releaseConnection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var connection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var release = new Liquibase("liquibase/changelog/master.xml", resources, new JdbcConnection(releaseConnection));
+                var scope = new Liquibase("liquibase/changelog/108_log_entry_benchmark_source.xml",
+                    resources, new JdbcConnection(connection))) {
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            isolated.execute("SET TIME ZONE 'UTC'");
+            release.update(new Contexts(), new LabelExpression());
+            scope.rollback(4, new Contexts(), new LabelExpression());
+            isolated.execute("""
+                UPDATE log_entry_rollup_state SET processed_through = '2026-01-04 03:00Z';
+                INSERT INTO log_entry(request_id, timestamp_request, timestamp_forwarding, timestamp_response,
+                                      result_status, error_message, cost_finalized, settled_cost_micro_cents)
+                VALUES
+                    ('crosses-hour', '2026-01-04 01:50Z', '2026-01-04 02:15Z', '2026-01-04 02:16Z', 'success', null, true, 42),
+                    ('crosses-watermark', '2026-01-04 02:50Z', '2026-01-04 03:15Z', '2026-01-04 03:16Z', 'success', null, true, 73),
+                    (null, '2026-01-04 01:51Z', null, null, null, null, false, null);
+                INSERT INTO token_types(name) VALUES ('total_tokens') ON CONFLICT DO NOTHING;
+                INSERT INTO usage_tokens(log_entry_id, type_id, token_count)
+                    SELECT le.id, tt.id, 67 FROM log_entry le CROSS JOIN token_types tt
+                    WHERE le.request_id = 'crosses-hour' AND tt.name = 'total_tokens';
+                SELECT logos_stats_rollup_apply(ARRAY['2026-01-04 01:00Z'::timestamptz,
+                                                       '2026-01-04 02:00Z'::timestamptz]);
+                """);
+            connection.commit();
+            String history = "SELECT * FROM log_entry_hourly_stats ORDER BY bucket_hour";
+            var before = isolated.queryForList(history);
+            assertThat(before).hasSize(2);
+            assertThat(before.get(0)).containsEntry("error_count", 1L);
+            assertThat(before.get(1)).containsEntry("total_tokens", 67L).containsEntry("cost_micro_cents", 42L);
+
+            scope.update(new Contexts(), new LabelExpression());
+            var upgraded = isolated.queryForList(history);
+            assertThat(upgraded).hasSize(2);
+            assertThat(upgraded.get(0)).containsEntry("total_tokens", 67L).containsEntry("cost_micro_cents", 42L);
+            assertThat(upgraded.get(1)).containsEntry("cost_micro_cents", 73L);
+
+            scope.rollback(4, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForList(history)).isEqualTo(before);
+        } finally {
+            jdbc.execute("DROP DATABASE " + database + " WITH (FORCE)");
+        }
     }
 
     @Test
@@ -252,6 +335,78 @@ class LiquibaseBaselineTest {
         // updated_at stamp alone is never re-scanned; the delete's queue of
         // affected hours is what the pass falls back on.
         assertThat(tableType("log_entry_rollup_dirty_hours")).isEqualTo("BASE TABLE");
+    }
+
+    @Test
+    void migration131_aliasGrantTablesAuditAndRequestedModelExist() {
+        assertThat(tableExists("team_alias_permissions")).isTrue();
+        assertThat(tableExists("api_key_alias_permissions")).isTrue();
+        assertThat(columnExists("log_entry", "requested_model")).isTrue();
+        Integer triggers = jdbc.queryForObject("""
+            SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            WHERE NOT t.tgisinternal AND (
+                (c.relname IN ('team_alias_permissions', 'api_key_alias_permissions')
+                 AND t.tgname IN ('permission_audit_row', 'permission_audit_truncate'))
+                OR (c.relname = 'model_aliases' AND t.tgname = 'permission_audit_parent_delete'))
+            """, Integer.class);
+        assertThat(triggers).isEqualTo(5);
+        String check = jdbc.queryForObject("""
+            SELECT pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE conname = 'permission_audit_log_target_type_check'
+            """, String.class);
+        assertThat(check).contains("'alias'");
+    }
+
+    @Test
+    void migration137_permissionAuditActorNameFillsExistingChangesAndRollsBack() throws Exception {
+        String database = "actor_name_" + UUID.randomUUID().toString().replace("-", "");
+        jdbc.execute("CREATE DATABASE " + database);
+        String url = postgres.getJdbcUrl().replace("/logosdb", "/" + database);
+        try (var releaseConnection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var connection = DriverManager.getConnection(url, postgres.getUsername(), postgres.getPassword());
+                var resources = new ClassLoaderResourceAccessor();
+                var release = new Liquibase("liquibase/changelog/master.xml", resources,
+                    new JdbcConnection(releaseConnection));
+                var change = new Liquibase("liquibase/changelog/143_permission_audit_actor_name.xml",
+                    resources, new JdbcConnection(connection))) {
+            var isolated = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            String hasColumn = """
+                SELECT count(*) FROM information_schema.columns
+                WHERE table_name = 'permission_audit_log' AND column_name = 'actor_name'""";
+            // Creating the second Liquibase object leaves a transaction with a snapshot open on this connection. The
+            // release migration would wait for it for ever in its first CREATE INDEX CONCURRENTLY.
+            connection.rollback();
+            release.update(new Contexts(), new LabelExpression());
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            // Changes of a user with a name, of a user without one, of a user who is gone, and of the system.
+            isolated.execute("""
+                INSERT INTO users (id, username, prename, name, role) VALUES
+                    (7, 'alice', 'Alice', 'Example', 'app_admin'), (8, 'nameless', '', '', 'app_developer');
+                INSERT INTO permission_audit_log
+                    (actor_user_id, actor_role, scope_type, scope_id, target_type, target_id, action, cause) VALUES
+                    (7, 'app_admin', 'team', 1, 'model', 1, 'grant', 'direct'),
+                    (8, 'app_developer', 'team', 1, 'model', 2, 'grant', 'direct'),
+                    (99, 'app_admin', 'team', 1, 'model', 3, 'grant', 'direct'),
+                    (NULL, 'system', 'team', 1, 'model', 4, 'revoke', 'cascade')""");
+            connection.commit();
+
+            change.update(new Contexts(), new LabelExpression());
+            // A change has the name that its user has when the changelog runs; no user, no name.
+            assertThat(isolated.queryForList(
+                "SELECT actor_name FROM permission_audit_log ORDER BY target_id", String.class))
+                .containsExactly("Alice Example", "nameless", null, null);
+
+            change.rollback(1, new Contexts(), new LabelExpression());
+            assertThat(isolated.queryForObject(hasColumn, Integer.class)).isZero();
+            assertThat(isolated.queryForObject("SELECT count(*) FROM permission_audit_log", Integer.class))
+                .isEqualTo(4);
+            assertThat(isolated.queryForObject(
+                "SELECT pg_get_functiondef('logos_record_permission_change(text,text,jsonb,text)'::regprocedure)",
+                String.class)).doesNotContain("actor_name", "actor_label");
+        } finally {
+            jdbc.execute("DROP DATABASE " + database + " WITH (FORCE)");
+        }
     }
 
     @Test

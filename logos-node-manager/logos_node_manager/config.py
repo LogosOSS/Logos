@@ -1,8 +1,8 @@
 """Settings of the node manager.
 
-Everything comes from environment variables with the prefix ``NODE_MANAGER_``. The defaults match the layout the
-deploy workflows create on a worker host: the compose project in ``/opt/logos-workernode`` with the worker service
-and container ``logos-workernode``.
+Everything comes from environment variables with the prefix ``NODE_MANAGER_``. The defaults match the layout of a
+worker host: the compose project in ``/opt/logos-workernode`` with the worker service and container
+``logos-workernode``.
 """
 
 from __future__ import annotations
@@ -57,6 +57,11 @@ def compose_project_name(project_dir: Path) -> str:
     return name or "logos-workernode"
 
 
+WORKER = "worker"
+CORE = "core"
+AGENT_WORKER = "agent_worker"
+
+
 @dataclass(frozen=True)
 class Settings:
     """What the manager needs to know about its host."""
@@ -99,15 +104,91 @@ class Settings:
     reconnect_timeout_s: float
     log_level: str
 
+    # GPU workers replace one container. A core or dedicated agent worker has a separate manager project
+    # that survives replacement of the application services.
+    kind: str = WORKER
+    # Core and dedicated agent-worker hosts use their own registered deployer key. A GPU worker uses the same
+    # node key for deployment orders and the orchestrator. Without a Logos URL and key only the CLI gives orders.
+    logos_url: str = ""
+    deployer_key: str = field(default="", repr=False)
+    # How long a request for orders may wait at Logos before it answers with none, and the margin that the connection
+    # gets on top of it.
+    order_wait_s: float = 25.0
+    order_timeout_margin_s: float = 15.0
+    # How often a deployment in progress is reported to Logos, also when nothing changed. Logos reads the report as a
+    # sign that the host is alive.
+    report_interval_s: float = 20.0
+
+    # Core host only. The service that runs as several copies, the variable of the ``.env`` file that says how many, the
+    # time the services get to come up, and the address that must answer once they did
+    # (empty: not checked, which is the case without a Logos).
+    scale_service: str = "logos-webservice"
+    replicas_variable: str = "LOGOS_WEBSERVICE_REPLICAS"
+    core_verify_timeout_s: float = 900.0
+    core_health_url: str = ""
+
+    # The manager's own service, which a self-update replaces. A worker host has the manager next to the worker, in the
+    # compose file of the worker. A core host has it in a compose project of its own, ``logos-deployer``, so that a
+    # deployment of Logos never replaces it. The compose file of that project lies next to the one of Logos.
+    self_project_name: str = ""
+    self_compose_file: Path = Path()
+    self_service: str = ""
+    self_container: str = ""
+    # How long the new manager gets to become healthy after the swap, in seconds. Its health check runs every 30 s, and
+    # the first run comes one interval after the start.
+    self_verify_timeout_s: float = 180.0
+
+    @property
+    def logos_enabled(self) -> bool:
+        """Whether this host takes orders from a Logos: it needs the address and the key."""
+        return bool(self.logos_url and self.deployer_key)
+
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
         env = os.environ if environ is None else environ
-        project_dir = Path(_text(env, "PROJECT_DIR", "/opt/logos-workernode"))
+        kind = _text(env, "KIND", WORKER).lower()
+        if kind not in (WORKER, CORE, AGENT_WORKER):
+            kind = WORKER
+        core = kind == CORE
+        agent = kind == AGENT_WORKER
+        directory, compose_name, self_name = {
+            CORE: ("/opt/logos", "docker-compose.yaml", "logos-deployer"),
+            WORKER: ("/opt/logos-workernode", "docker-compose.yml", "logos-node-manager"),
+            AGENT_WORKER: ("/opt/logos-agent-worker", "compose.worker.yaml", "logos-agent-worker-deployer"),
+        }[kind]
+        project_dir = Path(_text(env, "PROJECT_DIR", directory))
+        # An address that is not http(s) counts as none: a bad value must not stop the manager at start.
+        logos_url = _text(env, "LOGOS_URL", "").rstrip("/")
+        if not logos_url.startswith(("https://", "http://")):
+            logos_url = ""
+        node_key = _text(env, "NODE_KEY", "") if kind == WORKER else ""
+        # Read only the credential issued for this type of host.
+        deployer_key = node_key if kind == WORKER else _text(env, "DEPLOYER_KEY", "")
+        health_default = f"{logos_url}/api/info" if core and logos_url and deployer_key else ""
+        project_name = _text(env, "PROJECT_NAME", "logos-agent-worker" if agent else compose_project_name(project_dir))
+        compose_file = Path(_text(env, "COMPOSE_FILE", str(project_dir / compose_name)))
+        # The names of the manager's own service. They match the compose files of this repository.
+        self_compose_default = compose_file if kind == WORKER else project_dir / "docker-compose.deployer.yml"
         return cls(
+            kind=kind,
+            logos_url=logos_url,
+            deployer_key=deployer_key,
+            order_wait_s=_seconds(env, "ORDER_WAIT_S", 25.0),
+            order_timeout_margin_s=_seconds(env, "ORDER_TIMEOUT_MARGIN_S", 15.0),
+            report_interval_s=_seconds(env, "REPORT_INTERVAL_S", 20.0),
+            scale_service="" if agent else _text(env, "SCALE_SERVICE", "logos-webservice"),
+            replicas_variable=_text(env, "REPLICAS_VARIABLE", "LOGOS_WEBSERVICE_REPLICAS"),
+            core_verify_timeout_s=_seconds(env, "CORE_VERIFY_TIMEOUT_S", 900.0),
+            core_health_url=_text(env, "CORE_HEALTH_URL", health_default),
+            self_project_name=_text(env, "SELF_PROJECT_NAME", project_name if kind == WORKER else self_name),
+            self_compose_file=Path(_text(env, "SELF_COMPOSE_FILE", str(self_compose_default))),
+            self_service=_text(env, "SELF_SERVICE", self_name),
+            self_container=_text(env, "SELF_CONTAINER", self_name),
+            self_verify_timeout_s=_seconds(env, "SELF_VERIFY_TIMEOUT_S", 180.0),
             project_dir=project_dir,
-            compose_file=Path(_text(env, "COMPOSE_FILE", str(project_dir / "docker-compose.yml"))),
+            compose_file=compose_file,
             env_file=Path(_text(env, "ENV_FILE", str(project_dir / ".env"))),
-            project_name=_text(env, "PROJECT_NAME", compose_project_name(project_dir)),
+            project_name=project_name,
             service=_text(env, "SERVICE", "logos-workernode"),
             container=_text(env, "CONTAINER", "logos-workernode"),
             state_dir=Path(_text(env, "STATE_DIR", str(project_dir / "node-manager"))),
@@ -118,9 +199,9 @@ class Settings:
             stability_window_s=_seconds(env, "STABILITY_WINDOW_S", 60.0, allow_zero=True),
             poll_interval_s=_seconds(env, "POLL_INTERVAL_S", 5.0),
             loop_interval_s=_seconds(env, "LOOP_INTERVAL_S", 2.0),
-            drain_enabled=_flag(env, "DRAIN_ENABLED", False),
+            drain_enabled=kind == WORKER and _flag(env, "DRAIN_ENABLED", False),
             orchestrator_url=_text(env, "ORCHESTRATOR_URL", "").rstrip("/"),
-            node_key=_text(env, "NODE_KEY", ""),
+            node_key=node_key,
             drain_timeout_s=_seconds(env, "DRAIN_TIMEOUT_S", 900.0),
             turn_timeout_s=_seconds(env, "TURN_TIMEOUT_S", 7200.0),
             orchestrator_retry_window_s=_seconds(env, "ORCHESTRATOR_RETRY_WINDOW_S", 120.0),

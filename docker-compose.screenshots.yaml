@@ -34,7 +34,7 @@ services:
       - doks-internal
 
   logos-doks-keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.2-4@sha256:b12c63c23040beff917078db3d32acfefae21383dc96362cd4b47dd7a9e3ec43
     container_name: doks-keycloak
     restart: unless-stopped
     command: ["start-dev", "--import-realm", "--health-enabled=true"]
@@ -92,12 +92,26 @@ services:
       LOGOS_DOCS_ENABLED: "true"
       LOGOS_PUBLIC_ENDPOINT_RPM: "60"
       LOGOS_AUTH_FAILURE_RPM: "20"
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-doks-gateway:8081"
       LOGOS_WEBSERVICE_URL: "http://logos-doks-webservice:8081"
       LOGOS_DB_URL: "postgresql://postgres:root@logos-doks-db:5432/logosdb"
     ports:
       - "127.0.0.1:19080:8080"
     networks:
       - doks-internal
+
+  logos-doks-gateway:
+    build: ./logos-gateway
+    restart: unless-stopped
+    depends_on:
+      logos-doks-db:
+        condition: service_healthy
+    environment:
+      DB_HOST: logos-doks-db
+      DB_PASSWORD: root
+      LOGOS_ORCHESTRATOR_URL: http://logos-doks-orchestrator:8080
+      LOGOS_INTERNAL_SECRET: logos-local-internal-secret
+    networks: [doks-internal]
 
   logos-doks-webservice:
     build:
@@ -111,6 +125,7 @@ services:
       logos-doks-keycloak:
         condition: service_healthy
     environment:
+      LOGOS_INFERENCE_GATEWAY_URL: "http://logos-doks-gateway:8081"
       DB_HOST: logos-doks-db
       DB_PORT: 5432
       DB_NAME: logosdb
@@ -125,6 +140,7 @@ services:
       LOGOS_RATE_LIMIT_TRUSTED_PROXY_CIDRS: "172.16.0.0/12"
       JDK_JAVA_OPTIONS: "-XX:MaxRAMPercentage=80.0"
       KEYCLOAK_ISSUER_URI: "http://localhost:18085/realms/tum"
+      SPRING_LIQUIBASE_CONTEXTS: dev-identities
       KEYCLOAK_JWKS_URI: "http://logos-doks-keycloak:8080/realms/tum/protocol/openid-connect/certs"
       KEYCLOAK_ADMIN_BASE_URL: "http://logos-doks-keycloak:8080"
       KEYCLOAK_REALM: "tum"
@@ -132,10 +148,6 @@ services:
       KEYCLOAK_PASSKEY_RP_ID: ""
       KEYCLOAK_PASSKEY_RP_NAME: "Logos"
       KEYCLOAK_AUDIENCE: ""
-      KEYCLOAK_ROLES_LOGOS_ADMIN: "itg-admin"
-      KEYCLOAK_ROLES_APP_ADMIN: "chair-member"
-      KEYCLOAK_AUTO_PROVISION_TEAMS: "false"
-      KEYCLOAK_TEAM_ROLE_SUFFIXES: "-dev,-team,-group"
       # On, so the docs stack can reproduce the realm-backed group picker on the
       # team dialogs. The seeded realm ships this service-account client.
       KEYCLOAK_SYNC_ENABLED: "true"
@@ -143,7 +155,7 @@ services:
       KEYCLOAK_SYNC_CLIENT_SECRET: "logos-sync-secret"
       # ng serve may use :4200 (dev) or :4300 (screenshots compose companion).
       LOGOS_CORS_ALLOWED_ORIGINS: "http://localhost:4200,http://localhost:4300"
-      # One instance and no Redis here: push notifications to its own sockets.
+      # One instance and no Valkey here: push notifications to its own sockets.
       LOGOS_NOTIFICATIONS_FANOUT: "local"
     ports:
       - "127.0.0.1:19082:8081"

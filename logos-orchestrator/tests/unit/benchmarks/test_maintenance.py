@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -14,7 +14,7 @@ def coordinator(monkeypatch):
     state = {"claim": None, "locked": False, "benchmark": False, "recovery": False}
 
     @contextmanager
-    def lock():
+    def lock(*, shared=False):
         if state["locked"]:
             yield None
             return
@@ -29,6 +29,8 @@ def coordinator(monkeypatch):
         state["claim"] = dict(
             provider_id=pid, token=token, confirmed=False, automatic=automatic, created_at=datetime.now(UTC)
         )
+
+        return True
 
     def confirm(token):
         assert state["claim"]["token"] == token
@@ -59,11 +61,11 @@ async def dispatch(callback):
     return {"ok": True}
 
 
-async def test_serializes_calibrations_across_providers_and_until_worker_completion(coordinator):
+async def test_serializes_calibrations_on_one_provider_until_worker_completion(coordinator):
     service, state = coordinator
     await service.start_calibration(1, dispatch)
     with pytest.raises(MaintenanceBusyError):
-        await service.start_calibration(2, dispatch)
+        await service.start_calibration(1, dispatch)
     service.registry.send_command.return_value = {"calibrating": True}
     assert await service.reconcile() == []
     assert state["claim"] is not None
@@ -73,7 +75,7 @@ async def test_serializes_calibrations_across_providers_and_until_worker_complet
     assert state["claim"]["provider_id"] == 2
 
 
-async def test_concurrent_manual_calibration_cannot_enter_before_first_start_ack(coordinator):
+async def test_same_worker_start_cannot_enter_before_first_start_ack(coordinator):
     service, _ = coordinator
     sent, finish = asyncio.Event(), asyncio.Event()
 
@@ -86,7 +88,7 @@ async def test_concurrent_manual_calibration_cannot_enter_before_first_start_ack
     await sent.wait()
     try:
         with pytest.raises(MaintenanceBusyError):
-            await service.start_calibration(2, dispatch)
+            await service.start_calibration(1, dispatch)
     finally:
         finish.set()
         await first
@@ -107,7 +109,7 @@ async def test_live_calibration_without_claim_also_blocks(coordinator):
     service, _ = coordinator
     service.registry.is_calibrating.return_value = True
     with pytest.raises(MaintenanceBusyError):
-        await service.start_calibration(2, dispatch)
+        await service.start_calibration(1, dispatch)
 
 
 @pytest.mark.parametrize("dispatched", [False, True])
@@ -220,7 +222,7 @@ async def test_registry_routes_all_calibration_starts_through_coordinator(coordi
     assert state["claim"]["confirmed"]
     caller_callback.assert_called_once_with(None)
     with pytest.raises(MaintenanceBusyError):
-        await registry.send_command(2, "start_calibration_session")
+        await registry.send_command(1, "start_calibration_session")
     registry._send_command.assert_awaited_once()
 
 
@@ -291,7 +293,7 @@ async def test_refused_start_retains_claim_until_fresh_idle_confirmation(coordin
         await service.start_calibration(1, refuse)
     assert state["claim"] is not None
     with pytest.raises(MaintenanceBusyError):
-        await service.start_calibration(2, dispatch)
+        await service.start_calibration(1, dispatch)
     service.registry.send_command.side_effect = None
     service.registry.send_command.return_value = {"calibrating": False}
     await service.reconcile()
@@ -308,7 +310,8 @@ async def test_parallel_calibration_admission_respects_limit_and_worker_identity
         "claim_calibration",
         lambda pid, token, automatic: claims.update(
             {pid: dict(provider_id=pid, token=token, automatic=automatic, confirmed=False)}
-        ),
+        )
+        or True,
     )
     monkeypatch.setattr(
         module.store,
@@ -319,8 +322,12 @@ async def test_parallel_calibration_admission_respects_limit_and_worker_identity
     with pytest.raises(MaintenanceBusyError):
         await service.start_calibration(1, dispatch)
     await service.start_calibration(2, dispatch)
-    with pytest.raises(MaintenanceBusyError):
-        await service.start_calibration(3, dispatch)
+    token = module.AUTOMATIC_CALIBRATION.set(True)
+    try:
+        with pytest.raises(MaintenanceBusyError):
+            await service.start_calibration(3, dispatch)
+    finally:
+        module.AUTOMATIC_CALIBRATION.reset(token)
     assert set(claims) == {1, 2}
 
 
@@ -647,6 +654,7 @@ async def test_release_recovery_after_the_worker_shows_the_original_settings(rec
     "reply",
     [
         {"lanes": []},
+        {"lanes": {"lane": {"lane_config": {"vllm_config": ORIGINAL}}}},
         {"lanes": [{"lane_id": "lane", "lane_config": {"vllm_config": {"max_num_seqs": 64}}}]},
         LogosNodeCommandError("worker offline"),
         TimeoutError(),
@@ -719,6 +727,66 @@ async def test_release_recovery_of_an_unchanged_lane_needs_no_worker(recovery):
     assert await service.release_recovery(31) == {"released": True, "forced": False}
 
 
+async def test_even_forced_recovery_keeps_its_journal_until_the_gpu_hold_is_released(recovery):
+    service, state = recovery
+    state["row"]["recovery"].update(model_scoped=True, gpu_budget=True, mutated=False)
+    service.registry.send_command.side_effect = [LogosNodeOfflineError("offline"), {"ok": True}]
+    with pytest.raises(MaintenanceBusyError, match="has not confirmed release"):
+        await service.release_recovery(31, force=True)
+    assert not state["saved"] and _reserved()
+
+    assert await service.release_recovery(31, force=True) == {"released": True, "forced": True}
+    service.registry.send_command.assert_awaited_with(
+        20, "release_nightly_gpu_budget", {"lane_id": "lane"}, timeout_seconds=30
+    )
+    assert not _reserved()
+
+
+@pytest.mark.parametrize("lost_lock", ["lock_held", "execution_lock_held"])
+async def test_recovery_does_not_clear_the_journal_if_it_loses_its_lock_during_gpu_release(
+    recovery, monkeypatch, lost_lock
+):
+    service, state = recovery
+    state["row"]["recovery"].update(model_scoped=True, gpu_budget=True)
+    service.registry.send_command.side_effect = [
+        {"lanes": [{"lane_id": "lane", "lane_config": {"vllm_config": ORIGINAL}}]},
+        {"ok": True},
+    ]
+    monkeypatch.setattr(module.store, lost_lock, MagicMock(side_effect=[True, False]))
+
+    with pytest.raises(MaintenanceBusyError, match="Maintenance command is still in progress"):
+        await service.release_recovery(31)
+
+    service.registry.send_command.assert_has_awaits(
+        [
+            call(20, "get_lanes", {}, timeout_seconds=30),
+            call(20, "release_nightly_gpu_budget", {"lane_id": "lane"}, timeout_seconds=30),
+        ]
+    )
+    assert not state["saved"] and _reserved()
+
+
+@pytest.mark.parametrize("journal_key", ["removed_lanes", "slept_lanes"])
+async def test_release_recovery_requires_removing_the_temporary_lane_and_restoring_suspended_lanes(
+    recovery, journal_key
+):
+    service, state = recovery
+    config = {"lane_id": None, "model": "org/other-model", "vllm_config": dict(ORIGINAL)}
+    restored = {"lane_id": "org_other-model", "lane_config": config, "runtime_state": "running", "sleep_state": "awake"}
+    state["row"]["recovery"].update(temporary_lane=True, **{journal_key: [config]})
+    service.registry.send_command.return_value = {"lanes": [{"lane_id": "lane"}, restored]}
+    with pytest.raises(MaintenanceBusyError, match="temporary benchmark lane"):
+        await service.release_recovery(31)
+
+    service.registry.send_command.return_value = {"lanes": [{**restored, "runtime_state": "starting"}]}
+    with pytest.raises(MaintenanceBusyError, match="original lane"):
+        await service.release_recovery(31)
+
+    service.registry.send_command.return_value = {"lanes": [restored]}
+    assert await service.release_recovery(31) == {"released": True, "forced": False}
+    assert not _reserved()
+
+
 def test_a_worker_with_a_benchmark_or_a_calibration_claim_is_busy(coordinator):
     service, state = coordinator
     assert service.busy_reason(1) is None
@@ -733,3 +801,39 @@ def test_a_worker_with_a_benchmark_or_a_calibration_claim_is_busy(coordinator):
     state["claim"] = {"provider_id": 2, "token": "t", "confirmed": True}
     assert service.busy_reason(2) == "calibration_claimed"
     assert service.busy_reason(1) is None
+
+
+async def test_lanes_are_journaled_before_the_start_goes_out(coordinator):
+    service, _state = coordinator
+    order = []
+    service.lane_restore = MagicMock()
+    service.lane_restore.journal_lanes.side_effect = lambda pid: order.append(("journal", pid))
+
+    async def send(callback):
+        order.append(("send", None))
+        return await dispatch(callback)
+
+    await service.start_calibration(1, send)
+    assert order == [("journal", 1), ("send", None)]
+
+
+async def test_reconcile_starts_the_lane_restore_without_waiting_for_the_slot(coordinator):
+    service, state = coordinator
+    state["locked"] = True  # another command holds the maintenance slot
+    service.lane_restore = MagicMock()
+    service.lane_restore.kick = AsyncMock()
+    await service.reconcile()
+    service.lane_restore.kick.assert_awaited_once()
+
+
+async def test_a_failed_journal_write_releases_the_claim_before_anything_is_sent(coordinator):
+    service, state = coordinator
+    service.lane_restore = MagicMock()
+    service.lane_restore.journal_lanes.side_effect = RuntimeError("database down")
+    sent = AsyncMock()
+
+    with pytest.raises(RuntimeError):
+        await service.start_calibration(1, sent)
+
+    sent.assert_not_awaited()
+    assert state["claim"] is None

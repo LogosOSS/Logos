@@ -29,7 +29,7 @@ class ThresholdLevel(enum.Enum):
     """Privacy levels — the single ordered definition, most trusted first.
 
     The declaration order IS the trust ordering (index 0 = strictest);
-    pipeline.py derives PRIVACY_ORDER from it and dbmanager.py derives the
+    PRIVACY_ORDER is derived from it and dbmanager.py derives the
     validation set, so a new level added here is known to router and
     registration at once. Mirrors the Postgres enum threshold_enum
     (liquibase 000 + 024) and the webservice Java enum of the same name —
@@ -47,6 +47,19 @@ class ThresholdLevel(enum.Enum):
     CLOUD_IN_EU_BY_US_PROVIDER = "CLOUD_IN_EU_BY_US_PROVIDER"
     CLOUD_NOT_IN_EU_BY_US_PROVIDER = "CLOUD_NOT_IN_EU_BY_US_PROVIDER"
     THIRD_PARTY_HARDWARE = "THIRD_PARTY_HARDWARE"
+
+
+PRIVACY_ORDER = tuple(level.value for level in ThresholdLevel)
+
+
+def privacy_allows(threshold: str, level: str) -> bool:
+    """Check that a deployment is at least as trusted as the request requires.
+
+    An unknown threshold requires LOCAL. An unknown deployment level receives the lowest trust.
+    """
+    threshold_idx = PRIVACY_ORDER.index(threshold) if threshold in PRIVACY_ORDER else 0
+    level_idx = PRIVACY_ORDER.index(level) if level in PRIVACY_ORDER else len(PRIVACY_ORDER) - 1
+    return threshold_idx >= level_idx
 
 
 class LoggingLevel(enum.Enum):
@@ -97,6 +110,8 @@ class User(Base):
 
 class Team(Base):
     __tablename__ = "teams"
+    all_local_providers = Column(Boolean, nullable=False, server_default="false")
+    privacy_scope = Column(String, nullable=False, default="LOCAL")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     default_cloud_rpm_limit = Column(Integer, nullable=True, default=5)
@@ -128,6 +143,7 @@ class ApiKey(Base):
     is_active = Column(Boolean, nullable=False, default=True)
 
     use_custom_permissions = Column(Boolean, nullable=False, default=False)
+    internal_service = Column(Text, unique=True)
 
     team = relationship("Team")
     user = relationship("User")
@@ -143,10 +159,14 @@ class Model(Base):
     weight_quality = Column(Integer)
     tags = Column(Text)
     description = Column(Text)
+    recommended_default = Column(Boolean, nullable=False, server_default="false")
 
 
 class Provider(Base):
     __tablename__ = "providers"
+    cloud_routing_position = Column(BigInteger, nullable=True)
+    eu_processing_verified = Column(Boolean, nullable=False, default=False)
+    reserved = Column(Boolean, nullable=False, server_default="false")
     id = Column(Integer, primary_key=True)
     name = Column(String, nullable=False)
     base_url = Column(Text, nullable=True)
@@ -180,6 +200,8 @@ class ModelProvider(Base):
 
     api_key = Column(Text, nullable=True, default=None)
     endpoint = Column(Text, nullable=True, default=None)
+    azure_synced_endpoint = Column(Text, nullable=True)
+    azure_synced_provider_url = Column(Text, nullable=True)
     __table_args__ = (UniqueConstraint("model_id", "provider_id", name="uq_model_provider_mapping"),)
 
     provider = relationship("Provider")
@@ -234,6 +256,9 @@ class LogEntry(Base):
     response_payload = Column(JSON)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="SET NULL"))
     model_id = Column(Integer, ForeignKey("models.id", ondelete="SET NULL"))
+    # The model name the caller sent, only when it differs case-insensitively
+    # from the canonical name of model_id (for example an alias).
+    requested_model = Column(Text, nullable=True)
     policy_id = Column(Integer, ForeignKey("policies.id", ondelete="SET NULL"))
 
     classification_statistics = Column(JSON)
@@ -324,6 +349,7 @@ class TeamProviderPermission(Base):
     __tablename__ = "team_provider_permissions"
     team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
     provider_id = Column(Integer, ForeignKey("providers.id", ondelete="CASCADE"), primary_key=True)
+    auto_azure_models = Column(Boolean, nullable=False, server_default="false")
 
 
 class TeamProviderBudget(Base):
@@ -584,6 +610,7 @@ class PermissionAuditLog(Base):
     id = Column(BigInteger, primary_key=True)
     occurred_at = Column(TIMESTAMP(timezone=True), nullable=False)
     actor_user_id = Column(Integer)
+    actor_name = Column(Text)
     actor_role = Column(Text, nullable=False)
     team_id = Column(Integer)
     team_name = Column(Text)

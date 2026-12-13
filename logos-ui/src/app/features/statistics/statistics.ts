@@ -67,6 +67,7 @@ import type {
 import { ChartPanel } from './components/chart-panel/chart-panel';
 import { EmptyState } from './components/empty-state/empty-state';
 import { LaneHealthPanel } from './components/lane-health-panel/lane-health-panel';
+import { MaintenanceSchedule } from './components/maintenance-schedule/maintenance-schedule';
 import { MaintenancePanel } from './components/maintenance-panel/maintenance-panel';
 import { LaneMemoryPieComponent } from './components/lane-memory-pie/lane-memory-pie';
 import { SelectComponent, AppSelectOption } from '../../shared/components/select/select';
@@ -83,7 +84,8 @@ import { VersionHint } from './components/version-hint/version-hint';
 import { VramDonutComponent } from './components/vram-donut/vram-donut';
 import { WorkerGpuPanel } from './components/worker-gpu-panel/worker-gpu-panel';
 
-// ── Raw VRAM cap ──────────────────────────────────────────────────────────────
+type StatisticsSection = StatsTab | 'maintenance';
+
 const RAW_VRAM_SAMPLE_CAP = 720;
 /** Value prefixes of the requester picker, which offers users and application keys. */
 const REQUESTER_USER = 'u:';
@@ -131,6 +133,7 @@ type ProviderGlassRow = {
     EmptyState,
     LaneHealthPanel,
     LaneMemoryPieComponent,
+    MaintenanceSchedule,
     MaintenancePanel,
     SelectComponent,
     MultiSelectComponent,
@@ -158,30 +161,16 @@ export class Statistics implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
 
   // ── Tabs ──────────────────────────────────────────────────────────────────
-  /**
-   * The page carries two sections that share a websocket but nothing else: the
-   * state of the local providers right now, and request traffic over a chosen
-   * period. They are split because reading them together invites the wrong
-   * conclusion — the time range in the header narrows the request panels and
-   * has no bearing at all on the VRAM, RAM, lane and GPU panels, which always
-   * show the latest sample.
-   *
-   * Only one tab is visible at a time, so the socket declares an interest and
-   * the server pushes just that channel — VRAM while Local Providers is open,
-   * aggregates and the feed while Requests is. Switching tabs re-inits the
-   * newly enabled channel so the panel is not stale.
-   *
-   * The active tab is mirrored into ?tab= so a link points at the section it was
-   * copied from, and each switch is a history entry so Back returns to the tab
-   * it came from.
-   */
-  readonly TABS: ReadonlyArray<{ id: StatsTab; label: string }> = [
+  readonly TABS: ReadonlyArray<{ id: StatisticsSection; label: string }> = [
     { id: 'local-providers', label: 'Local Providers' },
     { id: 'requests', label: 'Requests' },
+    { id: 'maintenance', label: 'Maintenance' },
   ];
-  readonly activeTab = signal<StatsTab>('local-providers');
+  readonly activeTab = signal<StatisticsSection>('local-providers');
+  // Maintenance shows fleet alerts and reads its schedule and hourly load over HTTP.
+  readonly socketInterest = computed<StatsTab>(() => this.activeTab() === 'requests' ? 'requests' : 'local-providers');
 
-  setActiveTab(tab: StatsTab): void {
+  setActiveTab(tab: StatisticsSection): void {
     if (this.activeTab() === tab) return;
     // The signal is not set here: the query-parameter subscription below owns
     // it, so a tab reached by Back, by a pasted link or by this click all take
@@ -196,8 +185,8 @@ export class Statistics implements OnInit, OnDestroy {
   }
 
   /** Resolves a ?tab= value, falling back to the default for anything unknown. */
-  private tabFromParam(raw: string | null): StatsTab {
-    return this.TABS.some((t) => t.id === raw) ? (raw as StatsTab) : 'local-providers';
+  private tabFromParam(raw: string | null): StatisticsSection {
+    return this.TABS.some((t) => t.id === raw) ? (raw as StatisticsSection) : 'local-providers';
   }
 
   /**
@@ -205,16 +194,16 @@ export class Statistics implements OnInit, OnDestroy {
    * Loading flags go up for the newly enabled panels so they do not keep
    * showing numbers from a previous visit while the re-init is in flight.
    */
-  private applyTab(tab: StatsTab): void {
-    const previous = this.activeTab();
+  private applyTab(tab: StatisticsSection): void {
+    const previousInterest = this.socketInterest();
     this.activeTab.set(tab);
-    if (previous === tab) return;
+    if (previousInterest === this.socketInterest()) return;
     if (tab === 'requests') {
       this.markRangeChanged();
     } else {
       this.isVramLoading.set(true);
     }
-    this.statsWs.setInterest(tab);
+    this.statsWs.setInterest(this.socketInterest());
   }
 
   /** Filter options, loaded once on init. */
@@ -235,7 +224,10 @@ export class Statistics implements OnInit, OnDestroy {
   // not be a narrower truth — it would be no data at all.
   readonly filterUserId = signal<number | null>(null);
   readonly filterTeamId = signal<number | null>(null);
-  readonly filterProviderId = signal<number | null>(null);
+  /** Selected provider ids as strings (the picker's value type); empty means every provider. */
+  readonly filterProviderIds = signal<string[]>([]);
+  /** The same selection as wire ids, for the feed and its paging. */
+  readonly providerFeedIds = computed(() => this.filterProviderIds().map(Number));
   readonly filterApiKeyId = signal<number | null>(null);
 
   // Every loadScopeOptions bumps this; a response that resolves for an older
@@ -248,7 +240,7 @@ export class Statistics implements OnInit, OnDestroy {
     () =>
       this.filterUserId() !== null ||
       this.filterTeamId() !== null ||
-      this.filterProviderId() !== null ||
+      this.filterProviderIds().length > 0 ||
       this.filterApiKeyId() !== null,
   );
 
@@ -290,13 +282,36 @@ export class Statistics implements OnInit, OnDestroy {
     })),
   ]);
 
-  readonly providerFilterOptions = computed<AppSelectOption[]>(() => [
-    { value: '', label: 'All providers' },
-    ...this.feedProviders().map((p) => ({
-      value: String(p.id),
-      label: `${p.label} (${p.requestCount.toLocaleString()})`,
-    })),
-  ]);
+  // Cloud first, then local; each group opens with an entry that checks its
+  // whole kind. The entries carry member ids only — the group rows are
+  // toggles, not selections.
+  readonly providerGroups = computed(() => {
+    const providers = this.feedProviders();
+    const local = providers.filter((p) => p.type === 'logosnode');
+    const cloud = providers.filter((p) => p.type !== 'logosnode');
+    return [
+      { group: 'group:cloud', label: 'All cloud providers', members: cloud },
+      { group: 'group:logosnode', label: 'All local providers', members: local },
+    ];
+  });
+
+  readonly providerFilterOptions = computed<AppSelectOption[]>(() =>
+    this.providerGroups().flatMap((g) => [
+      { value: g.group, label: g.label, group: true },
+      ...g.members.map((p) => ({
+        value: String(p.id),
+        label: `${p.label} (${p.requestCount.toLocaleString()})`,
+      })),
+    ]),
+  );
+
+  // A group row reads as checked once every member is selected; the picker
+  // shows it through extraChecked because the selection itself holds members.
+  readonly providerGroupChecked = computed(() =>
+    this.providerGroups()
+      .filter((g) => g.members.length > 0 && g.members.every((p) => this.filterProviderIds().includes(String(p.id))))
+      .map((g) => g.group),
+  );
 
   /**
    * Nobody in the selected team sent anything in this range, so the requester
@@ -320,11 +335,6 @@ export class Statistics implements OnInit, OnDestroy {
     return id === null ? '' : String(id);
   });
 
-  readonly selectedProviderValue = computed(() => {
-    const id = this.filterProviderId();
-    return id === null ? '' : String(id);
-  });
-
   /** What the active filter narrows to, for the label above the KPI strip. */
   readonly filterLabel = computed(() => {
     const parts: string[] = [];
@@ -340,54 +350,69 @@ export class Statistics implements OnInit, OnDestroy {
     if (apiKeyId !== null) {
       parts.push(this.feedApiKeys().find((k) => k.id === apiKeyId)?.label ?? `key ${apiKeyId}`);
     }
-    const providerId = this.filterProviderId();
-    if (providerId !== null) {
-      parts.push(
-        this.feedProviders().find((p) => p.id === providerId)?.label ?? `provider ${providerId}`,
-      );
+    const providerLabel = this.providerSelectionLabel();
+    if (providerLabel !== null) {
+      parts.push(providerLabel);
     }
     return parts.join(' · ');
   });
+
+  /** A whole kind names itself; anything else names its size or its single entry. */
+  private providerSelectionLabel(): string | null {
+    const selected = this.filterProviderIds();
+    if (selected.length === 0) return null;
+    const same = (ids: string[]) =>
+      selected.length === ids.length && selected.every((id) => ids.includes(id));
+    for (const g of this.providerGroups()) {
+      const ids = g.members.map((p) => String(p.id));
+      if (ids.length > 0 && same(ids)) {
+        return g.group === 'group:cloud' ? 'cloud providers' : 'local providers';
+      }
+    }
+    if (selected.length === 1) {
+      return (
+        this.feedProviders().find((p) => String(p.id) === selected[0])?.label ??
+        `provider ${selected[0]}`
+      );
+    }
+    return `${selected.length} providers`;
+  }
 
   private currentScope() {
     return {
       userId: this.filterUserId(),
       teamId: this.filterTeamId(),
-      providerId: this.filterProviderId(),
+      // The provider selection is a set and travels through set_feed_filters;
+      // the single-provider scope fields stay on the wire for other callers.
+      providerId: null,
+      providerType: null,
       apiKeyId: this.filterApiKeyId(),
-      // Outcomes are no longer a page-scope control — the feed's state filter
-      // covers error/finished buckets. Keep the wire field for the socket.
+      // The lifecycle selection travels with the model IDs through
+      // set_feed_filters. Keep this older wire field for compatibility.
       errorsOnly: false,
     };
   }
 
-  // ── Request feed filters ────────────────────────────────────────────────────
-  // One lifecycle bucket and a model set; empty shows everything. The model
-  // selection narrows the whole page — request list, KPI cards and charts —
-  // like the team, requester and provider filters do. The lifecycle bucket
-  // only makes sense for the list of individual requests, so it narrows that
-  // list alone while the cards and charts keep summarising the full scope.
+  // ── Request model and lifecycle filters ─────────────────────────────────────
+  // Both selections narrow the entire Requests tab. The websocket carries
+  // them together through its existing set_feed_filters message.
   readonly feedStatus = signal<string | null>(null);
   readonly feedModelIds = signal<string[]>([]);
   readonly feedFilterActive = computed(() =>
-    this.feedStatus() !== null || this.feedModelIds().length > 0,
+    this.feedStatus() !== null || this.feedModelIds().length > 0 || this.filterProviderIds().length > 0,
   );
   readonly feedModelOptions = computed<AppSelectOption[]>(() => this.feedModels().map(model => ({
     value: String(model.id), label: `${model.label} (${model.requestCount.toLocaleString()})`,
   })));
 
   setFeedModelFilter(values: string[]): void {
-    // A model selection narrows the whole page, so every range-scoped panel is
-    // blanked until the server answers — the same treatment a scope change gets.
-    this.markRangeChanged();
     this.feedModelIds.set(values);
     this.applyFeedFilters();
   }
 
   private applyFeedFilters(): void {
-    this.liveFeedTotal.set(null);
-    this.requestsPending.set(true);
-    this.statsWs.setFeedFilters(this.feedStatus(), this.feedModelIds().map(Number), []);
+    this.markRangeChanged();
+    this.statsWs.setFeedFilters(this.feedStatus(), this.feedModelIds().map(Number), this.providerFeedIds());
   }
 
   readonly feedStatusOptions = computed<AppSelectOption[]>(() => [
@@ -397,32 +422,15 @@ export class Statistics implements OnInit, OnDestroy {
 
   readonly selectedFeedStatusValue = computed(() => this.feedStatus() ?? '');
 
-  /**
-   * The feed's own total, reported by the live push while a state filter is on.
-   * The unfiltered page borrows the statistics aggregate instead, so this stays
-   * null then and `requestFeedTotal` falls back to that total.
-   */
+  /** The feed count includes matching benchmark rows; the KPI count does not. */
   readonly liveFeedTotal = signal<number | null>(null);
-
-  /** Total the feed header shows: the status-filtered count, else the KPI total. */
-  readonly requestFeedTotal = computed(() =>
-    this.feedFilterActive() ? this.liveFeedTotal() : this.totalRequests(),
-  );
+  readonly requestFeedTotal = this.liveFeedTotal.asReadonly();
 
   setFeedStatusFilter(value: string | null): void {
     const next = normalizeFeedStatus(value);
     if (next === this.feedStatus()) return;
-    // The total the last push reported describes the previous bucket — or,
-    // when clearing, there was none — so it is wrong for this selection and
-    // is dropped until the first push for it lands. Without this the header
-    // keeps advertising the old bucket's count, indefinitely if the socket
-    // is down.
-    this.liveFeedTotal.set(null);
     this.feedStatus.set(next);
-    // Only the feed changes, so only it is marked loading — the KPI cards and
-    // charts keep their current (unaffected) numbers.
-    this.requestsPending.set(true);
-    this.statsWs.setFeedFilters(next, this.feedModelIds().map(Number), []);
+    this.applyFeedFilters();
   }
 
   // ── Raw WS signals ────────────────────────────────────────────────────────────
@@ -847,20 +855,31 @@ export class Statistics implements OnInit, OnDestroy {
   readonly modelDeletedKeys = computed<Set<string>>(() => {
     const keys = new Set<string>();
     for (const m of this.stats()?.modelBreakdown ?? []) {
-      if (m.modelId == null) keys.add(modelSeriesKey(m.modelId, m.modelName));
+      // New responses mark unresolved models explicitly as not deleted.
+      if (m.modelDeleted ?? m.modelId == null) keys.add(modelSeriesKey(m.modelId, m.modelName));
     }
     return keys;
   });
 
   // ── Distribution pie data ─────────────────────────────────────────────────────
 
+  private readonly providerVolumeCounts = computed(() => ({
+    cloud: this.cloudLineData().reduce((acc, p) => acc + (p.value || 0), 0),
+    local: this.localLineData().reduce((acc, p) => acc + (p.value || 0), 0),
+  }));
+
   readonly providerPieData = computed(() => {
-    const cloudSum = this.cloudLineData().reduce((acc, p) => acc + (p.value || 0), 0);
-    const localSum = this.localLineData().reduce((acc, p) => acc + (p.value || 0), 0);
+    const { cloud, local } = this.providerVolumeCounts();
     return [
-      { value: cloudSum, color: CHART_ROLE.cloud, text: 'Cloud' },
-      { value: localSum, color: CHART_ROLE.local, text: 'Local' },
+      { value: cloud, color: CHART_ROLE.cloud, text: 'Cloud' },
+      { value: local, color: CHART_ROLE.local, text: 'Local' },
     ].filter((d) => d.value > 0);
+  });
+
+  // Derive the center percentage from the exact counts plotted as slices.
+  readonly cloudVolumePct = computed(() => {
+    const { cloud, local } = this.providerVolumeCounts();
+    return cloud + local > 0 ? Math.round((cloud / (cloud + local)) * 100) : 0;
   });
 
   readonly modelPieData = computed(() => {
@@ -873,7 +892,9 @@ export class Statistics implements OnInit, OnDestroy {
       .sort((a, b) => b.total - a.total);
 
     const deletedSuffix = (key: string) => (this.modelDeletedKeys().has(key) ? ' (deleted)' : '');
-    if (windowed.length === 0) {
+    // An explicitly empty series is authoritative: falling back to the
+    // breakdown would put benchmark-only traffic back into the distribution.
+    if (this.stats()?.modelTimeSeries == null) {
       return (this.stats()?.modelBreakdown ?? []).map((m) => {
         const key = modelSeriesKey(m.modelId, m.modelName);
         return {
@@ -1035,7 +1056,7 @@ export class Statistics implements OnInit, OnDestroy {
       scope: this.currentScope(),
       feedStatus: this.feedStatus(),
       feedModelIds: this.feedModelIds().map(Number),
-      interest: this.activeTab(),
+      interest: this.socketInterest(),
       handlers: {
         onVramInit: (p) => this.handleVramWsInitV2(p),
         onVramDelta: (p) => this.handleVramWsDeltaV2(p),
@@ -1086,40 +1107,61 @@ export class Statistics implements OnInit, OnDestroy {
     void this.loadScopeOptions();
   }
 
-  setProviderFilter(value: string | null): void {
-    const id = value ? Number(value) : null;
-    const next = Number.isFinite(id as number) ? id : null;
-    if (next === this.filterProviderId()) return;
-    this.filterProviderId.set(next);
-    this.applyScope();
+  /**
+   * The picker emits raw checkbox toggles. Group rows are toggles over whole
+   * kinds: adding a group entry checks every member of that kind, and adding
+   * one while its members are all already checked clears the kind instead.
+   * The selection itself only ever holds member ids.
+   */
+  setProviderFilterValues(values: string[]): void {
+    const members = values.filter((value) => !value.startsWith('group:'));
+    // The selection never stores group entries, so any group value in the
+    // emit is a fresh click on that group row.
+    const addedGroup = values.find((value) => value.startsWith('group:'));
+    let next = members;
+    if (addedGroup) {
+      const group = this.providerGroups().find((g) => g.group === addedGroup);
+      const complete = group !== undefined
+        && group.members.length > 0
+        && group.members.every((p) => this.filterProviderIds().includes(String(p.id)));
+      const groupIds = group ? group.members.map((p) => String(p.id)) : [];
+      next = complete
+        ? members.filter((id) => !groupIds.includes(id))
+        : [...members, ...groupIds.filter((id) => !members.includes(id))];
+    }
+    const unique = [...new Set(next)];
+    if (unique.join(',') === this.filterProviderIds().join(',')) return;
+    this.filterProviderIds.set(unique);
+    this.applyFeedFilters();
     void this.loadScopeOptions();
   }
 
   /**
-   * Reset every selector in the page-top filter row: the page scope and the
-   * feed-only selections. Each group is only re-sent when it was active — an
+   * Reset every selector in the page-top filter row. Each wire filter
+   * group is only re-sent when it was active — an
    * already-empty group has nothing to undo, and re-sending it would blank the
    * panels it feeds (the KPI cards in particular) for no reason.
    */
   clearFilters(): void {
-    const scopeActive = this.filterActive();
+    const scopeActive =
+      this.filterUserId() !== null || this.filterTeamId() !== null || this.filterApiKeyId() !== null;
     const feedActive = this.feedFilterActive();
     if (!scopeActive && !feedActive) return;
     if (scopeActive) {
       this.filterUserId.set(null);
       this.filterTeamId.set(null);
-      this.filterProviderId.set(null);
       this.filterApiKeyId.set(null);
       this.applyScope();
-      void this.loadScopeOptions();
     }
     if (feedActive) {
-      // Models are part of the page scope: clearing them re-answers the panels.
-      if (this.feedModelIds().length > 0) this.markRangeChanged();
       this.feedStatus.set(null);
       this.feedModelIds.set([]);
+      this.filterProviderIds.set([]);
       this.applyFeedFilters();
     }
+    // The option lists narrow with the scope and the provider selection, so
+    // clearing either refreshes them once, after both selections are empty.
+    void this.loadScopeOptions();
   }
 
   /**
@@ -1157,6 +1199,7 @@ export class Statistics implements OnInit, OnDestroy {
         teamId: scope.teamId,
         userId: scope.userId,
         providerId: scope.providerId,
+        providerIds: this.filterProviderIds().map(Number),
         apiKeyId: scope.apiKeyId,
         errorsOnly: scope.errorsOnly,
       });
@@ -1175,12 +1218,10 @@ export class Statistics implements OnInit, OnDestroy {
 
       // The model multi-select keeps ids that vanish from the new option list
       // after a range or team change — the trigger still says "N models" and
-      // those ids keep filtering while they cannot be unchecked. Prune like
-      // the single-value requester/provider scope below.
+      // those ids keep filtering while they cannot be unchecked.
       const modelIds = new Set(this.feedModels().map((m) => String(m.id)));
       const keptModels = this.feedModelIds().filter((id) => modelIds.has(id));
       if (keptModels.length !== this.feedModelIds().length) {
-        this.markRangeChanged();
         this.feedModelIds.set(keptModels);
         this.applyFeedFilters();
       }
@@ -1194,10 +1235,15 @@ export class Statistics implements OnInit, OnDestroy {
         this.filterUserId.set(null);
         this.applyScope();
       }
-      const providerId = this.filterProviderId();
-      if (providerId !== null && !this.feedProviders().some((p) => p.id === providerId)) {
-        this.filterProviderId.set(null);
-        this.applyScope();
+      // The provider selection prunes the same way: a provider that left the
+      // range cannot keep filtering unseen.
+      const selectedProviders = this.filterProviderIds();
+      const keptProviders = selectedProviders.filter((id) =>
+        this.feedProviders().some((p) => String(p.id) === id),
+      );
+      if (keptProviders.length !== selectedProviders.length) {
+        this.filterProviderIds.set(keptProviders);
+        this.applyFeedFilters();
       }
       const apiKeyId = this.filterApiKeyId();
       if (apiKeyId !== null && !this.feedApiKeys().some((k) => k.id === apiKeyId)) {
@@ -1351,14 +1397,9 @@ export class Statistics implements OnInit, OnDestroy {
       this.latestRequests.set(payload.requests);
       this.requestsPending.set(false);
     }
-    // A status-filtered feed carries its own total (the page's KPI total is
-    // only as narrow as the team/user scope, not the state bucket). The
-    // server sends it only when the row set it counts has moved, so a push
-    // without a total keeps the last one: the count cannot have changed in
-    // between. Unfiltered pushes have no total, and switching the filter
-    // clears this signal, so the borrowed aggregate is never shown for a
-    // set it does not describe.
-    if (this.feedFilterActive() && typeof payload.total === 'number') {
+    // A token-only push can omit the unchanged count. Keep the last feed
+    // total for this selection rather than substituting the benchmark-free KPI.
+    if (typeof payload.total === 'number') {
       this.liveFeedTotal.set(payload.total);
     }
   }

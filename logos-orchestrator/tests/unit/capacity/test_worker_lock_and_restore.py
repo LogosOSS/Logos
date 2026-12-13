@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 from tests.unit.pipeline.test_correcting_scheduler import MockAzureFacade, MockLogosNodeFacade, _make_view
 
 from logos import CapacityPlanner
+from logos.benchmarks.reservations import benchmark_reservations
 from logos.capacity.demand_tracker import DemandTracker
 from logos.capacity.lane_restore import WORKER_LOCK_ID, missing_lanes, observed_lanes, updated_record
 from logos.pipeline.correcting_scheduler import ClassificationCorrectingScheduler
@@ -167,6 +168,37 @@ def test_a_record_survives_an_orchestrator_restart():
     assert [a.lane_id for a in _restore(planner)] == [LANE]
 
 
+def test_nightly_owns_recovery_and_leaves_the_warm_lock_record_on_serving_settings():
+    original = _runtime_lane(LANE, MODEL, "0,1")
+    other = _runtime_lane(EMBED_LANE, EMBED, "2")
+    registry = _Registry([original, other])
+    table = _Table([(PROVIDER, LANE, True, 5, None), (PROVIDER, EMBED_LANE, True, 6, None)])
+    planner = _planner(registry, table)
+    _restore(planner)
+    table.writes.clear()
+
+    trial = _runtime_lane(LANE, MODEL, "0,1")
+    trial["lane_config"]["vllm_config"]["max_model_len"] = 65536
+    other = _runtime_lane(EMBED_LANE, EMBED, "2")
+    other["lane_config"]["vllm_config"]["max_model_len"] = 16384
+    owner = -42
+    benchmark_reservations.reserve_nightly(PROVIDER, MODEL, owner)
+    try:
+        registry.lanes = [trial, other]
+        assert _restore(planner) == []
+        assert [write[1] for write in table.writes] == [EMBED_LANE]
+        assert table.rows[(PROVIDER, LANE)][4][LANE]["lane_config"] == original["lane_config"]
+
+        registry.lanes = [other]
+        assert _restore(planner) == []
+    finally:
+        benchmark_reservations.release(owner)
+
+    registry.lanes = [trial, other]
+    assert _restore(planner) == []
+    assert table.rows[(PROVIDER, LANE)][4][LANE]["lane_config"] == trial["lane_config"]
+
+
 def test_a_record_is_not_written_to_a_lock_taken_again_since():
     registry = _Registry([_runtime_lane(LANE, MODEL, "0,1")])
     table = _Table([(PROVIDER, LANE, True, 5, None)])
@@ -304,6 +336,33 @@ def test_requests_reach_a_locked_worker_only_through_an_awake_lane():
     scheduler.set_worker_lock_check(lambda provider_id: provider_id in {worker_a, worker_b})
     # The sleeping lane on the locked worker would never be woken; the awake one still serves.
     assert providers() == {worker_b}
+
+
+def test_requests_skip_a_worker_whose_locked_lanes_leave_the_model_no_room():
+    worker_a, worker_b = 10, 11
+    deployments = [
+        {"model_id": 1, "provider_id": worker_a, "type": "logosnode"},
+        {"model_id": 1, "provider_id": worker_b, "type": "logosnode"},
+    ]
+    logosnode = MockLogosNodeFacade()
+    logosnode.set_view(
+        1, worker_a, _make_view(model_id=1, provider_id=worker_a, best_lane_state="cold", is_loaded=False)
+    )
+    logosnode.set_view(1, worker_b, _make_view(model_id=1, provider_id=worker_b))
+    scheduler = ClassificationCorrectingScheduler(
+        queue_manager=PriorityQueueManager(), logosnode_facade=logosnode, azure_facade=MockAzureFacade()
+    )
+
+    def providers():
+        return {p for _m, p, *_ in scheduler._compute_candidate_scores([(1, 10.0, 1)], deployments, {})}
+
+    assert providers() == {worker_a, worker_b}
+    scheduler.set_locked_lane_block_check(lambda provider_id, _model_name: True)
+    # No lane can be loaded on worker_a; the awake lane on worker_b serves regardless of the answer.
+    assert providers() == {worker_b}
+
+    # With no peer left the blocked worker is not a queue fallback either: the request fails at once.
+    assert scheduler._compute_candidate_scores([(1, 10.0, 1)], deployments[:1], {}) == []
 
 
 # ── Review follow-ups ──────────────────────────────────────────────────────

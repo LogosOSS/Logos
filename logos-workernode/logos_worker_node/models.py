@@ -104,7 +104,7 @@ class VllmConfig(BaseModel):
     kv_cache_dtype: str = Field(
         default="",
         description="KV cache dtype passed to vLLM as --kv-cache-dtype "
-        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3'). Empty (default) = "
+        "(e.g. 'auto', 'fp8', 'fp8_e5m2', 'fp8_e4m3', 'nvfp4'). Empty (default) = "
         "let vLLM use its own default ('auto'), which matches the model "
         "dtype. Set to 'fp8' to halve KV cache footprint on supported GPUs.",
     )
@@ -507,17 +507,17 @@ class WorkerConfig(BaseModel):
     auto_reboot_on_stuck_gpu: bool = Field(
         default=True,
         description=(
-            "Initiate a host OS reboot when all lanes exhaust their crash-restart budget "
+            "Reboot a Linux CUDA worker when all lanes exhaust their crash-restart budget "
             "and at least one has stuck VRAM (unrecoverable GPU state). "
-            "Tries 'sudo reboot' first; falls back to writing a sentinel file at "
-            "reboot_sentinel_path for a host-side watchdog."
+            "Tries 'sudo -n reboot' without prompting for credentials, then writes a sentinel file at "
+            "reboot_sentinel_path for a host-side watchdog if the command fails."
         ),
     )
     reboot_sentinel_path: str = Field(
         default="/host/reboot-requested",
         description=(
-            "Path for the reboot-request sentinel file written when 'sudo reboot' is "
-            "unavailable. Mount the host's /tmp or a dedicated directory so a "
+            "Path for the reboot-request sentinel file written when 'sudo -n reboot' fails. "
+            "Mount the host's /tmp or a dedicated directory so a "
             "host-side watchdog can detect and act on it."
         ),
     )
@@ -571,6 +571,25 @@ class WorkerConfig(BaseModel):
             )
             return translated
         return value
+
+
+def capability_item(item: Any) -> tuple[str, dict[str, Any]] | None:
+    """Model name and inline settings of a capabilities_models entry.
+
+    Reads "org/m", {"model": "org/m", ...} and {"org/m": {...}}. None when
+    the entry names no model.
+    """
+    if isinstance(item, str):
+        return item, {}
+    if not isinstance(item, dict):
+        return None
+    if item.get("model"):
+        return str(item["model"]), {k: v for k, v in item.items() if k != "model"}
+    if "model" not in item and len(item) == 1:
+        ((name, settings),) = item.items()
+        if isinstance(name, str) and (settings is None or isinstance(settings, dict)):
+            return name, dict(settings or {})
+    return None
 
 
 class LogosConfig(BaseModel):
@@ -629,15 +648,14 @@ class LogosConfig(BaseModel):
         names = []
         overrides = dict(values.get("capabilities_overrides") or {})
         for entry in raw:
-            if isinstance(entry, str):
-                names.append(entry)
-            elif isinstance(entry, dict) and "model" in entry:
-                model_name = str(entry["model"])
-                names.append(model_name)
-                # Extract everything except "model" as profile overrides
-                ov = {k: v for k, v in entry.items() if k != "model"}
-                if ov:
-                    overrides[model_name] = ov
+            parsed = capability_item(entry)
+            if parsed is None:
+                logger.warning("Ignoring capabilities_models entry that names no model: %r", entry)
+                continue
+            model_name, ov = parsed
+            names.append(model_name)
+            if ov:
+                overrides[model_name] = ov
         values["capabilities_models"] = names
         values["capabilities_overrides"] = overrides
         values["configured_models"] = list(names)
@@ -989,6 +1007,12 @@ class LaneStatus(BaseModel):
     active_requests: int = Field(default=0, ge=0)
     loaded_models: list[LoadedModel] = Field(default_factory=list)
     lane_config: LaneConfig | None = None
+    nightly_engine_fingerprint: str | None = None
+    nightly_vllm_version: str | None = None
+    nightly_prefix_caching_checked: bool = False
+    nightly_blocked_vllm_fields: list[str] = Field(default_factory=list)
+    # None denotes a worker/engine without a confirmed launch report.
+    launch_settings: dict[str, str] | None = None
     backend_metrics: dict[str, Any] = Field(default_factory=dict)
     reported_vram_mb: float = 0.0
     pid_vram_mb: float = 0.0
@@ -1020,6 +1044,7 @@ class LaneTransferStatus(BaseModel):
 
 class WorkerRuntimeStatus(BaseModel):
     supports_benchmark_restart: bool = True
+    supports_nightly_gpu_budget: bool = False
     worker_name: str
     worker_id: str
     service_version: str
@@ -1064,6 +1089,9 @@ class WorkerRuntimeStatus(BaseModel):
     # Admission-related per-model overrides: GMU, TP and explicit KV bytes.
     # Environment and template payloads are not included.
     # Only models with at least one published key appear.
+    # Models for which the planner can select an alternate restore device. Each
+    # list is the intersection of the worker and model GPU pools on this node.
+    restore_gpu_pool_by_model: dict[str, list[int]] | None = None
     configured_vllm_by_model: dict[str, dict[str, Any]] | None = None
     # Calculated startup gpu_memory_utilization the worker will enforce at
     # cold EngineCore init, per configured model. Each entry:

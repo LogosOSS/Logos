@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -215,3 +216,28 @@ async def test_all_workernodes_offline_falls_back_to_the_historic_max(monkeypatc
 
     assert result["windows"] == {}
     assert result["stats"] == {"qwen-27b": {"overall": 262144}}
+
+
+def test_context_sources_cache_successes_until_expiry_and_retry_failures(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    db = MagicMock()
+    db.get_cloud_context_by_model.side_effect = [OSError(), {"cloud": {"current_min": 8192}}, {}]
+    db.get_historic_max_context_by_model.return_value = {"local": 4096}
+    db.get_catalog_context_by_model.return_value = {}
+    monkeypatch.setattr(main_mod, "DBManager", lambda: db)
+    db.__enter__.return_value = db
+    registry = MagicMock()
+    registry.active_provider_ids.return_value = []
+    monkeypatch.setattr(main_mod, "_logosnode_registry", registry)
+
+    assert main_mod._served_context_window_stats() == {"local": {"overall": 4096}}
+    recovered = main_mod._served_context_window_stats()
+    assert recovered["cloud"] == {"current_min": 8192, "current_max": 8192, "overall": 8192}
+    assert recovered["local"] == {"overall": 4096}
+    db.get_historic_max_context_by_model.assert_called_once_with()
+    db.get_catalog_context_by_model.assert_called_once_with()
+
+    now += 10
+    db.get_historic_max_context_by_model.return_value = {"local": 16384}
+    assert main_mod._served_context_window_stats() == {"local": {"overall": 16384}}

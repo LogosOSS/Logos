@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="128-agent-worker-deployer" author="LogosOSS">
+        <sql><![CDATA[
+            ALTER TABLE deployers
+                DROP CONSTRAINT deployers_kind_check,
+                DROP CONSTRAINT ck_deployers_identity,
+                ADD CONSTRAINT deployers_kind_check CHECK (kind IN ('core', 'worker', 'agent_worker')),
+                ADD CONSTRAINT ck_deployers_identity CHECK (
+                    (kind IN ('core', 'agent_worker') AND key_hash IS NOT NULL AND provider_id IS NULL)
+                    OR (kind = 'worker' AND key_hash IS NULL AND provider_id IS NOT NULL)
+                );
+            CREATE UNIQUE INDEX uq_deployers_agent_worker ON deployers (kind) WHERE kind = 'agent_worker';
+            ALTER TABLE deployment_steps DROP CONSTRAINT deployment_steps_kind_check,
+                ADD CONSTRAINT deployment_steps_kind_check CHECK (kind IN ('core', 'worker', 'agent_worker'));
+        ]]></sql>
+        <rollback><sql><![CDATA[
+            ALTER TABLE deployment_steps DROP CONSTRAINT deployment_steps_kind_check,
+                ADD CONSTRAINT deployment_steps_kind_check CHECK (kind IN ('core', 'worker'));
+            DROP INDEX uq_deployers_agent_worker;
+            ALTER TABLE deployers
+                DROP CONSTRAINT deployers_kind_check,
+                DROP CONSTRAINT ck_deployers_identity,
+                ADD CONSTRAINT deployers_kind_check CHECK (kind IN ('core', 'worker')),
+                ADD CONSTRAINT ck_deployers_identity CHECK (
+                    (kind = 'core' AND key_hash IS NOT NULL AND provider_id IS NULL)
+                    OR (kind = 'worker' AND key_hash IS NULL AND provider_id IS NOT NULL)
+                );
+        ]]></sql></rollback>
+    </changeSet>
+</databaseChangeLog>

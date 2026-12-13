@@ -44,7 +44,7 @@ log()  { printf '\033[1;36m[uninstall]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[uninstall]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[uninstall]\033[0m %s\n' "$*" >&2; exit 1; }
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
     case "$1" in
         # The model cache is the expensive part — 15 GB per 8B model, and a
         # re-install would download it again. Worth keeping when the node is
@@ -58,7 +58,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-[ "$(uname -s)" = "Darwin" ] || die "macOS only (found $(uname -s))."
+[[ "$(uname -s)" = "Darwin" ]] || die "macOS only (found $(uname -s))."
 
 # ── Path safety ──────────────────────────────────────────────────────────────
 # Both paths below are environment-controlled and both are handed to `rm -rf`.
@@ -69,7 +69,7 @@ done
 # before anything is removed.
 assert_safe_target() {
     local label="$1" path="$2" resolved parent
-    [ -n "$path" ] || die "$label resolves to an empty path — refusing to delete."
+    [[ -n "$path" ]] || die "$label resolves to an empty path — refusing to delete."
     case "$path" in
         /*) ;;
         *) die "$label must be an absolute path, got '$path' — refusing to delete." ;;
@@ -81,19 +81,19 @@ assert_safe_target() {
     # empty variable, and the `pgrep -f "$METAL_VENV/bin/vllm"` below then
     # degraded to the substring "/bin/vllm", which matches unrelated vLLM
     # processes anywhere on the machine.
-    if [ -d "$path" ]; then
+    if [[ -d "$path" ]]; then
         resolved="$(cd "$path" 2>/dev/null && pwd -P)" || die "Cannot resolve $label ('$path')."
     else
         local missing="" probe="$path"
-        while [ "$probe" != "/" ] && [ ! -d "$probe" ]; do
+        while [[ "$probe" != "/" ]] && [[ ! -d "$probe" ]]; do
             missing="$(basename "$probe")${missing:+/$missing}"
             probe="$(dirname "$probe")"
         done
         resolved="$(cd "$probe" 2>/dev/null && pwd -P)" || die "Cannot resolve $label ('$path')."
         resolved="${resolved%/}/$missing"
     fi
-    [ "$resolved" != "/" ] || die "$label resolves to '/' — refusing to delete."
-    [ "$resolved" != "/Users" ] || die "$label resolves to '/Users' — refusing to delete."
+    [[ "$resolved" != "/" ]] || die "$label resolves to '/' — refusing to delete."
+    [[ "$resolved" != "/Users" ]] || die "$label resolves to '/Users' — refusing to delete."
 
     # Compare against the CANONICAL form of each system tree, not its spelling.
     # Literal prefixes are a trap on macOS: /etc, /var and /tmp are symlinks
@@ -104,7 +104,7 @@ assert_safe_target() {
     # way closes that gap by construction instead of by listing every alias.
     for sys_root in /System /Library /Applications /bin /sbin /usr /etc /var /tmp /opt /private /cores /Network /Volumes; do
         canon_root="$(cd "$sys_root" 2>/dev/null && pwd -P)" || continue
-        if [ "$resolved" = "$canon_root" ]; then
+        if [[ "$resolved" = "$canon_root" ]]; then
             die "$label resolves to the system directory '$resolved' — refusing to delete."
         fi
         case "$resolved/" in
@@ -112,14 +112,14 @@ assert_safe_target() {
                 die "$label resolves to '$resolved', inside the system tree $sys_root ($canon_root) — refusing to delete." ;;
         esac
     done
-    [ "$resolved" != "$HOME" ] || die "$label resolves to your home directory — refusing to delete."
+    [[ "$resolved" != "$HOME" ]] || die "$label resolves to your home directory — refusing to delete."
     # An ancestor of $HOME would take the home directory with it.
     case "$HOME/" in
         "$resolved"/*) die "$label ('$resolved') contains your home directory — refusing to delete." ;;
     esac
     # Guard against a path so shallow it cannot be a dedicated install dir
     # (/foo). Real targets sit at least two levels deep, e.g. /Users/x/y.
-    [ "$(printf '%s' "$resolved" | awk -F/ '{print NF-1}')" -ge 3 ] \
+    [[ "$(printf '%s' "$resolved" | awk -F/ '{print NF-1}')" -ge 3 ]] \
         || die "$label ('$resolved') is too close to the filesystem root to be a worker directory — refusing to delete."
     printf '%s' "$resolved"
 }
@@ -144,24 +144,24 @@ log "About to remove:"
 if launchctl print "gui/$(id -u)/$LAUNCH_AGENT_LABEL" >/dev/null 2>&1; then
     echo "    launchd agent    $LAUNCH_AGENT_LABEL (running)"
     present=1
-elif [ -f "$LAUNCH_AGENT_PLIST" ]; then
+elif [[ -f "$LAUNCH_AGENT_PLIST" ]]; then
     echo "    launchd agent    $LAUNCH_AGENT_PLIST (not loaded)"
     present=1
 fi
-if [ -d "$INSTALL_ROOT" ]; then
+if [[ -d "$INSTALL_ROOT" ]]; then
     size="$(du -sh "$INSTALL_ROOT" 2>/dev/null | cut -f1 || echo '?')"
-    if [ "$KEEP_CACHE" -eq 1 ]; then
+    if [[ "$KEEP_CACHE" -eq 1 ]]; then
         echo "    install root     $INSTALL_ROOT ($size, cache/ kept)"
     else
         echo "    install root     $INSTALL_ROOT ($size, including config.yml, .env and cache/)"
     fi
     present=1
 fi
-if [ -d "$METAL_VENV" ]; then
+if [[ -d "$METAL_VENV" ]]; then
     echo "    vllm-metal venv  $METAL_VENV ($(du -sh "$METAL_VENV" 2>/dev/null | cut -f1 || echo '?'))"
     present=1
 fi
-if command -v docker >/dev/null 2>&1 && [ -n "$(docker images -q "$IMAGE" 2>/dev/null)" ]; then
+if command -v docker >/dev/null 2>&1 && [[ -n "$(docker images -q "$IMAGE" 2>/dev/null)" ]]; then
     echo "    docker image     $IMAGE"
     present=1
 fi
@@ -177,7 +177,7 @@ fi
 # pinned at 0 — a rerun would see nothing pending and exit, with no way left
 # to restore them. Look at both halves.
 power_changes_pending() {
-    [ "$KEEP_POWER" -eq 0 ] || return 1
+    [[ "$KEEP_POWER" -eq 0 ]] || return 1
     # The recording the bootstrap wrote before changing anything is the ONLY
     # evidence of ownership, disablesleep included. A machine can arrive with
     # sleep already disabled by an operator or an MDM policy — and in that
@@ -185,24 +185,24 @@ power_changes_pending() {
     # that removing the worker does not undo a policy it never set. Likewise a
     # zeroed timer proves nothing on its own: plenty of Macs legitimately run
     # with powernap or disksleep at 0.
-    [ -s "$POWER_STATE_FILE" ]
+    [[ -s "$POWER_STATE_FILE" ]]
 }
 POWER_PENDING=0
 if power_changes_pending; then
     POWER_PENDING=1
 fi
-if [ "$POWER_PENDING" -eq 1 ]; then
+if [[ "$POWER_PENDING" -eq 1 ]]; then
     echo "    power settings   restoring what the bootstrap changed (needs sudo; see --keep-power-settings)"
     present=1
 fi
-if [ "$present" -eq 0 ]; then
+if [[ "$present" -eq 0 ]]; then
     echo "    nothing — no Logos worker node found at these paths, and sleep is not disabled."
     echo
     exit 0
 fi
 echo
 
-if [ "$ASSUME_YES" -eq 0 ]; then
+if [[ "$ASSUME_YES" -eq 0 ]]; then
     printf 'Continue? [y/N] '
     read -r reply
     case "$reply" in [yY]*) ;; *) die "Aborted." ;; esac
@@ -241,8 +241,8 @@ fi
 rm -f "$LAUNCH_AGENT_PLIST"
 
 # ── 2. Remove the installation ───────────────────────────────────────────────
-if [ -d "$INSTALL_ROOT" ]; then
-    if [ "$KEEP_CACHE" -eq 1 ] && [ -d "$INSTALL_ROOT/cache" ]; then
+if [[ -d "$INSTALL_ROOT" ]]; then
+    if [[ "$KEEP_CACHE" -eq 1 ]] && [[ -d "$INSTALL_ROOT/cache" ]]; then
         log "Removing $INSTALL_ROOT (keeping cache/)"
         # Move the cache aside rather than deleting around it: a find -delete
         # over a 15 GB tree is slow and easy to get wrong. The window between
@@ -252,7 +252,7 @@ if [ -d "$INSTALL_ROOT" ]; then
         # move has succeeded.
         staged="$(mktemp -d "${TMPDIR:-/tmp}/logos-mlx-cache.XXXXXX")"
         restore_cache() {
-            [ -d "$staged/cache" ] || return 0
+            [[ -d "$staged/cache" ]] || return 0
             warn "Interrupted — restoring the staged cache to $INSTALL_ROOT/cache"
             mkdir -p "$INSTALL_ROOT"
             mv "$staged/cache" "$INSTALL_ROOT/cache" 2>/dev/null \
@@ -280,9 +280,9 @@ if [ -d "$INSTALL_ROOT" ]; then
     fi
 fi
 
-[ -d "$METAL_VENV" ] && { log "Removing $METAL_VENV"; rm -rf "$METAL_VENV"; }
+[[ -d "$METAL_VENV" ]] && { log "Removing $METAL_VENV"; rm -rf "$METAL_VENV"; }
 
-if command -v docker >/dev/null 2>&1 && [ -n "$(docker images -q "$IMAGE" 2>/dev/null)" ]; then
+if command -v docker >/dev/null 2>&1 && [[ -n "$(docker images -q "$IMAGE" 2>/dev/null)" ]]; then
     log "Removing docker image $IMAGE"
     docker images --format '{{.Repository}}:{{.Tag}}' \
         | grep -E "^$(printf '%s' "$IMAGE" | sed 's/[].[^$\\*/]/\\&/g'):" \
@@ -295,7 +295,7 @@ fi
 # The install guide turns sleep off so a closed-lid MacBook keeps serving.
 # Leaving a decommissioned laptop unable to sleep drains it flat, so restore
 # the defaults unless asked not to.
-if [ "$KEEP_POWER" -eq 0 ]; then
+if [[ "$KEEP_POWER" -eq 0 ]]; then
     # Re-read rather than trusting POWER_PENDING from the summary above: the
     # removal steps in between take time, and this is the check that decides
     # whether sudo is asked for at all. Both halves again, so a previously
@@ -304,7 +304,7 @@ if [ "$KEEP_POWER" -eq 0 ]; then
         log "Restoring power settings (sudo)"
         # Every field comes from the record, disablesleep included — nothing is
         # reset that Logos cannot prove it changed.
-        if [ -s "$POWER_STATE_FILE" ]; then
+        if [[ -s "$POWER_STATE_FILE" ]]; then
             # The record may only be discarded once EVERY field it describes is
             # back. Deleting it after a partial success would strand the rest:
             # the next run finds no record, concludes Logos owns nothing, and
@@ -329,7 +329,7 @@ if [ "$KEEP_POWER" -eq 0 ]; then
                         restore_args="$restore_args $field $value" ;;
                 esac
             done < "$POWER_STATE_FILE"
-            if [ -n "$restore_args" ]; then
+            if [[ -n "$restore_args" ]]; then
                 # shellcheck disable=SC2086 -- deliberate word splitting into pmset arguments
                 if sudo pmset -c $restore_args; then
                     log "  restored:$restore_args"
@@ -338,7 +338,7 @@ if [ "$KEEP_POWER" -eq 0 ]; then
                     warn "Could not restore the AC settings — check 'pmset -g custom'"
                 fi
             fi
-            if [ "$restore_ok" -eq 1 ]; then
+            if [[ "$restore_ok" -eq 1 ]]; then
                 rm -f "$POWER_STATE_FILE"
                 # A partial from an interrupted bootstrap attempt would keep
                 # the directory alive; it is inert, but there is no reason to

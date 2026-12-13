@@ -50,7 +50,15 @@ class _FakeContextResolver:
         self.kwargs = None
 
     async def resolve_context(  # noqa: ARG002
-        self, model_id, provider_id, request_path=None, request_id=None, deployment_info=None, wait_for_lane=True
+        self,
+        model_id,
+        provider_id,
+        request_path=None,
+        request_id=None,
+        deployment_info=None,
+        wait_for_lane=True,
+        api_key_id=None,
+        privacy_threshold=None,
     ):
         self.kwargs = {
             "model_id": model_id,
@@ -58,6 +66,7 @@ class _FakeContextResolver:
             "request_path": request_path,
             "request_id": request_id,
             "deployment_info": deployment_info,
+            "api_key_id": api_key_id,
         }
         return _StubExecutionContext(model_id, provider_id)
 
@@ -158,6 +167,27 @@ async def test_request_path_propagates_to_context_resolver():
     assert resolver.kwargs["deployment_info"] == {"model_id": 27, "provider_id": 12, "type": "cloud"}
 
 
+@pytest.mark.parametrize("internal_benchmark, key_id", [(True, -81), (False, 81)])
+async def test_benchmark_job_id_is_kept_for_queue_admission_only(internal_benchmark, key_id):
+    pipeline, _, scheduler, resolver = _build_pipeline()
+    deployment = {"model_id": 27, "provider_id": 12, "type": "logosnode"}
+    result = await pipeline.process(
+        PipelineRequest(
+            payload={"messages": [{"role": "user", "content": "hi"}]},
+            headers={},
+            allowed_models=[27],
+            deployments=[deployment],
+            required_provider_id=12 if internal_benchmark else None,
+            api_key_id=key_id,
+            internal_benchmark=internal_benchmark,
+        )
+    )
+    assert result.success
+    assert scheduler.last_request.api_key_id == key_id
+    assert resolver.kwargs["api_key_id"] == (None if internal_benchmark else key_id)
+    assert resolver.kwargs["deployment_info"] == deployment
+
+
 @pytest.mark.parametrize("cancel_during_resolve", [True, False])
 async def test_cancelled_context_resolution_releases_admission_and_tracking(cancel_during_resolve):
     import asyncio
@@ -229,3 +259,24 @@ async def test_cancelled_context_resolution_releases_admission_and_tracking(canc
         await asyncio.gather(task, return_exceptions=True)
         benchmark_reservations.finish_request("disconnected-production")
         benchmark_reservations.release(9041)
+
+
+@pytest.mark.asyncio
+async def test_proxy_schedules_only_hosts_meeting_the_selected_profile():
+    pipeline, _, scheduler, _ = _build_pipeline()
+    local = {"model_id": 27, "provider_id": 12, "type": "logosnode", "privacy_level": "LOCAL"}
+    cloud = {"model_id": 27, "provider_id": 13, "type": "cloud", "privacy_level": "CLOUD_IN_EU_BY_EU_PROVIDER"}
+    result = await pipeline.process(
+        PipelineRequest(
+            payload={"messages": []},
+            headers={},
+            allowed_models=[27],
+            deployments=[cloud, local],
+            policy={"threshold_privacy": "LOCAL"},
+            skip_laura=True,
+            api_key_id=4,
+        )
+    )
+    assert result.success
+    assert scheduler.last_request.deployments == [local]
+    assert result.provider_id == 12

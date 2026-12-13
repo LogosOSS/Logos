@@ -27,6 +27,7 @@ import de.tum.cit.aet.logos.logoswebservice.orchestrator.OrchestratorWorkerAdmin
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -38,19 +39,56 @@ class ProviderMaintenanceRoutesTest {
 
     private MockMvc mvc;
     private OrchestratorWorkerAdminClient workerAdminClient;
+    private LaneLockService laneLockService;
 
     @BeforeEach
     void setUp() {
         workerAdminClient = mock(OrchestratorWorkerAdminClient.class);
+        laneLockService = mock(LaneLockService.class);
         var controller = new ProviderController(
             mock(ProviderService.class), mock(PriceUpdaterService.class),
             mock(ModelCapabilitiesUpdaterService.class), mock(ModelRepository.class),
             workerAdminClient, mock(OrchestratorModelSyncClient.class), new ObjectMapper(),
-            mock(LaneLockService.class), mock(AuditLogService.class));
+            laneLockService, mock(AuditLogService.class));
         var json = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
         mvc = MockMvcBuilders.standaloneSetup(controller)
             .setMessageConverters(new JacksonJsonHttpMessageConverter(json))
             .build();
+    }
+
+    @Test
+    void previewsSizingOnlyForTheRequestedModel() throws Exception {
+        when(workerAdminClient.nodeConfigInsights(12, "org/model"))
+            .thenReturn(ResponseEntity.ok(Map.of("models", java.util.List.of())));
+        mvc.perform(post("/logosdb/node_config/insights")
+                .param("laneModel", "org/model")
+                .contentType("application/json")
+                .content("""
+                    {"provider_id":12}
+                    """))
+            .andExpect(status().isOk());
+        verify(workerAdminClient).nodeConfigInsights(12, "org/model");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void manualUnloadReleasesOnlyTheOriginalLaneLockOnConfirmation(boolean confirmed) throws Exception {
+        when(laneLockService.lockedRevision(12, "lane-1")).thenReturn(42L);
+        when(workerAdminClient.deleteLane(12, "lane-1")).thenReturn(confirmed
+            ? ResponseEntity.ok(Map.of("ok", true))
+            : ResponseEntity.status(502).body(Map.of("error", "Worker refused")));
+        mvc.perform(post("/logosdb/providers/logosnode/lanes/delete")
+                .contentType("application/json")
+                .content("""
+                    {"provider_id":12,"lane_id":"lane-1"}
+                    """))
+            .andExpect(status().is(confirmed ? 200 : 502));
+        if (confirmed) {
+            verify(laneLockService).unlockIfUnchanged(12, "lane-1", 42L);
+        } else {
+            verify(laneLockService, never()).unlockIfUnchanged(12, "lane-1", 42L);
+        }
+        verify(laneLockService, never()).unlock(12, LaneLockService.WORKER_LANE_ID);
     }
 
     @ParameterizedTest

@@ -6,7 +6,7 @@ An end-to-end suite that runs without GPUs, in four tiers.
 |------|----------------|-------|---------|
 | 1 — `tests/gpu` | The real `logos_worker_node` against simulated GPUs | nothing | ~75 s |
 | 2 — `tests/node` | Orchestrator + database + simulated worker nodes | Docker | minutes |
-| 3 — `tests/client` | The same stack through the real OpenAI SDK | Docker | minutes |
+| 3 — `tests/client` | The public Go inference gateway through the OpenAI SDK | Docker | minutes |
 | 4 — `../logos-ui/e2e` | The UI in a real browser (Playwright) | Docker + Node | minutes |
 
 Nothing in the worker or the orchestrator is stubbed. Only the layer *below* the
@@ -44,6 +44,12 @@ matches the Node.js version used by the UI unit tests. The job downloads the
 Playwright-pinned Chromium and verifies its system libraries with a browser
 launch before starting the stack. It uses the runner's existing browser
 libraries instead of reinstalling them from Ubuntu package mirrors.
+
+GitHub Actions builds the gateway, migration and webservice images once per
+workflow run. Stack and Browser load the gateway and migration images. Browser
+also loads the Java webservice image. All three artifacts carry the checked-out
+commit as their tag and a checksum for transfer between jobs. A partial rerun
+uses the same images. Local development builds them from source.
 
 The `--ui` profile roughly triples startup time (a Keycloak boot and an Angular
 production build), which is why the inter-node and SDK tiers run without it.

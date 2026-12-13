@@ -8,6 +8,9 @@ A worker node runs local vLLM models. It opens an outbound connection to the
 Logos orchestrator over a secure WebSocket. It does not need an inbound
 firewall rule or its own TLS certificate.
 
+Use the [worker key procedure](../roles/logos-admin.md#provision-a-worker-key) to provision a worker from the web application.
+For the root-only API enrollment procedure, follow these steps.
+
 1. Register the provider with the Logos API.
 2. Save the `provider_id` and the `shared_key` of the provider.
 3. On the worker host, go to the worker directory. In a repository checkout,
@@ -51,5 +54,6 @@ docker build -t "$REGISTRY/logos-workernode-vllm:$IMAGE_TAG" .
 
 [The detailed worker setup](https://github.com/LogosOSS/Logos/blob/main/logos-orchestrator/docs/node-provider-setup.md)
 describes registration requests, lane configuration, and troubleshooting.
-Apple Silicon nodes use the native MLX setup. `logos-workernode/MACOS.md`
+Apple Silicon nodes use the native MLX setup.
+[`logos-workernode/MACOS.md`](https://github.com/LogosOSS/Logos/blob/main/logos-workernode/MACOS.md)
 describes this setup.

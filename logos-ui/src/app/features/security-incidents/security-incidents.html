@@ -3,7 +3,8 @@
   <header class="page-header">
     <div><p class="eyebrow">LOGOS ADMIN · SECURITY OPERATIONS</p><h1>Security incidents</h1>
       <p class="subtitle">Important vulnerabilities. Evidence for each repository. A clear next step.</p></div>
-    <button class="btn" (click)="refresh()" [disabled]="loading()">Refresh</button>
+    <div class="actions"><a routerLink="/agents/security/fleet">Fleet security →</a>
+      <button class="btn" (click)="refresh()" [disabled]="loading()">Refresh</button></div>
   </header>
   @if (error()) { <p role="alert" class="notice danger">{{ error() }}</p> }
   @if (loading()) { <p role="status">Loading security incidents…</p> }

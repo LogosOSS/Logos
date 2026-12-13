@@ -114,7 +114,9 @@ class ClassificationManager:
         # PROXY mode skips the Laura embedding stage (caller already named the
         # model, so the ML ranking adds latency without changing the choice).
         # Policy + token stages still run so policy thresholds are enforced.
-        run_laura = (classifier is None or classifier == "laura") and not skip_laura
+        # The stage is also skipped while the embedding model is loading or
+        # unavailable: the ranking then rests on the policy and token stages.
+        run_laura = (classifier is None or classifier == "laura") and not skip_laura and self.laura.ready
         if run_laura:
             filtered = AIClassifier(filtered).classify(prompt, adjusted_policy, laura=self.laura)
         logging.debug(f"AI-Classification: {[model['id'] for model in filtered]}")

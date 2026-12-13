@@ -31,10 +31,11 @@ from typing import Any, Callable, Iterable, List, Optional, Sequence, TextIO
 
 from logos.answer_reuse.context import CONTEXT_HEADER, cache_scope, context_id_from_headers
 from logos.answer_reuse.matching import embedding_text, normalize
+from logos.classification.embedding_model import MODEL_ID, load_embedding_model
 
 # The model the classifier embeds requests with. Stored questions must be
 # embedded by the same model, or similarities between them mean nothing.
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+EMBEDDING_MODEL = MODEL_ID
 
 
 @dataclass(frozen=True)
@@ -124,9 +125,9 @@ def _arguments(argv: Optional[Sequence[str]]) -> argparse.Namespace:
 
 
 def _encode_with_model(texts: List[str]) -> Sequence[Sequence[float]]:
-    from sentence_transformers import SentenceTransformer
-
-    model = SentenceTransformer(EMBEDDING_MODEL)
+    # The same source as the classifier: the model baked into the image, so
+    # seeding inside the container needs no download.
+    model, _ = load_embedding_model(EMBEDDING_MODEL)
     return model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
 
 

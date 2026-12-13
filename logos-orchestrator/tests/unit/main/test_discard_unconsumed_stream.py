@@ -15,6 +15,7 @@ import pytest
 from tests.unit.main.test_request_logging import _make_dummy_db, _make_pipeline
 
 import logos as main
+from logos.stream_drain import discard_response
 
 
 @pytest.mark.asyncio
@@ -72,7 +73,7 @@ async def test_discard_of_prefetched_response_drains_usage_before_releasing_slot
 
     assert getattr(response, "_logos_unconsumed_cleanup", None) is not None
     # Nobody consumes the body — the keepalive / disconnect path discards it.
-    await main._discard_response(response)
+    await discard_response(response)
     assert not upstream_closed
     await asyncio.wait_for(response.body_iterator.drain_task, 1)
     assert _completion[-1]["usage_tokens"]["usage_estimated"] == 1
@@ -132,7 +133,7 @@ async def test_discard_of_unconsumed_logosnode_response_releases_slot(monkeypatc
     )
 
     assert getattr(response, "_logos_unconsumed_cleanup", None) is not None
-    await main._discard_response(response)
+    await discard_response(response)
 
     assert release_calls, "scheduler slot was not released"
     assert release_calls[0][0:3] == (27, 12, "logosnode")

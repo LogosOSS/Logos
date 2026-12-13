@@ -92,6 +92,19 @@ export class TeamDetail implements OnInit {
   isCallerOwner = computed(() => !!this.team()?.is_caller_owner);
   canEdit = computed(() => this.isLogosAdmin() || this.isCallerOwner());
 
+  /**
+   * Whether the caller really owns this team, read from the loaded membership
+   * rather than `is_caller_owner` (which is also true for every Logos admin).
+   * The team's model requests are accepted by the team's app admin, so an
+   * owner of either supported role keeps access while an administrator who is
+   * not an owner does not see that section.
+   */
+  isTeamOwner = computed(() => {
+    const me = this.auth.currentUser();
+    if (!me) return false;
+    return this.members().some((m) => m.username === me.username && m.is_owner);
+  });
+
   visibleTabs = computed((): Tab[] => {
     const admin = this.isLogosAdmin();
     const owner = this.isCallerOwner();
@@ -123,6 +136,11 @@ export class TeamDetail implements OnInit {
   ngOnInit(): void {
     const id = Number(this.route.snapshot.paramMap.get('id'));
     this.teamId.set(id);
+    // A deep link (e.g. a license-review notification) can name the tab to open.
+    const requested = this.route.snapshot.queryParamMap.get('tab');
+    if (requested && (Object.keys(this.tabLabel) as Tab[]).includes(requested as Tab)) {
+      this.activeTab.set(requested as Tab);
+    }
     void this.loadAll(id);
   }
 

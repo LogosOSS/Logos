@@ -16,6 +16,9 @@ class AIClassifier(Classifier):
 
     def classify(self, prompt: str, _: dict, *args, **kwargs) -> List:
         laura: LauraEmbeddingClassifier = kwargs["laura"]
+        if not laura.ready:
+            # No embedding model yet: leave the weights of the earlier stages as they are.
+            return self.models
         for model in self.models:
             if model["id"] not in laura.model_db:
                 description = model.get("description")
