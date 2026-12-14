@@ -132,7 +132,21 @@ func seedInputPath(flags *flag.FlagSet, args []string) (string, error) {
 	}
 }
 
-func seedAnswers(ctx context.Context, args []string, input io.Reader, output, diagnostics io.Writer) error {
+type seedOptions struct {
+	Team    *int   `json:"team_id"`
+	Key     *int   `json:"key_id"`
+	Context string `json:"context"`
+	File    string `json:"file"`
+}
+
+func parseSeedOptions(args []string, diagnostics io.Writer) (seedOptions, error) {
+	var opts seedOptions
+	if len(args) == 1 && args[0] == "--compat" {
+		if err := json.Unmarshal([]byte(os.Getenv("LOGOS_SEED_REQUEST")), &opts); err != nil {
+			return opts, errors.New("invalid seed request")
+		}
+		return opts, nil
+	}
 	flags := flag.NewFlagSet("logos-orchestrator seed-answers", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
 	team := flags.Int("team-id", 0, "team owning the answers")
@@ -144,18 +158,39 @@ func seedAnswers(ctx context.Context, args []string, input io.Reader, output, di
 	}
 	path, err := seedInputPath(flags, args)
 	if err != nil {
-		return err
+		return opts, err
 	}
-	owners := 0
+	opts.Context, opts.File = *name, path
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "team-id" || f.Name == "key-id" {
-			owners++
+		switch f.Name {
+		case "team-id":
+			opts.Team = team
+		case "key-id":
+			opts.Key = key
 		}
 	})
-	if owners != 1 || (*team <= 0 && *key <= 0) {
+	return opts, nil
+}
+
+func seedAnswers(ctx context.Context, args []string, input io.Reader, output, diagnostics io.Writer) error {
+	opts, err := parseSeedOptions(args, diagnostics)
+	if err != nil {
+		return err
+	}
+	var team, key int
+	switch {
+	case opts.Team != nil && opts.Key == nil && *opts.Team > 0:
+		team = *opts.Team
+	case opts.Key != nil && opts.Team == nil && *opts.Key > 0:
+		key = *opts.Key
+	default:
 		return errors.New("specify exactly one positive --team-id or --key-id")
 	}
-	scope, err := answerreuse.Scope(http.Header{"Logos-Context": {*name}}, *team, *key)
+	path := opts.File
+	if path == "" {
+		return errors.New("empty seed file name")
+	}
+	scope, err := answerreuse.Scope(http.Header{"Logos-Context": {opts.Context}}, team, key)
 	if err != nil {
 		return err
 	}
@@ -184,7 +219,7 @@ func seedAnswers(ctx context.Context, args []string, input io.Reader, output, di
 		return err
 	}
 	defer tx.Rollback()
-	if err := verifySeedOwner(ctx, tx, *team, *key); err != nil {
+	if err := verifySeedOwner(ctx, tx, team, key); err != nil {
 		return err
 	}
 
