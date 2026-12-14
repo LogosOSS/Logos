@@ -80,11 +80,23 @@ Missing, empty, and invalid values select `simple`. Invalid values produce a war
 | `demand` | ETTFT routing; demand-based residency, victim selection, and competitive activation gates; automatic drains of busy lanes. |
 | `lru` | ETTFT routing and demand-based residency; LRU victims; no competitive activation gates; automatic drains of busy lanes. |
 
-Simple prefers sleep to stop. It does not create speculative demand replicas or displace busy lanes.
+Simple prefers sleep to stop. It does not displace busy lanes.
 FIFO applies to residency activations. Existing request priorities within each model still apply.
 All policies retain GPU and host-RAM limits, locks, checks for active requests, minimum hold times, and failure cooldowns.
 
-The production and local development Compose files pass this variable to the orchestrator.
+Simple gives priority to models that need their first lane.
+Then it can add a second lane on the same worker.
+The model must have only 1 ready lane and no start in progress.
+That lane must have at least 4 active requests and reach its reported parallel capacity.
+
+The planner checks for this load in separate worker reports over at least 10 s.
+It checks active requests even when the engine queue is empty.
+It uses a second set of GPUs with free memory and prefers a wake to a new load.
+It does not move active requests.
+
+Set `LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this action.
+For Demand and LRU, this setting disables speculative replica loads.
+The production and local development Compose files pass both variables to the orchestrator.
 Check host environment variables and additional Compose files for overrides before a policy change.
 The benchmark topology retains its explicit `E2E_RESIDENCY_POLICY` default of `demand`.
 The simulation workflow selects each policy explicitly.

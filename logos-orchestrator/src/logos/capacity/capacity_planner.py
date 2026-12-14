@@ -149,6 +149,10 @@ class CapacityPlanner:
     # wake + VRAM reservation pays back.
     BALANCE_WAKE_QUEUE_FLOOR = 4
 
+    # A queue hint can trigger several planner cycles between worker reports.
+    SIMPLE_REPLICA_MIN_ACTIVE = 4
+    SIMPLE_REPLICA_HOLD_SECONDS = 10.0
+
     # Competitive ratios: applied when eviction IS required.
     # target_effective_demand > sum(non-self victim effective demands) * RATIO
     # to proceed. Explicit queued demand may bypass the historical ratio when
@@ -353,6 +357,8 @@ class CapacityPlanner:
         # Journal of lanes a calibration stopped; set by the application.
         self.lane_restore = None
         self._lane_idle_since: dict[tuple[int, str], float] = {}
+        # (worker, session, lane, model) -> (first busy observation, last runtime revision)
+        self._simple_pressure: dict[tuple[int, str, str, str], tuple[float, int]] = {}
         # Simple removes scheduling strategy, while ledgers, placement, pinned KV,
         # failure cooldowns and tenure retain the same correctness guarantees.
         self._residency_policy = self._parse_residency_policy(os.environ.get("LOGOS_RESIDENCY_POLICY"))
@@ -6223,8 +6229,7 @@ class CapacityPlanner:
         for model in ordered:
             if model in planned:
                 continue
-            # Serving replicas drain their ordinary request queues naturally.
-            # Simple does not speculate on extra replicas based on demand.
+            # Finish FIFO placement for first lanes before considering a second lane.
             if any(
                 lane.model_name == model
                 and lane.runtime_state in {"loaded", "running", "starting"}
@@ -6249,7 +6254,137 @@ class CapacityPlanner:
                     # Re-read telemetry next cycle before reusing this worker's victims.
                     used_providers.add(pid)
                     break
+        if refused_restores is None and self._replicate_on_free_vram:
+            # Include locked workers when counting existing copies, never as targets.
+            for pid in set(provider_ids) - set(providers):
+                if self.is_worker_locked(pid):
+                    snapshots[pid] = self._safe_get_lanes(pid)
+            for pid, lane in self._simple_replica_candidates(snapshots, planned):
+                if pid not in providers or pid in used_providers:
+                    continue
+                replica = self._simple_replica_action(
+                    pid, lane, snapshots[pid], reserved_ids.setdefault(pid, set()), claimed_gpus.get(pid, set())
+                )
+                if replica is not None:
+                    actions.append(replica)
+                    planned.add(lane.model_name)
+                    used_providers.add(pid)
         return actions
+
+    def _simple_replica_candidates(
+        self, snapshots: dict[int, list[LaneSchedulerSignals]], planned: set[str]
+    ) -> list[tuple[int, LaneSchedulerSignals]]:
+        """Require sustained live concurrency on the only serving lane, across distinct reports."""
+        serving: dict[str, tuple[int, LaneSchedulerSignals]] = {}
+        blocked = set(planned)
+        for pid, lanes in snapshots.items():
+            blocked.update(self._inflight_load_models(pid).values())
+            for lane in lanes:
+                model = lane.model_name
+                if lane.runtime_state == "starting" or (
+                    lane.sleep_state == "sleeping" and self._model_wake_in_progress(pid, model)
+                ):
+                    blocked.add(model)
+                elif lane.runtime_state in {"loaded", "running"} and lane.sleep_state != "sleeping":
+                    if model in serving:
+                        blocked.add(model)
+                    serving[model] = (pid, lane)
+
+        now = time.monotonic()
+        previous = self._simple_pressure
+        self._simple_pressure = {}
+        candidates = []
+        for model, (pid, lane) in serving.items():
+            # The worker counts requests already handed to the engine, including
+            # those waiting inside it. Adding the engine counters double counts them.
+            if model in blocked or lane.active_requests < max(self.SIMPLE_REPLICA_MIN_ACTIVE, lane.num_parallel):
+                continue
+            if self.is_lane_marked_cold(pid, lane.lane_id) or benchmark_reservations.owner(pid, model) is not None:
+                continue
+            report = self._registry.peek_runtime_revision(pid)
+            if report is None:
+                continue
+            session, revision = report
+            key = (pid, session, lane.lane_id, model)
+            since, last_revision = previous.get(key, (now, revision))
+            self._simple_pressure[key] = (since, revision)
+            if revision > last_revision and now - since >= self.SIMPLE_REPLICA_HOLD_SECONDS:
+                candidates.append((pid, lane))
+        return candidates
+
+    def _simple_replica_action(
+        self,
+        pid: int,
+        source: LaneSchedulerSignals,
+        lanes: list[LaneSchedulerSignals],
+        reserved_ids: set[str],
+        claimed_gpus: set[int],
+    ) -> Optional[CapacityPlanAction]:
+        """Wake or load on spare GPUs of the serving worker, without reclaim or a change of access."""
+        model = source.model_name
+        if self._provider_capacity_lock(pid).locked() or self._vram_ledger.get_committed_mb(pid) > 0:
+            return None
+        if self._model_cold_load_blocked_reason(pid, model, lanes):
+            return None
+        capabilities = set(self._facade.get_worker_capabilities(pid))
+        if model not in capabilities:
+            return None
+        profiles = self._safe_get_profiles(pid)
+        profile = profiles.get(model)
+        if self._load_requires_calibration(profile):
+            return None
+        serving_gpus = self._parse_gpu_device_ids(source.gpu_devices)
+        if not serving_gpus:
+            return None
+        free = self._get_per_gpu_free(pid) or {}
+        spare = {gpu: mb for gpu, mb in free.items() if gpu not in serving_gpus and gpu not in claimed_gpus}
+        if not spare:
+            return None
+
+        reason = f"Simple sustained concurrency ({source.active_requests} active), free GPUs"
+        sleeping = [lane for lane in lanes if lane.model_name == model and lane.sleep_state == "sleeping"]
+        if sleeping:
+            for standby in sleeping:
+                gpus = self._parse_gpu_device_ids(standby.gpu_devices)
+                if not gpus or not set(gpus).issubset(spare):
+                    continue
+                if not self._lane_is_in_wake_failure_cooldown(pid, standby.lane_id):
+                    break
+            else:
+                return None
+        else:
+            gpus = self._select_cold_load_gpus(
+                pid,
+                profile,
+                self._estimate_model_loaded_vram(profile),
+                tp=self._profile_tp(profile),
+                per_gpu_free=spare,
+                model_name=model,
+            )
+            if not gpus:
+                return None
+
+        if self._speculative_conflicts_queued_capacity(
+            pid,
+            lanes,
+            [(name, 0.0) for name in capabilities | self._lane_waiter_models(pid)],
+            profiles,
+            exclude=model,
+            candidate_gpus=frozenset(gpus),
+            cycle_claimed_gpus=claimed_gpus,
+        ):
+            return None
+        if sleeping:
+            return CapacityPlanAction("wake", pid, standby.lane_id, model, reason=reason)
+
+        capacity = self._safe_get_capacity(pid)
+        if not self._passes_minimum_load_feasibility(model, profile, capacity, provider_id=pid):
+            return None
+        lane_id = self._next_lane_id_for_model(pid, model, lanes, reserved_ids=reserved_ids)
+        params = self._build_load_params(model, lane_id, profile, capacity, pid)
+        params["gpu_devices"] = ",".join(map(str, gpus))
+        reserved_ids.add(lane_id)
+        return CapacityPlanAction("load", pid, lane_id, model, params=params, reason=reason)
 
     def _compute_demand_drain_actions(
         self,

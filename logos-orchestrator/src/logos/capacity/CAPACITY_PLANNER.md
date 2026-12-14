@@ -593,8 +593,18 @@ demand. Infeasible activations can be skipped so independent work can proceed.
 Workers are considered by provider ID. One activation per worker is planned per
 cycle so a later activation cannot reuse the same stale victim snapshot.
 
-The simple strategy does not create speculative demand replicas, apply demand
-ratio gates, or drain busy lanes to force a model switch. It reclaims idle lanes
+After FIFO placement, Simple can wake or load a second lane on the serving
+worker. This requires exactly one ready lane, no pending start, and at least
+`max(4, num_parallel)` active requests on that lane across worker reports
+at least 10 seconds apart. A lower sample resets the timer. The worker counts
+requests already sent to the engine, so an empty engine queue does not rule
+out sustained concurrency. Historical demand and queued requests alone cannot
+trigger this action. The second lane uses separate GPUs with free memory,
+yields to queued first lanes, and never evicts. Set
+`LOGOS_REPLICATE_ON_FREE_VRAM=false` to disable this behavior.
+
+Simple does not apply demand ratio gates or drain busy lanes to force a model
+switch. It reclaims idle lanes
 by LRU, preferring sleep to stop. The final sleep/stop check aborts if work arrived
 since planning. Explicit operator drains remain available. Queue priority inside
 a model is unchanged; FIFO applies to model residency actions. Explicit warmup

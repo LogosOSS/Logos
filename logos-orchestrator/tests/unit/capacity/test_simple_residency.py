@@ -1,8 +1,9 @@
 """Simple sleep-aware planning: FIFO activation, LRU victims and no preemption."""
 
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -262,8 +263,6 @@ def test_ordinary_cold_load_uses_memory_readings_with_empty_restore_pool(engine,
 
 @pytest.mark.parametrize("pool,free1,expected", [([0, 1], 49136, ["1"]), ([0], 49136, []), ([0, 1], 20945, [])])
 async def test_simple_cycle_dispatches_one_feasible_saved_lane_for_waiting_requests(pool, free1, expected):
-    from unittest.mock import AsyncMock
-
     model, lane_id = "org/embed", "planner-org_embed"
     provider = _MockProvider(
         1,
@@ -296,3 +295,159 @@ async def test_simple_cycle_dispatches_one_feasible_saved_lane_for_waiting_reque
     await planner._run_cycle()
     calls = [c.args[0] for c in planner._execute_action_with_confirmation.await_args_list]
     assert [(a.lane_id, a.params["gpu_devices"]) for a in calls] == [(lane_id, gpu) for gpu in expected]
+
+
+def _busy_worker(monkeypatch, *, free=95_000):
+    from logos.capacity import capacity_planner as module
+
+    model = "org/busy"
+    lane = _lane(
+        lane_id="planner-org_busy", model_name=model, active_requests=6, gpu_devices="1", runtime_state="running"
+    )
+    profile = ModelProfile(
+        model_name=model,
+        engine="vllm",
+        residency_source="calibrated",
+        loaded_vram_mb=81_000,
+        base_residency_mb=82_000,
+        tensor_parallel_size=1,
+    )
+    provider = _MockProvider(
+        1,
+        "worker",
+        lanes=[lane],
+        profiles={model: profile},
+        capabilities=[model],
+        available_vram_mb=free + 15_000,
+        total_vram_mb=192_000,
+    )
+    fixture = _simple(provider)
+    planner = CapacityPlanner(
+        logosnode_facade=fixture._facade, logosnode_registry=fixture._registry, demand_tracker=fixture._demand
+    )
+    planner._residency_policy = "simple"
+    planner._replicate_on_free_vram = True
+    snapshot = _two_gpu_snapshot(free0=free, free1=15_000, total=96_000)
+    snapshot["runtime"]["startup_gmu_by_model"] = {model: {"gpu_memory_utilization": 0.84}}
+    planner._registry.peek_runtime_snapshot.return_value = snapshot
+    planner._execute_action_with_confirmation = AsyncMock(return_value=True)
+    planner.apply_lane_lock(1, lane.lane_id, True, 1)
+    clock = SimpleNamespace(now=10_000.0)
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now, time=lambda: clock.now))
+
+    async def cycle(seconds, revision):
+        clock.now = 10_000.0 + seconds
+        planner._registry.peek_runtime_revision.return_value = ("session", revision)
+        planner._execute_action_with_confirmation.reset_mock()
+        await planner._run_cycle()
+        return [call.args[0] for call in planner._execute_action_with_confirmation.await_args_list]
+
+    return planner, provider, cycle
+
+
+async def test_simple_adds_a_second_lane_for_sustained_concurrency_without_queue_or_demand_score(monkeypatch):
+    _, _, cycle = _busy_worker(monkeypatch)
+    assert await cycle(0, 1) == []
+    assert await cycle(2, 2) == []
+    actions = await cycle(10, 3)
+    assert [(a.action, a.lane_id, a.params["gpu_devices"]) for a in actions] == [("load", "planner-org_busy-2", "0")]
+
+
+async def test_simple_does_not_count_stale_reports_or_separate_bursts_as_sustained_load(monkeypatch):
+    _, provider, cycle = _busy_worker(monkeypatch)
+    busy = provider.lanes[0]
+    assert await cycle(0, 1) == []
+    assert await cycle(2, 2) == []
+    assert await cycle(10, 2) == []
+    provider.lanes[0] = replace(busy, active_requests=3, requests_running=3, queue_waiting=1)
+    assert await cycle(11, 3) == []
+    provider.lanes[0] = busy
+    assert await cycle(12, 4) == []
+    assert await cycle(22, 5)
+
+
+@pytest.mark.parametrize("state", ["sleeping", "running", "starting", "error"])
+async def test_simple_reuses_a_sleeping_copy_and_does_not_add_a_third(monkeypatch, state):
+    _, provider, cycle = _busy_worker(monkeypatch)
+    provider.lanes.append(
+        _lane(
+            lane_id="standby",
+            model_name=provider.lanes[0].model_name,
+            gpu_devices="0",
+            runtime_state=state,
+            sleep_state="sleeping" if state == "sleeping" else "awake",
+            active_requests=6 if state == "running" else 0,
+        )
+    )
+    assert await cycle(0, 1) == []
+    actions = await cycle(10, 2)
+    assert [(a.action, a.lane_id) for a in actions] == ([("wake", "standby")] if state == "sleeping" else [])
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "disabled",
+        "reserved",
+        "cooldown",
+        "loading",
+        "worker_lock",
+        "wide",
+        "missing_profile",
+        "wake_cooldown",
+        "same_gpu",
+    ],
+)
+async def test_simple_second_lane_respects_admission_and_existing_capacity(monkeypatch, block):
+    planner, provider, cycle = _busy_worker(monkeypatch)
+    lane = provider.lanes[0]
+    if block == "disabled":
+        planner._replicate_on_free_vram = False
+    elif block == "reserved":
+        planner._restoring_gpu_claims = lambda: {1: {0}}
+    elif block == "cooldown":
+        planner._lane_load_failure_until[(1, "planner-org_busy-2")] = 11_000
+    elif block == "loading":
+        planner._inflight_load_lane_ids[1] = {"extra": (lane.model_name, None)}
+    elif block == "worker_lock":
+        planner.apply_lane_lock(1, "*", True, 1)
+    elif block == "wide":
+        provider.lanes[0] = replace(lane, num_parallel=8)
+    elif block == "missing_profile":
+        provider.profiles.clear()
+    elif block == "wake_cooldown":
+        provider.lanes.append(
+            _lane(lane_id="parked", model_name=lane.model_name, runtime_state="sleeping", sleep_state="sleeping")
+        )
+        planner._lane_wake_failure_until[(1, "parked")] = 11_000
+    elif block == "same_gpu":
+        provider.lanes[0] = replace(lane, gpu_devices="0")
+    assert await cycle(0, 1) == []
+    assert await cycle(10, 2) == []
+
+
+async def test_simple_second_lane_never_reclaims_an_idle_gpu(monkeypatch):
+    planner, provider, cycle = _busy_worker(monkeypatch, free=70_000)
+    provider.lanes.append(_lane(lane_id="idle", model_name="other", gpu_devices="0"))
+    planner._lane_loaded_at[(1, "idle")] = 9_500
+    assert await cycle(0, 1) == []
+    assert await cycle(10, 2) == []
+
+
+@pytest.mark.parametrize("calibrated", [True, False])
+async def test_simple_first_lane_waiter_precedes_second_lane_even_when_blocked(monkeypatch, calibrated):
+    planner, provider, cycle = _busy_worker(monkeypatch)
+    assert await cycle(0, 1) == []
+    provider.capabilities.append("cold")
+    provider.queue_depths["cold"] = 1
+    planner._facade.get_oldest_queued_at_by_model_name = lambda model, pid: 10_005 if model == "cold" else None
+    if calibrated:
+        provider.profiles["cold"] = ModelProfile(
+            model_name="cold",
+            engine="vllm",
+            residency_source="calibrated",
+            loaded_vram_mb=40_000,
+            base_residency_mb=40_000,
+        )
+    actions = await cycle(10, 2)
+    assert [(a.action, a.model_name) for a in actions] == ([("load", "cold")] if calibrated else [])
