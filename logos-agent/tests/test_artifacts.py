@@ -136,7 +136,7 @@ async def test_runner_missing_files_keep_existing_results(tmp_path, monkeypatch)
     monkeypatch.setattr(sessions, "settings", replace(sessions.settings, artifact_root=str(tmp_path)))
     manager = sessions.SessionManager()
     assert await manager._read_answer(1) == ""
-    assert manager._read_review_comments(1) == ([], "")
+    assert manager._read_review_comments(1) == []
     assert manager._read_result(1) == {}
     assert await manager._combined_review_answers(1) == ""
 
