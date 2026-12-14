@@ -104,6 +104,26 @@ def percentiles(values):
     return {f"p{p}": round(ordered[math.ceil(len(ordered) * p / 100) - 1] / 1000, 3) for p in (50, 95, 99)}
 
 
+def fixture_affinity(args):
+    """Give the two independent Go runtimes one CPU each within the existing fixture allocation."""
+    if not args.isolate_peers:
+        return {}
+    cpus = (args.fixture_cpus or "").split(",")
+    if args.service != "egress" or len(cpus) != 2 or not all(cpu.isdecimal() for cpu in cpus):
+        raise ValueError("--isolate-peers requires egress and --fixture-cpus with two comma-separated CPU numbers")
+    server, client = map(int, cpus)
+    if server == client:
+        raise ValueError("the HTTPS server and replay client need distinct CPUs")
+    return {"server_cpu": server, "client_cpu": client}
+
+
+def fixture_command(metadata, role):
+    cpu = metadata.get(role + "_cpu")
+    if cpu is None:
+        return ["/data/replay"]
+    return ["taskset", "--cpu-list", str(cpu), "/data/replay"]
+
+
 def run_mode(args, directory, name, mode, image_id, metadata):
     relay = name + "-relay"
     fixture = name + "-core"
@@ -164,12 +184,21 @@ def run_mode(args, directory, name, mode, image_id, metadata):
         )
 
     def replay(*options):
-        return docker("exec", fixture, "/data/replay", "-mode", mode, *options)
+        return docker("exec", fixture, *fixture_command(metadata, "client"), "-mode", mode, *options)
 
     with container(relay, *options, "--entrypoint", entry, image_id, *program):
         for attempt in range(60):
             try:
-                command("docker", "exec", fixture, "/data/replay", "-mode", mode, "-ready", stderr=subprocess.DEVNULL)
+                command(
+                    "docker",
+                    "exec",
+                    fixture,
+                    *fixture_command(metadata, "client"),
+                    "-mode",
+                    mode,
+                    "-ready",
+                    stderr=subprocess.DEVNULL,
+                )
                 break
             except subprocess.CalledProcessError:
                 if docker("inspect", "-f", "{{.State.Running}}", relay) != "true" or attempt == 59:
@@ -244,6 +273,7 @@ def main():
     parser.add_argument("--service", choices=("models", "egress"), default="models")
     parser.add_argument("--service-cpus", help="pin the tested worker process to these Docker VM CPUs")
     parser.add_argument("--fixture-cpus", help="pin the HTTPS fixture and client to these Docker VM CPUs")
+    parser.add_argument("--isolate-peers", action="store_true", help="use one fixture CPU per HTTPS peer")
     parser.add_argument(
         "--legacy-egress-grants", action="store_true", help="replay images that obtained grants directly from Core"
     )
@@ -258,6 +288,7 @@ def main():
         "relay_memory_mib": 256,
         "service_cpuset": args.service_cpus,
         "fixture_cpuset": args.fixture_cpus,
+        **fixture_affinity(args),
         "docker_version": docker("version", "-f", "{{.Server.Version}}"),
         "fixture_go": command("go", "version"),
         **({"grant_transport": "https" if args.legacy_egress_grants else "unix"} if args.service == "egress" else {}),
@@ -313,7 +344,7 @@ def main():
                 routes = docker("exec", fixture, "cat", "/proc/net/route").splitlines()[1:]
                 if any(route.split()[0] != "lo" for route in routes):
                     raise RuntimeError("unexpected external route in the egress fixture")
-                docker("exec", "-d", fixture, "/data/replay", "-server", "-mode", "egress")
+                docker("exec", "-d", fixture, *fixture_command(metadata, "server"), "-server", "-mode", "egress")
                 run_mode(args, directory, name, "egress", image_id, metadata)
             return
         with (

@@ -48,7 +48,8 @@ jobs:
           rounds="$RUNNER_TEMP/egress/rounds"
           bench=benchmarks/agent_model_relay
           pin=()
-          if [ "$(nproc)" -ge 4 ]; then pin=(--fixture-cpus 0,1 --service-cpus 2,3); fi
+          # Keep TLS generation and response verification on separate fixture CPUs.
+          if [ "$(nproc)" -ge 4 ]; then pin=(--fixture-cpus 0,1 --isolate-peers --service-cpus 2,3); fi
           for pair in 'python 1' 'go 1' 'go 2' 'python 2' 'python 3' 'go 3'; do
             read -r arm round <<< "$pair"
             image=egress-reference:test

@@ -7,6 +7,13 @@ import statistics
 from pathlib import Path
 
 
+def check_placement(records):
+    keys = ("architecture", "service_cpuset", "fixture_cpuset", "server_cpu", "client_cpu")
+    placements = {tuple(row.get(key) for key in keys) for row in records}
+    if len(placements) > 1:
+        raise ValueError("cannot compare rounds with different architectures or CPU placements")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rounds", type=Path)
@@ -32,6 +39,7 @@ def main():
     regressions = []
     throughput_regressions = []
     for mode in args.modes:
+        check_placement(row for row in records if row["mode"] == mode)
         scenarios = ("denied", "connect", "transfer") if mode == "egress" else ("serial", "concurrent")
         if mode == "egress" and any(
             row["scenario"] == "transfer-independent" for record in records for row in record["measurements"]

@@ -56,6 +56,12 @@ Go completed new allowed CONNECTs at 3,216 requests/s against Python's 399 and u
 
 A third Linux candidate gathered up to four 32 KiB buffers per nonblocking `recvmmsg` and sent each batch with `writev`. The real TCP tests passed for idle timeout, half-close and revocation of an active grant. Across three alternating pairs, throughput on one multiplexed HTTP/2 tunnel fell from 1,473.31 to 1,298.03 MiB/s (11.9%). Across four independent CONNECT/TLS sessions it fell from 1,922.35 to 1,553.29 MiB/s (19.2%). Both exceed the 10% regression limit. Reproduce in a separate checkout with `gzip -dc benchmarks/agent_model_relay/testdata/recvmmsg.patch.gz | git apply`, then build the relay and run the paired egress benchmark below. [Complete comparison](results/egress-recvmmsg-comparison.json) · [Request samples](results/egress-recvmmsg-samples.jsonl.gz)
 
+## Egress comparison CPU placement
+
+On the four-CPU Linux runners, the proxy has CPUs 2 and 3. The TLS origin and replay client run in the same isolated fixture container with CPUs 0 and 1. Use `--fixture-cpus 0,1 --isolate-peers --service-cpus 2,3` for both arms. The pinned fixture's `taskset` assigns CPU 0 to the origin and CPU 1 to the client before their Go runtimes start. Without this split, both Go processes can each schedule two processors on the same pair while the client measures end-to-end latency. The four concurrent requests, bytes per object, validation, alternating order and regression thresholds are identical.
+
+To reproduce the shared-CPU measurements, omit `--isolate-peers` for **both** arms. Use a separate output directory for each placement. The summary rejects mixed CPU placements. Each set of measurements compares the two proxies on the same runner. Comparing absolute times across placements cannot establish a change in proxy speed.
+
 ## Reproduction
 
 Use Docker on a Linux host or Docker Desktop, Go 1.26, Python 3.11+ and OpenSSL. Run from the repository root. The fixture and both service images should use the host's native architecture. The official reference image was AMD64-only at the time of this measurement, so both versions were built locally on ARM64. Build completion and warm-up are outside the measured interval.
