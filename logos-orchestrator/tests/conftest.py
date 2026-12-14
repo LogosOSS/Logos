@@ -195,6 +195,7 @@ sa = _make_module(
         # Column types / constraints  (all callable, return None — fine for class bodies)
         "Column": _noop,
         "Integer": _noop,
+        "ARRAY": _noop,
         "BigInteger": _noop,
         "String": _noop,
         "Text": _noop,

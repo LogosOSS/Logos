@@ -1,15 +1,19 @@
 package de.tum.cit.aet.logos.logoswebservice.notifications.controller;
 
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -45,6 +49,16 @@ class NotificationControllerTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean JwtDecoder jwtDecoder;
+
+    @Test
+    void theInboxHasNoRemotePublishOrResolveOperation() throws Exception {
+        when(jwtDecoder.decode("test-internal-secret")).thenThrow(new BadJwtException("Not a JWT"));
+        for (String path : List.of("/internal/notifications", "/internal/notifications/resolve")) {
+            mvc.perform(post(path)).andExpect(status().isUnauthorized());
+            mvc.perform(post(path).header("Authorization", "Bearer test-internal-secret")).andExpect(status().isUnauthorized());
+            mvc.perform(post(path).with(TestJwt.logosAdmin())).andExpect(status().isNotFound());
+        }
+    }
 
     @Test
     void developerSeesOnlyTheTeamTargetedItem() throws Exception {

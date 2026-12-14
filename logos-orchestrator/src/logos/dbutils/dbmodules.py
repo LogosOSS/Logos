@@ -2,6 +2,7 @@ import datetime
 import enum
 
 from sqlalchemy import (
+    ARRAY,
     JSON,
     TIMESTAMP,
     BigInteger,
@@ -623,3 +624,20 @@ class PermissionAuditLog(Base):
     target_name = Column(Text)
     action = Column(Text, nullable=False)
     cause = Column(Text, nullable=False)
+
+
+class NodeDeploymentReport(Base):
+    __tablename__ = "node_deployment_reports"
+
+    provider_id = Column(Integer, primary_key=True)
+    deployment_id = Column(String(64), primary_key=True)
+    node = Column(Text, nullable=False)
+    tag = Column(String(128), nullable=False)
+    outcome = Column(Text, nullable=False)
+    failure = Column(String(40))
+    message = Column(Text, nullable=False)
+    requested_by = Column(String(300), nullable=False)
+    drained_requests = Column(BigInteger)
+    drain_seconds = Column(BigInteger)
+    sole_replica_models = Column(ARRAY(Text), nullable=False)
+    reported_at = Column(TIMESTAMP(timezone=True), nullable=False)

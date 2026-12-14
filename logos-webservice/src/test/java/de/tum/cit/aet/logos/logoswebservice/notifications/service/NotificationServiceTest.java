@@ -205,6 +205,26 @@ class NotificationServiceTest {
     }
 
     @Test
+    void completingAModelReviewMarksItReadForTheWholeRoleAndPreservesHistory() {
+        jdbc.update("UPDATE users SET role = 'logos_admin', is_active = true WHERE id = 1004");
+        long id = service.publish(NotificationType.model_license_review, "Review requested", null,
+            Map.of("model", "acme/model"), List.of(NotificationTargetDTO.role(Role.LOGOS_ADMIN)));
+        service.resolveModelLicenseReviews("other/model");
+        assertThat(service.markRead(1003, "logos_admin", TEAM, id)).isTrue();
+        assertThat(service.listMine(1004, "logos_admin", List.of(), true, PageRequest.of(0, 50)).getContent())
+            .extracting(NotificationResponseDTO::id).contains(id);
+
+        service.resolveModelLicenseReviews("acme/model");
+        service.resolveModelLicenseReviews("acme/model");
+        for (int admin : List.of(1003, 1004)) {
+            assertThat(service.listMine(admin, "logos_admin", List.of(), true, PageRequest.of(0, 50)).getContent())
+                .extracting(NotificationResponseDTO::id).doesNotContain(id);
+            assertThat(service.listMine(admin, "logos_admin", List.of(), false, PageRequest.of(0, 50)).getContent())
+                .filteredOn(n -> n.id() == id).singleElement().matches(NotificationResponseDTO::read);
+        }
+    }
+
+    @Test
     void markAllRead_skipsResolvedGatedRequests() {
         service.publish(new PublishNotificationRequestDTO(
             "gated_model_requested", "Gated model requested", null, Map.of("model", "acme/gated"),

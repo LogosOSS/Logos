@@ -1,6 +1,6 @@
 import pytest
 
-from logos.benchmarks.completion import description, notification_message, result
+from logos.benchmarks.completion import result
 from logos.benchmarks.optimization import SELECTION_POLICY
 
 
@@ -26,8 +26,6 @@ def test_completion_captures_a_concrete_current_result_and_its_changes():
     assert captured["benchmark_id"] == 2
     assert captured["baseline_id"] == 1
     assert captured["changes"] == [{"parameter": "max_num_seqs", "before": 4, "after": 5}]
-    assert "Benchmark #2" in description(captured)
-    assert "max_num_seqs: 4 → 5" in description(captured)
 
 
 def test_completion_links_to_the_adopted_result_even_with_a_faster_rejected_measurement():
@@ -38,7 +36,6 @@ def test_completion_links_to_the_adopted_result_even_with_a_faster_rejected_meas
 
 def test_completion_without_successful_measurements_has_no_invented_target():
     assert result([measurement(1, 40)], [{"benchmark_id": 1, "status": "failed"}]) == {}
-    assert description({}) == ""
 
 
 def test_baseline_with_missing_latency_is_not_reported_as_the_result():
@@ -54,14 +51,7 @@ def test_completion_compares_throughput_with_this_rounds_baseline():
     report = [{"benchmark_id": i, "status": "success"} for i in (1, 2)]
     captured = result([measurement(1, 29.0), measurement(2, 29.5), measurement(99, 32.0)], report)
     assert captured["benchmark_id"] == 2
-    assert "+1.7% vs. the same-round baseline of 29.0 tok/s" in description(captured)
-
-
-def test_recovery_status_explains_interruption_and_successful_restoration():
-    from logos.benchmarks.completion import status_description
-
-    assert status_description("interrupted_recovered") == "Benchmark interrupted; worker configuration recovered"
-    assert "requires attention" in status_description("recovery_required")
+    assert (captured["baseline_throughput"], captured["throughput"]) == (29.0, 29.5)
 
 
 def test_latency_policy_reports_the_lower_median_and_never_ranks_by_token_rate():
@@ -80,15 +70,9 @@ def test_latency_policy_reports_the_lower_median_and_never_ranks_by_token_rate()
     report = [{"benchmark_id": run["id"], "status": "success"} for run in runs]
     captured = result(runs, report)
     assert captured["benchmark_id"] == 2
-    assert "Median 45 → 35 ms, p95 80 → 80 ms" in description(captured)
-    payload = {
-        **captured,
-        "status": "adoption_failed",
-        "reason": "Lane unavailable",
-        "parameters": {},
-        "provider_name": "Worker",
-    }
-    assert "Median 45 → 35 ms" in notification_message(payload)[1]
+    assert captured["median_latency_ms"] == 35
+    assert captured["baseline_median_latency_ms"] == 45
+    assert captured["p95_latency_ms"] == captured["baseline_p95_latency_ms"] == 80
 
 
 def test_counts_unique_completed_trials_in_the_linked_results_round():
@@ -118,27 +102,3 @@ def test_counts_unique_completed_trials_in_the_linked_results_round():
 def test_omits_trial_count_for_partial_or_ambiguous_round_reports(additional):
     report = [{"benchmark_id": 1, "kind": "baseline", "status": "success"}, additional]
     assert "measured_trial_count" not in result([measurement(1, 40), measurement(2, 45)], report)
-
-
-@pytest.mark.parametrize(
-    ("count", "qualifications"),
-    [
-        ({"measured_trial_count": 0}, "No trial completed in this round."),
-        ({"measured_trial_count": 1}, "The measured trial did not qualify in this round."),
-        ({"measured_trial_count": 3}, "None of the 3 measured trials qualified in this round."),
-        ({}, "No qualifying trial was recorded in this round."),
-    ],
-)
-def test_describes_baseline_timings_once_and_scopes_the_trial_outcome(count, qualifications):
-    payload = {
-        "benchmark_id": 1,
-        "baseline_id": 1,
-        "selection_policy": SELECTION_POLICY,
-        "median_latency_ms": 39867,
-        "p95_latency_ms": 70802,
-        "baseline_median_latency_ms": 39867,
-        "baseline_p95_latency_ms": 70802,
-        **count,
-    }
-    assert description(payload).strip() == "Round baseline #1. Median 39.9 s, p95 70.8 s. " + qualifications
-    assert description({"benchmark_id": 2, "baseline_id": 1, "changes": []}).strip() == "Benchmark #2."

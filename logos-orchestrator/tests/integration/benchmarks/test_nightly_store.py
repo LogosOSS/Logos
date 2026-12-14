@@ -349,31 +349,17 @@ def test_recent_workload_endpoint_uses_logged_inputs_when_only_the_pair_is_given
         assert client.post(path, json={"model_provider_id": 31, "lookback_days": 3}).status_code == 400
 
 
-async def test_completion_event_survives_failed_delivery_and_deduplicates_finish(database, monkeypatch):
-    from importlib import import_module
-    from unittest.mock import AsyncMock
-
-    notifications = import_module("logos.notifications")
-
+def test_repeat_finish_records_one_pending_completion(database):
     engine, _ = database
     store.set_enabled(31, True, False)
     store.claim(31, date(2026, 10, 28))
     store.finish(31, "completed", [])
     store.finish(31, "completed", [])
-    delivery = AsyncMock(side_effect=[False, True])
-    monkeypatch.setattr(notifications, "emit_notification", delivery)
-    await store.deliver_completion_events()
     with engine.connect() as connection:
-        assert (
-            connection.execute(
-                text("SELECT COUNT(*) FROM benchmark_completion_events WHERE delivered_at IS NULL")
-            ).scalar_one()
-            == 1
-        )
-    await store.deliver_completion_events()
-    await store.deliver_completion_events()
-    assert delivery.await_count == 2
-    assert delivery.call_args.kwargs["event_key"] == "nightly:31:2026-10-28"
+        event = connection.execute(text("SELECT * FROM benchmark_completion_events")).one()
+        assert event.event_id == "nightly:31:2026-10-28"
+        assert event.payload["status"] == "completed"
+        assert event.delivered_at is None
 
 
 def test_moving_a_window_keeps_one_completion_per_claimed_revision(database):
@@ -1002,12 +988,8 @@ def test_legacy_selection_diagnostics_keep_workloads_separate_and_explain_origin
     assert "source_log_id" not in str(summary)
 
 
-async def test_failed_adoption_alert_is_delivered_even_with_pending_worker_recovery(database, monkeypatch):
-    from importlib import import_module
-    from unittest.mock import AsyncMock
-
-    notifications = import_module("logos.notifications")
-
+def test_failed_adoption_is_recorded_even_with_pending_worker_recovery(database):
+    engine, _ = database
     failure = {
         "status": "adoption_failed",
         "benchmark_id": 164,
@@ -1022,23 +1004,12 @@ async def test_failed_adoption_alert_is_delivered_even_with_pending_worker_recov
     for _ in range(2):
         store.save(31, "recovery_required", [failure], journal, adoption_failure=failure)
 
-    emit = AsyncMock(return_value=True)
-    monkeypatch.setattr(notifications, "emit_notification", emit)
-    await store.deliver_completion_events()
-    await store.deliver_completion_events()
-
     assert store.status(31)["recovery_required"]
-    emit.assert_awaited_once()
-    notification_type, title, body, payload, recipients = emit.await_args.args
-    assert notification_type == "benchmark_result_ready"
-    assert title == "Nightly configuration adoption failed"
-    assert "Benchmark #164" in body
-    assert "Max batched tokens 2304" in body
-    assert "32.8 tok/s (+43.2% vs. baseline #160)" in body
-    assert failure["reason"] in body
-    assert payload["model_id"] == 11 and payload["benchmark_id"] == 164
-    assert recipients == [{"kind": "role", "role": "logos_admin"}]
-    assert emit.await_args.kwargs["event_key"] == "nightly-adoption-failed:31:164"
+    with engine.connect() as connection:
+        event = connection.execute(text("SELECT * FROM benchmark_completion_events")).one()
+        assert event.event_id == "nightly-adoption-failed:31:164"
+        assert event.delivered_at is None
+        assert event.payload == {**failure, "model_id": 11, "model_provider_id": 31, "provider_name": "worker-a"}
 
 
 async def test_manual_starts_share_admission_but_exclude_same_worker_and_automatic_dispatch(database, monkeypatch):

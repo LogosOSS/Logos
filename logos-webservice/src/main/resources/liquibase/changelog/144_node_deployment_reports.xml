@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="144-node-deployment-reports" author="logos">
+        <!-- Standalone node replacements have no deployment plan. Keep the authenticated
+             report until Spring commits its inbox item, even if the node disappears. -->
+        <sql><![CDATA[
+            CREATE TABLE node_deployment_reports (
+                provider_id INTEGER NOT NULL,
+                deployment_id VARCHAR(64) NOT NULL,
+                node TEXT NOT NULL,
+                tag VARCHAR(128) NOT NULL,
+                outcome TEXT NOT NULL CHECK (outcome IN ('succeeded', 'unchanged', 'rolled_back', 'failed')),
+                failure VARCHAR(40),
+                message TEXT NOT NULL,
+                requested_by VARCHAR(300) NOT NULL,
+                drained_requests BIGINT,
+                drain_seconds BIGINT,
+                sole_replica_models TEXT[] NOT NULL,
+                reported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (provider_id, deployment_id)
+            );
+        ]]></sql>
+        <rollback><sql>DROP TABLE node_deployment_reports;</sql></rollback>
+    </changeSet>
+</databaseChangeLog>

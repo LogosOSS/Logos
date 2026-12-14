@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
-from logos.benchmarks.completion import notification_message, result
+from logos.benchmarks.completion import result
 from logos.benchmarks.optimization import SELECTION_POLICY, context, median_latency, p95_latency
 from logos.benchmarks.workloads import build_snapshot
 
@@ -228,19 +228,14 @@ with psycopg2.connect(os.environ["LOGOS_DB_URL"]) as db:
             "recovery_retry_limit_reached": True,
             **result(runs, [{"benchmark_id": run_id, "status": "success"} for run_id in round_ids]),
         }
-        title, body = notification_message(payload)
         event_key = f"docs-benchmark-result:{model['pair_id']}"
-        cursor.execute("DELETE FROM notifications WHERE event_key = %s", (event_key,))
         cursor.execute(
-            "INSERT INTO notifications(type, title, body, payload, source, event_key) "
-            "VALUES ('benchmark_result_ready', %s, %s, %s, 'orchestrator', %s) RETURNING id",
-            (title, body, Json(payload), event_key),
+            "DELETE FROM notifications WHERE event_key IN (%s, %s)", (event_key, "orchestrator:" + event_key)
         )
-        notification_id = cursor.fetchone()["id"]
         cursor.execute(
-            "INSERT INTO notification_recipients(notification_id, recipient_kind, recipient_role) "
-            "VALUES (%s, 'role', 'logos_admin')",
-            (notification_id,),
+            "INSERT INTO benchmark_completion_events(event_id, payload) VALUES (%s, %s) "
+            "ON CONFLICT (event_id) DO UPDATE SET payload=EXCLUDED.payload, delivered_at=NULL",
+            (event_key, Json(payload)),
         )
         window_ended = os.environ.get("LOGOS_DOCS_WINDOW_ENDED") == "true"
         if window_ended or os.environ.get("LOGOS_DOCS_ACTIVE_BENCHMARK") == "true":

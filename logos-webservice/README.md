@@ -101,7 +101,7 @@ src/main/java/.../logoswebservice/
 ├── identity/                     — /me, /users/*, /teams/*, /admin/api-keys/*
 ├── configuration/                — /logosdb/models, providers, policies; /admin/permissions
 ├── admin/                        — /logosdb/export, /logosdb/import
-├── notifications/                — /me/notifications/*, /internal/notifications (event store, fan-out, channels)
+├── notifications/                — /me/notifications/*, event processing, fan-out and channels
 ├── operations/                   — /logosdb/stats, billing, request logs, VRAM
 └── websocket/                    — /ws/stats (v1) and /ws/stats/v2
 ```
@@ -393,3 +393,15 @@ Use this marker only on safe, idempotent JSON searches. When upgrading to
 Spring Framework 7.1, replace the adapter and markers with native
 `RequestMethod.QUERY` mappings alongside the existing POST mappings; retain
 the firewall, CORS, discovery, and authorization tests.
+
+### Notifications from worker activity
+
+The orchestrator authenticates the node manager, checks its lease and report budget, and records the standalone
+replacement result in `node_deployment_reports`. An accepted report is durable. Spring processes these reports
+every five seconds and consumes each report in the transaction that creates its inbox item. Managed deployment
+plans keep their existing single summary.
+
+Spring also reads the existing `benchmark_completion_events` every 15 seconds and marks results delivered in the
+same transaction. Spring selects the type, text and recipients for both flows. The event keys stay scoped to
+`orchestrator` so retries across an upgrade find the same inbox items. Neither flow needs an internal HTTP
+endpoint or a notification secret. Approval handlers resolve shared tasks in Spring through `NotificationService`.

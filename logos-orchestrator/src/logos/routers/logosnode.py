@@ -68,8 +68,6 @@ from logos.node_config import (
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
 from logos.node_settings import error_items as settings_error_items
 from logos.node_settings import settings_errors
-from logos.notifications import emit_notification
-from logos.notifications.deployment import deployment_notification
 from logos.role_auth import require_logos_admin_key
 
 logger = logging.getLogger("LogosLogger")
@@ -481,21 +479,22 @@ async def logosnode_maintenance_release(data: LogosNodeMaintenanceRequest, reque
 
 @router.post("/logosdb/providers/logosnode/node-maintenance/report", tags=["logosnode"])
 async def logosnode_maintenance_report(data: LogosNodeDeploymentReport, request: Request):
-    """Tell the Logos admins how a deployment of the caller's node ended.
-
-    Answers ``accepted`` once the notification is stored at the application server. The notification is named by the
-    node and the deployment, and the application server stores one notification per name, so a repeated report is
-    harmless: it is answered ``accepted`` as well and adds no second inbox item. If the notification could not be
-    delivered the answer is a 503, so the caller reports again within its hourly budget. Reports without a granted
-    lease on this node, or beyond that budget, are dropped without a notification.
-    """
+    """Accept an authenticated standalone deployment result once it is durable."""
     provider_id = await _maintenance_provider_id(data, request)
     if not _main._node_maintenance.accept_report(provider_id, data.deployment_id):
         return {"status": "dropped"}
-    notification = deployment_notification(_main._node_maintenance.node_name(provider_id), data)
-    event_key = f"deployment:{provider_id}:{data.deployment_id}"
-    if not await emit_notification(**notification, event_key=event_key):
-        raise HTTPException(status_code=503, detail="The notification could not be delivered")
+    node = _main._node_maintenance.node_name(provider_id)
+
+    def store_report() -> None:
+        with DBManager() as db:
+            db.record_node_deployment(provider_id, node, data.model_dump(exclude={"shared_key"}))
+            db.session.commit()
+
+    try:
+        await asyncio.to_thread(store_report)
+    except Exception as exc:
+        logger.warning("Could not save deployment report for provider %s", provider_id, exc_info=True)
+        raise HTTPException(status_code=503, detail="The deployment report could not be saved") from exc
     return {"status": "accepted"}
 
 

@@ -6,7 +6,6 @@ from unittest.mock import Mock
 import pytest
 
 from logos.benchmarks import nightly_store as store
-from logos.benchmarks.completion import notification_message
 from logos.benchmarks.nightly import CAPACITY_WAITING
 
 REASON = "Could not make enough GPU capacity available to load the model."
@@ -60,9 +59,6 @@ def test_recovery_budget_survives_a_fresh_search_and_resets_the_next_night(night
     assert event["rounds"] == event["successful_configurations"] == 3
     assert event["recovery_retry_limit_reached"]
     assert event["interruption_reason"] == REASON
-    title, body = notification_message(event)
-    assert title == "Nightly benchmark interrupted"
-    assert REASON in body and "The nightly retry limit was reached." in body
 
     row.update(last_run_date=row["last_run_date"] + timedelta(days=1), status="recovery_required")
     store.finish(31, "interrupted_recovered", REPORT, resume_after_recovery=True)
@@ -92,9 +88,6 @@ def test_completed_night_keeps_the_interruption_and_measurement_from_an_earlier_
     assert event["interruption_reason"] == REASON
     assert event["benchmark_id"] == 135
     assert event["recovery_resumes"] == 1
-    title, body = notification_message(event)
-    assert title == "Nightly benchmark finished"
-    assert "Benchmark #135" in body and REASON in body
 
 
 def test_insufficient_memory_can_retry_without_counting_or_notifying_a_completed_round(nightly):
@@ -111,7 +104,7 @@ def test_insufficient_memory_can_retry_without_counting_or_notifying_a_completed
     (event,) = events
     assert event["successful_configurations"] == 0
     assert event["benchmark_id"] is None
-    assert notification_message(event)[0] == "Nightly benchmark deferred"
+    assert event["status"] == "capacity_deferred"
 
 
 @pytest.mark.parametrize(
@@ -153,8 +146,3 @@ def test_save_queues_the_failed_candidate_with_its_rollback(monkeypatch, failed_
     assert outbox["event"] == "nightly-adoption-failed:31:164"
     payload = json.loads(outbox["payload"])
     assert payload == {**failure, **target, "model_provider_id": 31}
-    title, body = notification_message(payload)
-    assert title == "Nightly configuration adoption failed"
-    assert "Test worker · Benchmark #164 · Max batched tokens 2304" in body
-    assert "32.8 tok/s (+43.1% vs. baseline #160)" in body
-    assert REASON in body

@@ -4901,6 +4901,21 @@ class DBManager:
             "api_key": result.api_key,
         }
 
+    def record_node_deployment(self, provider_id: int, node: str, report: Dict[str, Any]) -> None:
+        """Store the first accepted result for a standalone node deployment."""
+        self.session.execute(
+            text("""
+                INSERT INTO node_deployment_reports (
+                    provider_id, deployment_id, node, tag, outcome, failure, message,
+                    requested_by, drained_requests, drain_seconds, sole_replica_models
+                ) VALUES (
+                    :provider_id, :deployment_id, :node, :tag, :outcome, :failure, :message,
+                    :requested_by, :drained_requests, :drain_seconds, :sole_replica_models
+                ) ON CONFLICT (provider_id, deployment_id) DO NOTHING
+            """),
+            {**report, "provider_id": provider_id, "node": node},
+        )
+
     def get_logosnode_provider_by_api_key(self, api_key: str):
         """Look up a logosnode provider by its shared API key."""
         sql = text("""

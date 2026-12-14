@@ -138,7 +138,6 @@ def scheduler(monkeypatch):
             side_effect=lambda pair, state, report, search=None, **_: service.saved.append((pair, state, report, None))
         ),
     )
-    monkeypatch.setattr(module.store, "deliver_completion_events", AsyncMock())
     yield service
     benchmark_reservations.release(-31)
 

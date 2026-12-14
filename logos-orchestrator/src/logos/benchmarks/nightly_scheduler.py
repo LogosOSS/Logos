@@ -113,7 +113,6 @@ class NightlyScheduler:
 
     async def _cycle(self):
         store.finalize_continuations(local_now())
-        await store.deliver_completion_events()
         claims = []
         if self.maintenance:
             completed = await self.maintenance.reconcile()
