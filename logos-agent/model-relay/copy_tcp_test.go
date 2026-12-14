@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 )
@@ -135,41 +134,33 @@ func TestConcurrentBulkTunnelsDrainOnOneProcessor(t *testing.T) {
 	}
 }
 
-type batchWriter struct {
-	bytes.Buffer
-	writes []int
-	failAt int
+func TestTunnelSharesATurnBetweenSmallWrites(t *testing.T) {
+	var dst bytes.Buffer
+	writer := tunnelWriter{dst: &dst, budget: 8}
+	for _, tc := range []struct {
+		data string
+		want int
+	}{{"abc", 3}, {"defgh", 8}, {"ij", 2}, {"klmnopq", 7}} {
+		if err := writer.send([]byte(tc.data)); err != nil || writer.forwarded != tc.want {
+			t.Fatalf("writing %q: forwarded=%d, error=%v", tc.data, writer.forwarded, err)
+		}
+	}
+	if dst.String() != "abcdefghijklmnopq" {
+		t.Fatalf("forwarded %q", dst.String())
+	}
 }
 
-func (w *batchWriter) Write(b []byte) (int, error) {
-	w.writes = append(w.writes, len(b))
-	switch w.failAt {
-	case len(w.writes):
-		return 0, io.ErrClosedPipe
-	case -1:
-		return 0, nil
-	}
-	return w.Buffer.Write(b)
-}
+type incompleteWrite struct{ err error }
 
-func TestTunnelBatchWritesTheTailAndStopsOnFailure(t *testing.T) {
-	payload := append(bytes.Repeat([]byte{1}, 64<<10), []byte("tail")...)
-	var dst batchWriter
-	writer := tunnelWriter{dst: &dst, single: true}
-	if err := writer.send(payload); err != nil || !bytes.Equal(dst.Bytes(), payload) || !slices.Equal(dst.writes, []int{64 << 10, 4}) {
-		t.Fatal(dst.writes, err)
+func (w incompleteWrite) Write([]byte) (int, error) { return 0, w.err }
+
+func TestTunnelStopsOnWriteFailure(t *testing.T) {
+	w := tunnelWriter{dst: incompleteWrite{io.ErrClosedPipe}, budget: tunnelReadSize}
+	if err := w.send([]byte("sample")); err != io.ErrClosedPipe || w.forwarded != 0 {
+		t.Fatal(w.forwarded, err)
 	}
-	dst = batchWriter{}
-	parallel := tunnelWriter{dst: &dst}
-	if err := parallel.send(payload); err != nil || !slices.Equal(dst.writes, []int{len(payload)}) {
-		t.Fatal(dst.writes, err)
-	}
-	dst = batchWriter{failAt: 1}
-	if err := writer.send(payload); err != io.ErrClosedPipe || len(dst.writes) != 1 {
-		t.Fatal(dst.writes, err)
-	}
-	dst = batchWriter{failAt: -1}
-	if err := writer.send(payload); err != io.ErrShortWrite || len(dst.writes) != 1 {
-		t.Fatal(dst.writes, err)
+	w.dst = incompleteWrite{}
+	if err := w.send([]byte("sample")); err != io.ErrShortWrite || w.forwarded != 0 {
+		t.Fatal(w.forwarded, err)
 	}
 }

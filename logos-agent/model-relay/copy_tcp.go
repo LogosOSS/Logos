@@ -9,44 +9,39 @@ import (
 	"time"
 )
 
+const tunnelReadSize = 128 << 10
+
 type tunnelWriter struct {
 	dst       io.Writer
-	single    bool
+	budget    int
 	forwarded int
 }
 
-// On one processor, let other ready tunnels run before waking the peer
-// and limit each write to 64 KiB. Larger allocations can drain full reads.
+// Keep each socket read intact. Short control messages can share a turn,
+// but a busy tunnel yields before its next write would exceed the budget.
 func (w *tunnelWriter) send(data []byte) error {
-	for len(data) > 0 {
-		chunk := data
-		if w.single {
-			chunk = data[:min(len(data), 64<<10)]
-			runtime.Gosched()
-		}
-		n, err := w.dst.Write(chunk)
-		if err != nil {
-			return err
-		}
-		if n != len(chunk) {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-		if !w.single {
-			w.forwarded += n
-			if w.forwarded >= 512<<10 {
-				runtime.Gosched()
-				w.forwarded = 0
-			}
-		}
+	if w.forwarded+len(data) > w.budget {
+		runtime.Gosched()
+		w.forwarded = 0
 	}
+	n, err := w.dst.Write(data)
+	if err != nil {
+		return err
+	}
+	if n != len(data) {
+		return io.ErrShortWrite
+	}
+	w.forwarded += n
 	return nil
 }
 
 // Flush every read, including a partial final TLS record, without waiting for more input.
 func forwardStream(dst, src net.Conn, reader io.Reader, idleTimeout time.Duration) {
-	var buffer [128 << 10]byte
-	writer := tunnelWriter{dst: dst, single: runtime.GOMAXPROCS(0) == 1}
+	var buffer [tunnelReadSize]byte
+	writer := tunnelWriter{dst: dst, budget: 4 * tunnelReadSize}
+	if runtime.GOMAXPROCS(0) == 1 {
+		writer.budget = tunnelReadSize
+	}
 	lastActivity := time.Now()
 	if err := src.SetReadDeadline(lastActivity.Add(idleTimeout)); err != nil {
 		return
