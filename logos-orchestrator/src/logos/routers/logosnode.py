@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import JSONResponse
 
 import logos.main as _main
+from logos import remote_code
 from logos.capacity.capacity_planner import RestoreRecordError
 from logos.client_address import is_trusted_proxy
 from logos.dbutils.dbmanager import DBManager
@@ -68,7 +69,7 @@ from logos.node_config import (
 from logos.node_settings import SETTING_KEYS, SYNC_NODE_SETTINGS_ACTION
 from logos.node_settings import error_items as settings_error_items
 from logos.node_settings import settings_errors
-from logos.notifications import emit_notification, remote_code, resolve_notifications
+from logos.notifications import emit_notification
 from logos.notifications.deployment import deployment_notification
 from logos.role_auth import require_logos_admin_key
 
@@ -1198,7 +1199,7 @@ async def _spread_remote_code(
 
 
 async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> None:
-    """Lift the verdict of each model whose own configuration now allows custom code, and close its notification."""
+    """Lift the verdict of each model whose own configuration now allows custom code."""
     for row in rows:
         if not remote_code.entry_allows_remote_code(row):
             continue
@@ -1207,7 +1208,6 @@ async def _approve_remote_code(provider_id: int, rows: list[dict[str, Any]]) -> 
         if revision is not None:
             profile_sync.write_cache.forget(provider_id, model)
             await profile_sync.push_profiles(provider_id, [model])
-        await resolve_notifications("trust_remote_code_required", {"model": model, "provider_id": provider_id})
 
 
 async def save_node_config(
@@ -1256,9 +1256,6 @@ async def save_node_config(
     await _push_node_config(provider_id)
     await _approve_remote_code(provider_id, rows)
     await _spread_remote_code(provider_id, rows, withdrawn, updated_by)
-    for model in withdrawn:
-        # The admin decided about the commit: the notice of a newer one is done for every admin.
-        await resolve_notifications("trust_remote_code_update", {"model": model})
     return {"provider_id": provider_id, "config_revision": revision}
 
 

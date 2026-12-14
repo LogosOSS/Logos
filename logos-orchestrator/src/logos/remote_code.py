@@ -1,8 +1,4 @@
-"""The notification that a model needs an admin's approval to run custom code.
-
-vLLM runs the modeling code of some repositories only with ``--trust-remote-code``. Calibration never sets that flag:
-the model is marked unsupported, and the Logos admins are told. The approval is the flag in the model's own
-configuration; once it is saved, the notification is resolved for every admin.
+"""Validate and propagate the commit an administrator approved for a model.
 
 The approval is the flag together with the full commit hash the admin reviewed, pinned as ``--revision`` and
 ``--code-revision``: a repository that moves on cannot run changed code under the old approval. It belongs to the
@@ -20,17 +16,6 @@ FLAG = "--trust-remote-code"
 REVISION_FLAG = "--revision"
 CODE_REVISION_FLAG = "--code-revision"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-_LOGOS_ADMINS = [{"kind": "role", "role": "logos_admin"}]
-_MAX_TITLE_CHARS = 255
-
-
-def verdict_is_remote_code(profile: Any) -> bool:
-    """Whether a worker's profile is marked unsupported because the model needs the flag."""
-    return (
-        isinstance(profile, dict)
-        and bool(profile.get("calibration_unsupported"))
-        and profile.get("calibration_unsupported_reason") == REASON
-    )
 
 
 def entry_allows_remote_code(entry: dict[str, Any]) -> bool:
@@ -70,11 +55,6 @@ def _without(args: list[str], flags: tuple[str, ...]) -> list[str]:
         elif not any(arg.startswith(flag + "=") for flag in flags):
             kept.append(arg)
     return kept
-
-
-def is_commit(value: str) -> bool:
-    """Whether the value is a full commit hash."""
-    return bool(_COMMIT.fullmatch(value))
 
 
 def pinned_commit(entry: dict[str, Any]) -> str | None:
@@ -134,38 +114,3 @@ def with_remote_code(
             if "extra_args" in settings:
                 settings["extra_args"] = [a for a in settings["extra_args"] or [] if a != FLAG]
     return {**entry, "capability": capability, "overrides": overrides}
-
-
-def update_event_key(model: str, latest: str) -> str:
-    """One notice per model and newest commit, however often the check runs."""
-    return f"trust-remote-code-update:{model}:{latest}"
-
-
-def update_notification(provider_id: int, node: str, model: str, pinned: str, latest: str) -> dict[str, Any]:
-    """The arguments of ``emit_notification`` for an approved model whose repository has a newer commit."""
-    return {
-        "notification_type": "trust_remote_code_update",
-        "title": f"{model} has a newer commit"[:_MAX_TITLE_CHARS],
-        "body": (
-            f"{node} runs commit {pinned[:12]}, the newest is {latest[:12]}. "
-            "Review the changes and approve the new commit, or leave the pinned one."
-        ),
-        "payload": {"provider_id": provider_id, "node": node, "model": model, "pinned": pinned, "latest": latest},
-        "targets": _LOGOS_ADMINS,
-    }
-
-
-def event_key(provider_id: int, model: str, sync_revision: int) -> str:
-    """One notification per verdict: the revision changes when the verdict is stored again."""
-    return f"trust-remote-code:{provider_id}:{model}:{sync_revision}"
-
-
-def remote_code_notification(provider_id: int, node: str, model: str) -> dict[str, Any]:
-    """The arguments of ``emit_notification`` for a model that waits for approval, addressed to the Logos admins."""
-    return {
-        "notification_type": "trust_remote_code_required",
-        "title": f"{model} needs approval to run custom code"[:_MAX_TITLE_CHARS],
-        "body": f"Calibration on {node} stopped. Review the code, then allow it for one commit in the model settings.",
-        "payload": {"provider_id": provider_id, "node": node, "model": model},
-        "targets": _LOGOS_ADMINS,
-    }

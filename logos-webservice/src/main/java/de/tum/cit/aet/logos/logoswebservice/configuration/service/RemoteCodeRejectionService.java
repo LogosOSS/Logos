@@ -13,7 +13,7 @@ import de.tum.cit.aet.logos.logoswebservice.notifications.service.NotificationSe
 
 /**
  * The newest commit an admin declined for a model that runs custom code, one per model. The page of the model
- * stops offering that commit and the orchestrator's daily check does not announce it; a later commit asks again.
+ * stops offering that commit and the daily check does not announce it; a later commit asks again.
  */
 @Service
 public class RemoteCodeRejectionService {

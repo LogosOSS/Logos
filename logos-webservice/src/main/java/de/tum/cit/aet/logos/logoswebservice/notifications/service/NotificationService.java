@@ -218,7 +218,7 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank()) {
             return;
         }
-        markLicenseReviewsResolved(notifications.findModelLicenseReviews(modelName));
+        markResolved(notifications.findModelLicenseReviews(modelName));
     }
 
     /**
@@ -231,7 +231,7 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank() || teamId == null) {
             return;
         }
-        markLicenseReviewsResolved(notifications.findTeamLicenseReviews(modelName, teamId));
+        markResolved(notifications.findTeamLicenseReviews(modelName, teamId));
     }
 
     /**
@@ -244,7 +244,7 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank()) {
             return;
         }
-        markLicenseReviewsResolved(notifications.findOpenLicenseReviewsForModel(modelName));
+        markResolved(notifications.findOpenLicenseReviewsForModel(modelName));
     }
 
     /**
@@ -257,7 +257,7 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank() || providerId == null) {
             return;
         }
-        markLicenseReviewsResolved(notifications.findOpenRemoteCodeApprovals(modelName, providerId));
+        markResolved(notifications.findOpenRemoteCodeApprovals(modelName, providerId));
     }
 
     /**
@@ -269,11 +269,11 @@ public class NotificationService {
         if (modelName == null || modelName.isBlank()) {
             return;
         }
-        markLicenseReviewsResolved(notifications.findOpenRemoteCodeUpdates(modelName));
+        markResolved(notifications.findOpenRemoteCodeUpdates(modelName));
     }
 
     /** Persist the shared completion and push the read state to connected inboxes. */
-    private void markLicenseReviewsResolved(List<Notification> open) {
+    private void markResolved(List<Notification> open) {
         for (Notification n : open) {
             n.markResolved();
             events.publishEvent(new NotificationEvent(n.getId(), mapper.toWire(mapper.toDto(n, true))));

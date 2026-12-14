@@ -343,11 +343,7 @@ def test_custom_code_without_a_full_commit_hash_is_refused_and_not_stored(env):
 def test_custom_code_pinned_to_a_full_commit_hash_is_stored(env, monkeypatch):
     db, _ = env()
 
-    async def _nothing(*args, **kwargs):
-        return None
-
     monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", lambda *args: None)
-    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _nothing)
     args = ["--trust-remote-code", "--revision", "a" * 40]
     assert _replace([_entry("org/a", overrides={"extra_args": args})]) == {"provider_id": 7, "config_revision": 4}
     assert len(db.replaced) == 1

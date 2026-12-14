@@ -135,4 +135,5 @@
     <include file="liquibase/changelog/140_model_recommended_default.xml"/>
     <include file="liquibase/changelog/141_automatic_benchmark_request_sample_size.xml"/>
     <include file="liquibase/changelog/142_remote_code_rejection.xml"/>
+    <include file="liquibase/changelog/143_remote_code_review_indexes.xml"/>
 </databaseChangeLog>

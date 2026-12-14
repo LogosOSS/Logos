@@ -859,21 +859,17 @@ def test_the_removed_age_limit_variable_is_reported(monkeypatch, caplog):
     assert any("LOGOS_SHARED_PROFILE_MAX_AGE_DAYS" in record.getMessage() for record in caplog.records)
 
 
-async def test_a_saved_model_that_allows_remote_code_lifts_its_verdict_and_closes_the_notification(monkeypatch):
-    pushed, resolved, cleared = [], [], []
+async def test_a_saved_model_that_allows_remote_code_lifts_its_verdict(monkeypatch):
+    pushed, cleared = [], []
 
     async def _push(provider_id, model_names=None, calibration_key_hashes=None):
         pushed.append((provider_id, model_names))
-
-    async def _resolve(notification_type, match):
-        resolved.append((notification_type, match))
 
     def _clear(provider_id, model_name, only_reason=None):
         cleared.append((provider_id, model_name, only_reason))
         return 4
 
     monkeypatch.setattr(logosnode_mod.profile_sync, "push_profiles", _push)
-    monkeypatch.setattr(logosnode_mod, "resolve_notifications", _resolve)
     monkeypatch.setattr(logosnode_mod, "clear_unsupported_in_db", _clear)
 
     await logosnode_mod._approve_remote_code(
@@ -886,7 +882,6 @@ async def test_a_saved_model_that_allows_remote_code_lifts_its_verdict_and_close
 
     assert cleared == [(7, "acme/custom", "requires-trust-remote-code")]
     assert pushed == [(7, ["acme/custom"])]
-    assert resolved == [("trust_remote_code_required", {"model": "acme/custom", "provider_id": 7})]
 
 
 SHA = "a" * 40
